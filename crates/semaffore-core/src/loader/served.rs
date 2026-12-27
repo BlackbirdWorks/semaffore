@@ -8,12 +8,11 @@ use std::sync::Arc;
 use super::EntryLists;
 use super::FileCopy;
 use super::Good;
+use super::LastServed;
 use super::ObjectId;
 use super::Provider;
 use crate::cache::set_id;
-use crate::report::ServedObject;
 use crate::state::FlagSetState;
-use semaffore_config::ApiKey;
 
 /// What the content of an entry was read from. Only the definition of the same file reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,20 +45,11 @@ impl FileKey {
 /// What the loader keeps of one flag set file (semaphore: `unit.good` and `lastGood`, both by file).
 #[derive(Default)]
 pub(super) struct Served {
-    /// The place that the served state came from: a state is held only for the definition of its own place.
-    pub(super) place: Option<usize>,
-    /// The last state that was served from files that read.
-    pub(super) state: Option<FlagSetState>,
-    /// The API keys that the content was served under when it was last committed, never those of a held version
-    /// that only follows a changed definition.
-    pub(super) committed: Vec<ApiKey>,
-    /// The flag files that the served state was built from.
-    pub(super) files: BTreeSet<ObjectId>,
-    /// The files what was served last was built from, as `/info` lists them.
-    pub(super) objects: Option<Vec<ServedObject>>,
+    /// What was served last from files that read.
+    pub(super) last: LastServed,
     /// The content that was served last; a build that is not served adds nothing here.
     pub(super) good: Option<Good>,
-    /// When the flag set last changed, for `/info`.
+    /// When the flag set last changed, for `/info`: it is of the name, so it outlives what was served.
     pub(super) modified: Option<jiff::Timestamp>,
     /// The segments with the versions of the files they were built from.
     pub(super) segments: Option<Provider>,
@@ -73,20 +63,11 @@ pub(super) struct Served {
 }
 
 impl Served {
-    /// Are `keys` the ones that the content was last committed under, in whatever order?
-    pub(super) fn committed_under(&self, keys: &[ApiKey]) -> bool {
-        // both lists are configuration of the same flag set file, not input of a caller, so this comparison may end
-        // early; it spares a long list the comparison of every key with every key in each pass
-        self.committed.as_slice() == keys
-            || (keys.iter().all(|key| self.committed.contains(key))
-                && self.committed.iter().all(|key| keys.contains(key)))
-    }
-
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();
-        self.state
-            .as_ref()
+        self.last
+            .state()
             .is_some_and(|state| !state.api_keys.is_empty())
             || self.good.as_ref().is_some_and(Good::keyed)
             || self.segments.as_ref().is_some_and(|p| p.keyed)
@@ -125,7 +106,7 @@ impl Sets {
 
     /// The served state of the name.
     pub(super) fn state(&self, name: &str) -> Option<&FlagSetState> {
-        self.held(name)?.state.as_ref()
+        self.held(name)?.last.state()
     }
 
     pub(super) fn good(&self, name: &str) -> Option<&Good> {
@@ -205,7 +186,7 @@ impl Sets {
             })
             .collect();
         for (now, key, mut entry) in taken {
-            if let Some(state) = &mut entry.state {
+            if let Some(state) = entry.last.state_mut() {
                 now.clone_into(&mut state.name);
                 if let Some(record) = &mut state.record {
                     Arc::make_mut(record).name.clone_from(&state.name);
@@ -223,7 +204,10 @@ impl Sets {
     pub(super) fn stand(&mut self, name: &str, file: Option<&ObjectId>) {
         let key = FileKey::of(file);
         if let Some(named) = self.0.get_mut(name)
-            && named.files.get(&key).is_some_and(|e| e.state.is_some())
+            && named
+                .files
+                .get(&key)
+                .is_some_and(|e| e.last.state().is_some())
         {
             named.holder = key;
         }
@@ -283,7 +267,9 @@ impl Sets {
 
     /// The files that a flag set is served from: collected once per pass, as [`Self::taken_over`].
     pub(super) fn served_from(&self) -> BTreeSet<ObjectId> {
-        let served = self.holders().filter(|(_, _, entry)| entry.state.is_some());
+        let served = self
+            .holders()
+            .filter(|(_, _, entry)| entry.last.state().is_some());
         served
             .filter_map(|(_, file, _)| file.object().cloned())
             .collect()

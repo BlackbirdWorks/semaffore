@@ -142,7 +142,7 @@ impl Loader {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
         self.sets
             .of(&def.name, def.file.as_ref())
-            .and_then(|entry| entry.state.as_ref())
+            .and_then(|entry| entry.last.state())
             .into_iter()
             .chain(unkept)
             .find(|held| {
@@ -239,7 +239,7 @@ impl Loader {
         }
         // nor is it handed on to a place that takes the flag set over, when the set goes on with what it served
         if held {
-            entry.files.retain(|id| files.contains(id));
+            entry.last.retain_files(|id| files.contains(id));
         }
     }
 
@@ -309,7 +309,7 @@ impl Loader {
             .get(name)
             .filter(|(file, _)| !foreign(file.object()));
         let held = held.map(|(_, entry)| entry);
-        let served = held.and_then(|entry| entry.state.as_ref());
+        let served = held.and_then(|entry| entry.last.state());
         let taken = held.and_then(|entry| entry.taken.as_ref());
         let revoked = self
             .revoked_names
@@ -406,7 +406,7 @@ impl Loader {
         let entry_now = std::mem::take(entry);
         // the date stays: it is `/info`'s of the name, not content
         entry.modified = entry_now.modified;
-        ids.extend(entry_now.files);
+        ids.extend(entry_now.last.files().cloned());
         ids.extend(entry_now.segment_ids.into_iter().flatten());
         if let Some(good) = entry_now.good {
             ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
@@ -709,7 +709,7 @@ impl Loader {
         for entry in self.sets.named(set) {
             let listed = entry.segment_ids.iter().flatten();
             self.touched
-                .extend(entry.files.iter().chain(listed).cloned());
+                .extend(entry.last.files().chain(listed).cloned());
         }
     }
 
@@ -732,8 +732,8 @@ impl Loader {
         self.sets.stand(&def.name, def.file.as_ref());
         let mut carried = false;
         if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-            carried = !entry.committed_under(&def.api_keys);
-            entry.state = Some(held.clone());
+            carried = !entry.last.committed_under(&def.api_keys);
+            entry.last.restate(held.clone());
         }
         serve_state(def, held, entries);
         if let Some(entry) = entries.last_mut().filter(|_| carried) {

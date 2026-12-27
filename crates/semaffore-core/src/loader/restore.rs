@@ -1,6 +1,7 @@
 //! What a lane brings back from the cache directory and takes over from a place that was removed.
 
 use super::CachedFlags;
+use super::Commit;
 use super::Copied;
 use super::EntryIdentity;
 use super::FlagFile;
@@ -154,7 +155,7 @@ impl Loader {
                     // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
                     // that reads the same files again changes nothing
                     let held = self.sets.held(&record.name);
-                    let objects = held.and_then(|e| e.objects.clone());
+                    let objects = held.and_then(|e| e.last.objects().cloned());
                     let objects = objects.unwrap_or_default();
                     entries.push(LaneEntry { objects, ..entry });
                 }
@@ -212,24 +213,28 @@ impl Loader {
             if self.sets.state(&entry.name).is_some() {
                 continue;
             }
-            // the place number inside this lane, as `discover` gives it to the definitions
-            let held = self
-                .sets
-                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
-            held.place = Some(0);
-            held.modified = date.or(held.modified);
-            held.files = entry.files.iter().map(|copy| copy.id.clone()).collect();
-            if entry.file.is_some() {
-                held.taken = Some(entry.files);
-            }
-            held.objects = Some(entry.objects);
+            let files = entry.files.iter().map(|copy| copy.id.clone()).collect();
             // content that was never committed under its keys stays so in the place that takes it over
-            held.committed = if entry.content == Content::Carried {
+            let committed = if entry.content == Content::Carried {
                 Vec::new()
             } else {
                 state.api_keys.clone()
             };
-            held.state = Some(state);
+            let held = self
+                .sets
+                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
+            held.modified = date.or(held.modified);
+            if entry.file.is_some() {
+                held.taken = Some(entry.files);
+            }
+            // the place number inside this lane, as `discover` gives it to the definitions
+            held.last.commit(Commit {
+                place: 0,
+                state,
+                committed,
+                files,
+                objects: entry.objects,
+            });
         }
     }
 
@@ -248,10 +253,6 @@ impl Loader {
             .filter_map(|o| o.modified)
             .chain(record.modified)
             .max();
-        // the place number inside this lane, as `discover` gives it to the definitions
-        let held = self.sets.hold(&record.name, key.clone());
-        held.place = Some(0);
-        held.modified = date.or(held.modified);
         let files = rebuilt.flag_files.iter().map(|(id, cached)| {
             let counts = (cached.flags().len(), cached.rejected());
             ServedObject::flags(&id.0, &id.1, cached.digest(), counts)
@@ -259,11 +260,16 @@ impl Loader {
         let segments = self.segment_objects(&record.name);
         let objects = files.chain(segments).collect();
         let held = self.sets.hold(&record.name, key);
-        held.objects = Some(objects);
+        held.modified = date.or(held.modified);
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
-        held.files = ids.collect();
-        held.committed.clone_from(&state.api_keys);
-        held.state = Some(state);
+        // the place number inside this lane, as `discover` gives it to the definitions
+        held.last.commit(Commit {
+            place: 0,
+            committed: state.api_keys.clone(),
+            state,
+            files: ids.collect(),
+            objects,
+        });
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
     }

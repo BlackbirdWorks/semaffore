@@ -257,9 +257,7 @@ impl Loader {
         if let Some(ids) = ids.or(listed) {
             self.touched.extend(ids.iter().cloned());
         }
-        let served = mine
-            .and_then(|e| e.state.as_ref())
-            .filter(|_| own.is_none());
+        let served = mine.and_then(|e| e.last.state()).filter(|_| own.is_none());
         let served = served.filter(|s| def.may_take(!s.api_keys.is_empty()));
         if let Some(record) = served.and_then(|s| s.record.clone()) {
             // the served record has the segments files of every entry, also of the ones listed above

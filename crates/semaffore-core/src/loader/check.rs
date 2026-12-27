@@ -293,7 +293,7 @@ impl Loader {
             }));
         }
         let served = self.sets.holders();
-        for (set, state) in served.filter_map(|(set, _, e)| Some((set, e.state.as_ref()?))) {
+        for (set, state) in served.filter_map(|(set, _, e)| Some((set, e.last.state()?))) {
             let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
             found.extend(conflicts.map(|c| {
                 Finding::warning(

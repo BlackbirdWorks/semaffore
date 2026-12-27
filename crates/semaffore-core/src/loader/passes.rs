@@ -239,7 +239,9 @@ impl Loader {
         self.revoked_names.retain(|id, _| {
             let repaired = || {
                 sets.holders().any(|(_, from, entry)| {
-                    entry.place.is_some() && from.object() == Some(id) && entry.state.is_some()
+                    entry.last.place().is_some()
+                        && from.object() == Some(id)
+                        && entry.last.state().is_some()
                 })
             };
             files
@@ -312,9 +314,9 @@ impl Loader {
                 continue;
             }
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
-                && !entry.committed_under(&def.api_keys)
+                && !entry.last.committed_under(&def.api_keys)
             {
-                entry.state = None;
+                entry.last.withhold();
             }
         }
     }
@@ -399,8 +401,8 @@ impl Loader {
         }
         // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
         let entry = self.sets.of(&def.name, def.file.as_ref())?;
-        match entry.place {
-            Some(place) if place == def.place => entry.state.as_ref(),
+        match entry.last.place() {
+            Some(place) if place == def.place => entry.last.state(),
             _ => None,
         }
     }

@@ -464,7 +464,7 @@ impl Loader {
         restored.retain(|_, record| record.id != of);
         // a file that lost its name has an entry too
         for (name, file, entry) in self.sets.each_mut() {
-            if entry.place.is_some() && file.object() == Some(id) {
+            if entry.last.place().is_some() && file.object() == Some(id) {
                 names.push(name.to_owned());
             }
         }
@@ -473,7 +473,7 @@ impl Loader {
         let key = Some(id.clone());
         for name in &names {
             if let Some(entry) = self.sets.of_mut(name, key.as_ref()) {
-                entry.state = None;
+                entry.last.withhold();
             }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();

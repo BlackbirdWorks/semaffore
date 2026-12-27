@@ -1,5 +1,6 @@
 //! The builds that are not served yet, and what becomes served: commit, lane answer and `/info` objects.
 
+use super::Commit;
 use super::{
     Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
     build::segment_objects_of, build::serve_state,
@@ -287,7 +288,7 @@ impl Loader {
     fn forfeit(&mut self, refused: &[(String, Option<ObjectId>)]) {
         for (name, file) in refused {
             if let Some(entry) = self.sets.of_mut(name, file.as_ref()) {
-                entry.state = None;
+                entry.last.withhold();
             }
         }
         let Some(mut published) = self.published.take() else {
@@ -366,11 +367,14 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
-        let committed = state.api_keys.clone();
         let entry = self.sets.hold(&name, FileKey::of(file.as_ref()));
-        let was_served = entry.state.replace(state).is_some();
-        entry.committed = committed;
-        entry.place = Some(place);
+        let was_served = entry.last.commit(Commit {
+            place,
+            committed: state.api_keys.clone(),
+            state,
+            files: touched,
+            objects,
+        });
         entry.modified = date;
         // built from what the store holds now: the saved copy of the set stands in for nothing any more
         if clean {
@@ -388,10 +392,6 @@ impl Loader {
         // while it is held the next pass would forget what the public one has read
         let unusable = public && self.sets.segments(&name).is_some_and(|p| p.keyed);
         self.release_left((&name, entries), without_segments && (!stays || unusable));
-        if let Some(entry) = self.sets.held_mut(&name) {
-            entry.objects = Some(objects);
-            entry.files = touched;
-        }
     }
 
     /// The entry of a fresh build of `def`, which is kept only when it is served.
@@ -411,7 +411,7 @@ impl Loader {
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             let own = self.sets.of(&def.name, def.file.as_ref());
-            let carried = own.is_some_and(|held| !held.committed_under(&def.api_keys));
+            let carried = own.is_some_and(|held| !held.last.committed_under(&def.api_keys));
             if let Some(entry) = before.last_mut().filter(|_| carried) {
                 entry.content = Content::Carried;
             }
@@ -486,7 +486,7 @@ impl Loader {
             build,
         } = built;
         let own = self.sets.of(&def.name, def.file.as_ref());
-        if own.is_none_or(|entry| entry.state.is_none()) {
+        if own.is_none_or(|entry| entry.last.state().is_none()) {
             self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
@@ -565,7 +565,7 @@ impl Loader {
             .iter_mut()
             .filter(|entry| entry.state.is_some() && entry.unkept.is_none());
         for entry in kept {
-            if let Some(objects) = self.sets.held(&entry.name).and_then(|e| e.objects.as_ref()) {
+            if let Some(objects) = self.sets.held(&entry.name).and_then(|e| e.last.objects()) {
                 entry.objects.clone_from(objects);
             }
             entry.files = self.copies_of(&entry.name);
