@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# the percent-encoded forms of a secret, which a panic message must not carry; already in the lock file
+percent-encoding = "2"
 lru.workspace = true
 arc-swap.workspace = true
 base64.workspace = true

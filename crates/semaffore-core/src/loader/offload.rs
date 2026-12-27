@@ -53,15 +53,15 @@ pub(super) async fn run_blocking<T: Send + 'static>(job: impl FnOnce() -> T + Se
     resume(spawn_logged(job).await).await
 }
 
-/// Run `job` on a blocking thread. Its panic is logged there, as nothing may wait for the task any more; the payload is
-/// left out, it can quote the document.
+/// Run `job` on a blocking thread. Its panic is logged there, as nothing may wait for the task any more.
 fn spawn_logged<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     let logs = dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         dispatcher::with_default(&logs, || {
-            catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|panic| {
-                tracing::error!("the parse of a fetched document panicked");
-                resume_unwind(panic)
+            catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|payload| {
+                let panic = crate::panic_message(&*payload);
+                tracing::error!(panic, "the parse of a fetched document panicked");
+                resume_unwind(payload)
             })
         })
     })
@@ -127,6 +127,6 @@ mod tests {
             1,
             "{told}"
         );
-        assert!(!told.contains("the text of a document"), "{told}");
+        assert!(told.contains("the text of a document"), "{told}");
     }
 }

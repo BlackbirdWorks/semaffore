@@ -61,7 +61,7 @@ Do **not** set `maxConnections` on the ops listener, or health probes can queue 
 
 - **S3**: grant read-only access only (`s3:GetObject`, plus `s3:ListBucket` when using `prefix:` or start-up checks). Prefer IAM roles (`credentials.type: chain`, `webIdentity`, or `assumeRole`) over static keys.
 - **Valkey**: enable TLS (`tls.enable: true`) and ACLs. Note that `MULTI`/`EXEC` are in neither `@read` nor `@write`, and usage delivery markers need `GET` (without `GET`, markers turn off and counts can be double-counted):
-  - **Segments**: `SMISMEMBER` (`set`), `EXISTS` (`keys` or `missingKey: unknown`), `SSCAN` and `SCARD` (snapshots), `GET` (version key), optional `HMGET` (`:meta`), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO`.
+  - **Segments**: `SMISMEMBER` (`set`), `EXISTS` (`keys` or `missingKey: unknown`), `SSCAN` (snapshots), `GET` (version key), optional `HMGET` (`:meta`), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO`. Lookup sets held in memory (`lru.hold`, on by default) also use `SCARD` and `SSCAN`; both are optional there.
   - **Usage export**: `MULTI`, `EXEC`, `HINCRBY`, `EXPIREAT`, `ZADD`, `ZREMRANGEBYSCORE`, `PERSIST` (when `lastUsedRetention: 0s`), plus optional `SET` and `GET`.
   - **Connection**: `PING`, `INFO`, `CLIENT|SETINFO`, `CLIENT|SETNAME`, plus `CLUSTER SLOTS` and `ASKING` on a cluster, and `SELECT` when `db` is not `0`.
   - See [Valkey ACL permissions](s3-and-valkey.md#6-valkey-acl-permissions) for example `ACL SETUSER` commands.
@@ -73,7 +73,7 @@ When `cacheDir` is set, Semaffore saves a copy of the served flag data to disk s
 
 ## Logs and tracing hygiene
 
-- Semaffore never writes API keys, targeting keys, evaluation contexts, flag values, or raw store error strings into log lines, error messages, or OpenTelemetry spans.
+- Semaffore never writes API keys, targeting keys, evaluation contexts, flag values, or raw store error strings into log lines, error messages, or OpenTelemetry spans. The one exception is the message of a panic, which is logged (see [Logs](probes-and-observability.md#logs)).
 - `observability.logging` holds third-party crates at `warn`, and AWS SDK / OpenTelemetry libraries at `error`, preventing accidental leakage of STS details or collector responses.
 - When opting into `spanAttributes` (headers or flag metadata on spans), Semaffore blocks a **fixed list of 16 built-in credential header names** (such as `Authorization`, `Cookie`, and `X-API-Key`) plus anything listed in `refusedHeaders`. Custom sensitive headers outside that list (such as `x-service-secret`) are not blocked automatically, so list them in `refusedHeaders` and do not select them. A bootstrap file asking for a blocked header fails to start; in a flag file, a built-in credential header fails flag validation and a header in `refusedHeaders` excludes the flag during loading.
 

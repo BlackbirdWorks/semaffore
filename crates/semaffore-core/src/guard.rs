@@ -1,5 +1,6 @@
 //! The one way a background task goes on after a panic (semaphore recovers in its background loops).
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -7,9 +8,24 @@ use futures_util::FutureExt;
 
 use crate::poll::Waiter;
 
-/// The payload is never read: it may hold request or file content. The panic hook tells the location.
-fn told(task: &'static str) {
-    tracing::error!(task, "a background task panicked; it goes on");
+/// The message of a panic, for the log line that tells it (Go logs it too). It never goes into an answer or a span.
+///
+/// ```
+/// let payload = std::panic::catch_unwind(|| panic!("boom")).unwrap_err();
+/// assert_eq!(semaffore_core::panic_message(&*payload), "boom");
+/// assert_eq!(semaffore_core::panic_message(&1_u8), "<non-string payload>");
+/// ```
+pub fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string payload>")
+}
+
+fn told(task: &'static str, payload: &(dyn Any + Send)) {
+    let panic = panic_message(payload);
+    tracing::error!(task, panic, "a background task panicked; it goes on");
 }
 
 /// Runs one round of the background task `task`. A panic is logged and gives `None`.
@@ -19,14 +35,14 @@ pub async fn guarded<T>(task: &'static str, round: impl Future<Output = T>) -> O
     AssertUnwindSafe(round)
         .catch_unwind()
         .await
-        .map_err(|_| told(task))
+        .map_err(|payload| told(task, &*payload))
         .ok()
 }
 
 /// [`guarded`] for a round that does not wait.
 pub fn guarded_call<T>(task: &'static str, round: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(round))
-        .map_err(|_| told(task))
+        .map_err(|payload| told(task, &*payload))
         .ok()
 }
 

@@ -128,7 +128,7 @@ fn terms_of<'s>(
     entries: impl IntoIterator<Item = &'s FlagEntry>,
 ) -> Groups<Vec<&'s SegmentTerm>> {
     let mut by_segments: Groups<Vec<&SegmentTerm>> = Groups::default();
-    for entry in entries {
+    for entry in entries.into_iter().filter(|entry| !entry.never_asks()) {
         let Some(segments) = set.segments_for(entry) else {
             continue;
         };

@@ -42,7 +42,7 @@ use thiserror::Error;
 
 use semaffore_core::{
     Attr, BoxFuture, Child, FolderPage, Limit, Lookup, MAX_OBJECT_BYTES, Object, ObjectInfo,
-    PassTrace, Source, SourceError, SpanKind, TimedCall, Version, resolve_secret_with,
+    PassTrace, Scrubber, Source, SourceError, SpanKind, TimedCall, Version,
 };
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
@@ -419,6 +419,39 @@ impl S3Source {
         connection: &S3Connection,
         var: &Lookup,
     ) -> Result<Self, S3BuildError> {
+        Self::connect_scrubbed(name, connection, var, &Scrubber::default()).await
+    }
+
+    /// [`connect`](Self::connect) that hands every credential it reads, also the ones a web identity is given later, to
+    /// `scrubber`.
+    ///
+    /// # Errors
+    /// As [`connect`](Self::connect).
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_core::Scrubber;
+    /// use semaffore_s3::S3Source;
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::S3(connection)) = bootstrap.connections.get("one") else {
+    ///     return Err("no s3 connection".into());
+    /// };
+    /// # tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    /// let source = S3Source::connect_scrubbed("one", connection, &|_| None, &Scrubber::default()).await;
+    /// assert!(source.is_ok());
+    /// # });
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub async fn connect_scrubbed(
+        name: &str,
+        connection: &S3Connection,
+        var: &Lookup,
+        scrubber: &Scrubber,
+    ) -> Result<Self, S3BuildError> {
         let (bucket, attempts) = Self::settings(name, connection)?;
         let backoff = connection
             .retry
@@ -455,7 +488,7 @@ impl S3Source {
         if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
             builder = builder.endpoint_url(endpoint);
         }
-        if let Some(provider) = Self::provider(name, connection, &base, var).await? {
+        if let Some(provider) = Self::provider(name, connection, &base, (var, scrubber)).await? {
             builder = builder.credentials_provider(provider);
         }
         let stats = Arc::new(S3Stats::default());
@@ -482,9 +515,10 @@ impl S3Source {
         name: &str,
         key: &'static str,
         secret: Option<&semaffore_config::Secret>,
-        var: &Lookup,
+        (var, scrubber): (&Lookup, &Scrubber),
     ) -> Result<Option<String>, S3BuildError> {
-        resolve_secret_with(secret, var)
+        scrubber
+            .resolve(secret, var)
             .await
             .map_err(|_| S3BuildError::SecretUnresolved {
                 connection: name.to_owned(),
@@ -497,7 +531,7 @@ impl S3Source {
         name: &str,
         connection: &S3Connection,
         base: &SdkConfig,
-        var: &Lookup,
+        secrets: (&Lookup, &Scrubber),
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
         let incomplete = || S3BuildError::Credentials(name.to_owned());
         let Some(block) = connection.credentials.as_ref() else {
@@ -506,20 +540,21 @@ impl S3Source {
         match block.kind.unwrap_or(CredentialsKind::Chain) {
             CredentialsKind::Chain => Ok(None),
             CredentialsKind::Static => {
-                let key =
-                    Self::secret(name, "accessKeyId", block.access_key_id.as_ref(), var).await?;
+                let key = Self::secret(name, "accessKeyId", block.access_key_id.as_ref(), secrets)
+                    .await?;
                 let secret = Self::secret(
                     name,
                     "secretAccessKey",
                     block.secret_access_key.as_ref(),
-                    var,
+                    secrets,
                 )
                 .await?;
                 let (Some(key), Some(secret)) = (key, secret) else {
                     return Err(S3BuildError::Secret(name.to_owned()));
                 };
                 let token =
-                    Self::secret(name, "sessionToken", block.session_token.as_ref(), var).await?;
+                    Self::secret(name, "sessionToken", block.session_token.as_ref(), secrets)
+                        .await?;
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
                     Credentials::new(key, secret, token, None, "semaffore"),
                 )))
@@ -546,6 +581,7 @@ impl S3Source {
                         role,
                         token_file: file.into(),
                         session,
+                        scrubber: secrets.1.clone(),
                     },
                 )))
             }
@@ -560,7 +596,7 @@ impl S3Source {
                     )
                     .configure(&client_config(base, block.sts_endpoint.as_deref()));
                 if let Some(id) =
-                    Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
+                    Self::secret(name, "externalId", block.external_id.as_ref(), secrets).await?
                 {
                     assume = assume.external_id(id);
                 }
@@ -869,6 +905,7 @@ struct WebIdentity {
     role: String,
     token_file: PathBuf,
     session: String,
+    scrubber: Scrubber,
 }
 
 impl WebIdentity {
@@ -876,6 +913,7 @@ impl WebIdentity {
         let token = tokio::fs::read_to_string(&self.token_file)
             .await
             .map_err(CredentialsError::provider_error)?;
+        self.scrubber.add_renewed(&token);
         let issued = self
             .sts
             .assume_role_with_web_identity()
@@ -889,6 +927,13 @@ impl WebIdentity {
             .ok_or_else(|| CredentialsError::unhandled("the answer has no credentials"))?;
         let expiry =
             SystemTime::try_from(issued.expiration).map_err(CredentialsError::unhandled)?;
+        for value in [
+            &issued.access_key_id,
+            &issued.secret_access_key,
+            &issued.session_token,
+        ] {
+            self.scrubber.add_renewed(value);
+        }
         Ok(Credentials::new(
             issued.access_key_id,
             issued.secret_access_key,

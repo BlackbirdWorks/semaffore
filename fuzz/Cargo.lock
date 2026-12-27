@@ -2833,6 +2833,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "lru 0.19.2",
+ "percent-encoding",
  "radix_fmt",
  "semaffore-config",
  "semaffore-eval",

@@ -143,7 +143,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
     bootstrap names where a secret lives (`Secret`: environment variable, base64 variable or file); the value is not kept
     in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. One opt-in exception on
-    spans: `spanAttributes`, see Tracing. Check: review; `task secrets-check`.
+    spans: `spanAttributes`, see Tracing. One exception on logs: the message of a panic is logged in full, as semaphore
+    does (field `panic`, with the location and the task name); it stays out of response bodies, headers and spans.
+    Check: review; `task secrets-check`.
 
 ## Tracing
 

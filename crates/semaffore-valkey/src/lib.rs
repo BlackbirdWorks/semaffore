@@ -180,6 +180,8 @@ pub struct ValkeyStore {
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
+    /// The one warning about a held set that the user may not read whole was written; the check asks no more.
+    hold_warned: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.

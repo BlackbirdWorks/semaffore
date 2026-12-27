@@ -103,8 +103,9 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let pass = Box::pin(lane.marked_pass(&abandoned));
     tokio::select! {
         done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
-            |_| {
-                tracing::error!("a flag source pass panicked; the previous state stays");
+            |payload| {
+                let panic = crate::panic_message(&*payload);
+                tracing::error!(panic, "a flag source pass panicked; the previous state stays");
                 Ended::Failed
             },
             Ended::Done,
@@ -457,16 +458,20 @@ impl Supervisor {
     /// logged, and the place is not read again (a restart would lose the state the lane holds).
     fn joined(&mut self, ended: Result<(Id, ()), JoinError>) {
         let (id, panicked) = match ended {
-            Ok((id, ())) => (id, false),
-            Err(error) => (error.id(), error.is_panic()),
+            Ok((id, ())) => (id, None),
+            Err(error) => (error.id(), error.try_into_panic().ok()),
         };
         let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
             return;
         };
         let entry = self.running.remove(position);
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        if panicked {
-            tracing::error!("a flag source lane task panicked outside a pass and ended");
+        if let Some(payload) = panicked {
+            let panic = crate::panic_message(&*payload);
+            tracing::error!(
+                panic,
+                "a flag source lane task panicked outside a pass and ended"
+            );
             if let Some(gate) = &entry.gate {
                 gate.abandon();
             }
@@ -729,8 +734,10 @@ pub async fn run_lanes(
                     .catch_unwind()
                     .map(|restored| {
                         restored
-                            .map_err(|_| {
+                            .map_err(|payload| {
+                                let panic = crate::panic_message(&*payload);
                                 tracing::error!(
+                                    panic,
                                     "the restore from the cache directory panicked, nothing is saved until a restart"
                                 );
                             })

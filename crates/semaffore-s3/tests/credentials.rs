@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{answer, connection, server};
 use semaffore_config::{CredentialsKind, S3Connection};
-use semaffore_core::{Source, SourceError};
+use semaffore_core::{Scrubber, Source, SourceError};
 use semaffore_s3::S3Source;
 
 /// `static-id`, `chain-id`, `issued-id`: the access key ids that tell the signers apart.
@@ -461,9 +461,18 @@ async fn read_as(row: Row, endpoint: &str) {
         settings.endpoint = None;
         region.clone_into(&mut settings.region);
     }
-    let store = S3Source::connect("store", &settings, &var).await.unwrap();
+    let scrubber = Scrubber::default();
+    let store = S3Source::connect_scrubbed("store", &settings, &var, &scrubber)
+        .await
+        .unwrap();
     let got = store.read("f.json").await.map(drop);
     assert_eq!(got, row.read, "{}", row.name);
+    // what a web identity reads and is issued is never in a panic line
+    if row.name == "web identity" {
+        let held = [IDENTITY, ISSUED_ID, SIGNING, SESSION]
+            .map(|value| scrubber.scrub(&decoded(value)) == "[redacted]");
+        assert_eq!(held, [true; 4], "{}", row.name);
+    }
 }
 
 // the SDK reads its environment from the process, so each row runs in a process of its own
