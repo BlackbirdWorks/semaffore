@@ -4,6 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
+use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -2135,23 +2136,6 @@ impl Tracer for PanicsOnDial {
         assert!(!self.0.load(Ordering::SeqCst), "the dial tracer panics");
         None
     }
-}
-
-/// A span that records nothing.
-struct NoSpan;
-
-impl Span for NoSpan {
-    fn finish(&mut self, _: SpanEnd) {}
-
-    fn trace(&self) -> Trace {
-        Trace::off()
-    }
-
-    fn set(&mut self, _: &'static str, _: Attr) {}
-
-    fn fail(&mut self, _: &str) {}
-
-    fn ok(&mut self) {}
 }
 
 /// The tasks that make a silent client again log a panic of theirs.

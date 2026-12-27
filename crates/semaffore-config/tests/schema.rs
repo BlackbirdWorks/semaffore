@@ -10,6 +10,9 @@ use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 const MARK: &str = "Zq9mArKeR";
 const UNKNOWN: &str = "zzUnknown";
 
+// One reading of a document takes many seconds under Miri and this crate has no `unsafe` code of its own: there each
+// test walks a spread sample of its documents, and every other run walks all of them.
+
 #[derive(Clone, Copy)]
 enum Step {
     Key(&'static str),
@@ -144,27 +147,34 @@ fn keys_below_a_value_are_never_told() {
         format!("[[{{{MARK}: {{{MARK}: 1}}}}]]"),
         format!("{{a.b: {{{MARK}: 1, {MARK}: 2}}}}"),
     ];
-    let mut walked = 0;
+    let mut silent = Vec::new();
     for root in [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE] {
-        for place in places(root) {
-            // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
-            let silent = matches!(place.node, Node::Value | Node::Struct { open: false, .. });
-            if !silent {
-                continue;
-            }
-            walked += 1;
-            // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
-            // as semaphore tells it, so only what stands below such a key is looked for
-            let options = matches!(place.steps.last(), Some(Step::Key("client")))
-                && place.kinds.iter().any(|(_, _, kind)| *kind == "valkey");
-            for shape in shapes.iter().skip(if options { 2 } else { 0 }) {
-                let document = place.document(shape, root);
-                let told = told(&document, root);
-                assert!(!told.contains(MARK), "{document}\n{told}");
-            }
+        // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
+        let quiet = places(root)
+            .into_iter()
+            .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }));
+        silent.extend(quiet.map(|place| (root, place)));
+    }
+    assert!(silent.len() > 150, "{}", silent.len());
+    let sampled = semaffore_testhelpers::sample(silent, 10);
+    for (at, (root, place)) in sampled.into_iter().enumerate() {
+        // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
+        // as semaphore tells it, so only what stands below such a key is looked for
+        let options = matches!(place.steps.last(), Some(Step::Key("client")))
+            && place.kinds.iter().any(|(_, _, kind)| *kind == "valkey");
+        let shapes = &shapes[if options { 2 } else { 0 }..];
+        // under Miri one shape for each place, each shape in turn
+        let shapes: Vec<&String> = if cfg!(miri) {
+            shapes.iter().cycle().skip(at).take(1).collect()
+        } else {
+            shapes.iter().collect()
+        };
+        for shape in shapes {
+            let document = place.document(shape, root);
+            let told = told(&document, root);
+            assert!(!told.contains(MARK), "{document}\n{told}");
         }
     }
-    assert!(walked > 150, "{walked}");
 }
 
 /// The same below a key that no setting has: its own name is told, and nothing under it. So for a connection or an
@@ -203,7 +213,7 @@ fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
             ));
         }
     }
-    for document in documents {
+    for document in semaffore_testhelpers::sample(documents, 18) {
         let told = told(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
@@ -227,11 +237,19 @@ fn keys_spelled_like_indices_or_paths_are_never_told() {
         "path: @",
         "path: [@]",
     ];
-    for (key, told_as) in cases {
+    for (at, (key, told_as)) in cases.into_iter().enumerate() {
         let twice = format!("{{\"{key}\": 1, \"{key}\": 2}}");
         // the element of the list is told as `[0]` itself
+        // under Miri one place for each key, each place in turn
+        let (skip, take) = if cfg!(miri) {
+            (at % places.len(), 1)
+        } else {
+            (0, places.len())
+        };
         for place in places
             .iter()
+            .skip(skip)
+            .take(take)
             .filter(|it| key != "[0]" || !it.contains("[@]"))
         {
             let place = place.replace('@', &twice);
@@ -258,7 +276,11 @@ fn the_table_has_the_fields_of_the_readers() {
         // by place, what the readers of every type list there, and the fields of the table
         let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
         let mut all = BTreeSet::new();
-        for place in places(root) {
+        let places = places(root);
+        // under Miri some of the places of the table, each with the places of every type that reads it
+        let ways: BTreeSet<String> = places.iter().map(way).collect();
+        let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
+        for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
             let Node::Struct { fields, tag, .. } = place.node else {
                 continue;
             };
@@ -305,6 +327,8 @@ fn the_table_has_the_fields_of_the_readers() {
 
 /// Aliases that double at each step are not all built again field by field: the reading stops and says so.
 #[test]
+// the file has to pass the reader's probe limit, thousands of readings, so no smaller one reaches the cut
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
 fn a_reading_of_multiplying_aliases_ends() {
     let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
     for at in 1..31 {

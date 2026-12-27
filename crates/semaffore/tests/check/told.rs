@@ -1,0 +1,497 @@
+//! What a check says and what it leaves unsaid about refused values.
+
+use super::BOOTSTRAP;
+use super::FLAG;
+use super::PUBLIC;
+use super::marker;
+use super::one;
+use super::run;
+use super::set;
+use semaffore_testhelpers::write_file;
+
+/// Faults by the thousand: the cut is counted, the rules beside them are told and no line says what is false.
+#[test]
+fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
+    let sources = "    - {connection: control, prefix: flagsets/, colour: red}\n".repeat(1000);
+    let connections: String = (0..1000)
+        .map(|at| {
+            [
+                "  c",
+                &at.to_string(),
+                ": {type: file, path: ., colour: red}\n",
+            ]
+            .concat()
+        })
+        .collect();
+    let many = [
+        (
+            "sources with an unknown key",
+            format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: 7\n  sources:\n{sources}    - {{connection: nowhere, prefix: flagsets/}}\n"
+            ),
+            vec!["980 more faults are not told", "flagSets.jitter", "nowhere"],
+        ),
+        (
+            "connections with an unknown key",
+            format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: .}}\n{connections}flagSets:\n  jitter: 7\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n"
+            ),
+            vec!["980 more faults are not told", "flagSets.jitter"],
+        ),
+    ];
+    for (name, text, want) in many {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "bootstrap.yaml", &text);
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml")]);
+        let missing: Vec<&str> = want
+            .into_iter()
+            .filter(|part| !ran.err.contains(part))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new(), "{name}: {}", ran.err);
+        assert!(!ran.err.contains("neither"), "{name}: {}", ran.err);
+    }
+}
+
+/// Below a secret setting a key name is data of the caller too: a line names the setting and says that a key there is
+/// not allowed.
+#[test]
+fn check_tells_no_key_below_a_secret_setting() {
+    let marker = marker();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let text = format!(
+        "{BOOTSTRAP}auth:\n  adminKeys:\n    - {{{marker}: null}}\n    - {{{marker}: 1, {marker}: 2}}\n"
+    );
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(!ran.err.contains(&marker), "{}", ran.err);
+    assert!(!ran.out.contains(&marker), "{}", ran.out);
+    for want in [
+        "auth.adminKeys[1]: a key there is not allowed: it is written twice at line",
+        "(auth.adminKeys[0], line 9: a key there is not allowed)",
+    ] {
+        assert!(ran.err.contains(want), "{want}: {}", ran.err);
+    }
+}
+
+/// An empty percentage of a rule of a scheduled step that only a refused share makes is not told; that of another rule
+/// of the same step is.
+#[test]
+fn check_tells_a_scheduled_percentage_rule_only_where_no_refused_share_makes_it() {
+    let step = "  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n";
+    let flags = format!(
+        "f:\n{step}      defaultRule:\n        percentage: {{a: nope}}\ng:\n{step}      targeting:\n        - {{query: a eq 1, percentage: {{a: nope}}}}\nh:\n{step}      defaultRule:\n        percentage: {{a: nope}}\n      targeting:\n        - {{query: a eq 1, percentage: {{}}}}\ni:\n{step}      targeting:\n        - 7\n        - {{query: a eq 1, percentage: {{a: 0, b: nope}}}}\n        - {{query: a eq 1, percentage: {{a: 0}}}}\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(&flags) {
+        write_file(dir.path(), name, &text);
+    }
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
+    let got = ["f", "g", "h", "i"]
+        .map(|flag| count(&format!("{flag}.scheduledRollout[0]: invalid percentages")));
+    assert_eq!(got, [0, 0, 1, 1], "{}", ran.err);
+}
+
+/// A refused value is told once; no rule judges the value that stands in for it while the file is read on.
+#[test]
+fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
+    struct Case {
+        name: &'static str,
+        added: &'static str,
+        refused: &'static str,
+        absent: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a database number that does not read, on a cluster",
+            added: "  cache: {type: valkey, addresses: [\"a:1\", \"b:2\"], db: x}\n",
+            refused: "connections.cache.db",
+            absent: "a cluster has no database number",
+        },
+        Case {
+            name: "a tls.enable that does not read, beside a bundle",
+            added: "  cache: {type: valkey, addresses: [\"a:1\"], tls: {enable: x, caBundleFile: ca.pem}}\n",
+            refused: "connections.cache.tls.enable",
+            absent: "tls.enable is false",
+        },
+        Case {
+            name: "a role that does not read, before the api listener",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, role: api, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+        Case {
+            name: "a role that does not read, before the listener without one",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+    ];
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+        let text = if case.added.starts_with("server:") {
+            format!("{BOOTSTRAP}{}", case.added)
+        } else {
+            format!("{connections}{}flagSets:{sets}", case.added)
+        };
+        write_file(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        assert_eq!(
+            (
+                ran.err.contains(case.refused),
+                ran.err.contains(case.absent)
+            ),
+            (true, false),
+            "{}: {}",
+            case.name,
+            ran.err
+        );
+    }
+}
+
+/// A set file with neither `apiKeys` nor `public` has one fault, told once.
+#[test]
+fn check_tells_a_set_file_without_keys_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(
+        dir.path(),
+        "flagsets/a.yaml",
+        "flags:\n  - key: flags/a.yaml\n",
+    );
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("flag set has no API keys"))
+        .count();
+    assert_eq!((ran.code, told), (Some(1), 1), "{}", ran.err);
+}
+
+/// One folder of several that cannot be read leaves the others unread, and the check says so for each.
+#[test]
+fn check_names_the_folders_it_does_not_read_beside_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n    - {connection: two, prefix: src/}\n";
+    write_file(dir.path(), "bootstrap.yaml", text);
+    write_file(dir.path(), "there/src/a.yaml", PUBLIC);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[
+        &format!("{root}/bootstrap.yaml"),
+        "--connection-folder",
+        &format!("one={root}/missing"),
+        "--connection-folder",
+        &format!("two={root}/there"),
+    ]);
+    let want = "not checked: the files of the folder of two: another folder cannot be read";
+    assert_eq!(
+        (ran.code, ran.err.contains(want)),
+        (Some(1), true),
+        "{}",
+        ran.err
+    );
+}
+
+/// The warnings the start gives from the file alone are warnings of a check too.
+#[test]
+fn check_warns_of_what_the_start_warns_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  cache: {{type: valkey, addresses: [\"a:1\"], password: {{fromEnv: PW}}}}\nflagSets:{sets}server:\n  listeners:\n    - {{name: api, address: \":1031\", maxConnections: 5}}\n"
+    );
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let told = [
+        "connections.cache: valkey password is sent without TLS",
+        "maxConnections is set on the only listener",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!((ran.code, told), (Some(0), [true, true]), "{}", ran.err);
+}
+
+/// A check tells each of these once, and tells all of them.
+#[test]
+fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{{\"}}\n"
+    );
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    let file = "public: true\nflags:\n  - key: /flags/a.yaml\n";
+    write_file(dir.path(), "flagsets/a.yaml", file);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+    let got = [
+        "hourlyBuckets and dailyBuckets cannot both be false",
+        "keyPrefix must not hold a brace",
+        "must not start with a slash",
+    ]
+    .map(count);
+    assert_eq!(got, [1, 1, 1], "{}", ran.err);
+}
+
+/// A file that loads has its findings told as they come, so each fault of an exporter is noted once at its source.
+#[test]
+fn check_tells_each_fault_of_an_exporter_of_a_loaded_file_once() {
+    let cases = [
+        ("a bad prefix alone", "keyPrefix: \"a{\"", [0, 1]),
+        (
+            "both buckets off",
+            "hourlyBuckets: false, dailyBuckets: false",
+            [1, 0],
+        ),
+        (
+            "both faults",
+            "hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{\"",
+            [1, 1],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, settings, want) in cases {
+        let text = format!(
+            "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, {settings}}}\n"
+        );
+        write_file(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+        let got = [
+            "hourlyBuckets and dailyBuckets cannot both be false",
+            "keyPrefix must not hold a brace",
+        ]
+        .map(count);
+        assert_eq!((ran.code, got), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
+/// A warning of the start is not told from the value that stands in for a refused one.
+#[test]
+fn check_warns_of_nothing_that_a_refused_value_decides() {
+    const VALKEY: &str = "cache: {type: valkey, addresses: [\"a:1\"], password: {fromEnv: PW}";
+    let cases = [
+        (
+            "a refused tls.enable",
+            format!("{VALKEY}, tls: {{enable: x}}}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused tls block",
+            format!("{VALKEY}, tls: 5}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused role of the other listener",
+            format!("{VALKEY}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - {name: ops, role: opps, address: \":1032\"}",
+            [true, false],
+        ),
+        (
+            "a listener that is not read",
+            format!("{VALKEY}, tls: {{enable: true}}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - ops",
+            [false, false],
+        ),
+        (
+            "a limit on a second api listener, which the start never serves",
+            format!("{VALKEY}, tls: {{enable: true}}}}"),
+            "{name: api, address: \":1031\"}\n    - {name: two, address: \":1032\", maxConnections: 5}",
+            [false, false],
+        ),
+        (
+            "a refused value elsewhere",
+            format!("{VALKEY}, database: x}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}",
+            [true, true],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, connection, listeners, want) in cases {
+        let text = format!(
+            "{connections}  {connection}\nflagSets:{sets}server:\n  listeners:\n    - {listeners}\n"
+        );
+        write_file(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let told = [
+            "valkey password is sent without TLS",
+            "maxConnections is set on the only listener",
+        ]
+        .map(|words| ran.err.contains(words));
+        assert_eq!((ran.code, told), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
+/// What a check says of a refused file, or of two entries named alike, names the right place and says it once.
+#[test]
+fn check_names_the_place_the_file_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {{Dialer: {{Timeout: 5s}}}}}}\nflagSets:{sets}server:\n  listeners:\n    - ops\n    - {{name: api, address: \":1031\"}}\n"
+    );
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let got = [
+        "server.listeners[1].address: the address is not bound",
+        "ignored: connections.v.client.Dialer",
+        "connections.v.client.Dialer.Timeout",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!(got, [true, false, true], "{}", ran.err);
+}
+
+/// Every key of one refusal is told as refused, and none of them as ignored too.
+#[test]
+fn check_tells_no_refused_key_as_ignored() {
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "two refused keys",
+            "{Password: x, Username: y}",
+            &["Password", "Username"],
+        ),
+        (
+            "three refused keys",
+            "{ReplicaOnly: true, Password: x, Dialer: {Timeout: 5s}}",
+            &["ReplicaOnly", "Password", "Dialer"],
+        ),
+        (
+            "a wrong item of a list",
+            "{clientSetInfo: [1], clientTrackingOptions: [2]}",
+            &["clientSetInfo", "clientTrackingOptions"],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, client, keys) in cases {
+        let text = format!(
+            "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {client}}}\nflagSets:{sets}"
+        );
+        write_file(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        for key in keys {
+            let key = format!("connections.v.client.{key}");
+            let got = [
+                ran.err.contains(&key),
+                ran.err.contains(&format!("ignored: {key}")),
+            ];
+            assert_eq!(got, [true, false], "{name}: {key}: {}", ran.err);
+        }
+    }
+}
+
+/// A flag whose name reads like a place of another finding keeps its own fault.
+#[test]
+fn check_keeps_the_fault_of_a_flag_named_like_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let flags = "'line 2[0]: foo': {variations: {a: 1}}\nfoo: {variations: {a: 1}}\n";
+    write_file(dir.path(), "flags/a.yaml", flags);
+    write_file(
+        dir.path(),
+        "flagsets/a.yaml",
+        "public: true\nflags:\n  - key: flags/a.yaml\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("foo.defaultRule: missing default rule"))
+        .count();
+    assert_eq!(told, 2, "{}", ran.err);
+}
+
+/// A check binds no address and, without a folder, reads no flag file: it says both.
+#[test]
+fn check_says_what_it_neither_binds_nor_reads() {
+    struct Case<'a> {
+        name: &'static str,
+        args: Vec<&'a str>,
+        want: [bool; 2],
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let listener = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n";
+    write_file(
+        dir.path(),
+        "bootstrap.yaml",
+        &format!("{BOOTSTRAP}{listener}"),
+    );
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let bootstrap = format!("{}/bootstrap.yaml", dir.path().display());
+    let folder = dir.path().display().to_string();
+    let lines = [
+        "not checked: server.listeners[0].address: the address is not bound",
+        "not checked: the flag files: no folder is given",
+    ];
+    let cases = [
+        Case {
+            name: "the file alone",
+            args: vec![&bootstrap],
+            want: [true, true],
+        },
+        Case {
+            name: "with the folder",
+            args: vec![&bootstrap, &folder],
+            want: [true, false],
+        },
+    ];
+    for case in cases {
+        let ran = run(&case.args);
+        let told = lines.map(|line| ran.err.contains(line));
+        assert_eq!(told, case.want, "{}: {}", case.name, ran.err);
+    }
+}
+
+/// JSON text is read through the same tree as YAML: of a key written twice below a value, the key is not named.
+#[test]
+fn check_names_no_key_below_a_value_of_a_json_flag_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let file = r#"{"a":{"variations":{"on1":{"member-zz":1,"member-zz":2}},"defaultRule":{"variation":"on1"}}}"#;
+    write_file(dir.path(), "flags/a.yaml", file);
+    let folder = dir.path().display().to_string();
+    let ran = run(&[&format!("{folder}/bootstrap.yaml"), &folder]);
+    let told =
+        "flags/a.yaml: a.variations.on1: a key there is not allowed: it is written twice at line 1";
+    assert_eq!(
+        (
+            ran.code,
+            ran.err.contains(told),
+            ran.err.contains("member-zz")
+        ),
+        (Some(1), true, false),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn check_reports_a_broken_segment_query_of_a_scheduled_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      targeting:\n        - {name: vip, query: 'plan eqq \"pro\" and targetingKey in segment(\"beta\")', variation: b}\n";
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    write_file(dir.path(), "flags/a.yaml", flag);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(
+        ran.err.contains("f.scheduledRollout[0]: invalid query"),
+        "{}",
+        ran.err
+    );
+}

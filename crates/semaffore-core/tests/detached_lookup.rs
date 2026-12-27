@@ -2,38 +2,27 @@
 //! `resolver/inflight.go`, `newCall`: `context.WithoutCancel`). The clock of the call bound is paused: every wait for
 //! the store is a wait for its event.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, LookupOutcome, LookupTimer, Prefetched, Reply,
-    SegmentSetup, Segments, Store, StoreError, TimerWaiter, Trace, connection_counts,
+    CallBound, ConnStates, LookupOutcome, LookupTimer, Prefetched, SegmentSetup, Segments, Store,
+    TimerWaiter, Trace, connection_counts,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::ManualTicker;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
+use tokio::sync::SemaphorePermit;
 
 /// No span: the calls of these rows are not traced.
 static OFF: Trace = Trace::off();
 
 const DOCUMENT: &str =
     "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
-
-/// A set that holds `alice`; a call answers only when the test lets it. Calls are counted, and each one tells when
-/// its future is gone: answered, or dropped.
-struct Gated {
-    gate: Semaphore,
-    open: AtomicBool,
-    panics: AtomicBool,
-    calls: AtomicUsize,
-    began: Semaphore,
-    ended: Semaphore,
-}
 
 /// The store calls that were timed.
 #[derive(Debug, Default)]
@@ -49,77 +38,8 @@ impl LookupTimer for Timed {
     }
 }
 
-struct Ended<'a>(&'a Semaphore);
-
-impl Drop for Ended<'_> {
-    fn drop(&mut self) {
-        self.0.add_permits(1);
-    }
-}
-
-impl Gated {
-    /// Wait until `calls` more calls are gone. A call nobody drives would never end, so the wait is bounded by the
-    /// paused clock.
-    async fn ended(&self, calls: u32) {
-        let gone = tokio::time::timeout(Duration::from_secs(600), self.ended.acquire_many(calls));
-        let gone = gone
-            .await
-            .map(|permits| permits.map(SemaphorePermit::forget));
-        assert!(matches!(gone, Ok(Ok(()))), "the calls ended");
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl Store for Gated {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.began.add_permits(1);
-        let ended = Ended(&self.ended);
-        Box::pin(async move {
-            let _ended = ended;
-            if !self.open.load(Ordering::SeqCst)
-                && let Ok(permit) = self.gate.acquire().await
-            {
-                permit.forget();
-            }
-            assert!(
-                !self.panics.load(Ordering::SeqCst),
-                "the store client fails"
-            );
-            Ok(commands
-                .iter()
-                .map(|command| {
-                    Ok(match command {
-                        Command::Members { ids, .. } => {
-                            Reply::Flags(ids.iter().map(|id| id == "alice").collect())
-                        }
-                        Command::Exists { .. } => Reply::Exists(true),
-                    })
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
 struct Rig {
-    store: Arc<Gated>,
+    store: Arc<SwitchStore>,
     clock: Arc<ManualTicker>,
     segments: Segments,
     timed: Arc<Timed>,
@@ -128,15 +48,8 @@ struct Rig {
 
 #[cfg(test)]
 fn rig() -> Rig {
-    let store = Arc::new(Gated {
-        gate: Semaphore::new(0),
-        open: AtomicBool::new(false),
-        panics: AtomicBool::new(false),
-        calls: AtomicUsize::new(0),
-        began: Semaphore::new(0),
-        ended: Semaphore::new(0),
-    });
-    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
+    let store = Arc::new(SwitchStore::gated());
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let clock = Arc::new(ManualTicker::default());
     let states = ConnStates::default();
     let timed = Arc::new(Timed::default());

@@ -5,41 +5,12 @@
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
-use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{BoxFuture, Command, Reply, Store, StoreError, Trace, connection_counts};
-use tokio::sync::Semaphore;
-
-/// A store that never answers.
-struct Silent {
-    calls: AtomicUsize,
-    began: Semaphore,
-}
-
-impl Store for Silent {
-    fn round_trip<'a>(
-        &'a self,
-        _: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.began.add_permits(1);
-        Box::pin(std::future::pending())
-    }
-
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use semaffore_core::{Store, Trace, connection_counts};
+use semaffore_testhelpers::SwitchStore;
 
 /// The calls that three lookups at once make and the lookups refused, in a relay started with this `default`.
 async fn calls(default: &str, admitted: u32) -> (usize, u64) {
@@ -51,11 +22,8 @@ async fn calls(default: &str, admitted: u32) -> (usize, u64) {
         .await
         .unwrap()
         .segment_setup;
-    let store = Arc::new(Silent {
-        calls: AtomicUsize::new(0),
-        began: Semaphore::new(0),
-    });
-    let silent: Arc<dyn Store> = Arc::<Silent>::clone(&store);
+    let store = Arc::new(SwitchStore::silent());
+    let silent: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     setup.stores.insert("v".to_owned(), silent);
     let definitions = "segments:\n  - {name: looked, connection: v, mode: lookup}\n";
     let segments = Arc::new(

@@ -1,8 +1,8 @@
 //! Tests for bounded telemetry shutdown and splitting the bound across traces and metrics.
 #![cfg(test)]
 
+use semaffore_testhelpers::ManualTicker;
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -14,22 +14,6 @@ use semaffore_otel::{
     shutdown_bounded, shutdown_pair,
 };
 use semaffore_testhelpers::{ManualWaiter, scaled};
-
-#[derive(Default)]
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn advance(&self, by: Duration) {
-        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl Elapsed for TestClock {
-    fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.0.load(Ordering::SeqCst))
-    }
-}
 
 struct PanickingClock;
 
@@ -148,7 +132,7 @@ fn pair_cases() -> [PairCase; 7] {
 #[test]
 fn shutdown_pair_splits_bound_with_injected_clock() {
     for case in pair_cases() {
-        let clock = Arc::new(TestClock::default());
+        let clock = Arc::new(ManualTicker::default());
         let mut got_traces_bound = None;
         let mut got_metrics_bound = None;
         let traces_fn = case.traces.map(|(spent, outcome)| {
@@ -309,7 +293,7 @@ async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector() {
         },
     ];
     for case in cases {
-        let clock: Arc<dyn Elapsed> = Arc::new(TestClock::default());
+        let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
         let waiter = Arc::new(ManualWaiter::new());
         let bound = NEVER;
         match case.mode {

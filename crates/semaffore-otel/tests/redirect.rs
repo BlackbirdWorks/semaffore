@@ -1,44 +1,18 @@
 //! The OTLP client follows no redirect: a header of the operator never reaches another address.
 #![cfg(test)]
 
+use semaffore_testhelpers::LogBuffer;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
-use tracing_subscriber::fmt::MakeWriter;
 
 /// The value of a custom credential header of the exporter, base64.
 const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
-
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Log {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
 
 /// Answer one request with a redirect to `location`; gives back the head of the request.
 fn redirecting_collector(
@@ -87,7 +61,7 @@ fn a_redirect_is_refused_and_told() {
         ("308", "308 Permanent Redirect"),
     ];
     let token = String::from_utf8(STANDARD.decode(COLLECTOR_TOKEN).unwrap()).unwrap();
-    let log = Log::default();
+    let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
@@ -96,7 +70,7 @@ fn a_redirect_is_refused_and_told() {
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
     for (name, status_line) in cases {
-        log.0.lock().unwrap().clear();
+        log.clear();
         let second = TcpListener::bind("127.0.0.1:0").unwrap();
         let location = format!(
             "http://localhost:{}/elsewhere",
@@ -129,7 +103,7 @@ fn a_redirect_is_refused_and_told() {
         let reached = second.accept().map(|_| ()).map_err(|error| error.kind());
         assert_eq!(reached, Err(ErrorKind::WouldBlock), "{name}");
 
-        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        let text = log.text();
         assert!(text.contains("error=\"redirect\""), "{name}: {text}");
         assert!(text.contains("which is refused"), "{name}: {text}");
         assert!(!text.contains(&location), "{name}: {text}");

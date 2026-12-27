@@ -6,42 +6,26 @@
 //! the same value, variant, reason, error code and metadata; a row that differs is in
 //! `golden/flag_matrix_gaps.jsonl` with the reason, and a gap that closes fails the test.
 
+use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::same_json;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_eval::{
-    Clock, Context, EvalInputs, PreparedFlag, Queries, Reason, evaluate, validate_flag_file,
+    Context, EvalInputs, PreparedFlag, Queries, Reason, evaluate, validate_flag_file,
 };
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
-
-struct Now;
-impl Clock for Now {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
 
 const CONTEXTS: [&str; 2] = [r#"{"targetingKey":"u"}"#, r#"{"targetingKey":"u","k":"x"}"#];
 
 const ROWS: &str = include_str!("golden/flag_matrix_rows.jsonl");
 const GAPS: &str = include_str!("golden/flag_matrix_gaps.jsonl");
 
-/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
-/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
-/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
-fn sample() -> Option<usize> {
-    let set = std::env::var("SEMAFFORE_SAMPLE")
-        .ok()
-        .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(300))
-        .filter(|rows| *rows > 0)
-}
-
 /// Every `step`th row, so that the sample spreads over the whole corpus.
 fn step(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+    semaffore_testhelpers::corpus_sample().map_or(1, |rows| total.div_ceil(rows).max(1))
 }
 
 /// The flag file as the loader keeps it, or `None` when it refuses the file.
@@ -49,29 +33,6 @@ fn loaded(text: &str) -> Option<Flags> {
     semaffore_testhelpers::flags(text)
         .ok()
         .filter(|flags| validate_flag_file(flags).is_empty())
-}
-
-fn same_json(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            if let (Some(i), Some(j)) = (x.as_i64(), y.as_i64()) {
-                i == j
-            } else if let (Some(i), Some(j)) = (x.as_u64(), y.as_u64()) {
-                i == j
-            } else {
-                x.as_f64() == y.as_f64()
-            }
-        }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same_json(p, q))
-        }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(k, v)| y.get(k).is_some_and(|w| same_json(v, w)))
-        }
-        _ => a == b,
-    }
 }
 
 /// The answer of this reader (the flag is served under `name`: the key goes into the bucketing hash) and engine to one context, in the shape of the OFREP route (reason names, no variant and
@@ -90,7 +51,12 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         ..Context::default()
     };
     let flag = PreparedFlag::new(flags.0.get("f")?.clone(), &queries);
-    let got = evaluate(&flag, name, &ctx, EvalInputs::new(&Now, &NoSegments));
+    let got = evaluate(
+        &flag,
+        name,
+        &ctx,
+        EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &NoSegments),
+    );
     let error = got.reason == Reason::Error;
     let mut out = json!({
         "reason": match got.reason {
@@ -179,7 +145,10 @@ fn the_field_by_form_matrix_agrees_with_the_go_relay() {
             _ => {}
         }
     }
-    assert!(sample().is_some() || count > 2_000, "rows: {count}");
+    assert!(
+        semaffore_testhelpers::corpus_sample().is_some() || count > 2_000,
+        "rows: {count}"
+    );
     assert!(closed.is_empty(), "gaps that closed: {closed:?}");
     assert!(
         unexpected.is_empty(),

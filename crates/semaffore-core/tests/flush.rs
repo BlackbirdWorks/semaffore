@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::count;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -13,13 +14,6 @@ use semaffore_core::{
 };
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
-
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
-}
 
 fn flusher(
     ledger: &Arc<UsageLedger>,

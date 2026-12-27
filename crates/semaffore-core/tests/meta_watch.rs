@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::announced;
 use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
@@ -12,8 +13,8 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, FileId, MetaRead, MetaWatch, Registry, Reply, SdkMeta,
-    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
+    BoxFuture, Command, ConnStates, FileId, MetaRead, MetaWatch, Registry, Reply, SegmentSetup,
+    Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
@@ -22,16 +23,6 @@ use tokio::sync::watch;
 
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
 const ONE_B: &str = "segments:\n  - {name: sb, connection: b, mode: snapshot}\n";
-
-fn announced(version: i64) -> MetaRead {
-    MetaRead::Found(SdkMeta {
-        version: Some(version),
-        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
-        members: Some(1),
-        pending: false,
-        writer: semaffore_core::WriterHints::default(),
-    })
-}
 
 fn key_of(name: &str) -> String {
     semaffore_core::meta_key("", name)
