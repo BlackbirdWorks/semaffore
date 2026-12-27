@@ -39,7 +39,7 @@ fn docker(args: &[&str]) -> String {
     text
 }
 
-use semaffore_testhelpers::{free_port, scaled, wait_until};
+use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {
@@ -76,7 +76,7 @@ async fn wait_ready_log(server: &Server, tag: &str) -> Result<(), String> {
         .ok_or_else(|| format!("docker logs -f gave no stdout for {tag}"))?;
     let kill = KillChild(logs);
     let waited = tokio::time::timeout(
-        scaled(Duration::from_secs(60)),
+        test_timeout(),
         tokio::task::spawn_blocking(move || {
             use std::io::BufRead;
             let mut reader = std::io::BufReader::new(stdout);
@@ -125,7 +125,7 @@ async fn wait_ready_log(server: &Server, tag: &str) -> Result<(), String> {
             ]);
             let log = docker(&["logs", "--tail", "20", &server.id]);
             Err(format!(
-                "valkey {tag} on port {port} not ready in 60 s ({state}): {log}"
+                "valkey {tag} on port {port} not ready within TEST_TIMEOUT ({state}): {log}"
             ))
         }
     }
@@ -523,11 +523,9 @@ async fn store_goes_away_follows_on_error_and_recovers() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "dora",
     ]);
-    let back_up = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(20),
-        async || state(&segments, "s", "dora").await == (SegmentState::Member, false),
-    )
+    let back_up = wait_until(Duration::from_millis(200), async || {
+        state(&segments, "s", "dora").await == (SegmentState::Member, false)
+    })
     .await;
     assert!(back_up, "the store did not come back");
 }
@@ -551,7 +549,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &[],
     )
     .await;
-    wait_replicated(&primary, 30_000).await;
+    wait_replicated(&primary).await;
     assert!(
         replica
             .cli(&["INFO", "replication"])
@@ -593,7 +591,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     // a write goes to the primary (never READONLY) and reaches the replica
     let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
     assert_eq!(store.transaction(&[add]).await, Ok(vec![None]));
-    wait_replicated(&primary, 10_000).await;
+    wait_replicated(&primary).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "dora"]), "1");
 }
 
@@ -645,14 +643,10 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     let out = first.cli(&create);
     assert!(out.contains("All 16384 slots covered"), "{out}");
     for server in &servers {
-        let ok = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(30),
-            async || {
-                let info = server.cli(&["CLUSTER", "INFO"]);
-                info.contains("cluster_state:ok") && info.contains("cluster_known_nodes:3")
-            },
-        )
+        let ok = wait_until(Duration::from_millis(200), async || {
+            let info = server.cli(&["CLUSTER", "INFO"]);
+            info.contains("cluster_state:ok") && info.contains("cluster_known_nodes:3")
+        })
         .await;
         assert!(ok, "cluster not ok");
     }
@@ -928,7 +922,7 @@ async fn primary_and_replica(tag: &str) -> (Server, Server) {
         &[],
     )
     .await;
-    wait_replicated(&primary, 30_000).await;
+    wait_replicated(&primary).await;
     assert!(
         replica
             .cli(&["INFO", "replication"])
@@ -938,18 +932,18 @@ async fn primary_and_replica(tag: &str) -> (Server, Server) {
     (primary, replica)
 }
 
-/// Waits for `primary` to replicate a write barrier (`SET`, `DEL`, `WAIT 1 <timeout_ms>`) to one replica over a
+/// Waits for `primary` to replicate a write barrier (`SET`, `DEL`, `WAIT 1 <TEST_TIMEOUT>`) to one replica over a
 /// single `valkey-cli` session (honoring `Server::tls`) without polling.
-async fn wait_replicated(primary: &Server, timeout_ms: u64) {
+async fn wait_replicated(primary: &Server) {
     const SYNC_KEY: &str = "__semaffore_wait_sync";
-    let bound = scaled(Duration::from_millis(timeout_ms));
-    let ms = u64::try_from(bound.as_millis()).unwrap_or(timeout_ms);
+    let guard = test_timeout();
+    let ms = guard.as_millis();
     let id = primary.id.clone();
     let port = primary.port.to_string();
     let tls = primary.tls.clone();
     let input = format!("SET {SYNC_KEY} 1\nDEL {SYNC_KEY}\nWAIT 1 {ms}\n");
     let output = tokio::time::timeout(
-        bound.saturating_add(Duration::from_secs(5)),
+        guard,
         tokio::task::spawn_blocking(move || {
             use std::io::Write;
             let mut args = vec!["exec", "-i", &id, "valkey-cli", "-p", &port];
@@ -1010,7 +1004,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let snap = default_key("", "snap", semaffore_config::Layout::Set);
     primary.cli(&["SADD", &snap, "alice"]);
     primary.cli(&["SET", "snap-version", "1"]);
-    wait_replicated(&primary, 10_000).await;
+    wait_replicated(&primary).await;
     let store = read_only(&replica).await;
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     // lookup, both layouts
@@ -1037,7 +1031,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
-    wait_replicated(&primary, 10_000).await;
+    wait_replicated(&primary).await;
     tick_next(&segments).await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
@@ -1199,10 +1193,10 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
         &[],
     )
     .await;
-    wait_replicated(&main, 30_000).await;
+    wait_replicated(&main).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "alice"]), "1");
     assert!(
-        store.wait_connected(scaled(Duration::from_secs(30))).await,
+        store.wait_connected(test_timeout()).await,
         "the lookups never recovered"
     );
     assert_eq!(
@@ -1285,7 +1279,7 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
         &[],
     )
     .await;
-    wait_replicated(&main, 30_000).await;
+    wait_replicated(&main).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "alice"]), "1");
     // the raw client error of the seed: a Connection error with the pinned text
     let eager = glide::GlideClient::connect(glide::GlideClientConfiguration::with_address(
@@ -1301,7 +1295,7 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     // (the look goes on beside the start, which never waits for it)
     let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
     assert!(
-        store.wait_read_only(scaled(Duration::from_secs(30))).await,
+        store.wait_read_only(test_timeout()).await,
         "the endpoint was not found read-only"
     );
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
@@ -1706,21 +1700,17 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
     server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
     let mut n = 0_u32;
-    let restored = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(30),
-        async || {
-            if store.transaction_enabled() {
-                return true;
-            }
-            n += 1;
-            assert_eq!(
-                state(&segments, "s", &format!("x{n}")).await,
-                (SegmentState::NotMember, false)
-            );
-            store.transaction_enabled()
-        },
-    )
+    let restored = wait_until(Duration::from_millis(20), async || {
+        if store.transaction_enabled() {
+            return true;
+        }
+        n += 1;
+        assert_eq!(
+            state(&segments, "s", &format!("x{n}")).await,
+            (SegmentState::NotMember, false)
+        );
+        store.transaction_enabled()
+    })
     .await;
     assert!(restored, "the transaction was not restored");
     assert!(store.transaction_tries() >= 1);
@@ -1797,7 +1787,7 @@ async fn the_lookups_after_an_outage_are_answered() {
         let probe = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .expect("bind outage reconnect probe");
-        let seen = tokio::time::timeout(scaled(Duration::from_secs(10)), async {
+        let seen = tokio::time::timeout(test_timeout(), async {
             for _ in 0..6 {
                 let (conn, _) = probe.accept().await.expect("accept reconnect attempt");
                 drop(conn);
@@ -1811,11 +1801,9 @@ async fn the_lookups_after_an_outage_are_answered() {
     }
     let back = Server::start_with("outage-back", port, &[], &[]).await;
     back.cli(&["SADD", &key, "dora"]);
-    let answered = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(60),
-        async || state(&segments, "s", "dora").await == (SegmentState::Member, false),
-    )
+    let answered = wait_until(Duration::from_millis(50), async || {
+        state(&segments, "s", "dora").await == (SegmentState::Member, false)
+    })
     .await;
     assert!(answered, "never answered");
 }
@@ -1972,7 +1960,7 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "alice",
     ]);
-    wait_replicated(&primary, 10_000).await;
+    wait_replicated(&primary).await;
     let gated = GatedFirst::start(replica.port).await;
     // the proxy holds the look until `release`: the start ends at the bound without it (a start that waited for the
     // look would never return), and the endpoint is not known to be read-only while the look is held
@@ -1986,7 +1974,7 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
     gated.release();
     assert!(
-        store.wait_read_only(scaled(Duration::from_secs(30))).await,
+        store.wait_read_only(test_timeout()).await,
         "never became read-only"
     );
     let segments = segments(store, DEFS);
@@ -2722,11 +2710,9 @@ async fn healthy_stay_answered(
         let sent = store.lookup_sends();
         let (waiting, name) = (Arc::clone(&segments), hung.to_owned());
         held.spawn(async move { state(&waiting, &name, id).await });
-        let asked = wait_until(
-            Duration::from_millis(5),
-            Duration::from_secs(60),
-            async || store.lookup_sends() > sent,
-        )
+        let asked = wait_until(Duration::from_millis(5), async || {
+            store.lookup_sends() > sent
+        })
         .await;
         assert!(asked, "{atomic}: round {round}: the hung node is not asked");
         let after = segments.prefetch_traced(only_healthy, &Trace::off()).await;
@@ -3067,11 +3053,9 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     )
     .await;
     let segments = segments_bounded(Arc::clone(&store), ONE_SET, far_call());
-    let refused = wait_until(
-        Duration::from_millis(5),
-        scaled(Duration::from_secs(30)),
-        async || !waiter.delays().is_empty(),
-    )
+    let refused = wait_until(Duration::from_millis(5), async || {
+        !waiter.delays().is_empty()
+    })
     .await;
     assert!(refused, "the refused dial has not ended");
     assert_eq!(
@@ -3084,7 +3068,7 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
     waiter.tick();
     assert!(
-        store.wait_connected(scaled(Duration::from_secs(60))).await,
+        store.wait_connected(test_timeout()).await,
         "the store did not connect"
     );
     assert_eq!(
@@ -3095,7 +3079,7 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
 }
 
 async fn wait_for_entry(rx: &mut tokio::sync::watch::Receiver<u64>) {
-    let entered = tokio::time::timeout(scaled(Duration::from_secs(10)), async {
+    let entered = tokio::time::timeout(test_timeout(), async {
         rx.wait_for(|&count| count > 0).await.map(|_| ())
     })
     .await;
@@ -3250,11 +3234,7 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
         let key = default_key("", "s", semaffore_config::Layout::Set);
         assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
         ready_tx.send_replace(true);
-        assert!(
-            store.wait_connected(scaled(Duration::from_secs(10))).await,
-            "{}",
-            case.name
-        );
+        assert!(store.wait_connected(test_timeout()).await, "{}", case.name);
         assert_eq!(
             state(&segments, "s", "alice").await,
             (SegmentState::Member, false),
@@ -3340,7 +3320,7 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     .await;
     let segments = segments(Arc::clone(&store), ONE_SET);
     assert!(
-        store.wait_connected(scaled(Duration::from_secs(15))).await,
+        store.wait_connected(test_timeout()).await,
         "cluster did not connect"
     );
     assert_eq!(
@@ -3689,9 +3669,8 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
     ]);
     let id = primary.cli(&["CLUSTER", "MYID"]);
     let every = Duration::from_millis(200);
-    let bound = Duration::from_secs(30);
     let joined = async || replica.cli(&["CLUSTER", "REPLICATE", &id]) == "OK";
-    assert!(wait_until(every, bound, joined).await, "no replica");
+    assert!(wait_until(every, joined).await, "no replica");
     let listed = async || {
         let slots = primary.cli(&["CLUSTER", "SLOTS"]);
         slots.contains(&replica.port.to_string())
@@ -3699,10 +3678,7 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
                 .cli(&["CLUSTER", "INFO"])
                 .contains("cluster_state:ok")
     };
-    assert!(
-        wait_until(every, bound, listed).await,
-        "no replica in the slots"
-    );
+    assert!(wait_until(every, listed).await, "no replica in the slots");
     let key = default_key("", "seg", semaffore_config::Layout::Set);
     assert_eq!(primary.cli(&["SADD", &key, "alice"]), "1");
     replica.signal("pause");
@@ -3806,7 +3782,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    assert!(store.wait_connected(test_timeout()).await);
     let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&store);
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
@@ -3834,12 +3810,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         assert!(state(&segments, "s", "alice").await.1, "call {call}");
     }
     proxy.down.send_replace(false);
-    let reconnected = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(30),
-        async || store.reconnects() > 0,
-    )
-    .await;
+    let reconnected = wait_until(Duration::from_millis(20), async || store.reconnects() > 0).await;
     assert!(reconnected, "the store never told its reconnect");
     assert_eq!(state(&segments, "s", "alice").await, member);
 }
@@ -3857,7 +3828,7 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    assert!(store.wait_connected(test_timeout()).await);
     let keys = vec![meta_key_of("a")];
     let versions = vec!["ver".to_owned()];
     assert!(store.version("ver").await.unwrap().is_some(), "before");
@@ -3957,19 +3928,15 @@ async fn replicated_cluster(tag: &str) -> Vec<Server> {
     create.extend(["--cluster-replicas", "1", "--cluster-yes"]);
     let out = servers.first().unwrap().cli(&create);
     assert!(out.contains("All 16384 slots covered"), "{out}");
-    let ok = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        async || {
-            servers.iter().all(|server| {
-                let info = server.cli(&["CLUSTER", "INFO"]);
-                let role = server.cli(&["INFO", "replication"]);
-                info.contains("cluster_state:ok")
-                    && info.contains("cluster_known_nodes:6")
-                    && (role.contains("role:master") || role.contains("master_link_status:up"))
-            })
-        },
-    )
+    let ok = wait_until(Duration::from_millis(200), async || {
+        servers.iter().all(|server| {
+            let info = server.cli(&["CLUSTER", "INFO"]);
+            let role = server.cli(&["INFO", "replication"]);
+            info.contains("cluster_state:ok")
+                && info.contains("cluster_known_nodes:6")
+                && (role.contains("role:master") || role.contains("master_link_status:up"))
+        })
+    })
     .await;
     assert!(ok, "cluster not ok");
     servers
@@ -4031,40 +3998,30 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
     };
     assert_eq!(state().await, SegmentState::Member);
     // the set, the version and the count are on the replica before its primary goes silent
-    let synced = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(10),
-        async || replica.cli(&["DBSIZE"]) == victim.cli(&["DBSIZE"]),
-    )
+    let synced = wait_until(Duration::from_millis(100), async || {
+        replica.cli(&["DBSIZE"]) == victim.cli(&["DBSIZE"])
+    })
     .await;
     assert!(synced, "the replica did not catch up");
 
     victim.signal("pause");
-    let promoted = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            replica
-                .cli(&["INFO", "replication"])
-                .contains("role:master")
-        },
-    )
+    let promoted = wait_until(Duration::from_millis(200), async || {
+        replica
+            .cli(&["INFO", "replication"])
+            .contains("role:master")
+    })
     .await;
     assert!(promoted, "the replica was not promoted");
     assert_eq!(replica.cli(&["SREM", &key, "alice"]), "1");
     assert_eq!(replica.cli(&["SET", version, "2"]), "OK");
 
     let mut written = 1_u64;
-    let followed = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            let ok = store.transaction(&add).await == Ok(vec![None]);
-            written += u64::from(ok);
-            ok && store.get(version).await == Ok(Some("2".to_owned()))
-                && state().await == SegmentState::NotMember
-        },
-    )
+    let followed = wait_until(Duration::from_millis(200), async || {
+        let ok = store.transaction(&add).await == Ok(vec![None]);
+        written += u64::from(ok);
+        ok && store.get(version).await == Ok(Some("2".to_owned()))
+            && state().await == SegmentState::NotMember
+    })
     .await;
     assert!(followed, "the store did not follow the new primary");
     assert_eq!(replica.cli(&["GET", count]), written.to_string());
@@ -4207,16 +4164,12 @@ async fn a_silent_standalone_connection_is_replaced() {
     server.cli(&["SADD", "held", "bob"]);
     let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
     let mut written = 1_u64;
-    let followed = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            let read = store.members("held").await == Ok(Some(both.clone()));
-            let ok = store.transaction(&add).await == Ok(vec![None]);
-            written += u64::from(ok);
-            read && ok
-        },
-    )
+    let followed = wait_until(Duration::from_millis(200), async || {
+        let read = store.members("held").await == Ok(Some(both.clone()));
+        let ok = store.transaction(&add).await == Ok(vec![None]);
+        written += u64::from(ok);
+        read && ok
+    })
     .await;
     assert!(followed, "the silent connection was never replaced");
     assert_eq!(server.cli(&["GET", "count"]), written.to_string());
@@ -4269,19 +4222,15 @@ async fn proxied_cluster(tag: &str, wire: &Arc<Wire>) -> Vec<(Server, Proxy)> {
     .await
     .unwrap();
     assert!(out.contains("All 16384 slots covered"), "{out}");
-    let ok = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        async || {
-            nodes.iter().all(|(server, _)| {
-                let info = server.cli(&["CLUSTER", "INFO"]);
-                let role = server.cli(&["INFO", "replication"]);
-                info.contains("cluster_state:ok")
-                    && info.contains("cluster_known_nodes:6")
-                    && (role.contains("role:master") || role.contains("master_link_status:up"))
-            })
-        },
-    )
+    let ok = wait_until(Duration::from_millis(200), async || {
+        nodes.iter().all(|(server, _)| {
+            let info = server.cli(&["CLUSTER", "INFO"]);
+            let role = server.cli(&["INFO", "replication"]);
+            info.contains("cluster_state:ok")
+                && info.contains("cluster_known_nodes:6")
+                && (role.contains("role:master") || role.contains("master_link_status:up"))
+        })
+    })
     .await;
     assert!(ok, "cluster not ok");
     nodes
@@ -4403,19 +4352,15 @@ impl Parties {
         })
         .await
         .unwrap();
-        let empty = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || {
-                nodes.iter().all(|(server, _)| {
-                    server
-                        .cli(&["CLUSTER", "NODES"])
-                        .lines()
-                        .find(|line| line.starts_with(&self.to_id))
-                        .is_some_and(|line| line.split_whitespace().count() == 8)
-                })
-            },
-        )
+        let empty = wait_until(Duration::from_millis(200), async || {
+            nodes.iter().all(|(server, _)| {
+                server
+                    .cli(&["CLUSTER", "NODES"])
+                    .lines()
+                    .find(|line| line.starts_with(&self.to_id))
+                    .is_some_and(|line| line.split_whitespace().count() == 8)
+            })
+        })
         .await;
         assert!(empty, "the target still owns slots");
     }
@@ -4428,11 +4373,9 @@ impl Parties {
             }
             self.add(key, member);
             all.insert(member.to_owned());
-            let followed = wait_until(
-                Duration::from_millis(200),
-                Duration::from_secs(30),
-                async || store.members(key).await.ok().flatten().as_ref() == Some(&all),
-            )
+            let followed = wait_until(Duration::from_millis(200), async || {
+                store.members(key).await.ok().flatten().as_ref() == Some(&all)
+            })
             .await;
             assert!(followed, "the change {member} the end was not followed");
         }
@@ -4557,14 +4500,10 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
             Some((3, Box::new(move || hand.hand_over(&moved, change))));
 
         let mut read = None;
-        let complete = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(30),
-            async || {
-                read = store.members(&key).await.ok().flatten();
-                read.is_some()
-            },
-        )
+        let complete = wait_until(Duration::from_millis(200), async || {
+            read = store.members(&key).await.ok().flatten();
+            read.is_some()
+        })
         .await;
         assert!(complete, "{tag}: the set was never read");
         assert!(
@@ -4603,11 +4542,9 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     cli_of(&parties.from, &["SADD", &key, "bob"]);
     let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
-    let followed = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || store.members(&key).await == Ok(Some(both.clone())),
-    )
+    let followed = wait_until(Duration::from_millis(200), async || {
+        store.members(&key).await == Ok(Some(both.clone()))
+    })
     .await;
     assert!(followed, "the silent node connection was never replaced");
 }
@@ -4664,7 +4601,7 @@ impl Rotation {
             self.file.path().display()
         );
         let store = self.server.store_with(&extra).await;
-        assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+        assert!(store.wait_connected(test_timeout()).await);
         store
     }
 
@@ -4691,30 +4628,26 @@ impl Rotation {
 /// was not applied.
 async fn export_once(sink: &ValkeyUsageSink, records: &[UsageRecord]) {
     let mut lost = None;
-    let written = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        async || {
-            if let Some(attempt) = lost.take() {
-                match sink.settle(attempt).await {
-                    Settlement::Applied => return true,
-                    Settlement::NotApplied => {}
-                    _ => {
-                        lost = Some(attempt);
-                        return false;
-                    }
-                }
-            }
-            match sink.export(records, 0).await {
-                Ok(()) => true,
-                Err(UsageError::Lost(attempt)) => {
+    let written = wait_until(Duration::from_millis(200), async || {
+        if let Some(attempt) = lost.take() {
+            match sink.settle(attempt).await {
+                Settlement::Applied => return true,
+                Settlement::NotApplied => {}
+                _ => {
                     lost = Some(attempt);
-                    false
+                    return false;
                 }
-                Err(_) => false,
             }
-        },
-    )
+        }
+        match sink.export(records, 0).await {
+            Ok(()) => true,
+            Err(UsageError::Lost(attempt)) => {
+                lost = Some(attempt);
+                false
+            }
+            Err(_) => false,
+        }
+    })
     .await;
     assert!(written, "the usage was not written");
 }
@@ -4749,11 +4682,9 @@ async fn a_rotated_password_file_is_read_again() {
 
     export_once(&sink, &[record("s", "a", 4, NOW)]).await;
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || { answers(&segments, "bob").await }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            answers(&segments, "bob").await
+        })
         .await,
         "the lookups never answered again: {}",
         log.text()
@@ -4761,14 +4692,10 @@ async fn a_rotated_password_file_is_read_again() {
     row.server.cli(&["SADD", &snap, "carol"]);
     row.server.cli(&["SET", "snap-version", "2"]);
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || {
-                tick_next(&segments).await;
-                state(&segments, "snap", "carol").await.0 == SegmentState::Member
-            }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            tick_next(&segments).await;
+            state(&segments, "snap", "carol").await.0 == SegmentState::Member
+        })
         .await,
         "the snapshot never followed the change: {}",
         log.text()
@@ -4809,7 +4736,7 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
     let checked = Checked {
         name: "v",
         store: store.as_ref(),
-        bound: scaled(Duration::from_secs(20)),
+        bound: test_timeout(),
     };
     run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
     assert_eq!(log.lines_with("error=auth cause="), 1, "{}", log.text());
@@ -4817,14 +4744,10 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
     // a file that is emptied makes no client: never a login without the password
     std::fs::write(row.file.path(), "\n").unwrap();
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || {
-                !answers(&segments, "bob").await
-                    && log.lines_with("password: the secret cannot be read or is empty") > 0
-            }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            !answers(&segments, "bob").await
+                && log.lines_with("password: the secret cannot be read or is empty") > 0
+        })
         .await,
         "no client was tried with the empty file: {}",
         log.text()
@@ -4832,11 +4755,9 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
 
     row.write_file();
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || { answers(&segments, "bob").await }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            answers(&segments, "bob").await
+        })
         .await,
         "the lookups never recovered: {}",
         log.text()
@@ -4866,7 +4787,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
         file.path().display()
     );
     let store = connect(&nodes, &extra, &GlideOptions::default()).await;
-    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    assert!(store.wait_connected(test_timeout()).await);
     let set = default_key("", "s", semaffore_config::Layout::Set);
     let snap = default_key("", "snap", semaffore_config::Layout::Set);
     // `-c` follows the redirect to the node of the key
@@ -4899,11 +4820,9 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     export_once(&sink, &[record("s", "a", 4, NOW)]).await;
 
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || { answers(&segments, "bob").await }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            answers(&segments, "bob").await
+        })
         .await,
         "the lookups never answered again: {}",
         log.text()
@@ -4911,14 +4830,10 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     on_cluster(&["SADD", &snap, "carol"]);
     on_cluster(&["SET", "snap-version", "2"]);
     assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || {
-                tick_next(&segments).await;
-                state(&segments, "snap", "carol").await.0 == SegmentState::Member
-            }
-        )
+        wait_until(Duration::from_millis(200), async || {
+            tick_next(&segments).await;
+            state(&segments, "snap", "carol").await.0 == SegmentState::Member
+        })
         .await,
         "the snapshot never followed the change: {}",
         log.text()
@@ -5077,14 +4992,10 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
     assert!(store.members(&key).await.unwrap().is_some());
 
     servers[owner].signal("pause");
-    let started = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            let _unanswered = store.members(&key).await;
-            store.node_remakes_running() == 1
-        },
-    )
+    let started = wait_until(Duration::from_millis(200), async || {
+        let _unanswered = store.members(&key).await;
+        store.node_remakes_running() == 1
+    })
     .await;
     assert!(
         started,
@@ -5104,14 +5015,10 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
         "OK"
     );
     others[0].cli(&["CLUSTER", "BUMPEPOCH"]);
-    let ended = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        async || {
-            let _moved = store.members(&key).await;
-            store.node_remakes_running() == 0
-        },
-    )
+    let ended = wait_until(Duration::from_millis(200), async || {
+        let _moved = store.members(&key).await;
+        store.node_remakes_running() == 0
+    })
     .await;
     assert!(ended, "the task of a node that left the table goes on");
     servers[owner].signal("unpause");
@@ -5141,15 +5048,11 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     ];
     let server = Server::start_with("hang", port, &args, &[]).await;
     server.cli(&["CLUSTER", "ADDSLOTSRANGE", "0", "16383"]);
-    let ok = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            server
-                .cli(&["CLUSTER", "INFO"])
-                .contains("cluster_state:ok")
-        },
-    )
+    let ok = wait_until(Duration::from_millis(200), async || {
+        server
+            .cli(&["CLUSTER", "INFO"])
+            .contains("cluster_state:ok")
+    })
     .await;
     assert!(ok, "cluster not ok");
     let options = GlideOptions {
@@ -5170,14 +5073,10 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     // the connections made so far carry nothing more, and a new one is never told the slots
     wire.no_slots.store(true, SeqCst);
     wire.silenced.fetch_add(1, SeqCst);
-    let given_up = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            store.ping().await;
-            log.lines_with("the valkey client could not be made again") > 0
-        },
-    )
+    let given_up = wait_until(Duration::from_millis(200), async || {
+        store.ping().await;
+        log.lines_with("the valkey client could not be made again") > 0
+    })
     .await;
     assert!(
         given_up,
@@ -5186,12 +5085,7 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     );
 
     wire.no_slots.store(false, SeqCst);
-    let back = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        async || store.ping().await,
-    )
-    .await;
+    let back = wait_until(Duration::from_millis(200), async || store.ping().await).await;
     assert!(back, "{}", log.text());
 }
 
@@ -5287,11 +5181,9 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     let store = connect(&[row.server.address()], &extra, &options).await;
     let tried = async |more: usize| {
         let from = spans.ended().len();
-        wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || spans.ended().len() >= from + more,
-        )
+        wait_until(Duration::from_millis(100), async || {
+            spans.ended().len() >= from + more
+        })
         .await
     };
     assert!(tried(1).await, "no dial: {}", log.text());
@@ -5302,7 +5194,7 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     assert_eq!(log.lines_with(UNREAD), 1, "{}", log.text());
 
     std::fs::write(row.file.path(), &row.old).unwrap();
-    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    assert!(store.wait_connected(test_timeout()).await);
     let set = default_key("", "s", semaffore_config::Layout::Set);
     store.declare(&ProbePlan::of(&[seg("lookup", &set, false, None)]));
     row.acl("resetpass");

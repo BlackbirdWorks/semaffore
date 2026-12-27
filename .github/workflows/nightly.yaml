@@ -17,6 +17,8 @@ env:
   TOOLKIT_VERSION: v0.2.4
   TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
   CARGO_TERM_COLOR: always
+  # The one guard against a hang of the tests: docs/dev/development.md, "Test timeouts".
+  TEST_TIMEOUT: 5m
 
 jobs:
   # Miri on the pure crates: the golden and corpus tests read a spread sample (about SEMAFFORE_SAMPLE rows). The config
@@ -72,8 +74,6 @@ jobs:
       RUSTFLAGS: "-Zsanitizer=address"
       RUSTDOCFLAGS: "-Zsanitizer=address"
       ASAN_OPTIONS: "detect_leaks=1"
-      # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
-      SEMAFFORE_TEST_SLOW: "5"
       # a sanitizer build keeps the system allocator: said from outside, so a missed detection fails the test
       SEMAFFORE_TEST_ALLOCATOR: "system"
     steps:
@@ -123,8 +123,6 @@ jobs:
     env:
       RUSTFLAGS: "-Zsanitizer=thread"
       RUSTDOCFLAGS: "-Zsanitizer=thread"
-      # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
-      SEMAFFORE_TEST_SLOW: "10"
       # a sanitizer build keeps the system allocator: said from outside, so a missed detection fails the test
       SEMAFFORE_TEST_ALLOCATOR: "system"
       # The one suppression is explained in the file

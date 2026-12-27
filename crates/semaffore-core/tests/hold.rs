@@ -205,12 +205,7 @@ fn two_connections(
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let met = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(10),
-        async || done(),
-    )
-    .await;
+    let met = wait_until(Duration::from_millis(1), async || done()).await;
     assert!(met, "{what}");
 }
 

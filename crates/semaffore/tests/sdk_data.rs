@@ -35,9 +35,6 @@ const SEGMENTS: [(&str, &str, &str); 3] = [
 /// The ids that the relays are asked for after each write.
 const ASKED: [&str; 5] = ["Ada", " ADA ", "Grace", "Linus", "Ken"];
 
-/// How often a relay looks at a segment that changed, a few times over.
-const SETTLE: Duration = Duration::from_secs(90);
-
 fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().unwrap();
     assert!(
@@ -194,7 +191,7 @@ impl Relay {
     async fn unsupported(&self, http: &reqwest::Client, what: &str) -> Vec<Value> {
         let url = format!("http://127.0.0.1:{}/info", self.ops);
         let mut entries = Vec::new();
-        let told = wait_until(Duration::from_millis(100), SETTLE, async || {
+        let told = wait_until(Duration::from_millis(100), async || {
             let Ok(answer) = http.get(&url).send().await else {
                 return false;
             };
@@ -360,7 +357,7 @@ async fn follows(
             continue;
         }
         let mut shown = None;
-        let told = wait_until(every, SETTLE, async || {
+        let told = wait_until(every, async || {
             shown = relay.version(http, segment).await;
             shown == Some(*version)
         })
@@ -369,7 +366,7 @@ async fn follows(
     }
     // the metadata is shown a moment before the members it announces are swapped in
     let mut got = Vec::new();
-    let answered = wait_until(every, SETTLE, async || {
+    let answered = wait_until(every, async || {
         got = relay.members(http).await;
         got == want
     })
@@ -451,7 +448,7 @@ async fn start_valkey(setup: &str) -> (Container, u16) {
         "--port",
         &text,
     ]);
-    let up = wait_until(Duration::from_millis(100), SETTLE, async || {
+    let up = wait_until(Duration::from_millis(100), async || {
         Command::new("docker")
             .args(["exec", &valkey.0, "valkey-cli", "-p", &text, "PING"])
             .output()
@@ -466,7 +463,7 @@ async fn start_valkey(setup: &str) -> (Container, u16) {
 async fn reads_counts(relay: &Relay, setup: &str, writer: &SdkWriter, valkey: u16) {
     let read = [json!({"op": "usage", "prefix": relay.usage_prefix(), "flagSet": "sdk"})];
     let mut counts = None;
-    let exported = wait_until(Duration::from_millis(200), SETTLE, async || {
+    let exported = wait_until(Duration::from_millis(200), async || {
         counts = writer
             .run(valkey, &read)
             .pop()
@@ -520,7 +517,7 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
         .build()
         .unwrap();
     for relay in &relays {
-        let ready = wait_until(Duration::from_millis(100), SETTLE, async || {
+        let ready = wait_until(Duration::from_millis(100), async || {
             relay.ready(&http).await
         })
         .await;
