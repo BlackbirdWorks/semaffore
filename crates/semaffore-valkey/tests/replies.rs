@@ -18,6 +18,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::install_logs;
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
@@ -446,6 +447,8 @@ async fn store_at_with(
     extra: &str,
     options: &GlideOptions,
 ) -> Arc<ValkeyStore> {
+    // the one subscriber of the binary is installed before any store, ahead of the logger of the Valkey client
+    install_logs();
     let addresses = ports
         .iter()
         .map(|port| format!("\"127.0.0.1:{port}\""))
@@ -483,6 +486,7 @@ async fn store_in_cluster_of(
     extra: &str,
     options: &GlideOptions,
 ) -> Arc<ValkeyStore> {
+    install_logs();
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
@@ -1212,6 +1216,7 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
         transaction_recheck: Some(Duration::ZERO),
         ..GlideOptions::default()
     };
+    install_logs();
     let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
         .await
         .unwrap();

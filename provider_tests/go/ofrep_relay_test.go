@@ -79,19 +79,27 @@ func writeOFREPStore(t *testing.T, flagsYAML string, segmentsYAML ...string) str
 	return dir
 }
 
-// freePort is a port that nothing listens on, on loopback; one that another address holds makes the start fail,
-// which is tried again.
-func freePort(t *testing.T) int {
+// freePorts are two ports that nothing listens on, on loopback; one that another address holds makes the start
+// fail, which is tried again. Both are held until both are known: a port given back before the next one is asked for
+// can be handed out again.
+func freePorts(t *testing.T) (int, int) {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	var ports [2]int
 
-	addr, ok := listener.Addr().(*net.TCPAddr)
-	require.True(t, ok)
-	require.NoError(t, listener.Close())
+	for i := range ports {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
 
-	return addr.Port
+		defer func() { require.NoError(t, listener.Close()) }()
+
+		addr, ok := listener.Addr().(*net.TCPAddr)
+		require.True(t, ok)
+
+		ports[i] = addr.Port
+	}
+
+	return ports[0], ports[1]
 }
 
 // startOFREPRelay starts the relay binary on a free loopback port, serving flagsYAML (and the segments file, when one
@@ -107,7 +115,7 @@ func startOFREPRelay(t *testing.T, flagsYAML string, segmentsYAML ...string) str
 	var lastErr error
 
 	for range ofrepStartTries {
-		port, opsPort := freePort(t), freePort(t)
+		port, opsPort := freePorts(t)
 
 		cfg := strings.NewReplacer(
 			`address: ":1031"`, fmt.Sprintf(`address: ":%d"`, port),
