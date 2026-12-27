@@ -14,6 +14,7 @@ use semaffore_config::{
 
 use crate::poll::{TimerWaiter, Waiter};
 
+use super::Guard;
 use super::{
     BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, SegmentConflict,
     Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key,
@@ -100,8 +101,8 @@ impl CallBound {
         self.concurrency
     }
 
-    /// The breaker in force for a segment whose definition writes `over`: each key left out, and a count or a time of
-    /// zero, is that of the default block. `None` is off.
+    /// The breaker in force for a segment whose definition writes `over`: each key left out is that of the default
+    /// block. `None` is off. A count or a time of zero is refused with the segments file, as in the default block.
     pub(super) fn breaker(&self, over: Option<BreakerSettings>) -> Option<BreakerTuning> {
         let on = over.and_then(|o| o.enabled).unwrap_or(self.breaker_on);
         on.then(|| {
@@ -227,7 +228,9 @@ impl Segments {
             }
             let unit = self.states.unit(id, |earlier| {
                 let mut unit = setup.unit(id, file);
-                unit.keep_breakers(&earlier);
+                if let Some(earlier) = earlier {
+                    unit.keep_breakers(&earlier);
+                }
                 unit
             });
             units_in_order.push((id, Arc::clone(&unit)));
@@ -453,7 +456,10 @@ impl SegmentSetup {
                     .is_some_and(|v| v.key.is_some() || v.value.is_some());
                 segments.insert_lookup(
                     &def.name,
-                    self.call.breaker(def.breaker),
+                    Guard {
+                        breaker: self.call.breaker(def.breaker),
+                        definition: Some(identity(def, missing, layout)),
+                    },
                     LookupSpec {
                         connection: connection.clone(),
                         layout,
@@ -479,6 +485,19 @@ impl SegmentSetup {
             }
         }
     }
+}
+
+/// What a reload compares of a definition to keep the breaker of a lookup segment (semaphore `defIdentity`): all of
+/// it but the name and `onError`, with a missing key and a layout left out read as what applies. The `breaker` block is
+/// compared by the settings in force.
+fn identity(def: &SegmentDefinition, missing: MissingKey, layout: Layout) -> SegmentDefinition {
+    let mut same = def.clone();
+    same.name.clear();
+    same.on_error = None;
+    same.missing_key = Some(missing);
+    same.layout = Some(layout);
+    same.breaker = None;
+    same
 }
 
 /// `lru.shards` of the definition, then of the bootstrap file, then semaphore's default.

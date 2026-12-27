@@ -279,6 +279,12 @@ fn bump(counter: &AtomicU64, by: usize) {
     counter.fetch_add(u64::try_from(by).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
+/// The breaker a lookup segment starts with, and what a reload compares to keep it.
+struct Guard {
+    breaker: Option<BreakerTuning>,
+    definition: Option<SegmentDefinition>,
+}
+
 struct LookupSegment {
     spec: LookupSpec,
     /// The definition declares a version, so the one of the metadata is not followed.
@@ -299,8 +305,8 @@ struct LookupSegment {
     /// `None` with `breaker.enabled: false`. Shared with the segment of an earlier content of the same file that it
     /// was kept from, see `Segments::keep_breakers`.
     breaker: Option<Arc<Breaker>>,
-    /// The reconnects of the store when the breaker last looked while open.
-    recovered: AtomicU64,
+    /// What a reload compares to keep the breaker; `None` for a segment that no definition wrote.
+    definition: Option<SegmentDefinition>,
     flights: Arc<Flights>,
     /// The state of its connection, resolved when the segment is built: the request path takes no lock for it.
     state: Arc<ConnState>,
@@ -1247,13 +1253,20 @@ impl Segments {
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let declares_version = spec.version_key.is_some();
-        self.insert_lookup(name, self.call.breaker(None), spec, declares_version);
+        let guard = Guard {
+            breaker: self.call.breaker(None),
+            definition: None,
+        };
+        self.insert_lookup(name, guard, spec, declares_version);
     }
 
     fn insert_lookup(
         &mut self,
         name: &str,
-        breaker: Option<BreakerTuning>,
+        Guard {
+            breaker,
+            definition,
+        }: Guard,
         spec: LookupSpec,
         declares_version: bool,
     ) {
@@ -1264,7 +1277,7 @@ impl Segments {
             Arc::new(LookupSegment {
                 state,
                 breaker: breaker.map(Breaker::new).map(Arc::new),
-                recovered: AtomicU64::new(0),
+                definition,
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
                 spec,
@@ -1282,29 +1295,22 @@ impl Segments {
         );
     }
 
-    /// A lookup segment of a new content of a segments file keeps the breaker of the one of an `earlier` content that
-    /// is still served, when it asks the same key of the same connection under the same settings. So a reload that
-    /// changes the settings of one segment leaves the state of the others. The two share the breaker: a call that is
-    /// still out on the earlier one settles it, a probe included.
-    fn keep_breakers(&mut self, earlier: &[Arc<Self>]) {
+    /// A lookup segment of a new content of a segments file keeps the breaker of the one of the `earlier` content,
+    /// when its definition and the settings of its breaker are unchanged. So a reload that changes one segment leaves
+    /// the state of the others. The two share the breaker: a call that is still out on the earlier one settles it, a
+    /// probe included.
+    fn keep_breakers(&mut self, earlier: &Self) {
         for (name, seg) in &mut self.lookups {
             let Some(seg) = Arc::get_mut(seg) else {
                 continue;
             };
-            let kept = earlier
-                .iter()
-                .filter_map(|unit| unit.lookups.get(name))
-                .find(|old| {
-                    old.spec.connection == seg.spec.connection
-                        && old.spec.key == seg.spec.key
-                        && old.spec.layout == seg.spec.layout
-                        && old.breaker.as_ref().map(|b| b.tuning())
-                            == seg.breaker.as_ref().map(|b| b.tuning())
-                });
+            let kept = earlier.lookups.get(name).filter(|old| {
+                old.definition == seg.definition
+                    && old.breaker.as_ref().map(|b| b.tuning())
+                        == seg.breaker.as_ref().map(|b| b.tuning())
+            });
             if let Some(old) = kept {
                 seg.breaker.clone_from(&old.breaker);
-                // or a reconnect seen before would let the open breaker probe once more
-                *seg.recovered.get_mut() = old.recovered.load(Ordering::Relaxed);
             }
         }
     }

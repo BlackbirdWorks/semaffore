@@ -362,6 +362,9 @@ impl ConnState {
     }
 }
 
+/// Each binding that is held, with its place in the order they were made.
+type Units = HashMap<FileId, (u64, Weak<Segments>)>;
+
 /// The state of every connection, by name.
 ///
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
@@ -370,7 +373,7 @@ impl ConnState {
 pub struct ConnStates {
     conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
     /// The binding of each segments file that a flag set still holds.
-    units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
+    units: Arc<Mutex<Units>>,
     /// See [`ConnStates::adopting`].
     holders: Arc<Mutex<()>>,
     /// See [`ConnStates::members_installed`].
@@ -440,28 +443,29 @@ impl ConnStates {
 
     /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
     /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
-    /// `make` is given the bindings of the other contents of the same file that are still held.
+    /// `make` is given the binding that was made last of the other contents of the same file that are still held.
     pub(super) fn unit(
         &self,
         file: &FileId,
-        make: impl FnOnce(Vec<Arc<Segments>>) -> Segments,
+        make: impl FnOnce(Option<Arc<Segments>>) -> Segments,
     ) -> Arc<Segments> {
         // a file whose content has no checksum cannot be told from another version of it
         if !file.has_digest() {
-            return Arc::new(make(Vec::new()));
+            return Arc::new(make(None));
         }
         let mut units = lock(&self.units);
-        units.retain(|_, held| held.strong_count() > 0);
-        if let Some(unit) = units.get(file).and_then(Weak::upgrade) {
+        units.retain(|_, (_, held)| held.strong_count() > 0);
+        if let Some(unit) = units.get(file).and_then(|(_, held)| held.upgrade()) {
             return unit;
         }
-        let earlier = units
+        let last = units
             .iter()
             .filter(|(id, _)| id.same_object(file))
-            .filter_map(|(_, held)| held.upgrade())
-            .collect();
+            .max_by_key(|(_, (turn, _))| *turn);
+        let turn = last.map_or(0, |(_, (turn, _))| turn.saturating_add(1));
+        let earlier = last.and_then(|(_, (_, held))| held.upgrade());
         let unit = Arc::new(make(earlier));
-        units.insert(file.clone(), Arc::downgrade(&unit));
+        units.insert(file.clone(), (turn, Arc::downgrade(&unit)));
         unit
     }
 

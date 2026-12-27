@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use semaffore_core::{
     Bindings, BreakerTuning, CallBound, ConnStates, FileId, SegmentSetup, Segments, Store,
-    TimerWaiter, Trace,
+    TimerWaiter, Trace, connection_counts,
 };
 use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
@@ -214,6 +214,18 @@ async fn a_reload_applies_a_changed_override_and_keeps_the_other_breakers() {
             ", onError: member, breaker: {failures: 1}",
             "rrr",
         ),
+        case(
+            "the definition changes under the same settings: closed, as on semaphore",
+            ", breaker: {failures: 1}",
+            ", missingKey: unknown, breaker: {failures: 1}",
+            "Crr",
+        ),
+        case(
+            "a default written out: the same definition",
+            ", breaker: {failures: 1}",
+            ", missingKey: notMember, layout: set, breaker: {failures: 1}",
+            "rrr",
+        ),
     ];
     for case in cases {
         let rig = Rig::new(|call| call.with_breaker(Some(defaults(2, 10))));
@@ -230,6 +242,46 @@ async fn a_reload_applies_a_changed_override_and_keeps_the_other_breakers() {
         let t = rig.ask(&second, "t").await;
         assert_eq!((s.as_str(), t), case.want, "{}", case.name);
     }
+}
+
+// two flag sets hold two contents of one file: the later content replaces the newest one, not any that matches
+#[tokio::test]
+async fn a_breaker_is_kept_from_the_newest_earlier_content_only() {
+    let rig = Rig::new(|call| call.with_breaker(Some(defaults(2, 10))));
+    let oldest = rig.load("").unwrap();
+    rig.ask(&oldest, "s").await;
+    rig.ask(&oldest, "s").await;
+    let newer = rig.load(", breaker: {failures: 1}").unwrap();
+    // the settings of the oldest content again
+    let last = rig.load(", onError: member").unwrap();
+    assert_eq!(rig.ask(&last, "s").await, 'C', "starts closed");
+    assert_eq!(rig.ask(&oldest, "s").await, 'r', "the oldest stays open");
+    drop(newer);
+}
+
+// one reconnect of the store is one early probe, whichever of the two contents sees it first
+#[tokio::test]
+async fn a_reconnect_probes_a_shared_breaker_once() {
+    let rig = Rig::new(|call| call.with_breaker(Some(defaults(1, 10))));
+    let first = rig.load("").unwrap();
+    rig.ask(&first, "s").await;
+    let second = rig.load(", onError: member").unwrap();
+    for (reconnect, segments, other) in [(1, &second, &first), (2, &first, &second)] {
+        rig.store.reconnects.store(reconnect, Ordering::SeqCst);
+        assert_eq!(rig.ask(segments, "s").await, 'C', "reconnect {reconnect}");
+        assert_eq!(rig.ask(other, "s").await, 'r', "reconnect {reconnect}");
+    }
+}
+
+#[tokio::test]
+async fn a_shared_breaker_is_counted_once() {
+    let rig = Rig::new(|call| call.with_breaker(Some(defaults(1, 10))));
+    let first = Arc::new(rig.load("").unwrap());
+    rig.ask(&first, "s").await;
+    rig.ask(&first, "t").await;
+    let second = Arc::new(rig.load(", onError: member").unwrap());
+    let counts = connection_counts([&first, &second]);
+    assert_eq!(counts["c"].open, 2);
 }
 
 #[test]

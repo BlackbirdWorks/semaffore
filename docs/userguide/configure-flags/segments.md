@@ -111,15 +111,16 @@ segments:
     connection: audiences
     mode: lookup
     breaker:
-      enabled: false # every lookup goes to Valkey, within lookupTimeout
+      enabled: false # the breaker never refuses a lookup; each call to Valkey is still bound by lookupTimeout
 ```
 
 - Each lookup segment has its own breaker, with or without an override: one failing segment does not open the others'.
 - `enabled: true` turns the breaker on for a segment when the settings above turn it off.
-- An unknown key in the block, or the block on a static or `snapshot` segment, refuses the segments file.
-- A changed segments file applies without a restart. A segment whose breaker settings, connection, `key` and `layout`
+- `failures` must be 1 or more and `cooldown` above zero: leave a key out to take the value above.
+- An unknown key in the block, a bad value, or the block on a static or `snapshot` segment refuses the segments file.
+- A changed segments file applies without a restart. A segment whose definition (`onError` aside) and breaker settings
   did not change keeps the state of its breaker; a changed one starts closed.
-- `GET /info` shows the settings in force for each lookup segment under `segmentBindings.lookups`.
+- `GET /info` shows the settings in force for each lookup segment under `config.segmentBindings.lookups`.
 
 On `main` and releases **after `v0.3.0`**, legacy Semaphore flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused (`v0.3.0` still uses those flat keys). Breaker states (`closed`, `open`, `half_open`) are exported via the `semaffore.segment.breakers` OpenTelemetry gauge.
 

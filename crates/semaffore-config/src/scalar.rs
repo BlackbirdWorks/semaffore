@@ -112,10 +112,12 @@ impl Duration {
         self.0
     }
 
-    /// `length` to be written as a Go duration string; `None` for zero, which this type does not hold.
+    /// `length` to be written as a Go duration string; `None` for zero, which this type does not hold, and for more
+    /// than `i64::MAX` nanoseconds, which no Go duration holds.
     #[must_use]
-    pub const fn of(length: std::time::Duration) -> Option<Self> {
-        if length.is_zero() {
+    pub fn of(length: std::time::Duration) -> Option<Self> {
+        let longest = std::time::Duration::from_nanos(i64::MAX.unsigned_abs());
+        if length.is_zero() || length > longest {
             None
         } else {
             Some(Self(length))
