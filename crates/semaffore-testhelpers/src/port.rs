@@ -21,10 +21,19 @@ static CLAIMS: Mutex<Vec<UdpSocket>> = Mutex::new(Vec::new());
 
 /// A port below the range of outgoing connections that nothing listens on now and that no other test process holds;
 /// a later call gives another.
+///
+/// # Panics
+///
+/// When no port of the range can be claimed: each is held, or the process has no file descriptor left.
 #[must_use]
 pub fn free_port() -> u16 {
     let start = std::process::id().wrapping_mul(97) % SPAN;
+    let mut tries = 0..SPAN;
     loop {
+        assert!(
+            tries.next().is_some(),
+            "free_port: no port can be claimed: each is held, or no file descriptor is left"
+        );
         let offset = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % SPAN;
         if let Ok(port) = u16::try_from(FIRST.saturating_add(offset))
             && let Ok(claim) = UdpSocket::bind(("127.0.0.1", port))
