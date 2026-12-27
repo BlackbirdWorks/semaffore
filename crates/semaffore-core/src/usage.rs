@@ -80,6 +80,20 @@ pub trait UsageSink: Send + Sync {
         index: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>>;
 
+    /// [`UsageSink::export`] inside the time of one flush: the flusher calls this one. A sink that waits for a store
+    /// overrides it, stops waiting at `deadline` and answers [`UsageError::Lost`] when the write may have been applied.
+    /// A write that runs on past the deadline is dropped by the flusher and sent again later, with no way to tell
+    /// whether it was applied.
+    fn export_by<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let _ = deadline;
+        self.export(records, index)
+    }
+
     /// Ask the store whether the transaction of a lost answer was applied, and close that attempt. A sink that never
     /// answers [`UsageError::Lost`] needs nothing here.
     fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {

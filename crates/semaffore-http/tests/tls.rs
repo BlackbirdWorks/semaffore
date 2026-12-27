@@ -1767,4 +1767,89 @@ mod rows {
         }
         running.stop().await;
     }
+    /// The answer of one request: how the handshake went, and the TLS 1.3 tickets the client was sent.
+    async fn came(address: SocketAddr, config: &Arc<rustls::ClientConfig>) -> (HandshakeKind, u32) {
+        let connector = tokio_rustls::TlsConnector::from(Arc::clone(config));
+        let tcp = TcpStream::connect(address).await.expect("connect");
+        let name = ServerName::try_from("localhost").expect("name");
+        let mut tls = connector.connect(name, tcp).await.expect("handshake");
+        tls.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write");
+        let mut answer = String::new();
+        tls.read_to_string(&mut answer).await.expect("read");
+        assert!(answer.ends_with("pong"), "{answer}");
+        let session = tls.get_ref().1;
+        (
+            session.handshake_kind().expect("kind"),
+            session.tls13_tickets_received(),
+        )
+    }
+
+    /// Far more clients than any per-session store of the server would hold: each keeps only its own ticket, comes
+    /// back in another order and resumes, also after the certificate files were reloaded. One ticket a handshake.
+    #[tokio::test]
+    async fn every_one_of_a_thousand_clients_resumes_in_any_order() {
+        const CLIENTS: usize = 1000;
+        // coprime to CLIENTS: visits every client once, far from the order of the first round
+        const STRIDE: usize = 617;
+        // handshakes in flight at once
+        const AT_ONCE: usize = 16;
+
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        for (version, tickets) in [(&TLS13, 1), (&TLS12, 0)] {
+            let offer = offering(
+                &authority.pem,
+                version,
+                aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+                vec![group::X25519],
+            );
+            let clients: Vec<_> = (0..CLIENTS)
+                .map(|_| {
+                    let mut own = offer.clone();
+                    own.resumption = rustls::client::Resumption::in_memory_sessions(8);
+                    Arc::new(own)
+                })
+                .collect();
+            for some in clients.chunks(AT_ONCE) {
+                let got = some.iter().map(|client| came(running.address, client));
+                for got in futures_util::future::join_all(got).await {
+                    assert_eq!(got, (HandshakeKind::Full, tickets), "{version:?}: first");
+                }
+            }
+
+            // a new certificate is picked up between the two visits
+            let before = peer_certificate(running.address, &authority.pem).await;
+            let (cert, key) = leaf(&authority);
+            files.write(&cert, &key);
+            until("the loop waits", || running.waiter.waits() > 0).await;
+            running.waiter.tick();
+            let renewed = der_of(&cert);
+            assert_ne!(before, renewed);
+            tokio::time::timeout(BOUND, async {
+                while peer_certificate(running.address, &authority.pem).await != renewed {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the new certificate is served");
+
+            let order: Vec<_> = (0..CLIENTS)
+                .map(|turn| &clients[turn * STRIDE % CLIENTS])
+                .collect();
+            let mut full = 0;
+            for some in order.chunks(AT_ONCE) {
+                let got = some.iter().map(|client| came(running.address, client));
+                for (kind, got) in futures_util::future::join_all(got).await {
+                    full += usize::from(kind != HandshakeKind::Resumed);
+                    assert_eq!(got, tickets, "{version:?}: tickets of a return");
+                }
+            }
+            assert_eq!(full, 0, "{version:?}: full handshakes of {CLIENTS} returns");
+        }
+        running.stop().await;
+    }
 }
