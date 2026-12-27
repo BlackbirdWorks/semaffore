@@ -3,6 +3,7 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -1497,14 +1498,6 @@ impl UsageSink for Gate {
 
     fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
         self.inner.settle(attempt)
-    }
-}
-
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
     }
 }
 

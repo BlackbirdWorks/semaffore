@@ -11,6 +11,7 @@ pub mod from_bootstrap;
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
 
+use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::free_port;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
@@ -20,9 +21,7 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{
-    BoxFuture, CallTimer, Flusher, Loader, PassTrace, Registry, Status, TimedCall, Waiter,
-};
+use semaffore_core::{CallTimer, Flusher, Loader, PassTrace, Registry, Status, TimedCall};
 use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
@@ -50,15 +49,6 @@ const PUBLIC_LAST_KEY: &str = "semaphore:usage:v1:{@public}:last";
 const HOUR_EXPIRES: &str = "4103049600";
 const DAY_EXPIRES: &str = "4105036800";
 
-/// A waiter that never waits: the retry waits of the flusher are not what a row is about.
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
 /// A Valkey container, removed on drop.
 struct Server {
     id: String,
@@ -72,8 +62,8 @@ impl Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = |_| format!("semaffore-us-{}-{n}-{tag}", std::process::id());
         let (id, port) = valkey_docker::start(name, replica_of).await;
-        let server = Self { id, port };
-        server
+
+        Self { id, port }
     }
 
     fn cli(&self, args: &[&str]) -> String {
@@ -123,7 +113,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        valkey_docker::docker(&["rm", "-f", &self.id]);
+        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 

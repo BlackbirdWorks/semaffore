@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
-    BoxFuture, Child, Clock, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
+    BoxFuture, Child, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
     PollSettings, Readiness, Registry, ReloadedPlaces, Schedule, SegmentConflict, SegmentSetup,
     SegmentsHandle, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
     Store, Trace, Version, Waiter, evaluate_one_in, run_lanes, set_id,
@@ -2157,15 +2157,6 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
     }
 }
 
-/// A clock that stands still.
-struct Epoch;
-
-impl Clock for Epoch {
-    fn now(&self) -> jiff::Timestamp {
-        jiff::Timestamp::UNIX_EPOCH
-    }
-}
-
 /// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
 #[tokio::test]
 async fn a_refused_cache_directory_is_not_shown_as_in_use() {
@@ -2175,7 +2166,10 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     let (files, cache) = source(false);
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
-    let loader = loader.with_cache(Box::new(StateDir::new(&file, Arc::new(Epoch))));
+    let loader = loader.with_cache(Box::new(StateDir::new(
+        &file,
+        Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
+    )));
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);

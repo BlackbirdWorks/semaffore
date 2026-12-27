@@ -69,7 +69,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        valkey_docker::docker(&["rm", "-f", &self.id]);
+        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 

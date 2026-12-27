@@ -3,20 +3,13 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
 use semaffore_config::Flag;
 use semaffore_eval::schedule::with_due_steps;
-use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
-
-struct Fixed;
-
-impl Clock for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
+use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 
 const STEPS: usize = 2000;
 const FIRST: i64 = 1_900_000_000;
@@ -71,7 +64,10 @@ fn answer(flag: &PreparedFlag, at: i128, role: &str) -> String {
         flag,
         "f",
         &ctx,
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     format!(
         "{} {:?} {} {:?} {:?} {:?}",

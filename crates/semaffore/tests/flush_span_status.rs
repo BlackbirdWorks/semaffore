@@ -2,14 +2,14 @@
 //! a panic of the sink, is an error status (Go `flushSpan.end`); a flush that wrote is not.
 #![cfg(test)]
 
+use semaffore_testhelpers::NoWait;
 use std::sync::Arc;
-use std::time::Duration;
 
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_core::{
     AttemptId, BoxFuture, FlushSettings, Flusher, Settlement, SharedTracer, UsageError,
-    UsageLedger, UsageRecord, UsageSink, Waiter,
+    UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_otel::{OtelTracer, Settings};
 
@@ -18,14 +18,6 @@ fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
     ledger
         .retain(flag_set, std::iter::once(flag))
         .count(flag, now);
-}
-
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
 }
 
 #[derive(Clone, Copy)]

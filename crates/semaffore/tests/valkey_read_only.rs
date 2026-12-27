@@ -32,8 +32,8 @@ impl Server {
     async fn start(tag: &str, replica_of: Option<u16>) -> Self {
         let name = |_| format!("semaffore-ro-{}-{tag}", std::process::id());
         let (id, port) = valkey_docker::start(name, replica_of).await;
-        let server = Self { id, port };
-        server
+
+        Self { id, port }
     }
 
     fn cli(&self, args: &[&str]) -> String {
@@ -43,7 +43,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        valkey_docker::docker(&["rm", "-f", &self.id]);
+        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 

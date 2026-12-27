@@ -3,6 +3,7 @@
 mod body;
 pub mod conformance;
 pub mod containers;
+mod corpus;
 mod delay_proxy;
 mod environment;
 pub mod gofuzz;
@@ -19,6 +20,7 @@ mod store_proxy;
 mod wait;
 
 pub use body::read_json;
+pub use corpus::{corpus_sample, same_json};
 pub use delay_proxy::DelayProxy;
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;
@@ -467,6 +469,15 @@ impl FixedClock {
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         self.0
+    }
+}
+
+/// A waiter whose every wait is over at once.
+pub struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 
