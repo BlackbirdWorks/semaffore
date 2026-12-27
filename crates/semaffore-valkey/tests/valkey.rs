@@ -5632,7 +5632,9 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
             .iter()
             .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
             .collect();
-        let store = connect(&seeds, "", &GlideOptions::default()).await;
+        // the page that the key goes back before is held up for as long as that takes: no timeout may end it
+        let extra = ", timeouts: {io: 10s}";
+        let store = connect(&seeds, extra, &GlideOptions::default()).await;
         assert!(store.wait_up(test_timeout()).await);
         assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
         let (moved, hand) = (key.clone(), Arc::clone(&parties));
@@ -5649,13 +5651,8 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
             wire.hand_over.lock().unwrap().is_none(),
             "{tag}: the key did not go back"
         );
-        match read {
-            Err(_) => {}
-            Ok(set) => {
-                let held = set.map(|set| set.len());
-                assert_eq!(held, Some(all.len()), "{tag}: a part of the set was read");
-            }
-        }
+        // the scan is thrown away and started again on the source, which holds the key: the whole set
+        assert_eq!(read, Ok(Some(all.clone())), "{tag}");
         // the next pass reads it whole
         assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
     }
