@@ -1849,3 +1849,56 @@ async fn the_start_probes_the_named_keys_at_once() {
     assert!(pass.is_ok(), "the three probes are held together");
     assert_eq!(flags_of_x(&rig), Some(3));
 }
+
+/// Hung reads that take all eight readers at the start: a flag set whose file got no reader is not served without it,
+/// at the start deadline and after it.
+#[tokio::test]
+async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig.loader.with(|loader| {
+        loader
+            .with_read_bound(waiter, Duration::from_secs(7))
+            .with_start_timeout(Duration::from_secs(60))
+    });
+    let flag =
+        |name: &str| format!("{name}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
+    for i in 0..8 {
+        let key = format!("a/h{i}.yaml");
+        rig.files.put(&key, &flag(&format!("h{i}")));
+        rig.files.hung.lock().unwrap().insert(key);
+    }
+    rig.files.put("g.yaml", &flag("f2"));
+    rig.files.put(
+        "flagsets/a.yaml",
+        "name: a\npublic: true\nflags:\n  - prefix: a/\n",
+    );
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    let files = Arc::clone(&rig.files);
+    let status = Arc::clone(&rig.status);
+    let ender = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(60),
+        async || {
+            let waiting = files.waiting_reads.load(Ordering::SeqCst);
+            if waiting > 0 {
+                bound.tick();
+            }
+            if waiting >= 8 {
+                status.pass_start_deadline();
+            }
+            false
+        },
+    );
+    tokio::select! {
+        _ = rig.pass() => {}
+        ended = ender => assert!(ended, "the start never ended"),
+    }
+    assert_eq!(flags_of_x(&rig), None, "at the start deadline");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(flags_of_x(&rig), None, "a pass after it");
+}
