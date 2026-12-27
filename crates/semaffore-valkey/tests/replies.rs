@@ -213,6 +213,23 @@ enum LostAnswer {
     Reply(Vec<u8>),
 }
 
+/// The reply a row put in line for this `SSCAN` or `CLIENT ID`; the cursor of an `SSCAN` is noted.
+fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+    let reply = match name {
+        "SSCAN" => {
+            script
+                .cursors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(words.get(2).cloned());
+            next_of(&script.pages)
+        }
+        "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
+        _ => None,
+    };
+    reply.map(|raw| LostAnswer::Reply(raw.into_bytes()))
+}
+
 fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
     if script.drop_at_exec && name == "EXEC" {
         return Some(LostAnswer::Close);
@@ -259,22 +276,6 @@ fn hello(cluster: bool) -> String {
     )
 }
 
-/// The reply a row put in line for this `SSCAN` or `CLIENT ID`; the cursor of an `SSCAN` is noted.
-fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<String> {
-    match name {
-        "SSCAN" => {
-            let mut cursors = script
-                .cursors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            cursors.extend(words.get(2).cloned());
-            next_of(&script.pages)
-        }
-        "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
-        _ => None,
-    }
-}
-
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
@@ -302,13 +303,8 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
             }
-            if let Some(reply) = queued_reply(&script, &name, &words) {
-                if socket.write_all(reply.as_bytes()).await.is_err() {
-                    return;
-                }
-                continue;
-            }
-            match lost_answer_reply(&script, &name) {
+            let lined = queued_reply(&script, &name, &words);
+            match lined.or_else(|| lost_answer_reply(&script, &name)) {
                 Some(LostAnswer::Close) => return,
                 Some(LostAnswer::Reply(raw)) => {
                     if socket.write_all(&raw).await.is_err() {

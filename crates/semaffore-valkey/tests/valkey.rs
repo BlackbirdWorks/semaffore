@@ -4095,8 +4095,10 @@ struct Wire {
     /// The `SSCAN`s that went to any node behind proxies sharing this.
     scans: std::sync::atomic::AtomicUsize,
     /// Run once, before the `SSCAN` with this number is passed on.
-    hand_over: std::sync::Mutex<Option<(usize, Box<dyn FnOnce() + Send>)>>,
+    hand_over: std::sync::Mutex<Option<HandOver>>,
 }
+
+type HandOver = (usize, Box<dyn FnOnce() + Send>);
 
 /// A TCP proxy in front of one server, so that a test can act on the wire.
 struct Proxy {
@@ -4145,7 +4147,7 @@ async fn pump(
             continue;
         }
         if bytes.windows(5).any(|word| word == b"SSCAN") {
-            let page = wire.scans.fetch_add(1, SeqCst) + 1;
+            let page = wire.scans.fetch_add(1, SeqCst).saturating_add(1);
             let due = wire
                 .hand_over
                 .lock()
@@ -4264,6 +4266,102 @@ async fn proxied_cluster(tag: &str, wire: &Arc<Wire>) -> Vec<(Server, Proxy)> {
     nodes
 }
 
+/// The container and the port of one node, for `valkey-cli`.
+struct Node {
+    container: String,
+    port: String,
+}
+
+fn cli_of(node: &Node, args: &[&str]) -> String {
+    let mut all = vec!["exec", &node.container, "valkey-cli", "-p", &node.port];
+    all.extend_from_slice(args);
+    docker(&all)
+}
+
+/// The nodes a hand-over of one slot is between.
+struct Parties {
+    slot: String,
+    from: Node,
+    from_id: String,
+    to: Node,
+    to_id: String,
+    standby: Node,
+}
+
+impl Parties {
+    fn of(nodes: &[(Server, Proxy)], slot: u16) -> Self {
+        let listing = nodes.first().unwrap().0.cli(&["CLUSTER", "NODES"]);
+        let rows: Vec<Vec<&str>> = listing
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let primary = |row: &[&str]| row.get(2).is_some_and(|flags| flags.contains("master"));
+        let owner = rows
+            .iter()
+            .find(|row| {
+                primary(row)
+                    && row.get(8).is_some_and(|range| {
+                        let (low, high) = range.split_once('-').unwrap();
+                        (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
+                    })
+            })
+            .unwrap();
+        let replica = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
+        let other = rows
+            .iter()
+            .find(|row| primary(row) && row.first() != owner.first())
+            .unwrap();
+        // the listing names each node by the port of its proxy
+        let node_of = |row: &[&str]| {
+            let address = row.get(1).unwrap().split('@').next().unwrap();
+            let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
+            let (server, _) = nodes.iter().find(|(_, proxy)| proxy.port == port).unwrap();
+            Node {
+                container: server.id.clone(),
+                port: server.port.to_string(),
+            }
+        };
+        let id_of = |row: &[&str]| (*row.first().unwrap()).to_owned();
+        Self {
+            slot: slot.to_string(),
+            from: node_of(owner),
+            from_id: id_of(owner),
+            to: node_of(other),
+            to_id: id_of(other),
+            standby: node_of(replica),
+        }
+    }
+
+    /// Blocks until the slot of `key` has changed server.
+    fn hand_over(&self, key: &str, migrate: bool) {
+        let Self {
+            slot,
+            from,
+            from_id,
+            to,
+            to_id,
+            standby,
+        } = self;
+        if migrate {
+            cli_of(to, &["CLUSTER", "SETSLOT", slot, "IMPORTING", from_id]);
+            cli_of(from, &["CLUSTER", "SETSLOT", slot, "MIGRATING", to_id]);
+            cli_of(from, &["MIGRATE", "127.0.0.1", &to.port, key, "0", "60000"]);
+            cli_of(to, &["CLUSTER", "SETSLOT", slot, "NODE", to_id]);
+            cli_of(from, &["CLUSTER", "SETSLOT", slot, "NODE", to_id]);
+            return;
+        }
+        cli_of(standby, &["CLUSTER", "FAILOVER"]);
+        // the proxies are not held up by this: it runs on a thread of the blocking pool
+        for _ in 0..600 {
+            if cli_of(from, &["INFO", "replication"]).contains("role:slave") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the replica was not promoted");
+    }
+}
+
 /// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
 /// misses a member (issue #368).
 #[tokio::test(flavor = "multi_thread")]
@@ -4272,43 +4370,9 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         let wire = Arc::new(Wire::default());
         let nodes = proxied_cluster(if migrate { "moved" } else { "failed" }, &wire).await;
         let key = default_key("", "big", semaffore_config::Layout::Set);
-        let slot = slot_of(&key);
-        let listing = nodes.first().unwrap().0.cli(&["CLUSTER", "NODES"]);
-        let rows: Vec<Vec<&str>> = listing
-            .lines()
-            .map(|l| l.split_whitespace().collect())
-            .collect();
-        let owns = |row: &&Vec<&str>| {
-            row.get(2).is_some_and(|flags| flags.contains("master"))
-                && row.get(8).is_some_and(|range| {
-                    let (low, high) = range.split_once('-').unwrap();
-                    (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
-                })
-        };
-        let owner = rows.iter().find(owns).unwrap();
-        let replica = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
-        let other = rows
-            .iter()
-            .find(|row| {
-                row.get(2).is_some_and(|flags| flags.contains("master"))
-                    && row.first() != owner.first()
-            })
-            .unwrap();
-        // the listing names each node by the port of its proxy
-        let node_of = |row: &[&str]| {
-            let address = row.get(1).unwrap().split('@').next().unwrap();
-            let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
-            let (server, _) = nodes.iter().find(|(_, proxy)| proxy.port == port).unwrap();
-            (server.id.clone(), server.port.to_string())
-        };
-        let (from, to, standby) = (node_of(owner), node_of(other), node_of(replica));
-        let run = |node: &(String, String), args: &[&str]| {
-            let mut all = vec!["exec", &node.0, "valkey-cli", "-p", &node.1];
-            all.extend_from_slice(args);
-            docker(&all)
-        };
-        run(
-            &from,
+        let parties = Parties::of(&nodes, slot_of(&key));
+        cli_of(
+            &parties.from,
             &[
                 "EVAL",
                 "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
@@ -4316,7 +4380,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
                 &key,
             ],
         );
-        assert_eq!(run(&from, &["WAIT", "1", "10000"]), "1");
+        assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
         let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
         let seeds: Vec<String> = nodes
             .iter()
@@ -4325,45 +4389,9 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         let store = connect(&seeds, "", &GlideOptions::default()).await;
         assert!(store.wait_up(Duration::from_secs(30)).await);
 
-        let (slot_text, key_text) = (slot.to_string(), key.clone());
-        let (from_id, to_id) = (
-            (*owner.first().unwrap()).to_owned(),
-            (*other.first().unwrap()).to_owned(),
-        );
-        let hand_over = move || {
-            let run = |node: &(String, String), args: &[&str]| {
-                let mut all = vec!["exec", &node.0, "valkey-cli", "-p", &node.1];
-                all.extend_from_slice(args);
-                docker(&all)
-            };
-            if migrate {
-                run(
-                    &to,
-                    &["CLUSTER", "SETSLOT", &slot_text, "IMPORTING", &from_id],
-                );
-                run(
-                    &from,
-                    &["CLUSTER", "SETSLOT", &slot_text, "MIGRATING", &to_id],
-                );
-                run(
-                    &from,
-                    &["MIGRATE", "127.0.0.1", &to.1, &key_text, "0", "60000"],
-                );
-                run(&to, &["CLUSTER", "SETSLOT", &slot_text, "NODE", &to_id]);
-                run(&from, &["CLUSTER", "SETSLOT", &slot_text, "NODE", &to_id]);
-            } else {
-                run(&standby, &["CLUSTER", "FAILOVER"]);
-                // the proxies are not held up by this: it runs on a thread of the blocking pool
-                for _ in 0..600 {
-                    if run(&from, &["INFO", "replication"]).contains("role:slave") {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                panic!("the replica was not promoted");
-            }
-        };
-        *wire.hand_over.lock().unwrap() = Some((3, Box::new(hand_over)));
+        let moved = key.clone();
+        *wire.hand_over.lock().unwrap() =
+            Some((3, Box::new(move || parties.hand_over(&moved, migrate))));
 
         let mut read = None;
         let complete = wait_until(
