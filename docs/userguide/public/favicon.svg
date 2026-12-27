@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="s-rust-grad" x1="22" y1="22" x2="106" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="52%" stop-color="#ea580c" />
+      <stop offset="100%" stop-color="#c2410c" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#1b1411" />
+  <rect x="10" y="10" width="108" height="108" rx="26" stroke="url(#s-rust-grad)" stroke-width="2" stroke-opacity="0.45" />
+  <path
+    d="M88 34 H46 A15 15 0 0 0 46 64 H82 A15 15 0 0 1 82 94 H40"
+    stroke="url(#s-rust-grad)"
+    stroke-width="18"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

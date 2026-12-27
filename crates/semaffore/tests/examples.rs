@@ -3,13 +3,13 @@
 
 #![cfg(test)]
 
-use semaffore_testhelpers::write_file;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-use semaffore_testhelpers::clear_environment;
-use yaml_serde::Value;
+use semaffore_testhelpers::{clear_environment, write_file};
+use serde::Deserialize;
+use yaml_serde::{Mapping, Value};
 
 /// The connections that the examples of flag set files and of segments name.
 const BASE: &str = "version: 2\nconnections:\n  files: {type: file, path: .}\n  main: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n  audiences: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n";
@@ -21,8 +21,12 @@ const HEADER: &str = "apiVersion: semaphore/v1\nkind: Segments\n";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Bootstrap,
+    /// A `connections` section alone.
+    Connections,
     /// The `server` section alone.
     Server,
+    /// Another bootstrap section (`exporters`, `observability`, `auth`, `evaluation`, or mapping `segments`).
+    Section,
     SetFile,
     Segments,
     /// The `segments` list alone.
@@ -37,59 +41,179 @@ struct Block {
     text: String,
 }
 
-fn kind(at: &str, text: &str) -> Kind {
-    let value: Value =
-        yaml_serde::from_str(text).unwrap_or_else(|error| panic!("{at}: not YAML: {error}"));
-    let map = value
-        .as_mapping()
-        .unwrap_or_else(|| panic!("{at}: an example is a mapping"));
-    let has = |key: &str| map.iter().any(|(name, _)| name.as_str() == Some(key));
-    if has("connections") {
+fn has_key(map: &Mapping, key: &str) -> bool {
+    map.iter().any(|(name, _)| name.as_str() == Some(key))
+}
+
+fn is_k8s_resource(value: &Value) -> bool {
+    let api = value.get("apiVersion").and_then(Value::as_str);
+    let kind = value.get("kind").and_then(Value::as_str);
+    matches!(
+        (api, kind),
+        (
+            Some("v1"),
+            Some("ServiceAccount" | "ConfigMap" | "Service" | "Secret")
+        ) | (Some("apps/v1"), Some("Deployment"))
+            | (
+                Some("networking.k8s.io/v1"),
+                Some("Ingress" | "NetworkPolicy")
+            )
+            | (
+                Some("rbac.authorization.k8s.io/v1"),
+                Some("Role" | "RoleBinding" | "ClusterRole" | "ClusterRoleBinding")
+            )
+    )
+}
+
+fn classify_section(at: &str, map: &Mapping) -> Kind {
+    if has_key(map, "connections") && has_key(map, "version") {
         Kind::Bootstrap
-    } else if has("server") && map.len() == 1 {
+    } else if has_key(map, "connections") && map.len() == 1 {
+        Kind::Connections
+    } else if has_key(map, "server") && map.len() == 1 {
         Kind::Server
-    } else if has("apiKeys") || has("public") {
+    } else if has_key(map, "apiKeys") || has_key(map, "public") {
         Kind::SetFile
-    } else if has("apiVersion") {
+    } else if has_key(map, "apiVersion") {
         Kind::Segments
-    } else if has("segments") && map.len() == 1 {
-        Kind::SegmentList
-    } else if map.iter().all(|(_, flag)| flag.get("variations").is_some()) {
+    } else if has_key(map, "segments") && map.len() == 1 {
+        if map.get("segments").is_some_and(Value::is_mapping) {
+            Kind::Section
+        } else {
+            Kind::SegmentList
+        }
+    } else if !map.is_empty() && map.iter().all(|(_, flag)| flag.get("variations").is_some()) {
+        // Check flag documents before section names so flags named `auth`, `evaluation`, etc. stay flags.
         Kind::Flags
+    } else if (has_key(map, "exporters")
+        || has_key(map, "observability")
+        || has_key(map, "auth")
+        || has_key(map, "evaluation"))
+        && map.iter().all(|(k, _)| {
+            matches!(
+                k.as_str(),
+                Some("version" | "exporters" | "observability" | "auth" | "evaluation")
+            )
+        })
+    {
+        Kind::Section
     } else {
         panic!("{at}: an example of no kind this test knows: add it here")
     }
+}
+
+fn parse_blocks(at: String, text: String) -> Vec<Block> {
+    let mut docs = Vec::new();
+    for doc in yaml_serde::Deserializer::from_str(&text) {
+        let value =
+            Value::deserialize(doc).unwrap_or_else(|error| panic!("{at}: not YAML: {error}"));
+        docs.push(value);
+    }
+    assert!(!docs.is_empty(), "{at}: empty YAML block");
+    if docs.iter().all(is_k8s_resource) {
+        return docs
+            .into_iter()
+            .filter_map(|doc| {
+                if doc.get("kind").and_then(Value::as_str) == Some("ConfigMap") {
+                    doc.get("data")
+                        .and_then(|d| d.get("bootstrap.yaml"))
+                        .and_then(Value::as_str)
+                        .map(|boot| Block {
+                            at: at.clone(),
+                            kind: Kind::Bootstrap,
+                            text: boot.to_owned(),
+                        })
+                } else {
+                    None
+                }
+            })
+            .collect();
+    }
+    assert!(
+        docs.len() == 1,
+        "{at}: multi-document YAML block must contain only known Kubernetes resources"
+    );
+    let value = docs.into_iter().next().unwrap();
+    let map = value
+        .as_mapping()
+        .unwrap_or_else(|| panic!("{at}: an example is a mapping"));
+    let kind = classify_section(&at, map);
+    vec![Block { at, kind, text }]
+}
+
+fn strip_root_version(text: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut skipped = false;
+    for line in text.lines() {
+        // Only drop an unindented root `version:` entry; nested `version:` fields must be checked as written.
+        if !skipped && line.starts_with("version:") {
+            skipped = true;
+            continue;
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+fn shell_yaml_heredocs(name: &str, fence_line: usize, script: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut lines = script.lines().enumerate();
+    while let Some((idx, line)) = lines.next() {
+        let is_yaml_heredoc = line.contains("<<'YAML'")
+            || line.contains("<<\"YAML\"")
+            || line.ends_with("<<YAML")
+            || line.contains("<<YAML ");
+        if !is_yaml_heredoc {
+            continue;
+        }
+        let start_line = fence_line.saturating_add(idx).saturating_add(1);
+        let at = format!("{name}:{start_line}");
+        let mut body = Vec::new();
+        let mut closed = false;
+        for (_, inner) in lines.by_ref() {
+            if inner == "YAML" {
+                closed = true;
+                break;
+            }
+            body.push(inner);
+        }
+        assert!(closed, "{at}: unterminated YAML heredoc in shell block");
+        found.push((at, body.join("\n")));
+    }
+    found
 }
 
 fn yaml_blocks(root: &Path, file: &Path) -> Vec<Block> {
     let text = std::fs::read_to_string(file).unwrap();
     let name = file.strip_prefix(root).unwrap().display().to_string();
     let mut blocks = Vec::new();
-    let mut open: Option<(String, String)> = None;
+    let mut open: Option<(bool, usize, String)> = None;
     for (event, range) in Parser::new(&text).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(language)))
-                if matches!(&*language, "yaml" | "yml") =>
+                if matches!(&*language, "yaml" | "yml" | "shell" | "sh" | "bash") =>
             {
+                let is_shell = matches!(&*language, "shell" | "sh" | "bash");
                 let line = text
                     .get(..range.start)
                     .map_or(0, |before| before.lines().count())
                     .saturating_add(1);
-                open = Some((format!("{name}:{line}"), String::new()));
+                open = Some((is_shell, line, String::new()));
             }
             Event::Text(part) => {
-                if let Some((_, body)) = &mut open {
+                if let Some((_, _, body)) = &mut open {
                     body.push_str(&part);
                 }
             }
             Event::End(TagEnd::CodeBlock) => {
-                if let Some((at, body)) = open.take() {
-                    let kind = kind(&at, &body);
-                    blocks.push(Block {
-                        at,
-                        kind,
-                        text: body,
-                    });
+                if let Some((is_shell, line, body)) = open.take() {
+                    if is_shell {
+                        for (at, doc) in shell_yaml_heredocs(&name, line, &body) {
+                            blocks.extend(parse_blocks(at, doc));
+                        }
+                    } else {
+                        blocks.extend(parse_blocks(format!("{name}:{line}"), body));
+                    }
                 }
             }
             _ => {}
@@ -102,6 +226,10 @@ fn markdown(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "node_modules" || name.starts_with('.') {
+                continue;
+            }
             markdown(&path, found);
         } else if path.extension().is_some_and(|extension| extension == "md") {
             found.push(path);
@@ -130,10 +258,26 @@ fn world(dir: &Path, block: &Block, segments: Option<&str>) {
         Kind::Bootstrap => {
             bootstrap.clone_from(&block.text);
             write_file(&folder, "flags.yaml", FLAG);
+            write_file(&folder, "flags/stub.yaml", FLAG);
+            write_file(&folder, "flagsets/stub.yaml", public);
+        }
+        Kind::Connections => {
+            bootstrap = format!(
+                "version: 2\n{}\n  stub-files: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: stub-files, prefix: flagsets/}}\n",
+                block.text.trim_end(),
+                folder.display(),
+            );
+            write_file(&folder, "flags.yaml", FLAG);
             write_file(&folder, "flagsets/stub.yaml", public);
         }
         Kind::Server => {
             bootstrap.push_str(&block.text);
+            write_file(&folder, "flags.yaml", FLAG);
+            write_file(&folder, "flagsets/stub.yaml", public);
+        }
+        Kind::Section => {
+            bootstrap.push_str(&strip_root_version(&block.text));
+            bootstrap.push('\n');
             write_file(&folder, "flags.yaml", FLAG);
             write_file(&folder, "flagsets/stub.yaml", public);
         }
@@ -166,20 +310,25 @@ fn world(dir: &Path, block: &Block, segments: Option<&str>) {
             write_file(&folder, "flagsets/stub.yaml", set);
         }
     }
-    // the examples of a whole bootstrap file keep their files under `./data`
+    // the examples of a whole bootstrap file keep their files under `./data` or `./store`
     std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::create_dir_all(dir.join("store")).unwrap();
     write_file(dir, "bootstrap.yaml", &bootstrap);
 }
 
-/// A warning that is no fault of the example: what a check never does (dial, bind), and for a `server` fragment the
-/// advice about its only listener.
-fn excused(line: &str, kind: Kind) -> bool {
+/// A warning that is no fault of the example: what a check never does (dial, bind), the container-only `/data` mount
+/// path in Docker bootstrap examples, and for a `server` fragment the advice about its only listener.
+fn excused(line: &str, block: &Block) -> bool {
     (line.starts_with("warning:") && line.contains(": not checked: "))
-        || (kind == Kind::Server && line.contains("is set on the only listener"))
+        || (block.kind == Kind::Bootstrap
+            && block.text.contains("path: /data")
+            && line.starts_with("warning:")
+            && line.contains("the root directory is missing or not a directory"))
+        || (block.kind == Kind::Server && line.contains("is set on the only listener"))
 }
 
 /// What `check` says about the world of a block: its exit code and every line that names a problem.
-fn check(dir: &Path, kind: Kind) -> (Option<i32>, Vec<String>) {
+fn check(dir: &Path, block: &Block) -> (Option<i32>, Vec<String>) {
     let output = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
         .current_dir(dir)
         .arg("check")
@@ -195,7 +344,7 @@ fn check(dir: &Path, kind: Kind) -> (Option<i32>, Vec<String>) {
                 .iter()
                 .any(|start| line.starts_with(start))
         })
-        .filter(|line| !excused(line, kind))
+        .filter(|line| !excused(line, block))
         .map(str::to_owned)
         .collect();
     (output.status.code(), problems)
@@ -224,7 +373,7 @@ fn every_configuration_example_loads() {
         for block in &blocks {
             let dir = tempfile::tempdir().unwrap();
             world(dir.path(), block, segments);
-            let (code, problems) = check(dir.path(), block.kind);
+            let (code, problems) = check(dir.path(), block);
             if code != Some(0) || !problems.is_empty() {
                 broken.push(format!(
                     "{} ({:?}): exit {code:?} {problems:?}",

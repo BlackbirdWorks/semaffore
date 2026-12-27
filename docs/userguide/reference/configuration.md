@@ -1,4 +1,4 @@
-# Configuration
+# Configuration reference
 
 The relay reads one YAML file, the bootstrap file. Name it in `SEMAPHORE_CONFIG`:
 
@@ -8,7 +8,7 @@ SEMAPHORE_CONFIG=bootstrap.yaml semaffore
 
 SIGHUP makes the relay read the file again; settings that need a restart are listed in `/info` under `pendingRestart`.
 
-Check it, and the files it names, without starting the relay: [check](check.md).
+Check it, and the files it names, without starting the relay: [check](../tooling/check.md).
 
 ## Example
 
@@ -57,8 +57,8 @@ server:
       role: ops
 ```
 
-A segment's mode (`snapshot` or `lookup`) and its connection are written in a [segments file](segments.md), and a flag
-set's API keys in its [flag set file](flag-sets.md).
+A segment's mode (`snapshot` or `lookup`) and its connection are written in a [segments file](../configure-flags/segments.md), and a flag
+set's API keys in its [flag set file](../relay-proxy/public-flag-sets.md).
 
 ## Reading the tables
 
@@ -138,8 +138,8 @@ Segment members and usage counts. No flag files are read through Valkey.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `connections.<name>.addresses` | list of `host:port` | required | The endpoint. A cluster is found from it. |
-| `connections.<name>.username` | text | none | ACL user; see [the commands it needs](operations.md#valkey-permissions). |
-| `connections.<name>.password` | secret reference | none | Password; with `tls` off the start warns. A file is read again: see [rotating a Valkey password](operations.md#rotating-a-valkey-password). |
+| `connections.<name>.username` | text | none | ACL user; see [the commands it needs](../relay-proxy/s3-and-valkey.md#6-valkey-acl-permissions). |
+| `connections.<name>.password` | secret reference | none | Password; with `tls` off the start warns. A file is read again: see [rotating a Valkey password](../relay-proxy/security.md#rotating-a-valkey-password). |
 | `connections.<name>.db` | number, 0 or more | `0` | Database; not with more than one address. |
 | `connections.<name>.tls` | mapping | off | TLS to the server. |
 | `connections.<name>.tls.enable` | boolean | `false` | Turns TLS on. |
@@ -167,7 +167,7 @@ Segment members and usage counts. No flag files are read through Valkey.
 | `flagSets.pollInterval` | duration, 1s or more | `60s` | Time between two looks at the sources. |
 | `flagSets.jitter` | 0 up to, not including, 1 | `0.1` | Spread of the interval. |
 | `flagSets.maxObjects` | number, 1 or more | `20000` | Most flag set files under one source. A source with more, or with more than twice that many keys in all, is not read: its flag sets stay as they are. |
-| `flagSets.sources` | list | required without `flags` | The places that hold [flag set files](flag-sets.md). Two entries with the same connection and prefix are refused. |
+| `flagSets.sources` | list | required without `flags` | The places that hold [flag set files](../relay-proxy/public-flag-sets.md). Two entries with the same connection and prefix are refused. |
 | `flagSets.sources[].connection` | name | required | An `s3` or `file` connection. |
 | `flagSets.sources[].prefix` | text | none (the whole bucket or directory) | The folder of the flag set files; no leading `/`, no `..`. Only `.yaml` and `.yml` files are read, and none whose name starts with a dot. |
 | `flagSets.sources[].key` | text | none | One object. Refused for the connections this relay reads files from. |
@@ -188,7 +188,7 @@ Segment members and usage counts. No flag files are read through Valkey.
 
 ## Segments
 
-How segments are written: [segments](segments.md).
+How segments are written: [segments](../configure-flags/segments.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -252,7 +252,7 @@ listener of each role, and one of them must be `api`.
 | `server.listeners[].address` | `host:port` | required | Port 1 to 65535; `:1031` is every interface. |
 | `server.listeners[].role` | `api`, `ops` | `api` | `ops` serves probes and `/info`. |
 | `server.listeners[].protocols` | list of `http1`, `h2c`, `h2` | HTTP/1.1 | `h2` serves TLS, with a generated certificate if none is given. `h2c` is not for TLS. |
-| `server.listeners[].maxConnections` | 0 or more | `0` (no cap) | [Connection limit](operations.md#connection-limit). |
+| `server.listeners[].maxConnections` | 0 or more | `0` (no cap) | [Connection limit](../relay-proxy/bootstrap-config.md#server-settings). |
 | `server.listeners[].tls` | mapping | off | Serves TLS. Give `certFile` and `keyFile`, or `cert` and `key`, or neither (self-signed). |
 | `server.listeners[].tls.certFile` | path | none | Certificate; read again when the file changes. |
 | `server.listeners[].tls.keyFile` | path | none | Its key. |
@@ -279,7 +279,7 @@ listener of each role, and one of them must be `api`.
 
 ### In-process evaluation
 
-Off by default. See [in-process evaluation](in-process-evaluation.md). `server.inProcessEvaluation: true` is the same
+Off by default. See [in-process evaluation](../relay-proxy/in-process-evaluation.md). `server.inProcessEvaluation: true` is the same
 as `{enabled: true}`.
 
 | Key | Type | Default | Meaning |
@@ -292,12 +292,12 @@ as `{enabled: true}`.
 | `server.inProcessEvaluation.maxInlinedFlagBytes` | 1 byte to 4MiB | `256KiB` | Segment bytes of one flag. |
 | `server.inProcessEvaluation.maxInlinedFlagSetBytes` | 1 byte to 64MiB | `8MiB` | Segment bytes of one flag set. |
 | `server.collector` | mapping | | Applied only with in-process evaluation on. |
-| `server.collector.maxBodySize` | size; `0` is the default | `16MiB` | Largest request of the data collector. It bounds its memory: see [data collector](operations.md#data-collector). |
+| `server.collector.maxBodySize` | size; `0` is the default | `16MiB` | Largest request of the data collector. It bounds its memory: see [data collector](../tracking/usage-and-collector.md). |
 | `server.collector.maxEvents` | 0 or more; `0` is the default | `20000` | Most events in one request. |
 
 ### Change streams
 
-Off by default. See [change streams](streams.md) and [stream limits](stream-limits.md). The settings beside the two
+Off by default. See [change streams](../relay-proxy/streams.md) and [stream limits](stream-limits.md). The settings beside the two
 `enabled` keys are applied only while a stream is on.
 
 | Key | Type | Default | Meaning |
@@ -319,7 +319,7 @@ Off by default. See [change streams](streams.md) and [stream limits](stream-limi
 ## Observability
 
 Metrics and traces are sent over OTLP when an endpoint or exporter is set, here or with the `OTEL_*` variables: see
-[operations](operations.md).
+[operations](../relay-proxy/probes-and-observability.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -406,5 +406,7 @@ cannot be used fails the start. The running relay reads no `SEMAFFORE_*` variabl
 | `SEMAPHORE_SHUTDOWN_DRAIN_DELAY` | `server.shutdown.drainDelay` | A duration, `0s` for none. |
 | `SEMAPHORE_SHUTDOWN_TIMEOUT` | `server.shutdown.timeout` | A duration above zero. |
 
-The `OTEL_*` variables are in [operations](operations.md#opentelemetry-variables); where the file sets the same thing,
+The `OTEL_*` variables are in [Probes, logs and telemetry](../relay-proxy/probes-and-observability.md#supported-otel-environment-variables); where the file sets the same thing,
 the file wins.
+
+Next: [Bootstrap keys & reload](bootstrap-keys.md).

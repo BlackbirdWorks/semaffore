@@ -1,0 +1,54 @@
+# semaffore-valkey
+
+Valkey `Store` (dynamic segments) and `UsageSink` (usage counters) adapter built on the official GLIDE client (`valkey-glide = "=0.10.0"`).
+
+## Dependency boundary
+
+- **Depends on**: `semaffore-config`, `semaffore-core`, `valkey-glide`, `arc-swap`, `rustls`, `tokio-rustls`, `rustls-native-certs`, `tokio` (`fs`, `macros`, `net`, `sync`, `time`).
+- **Depended on by**: `semaffore`.
+- **Excludes**: HTTP routes, S3, YAML parsing, and rule evaluation.
+
+## Architecture diagram
+
+```mermaid
+flowchart TB
+  Core["semaffore-core (Store & UsageSink + PassTrace)"] --> Store["ValkeyStore (connect.rs, connector.rs)"]
+  Store --> Dial["dial.rs (valkey.dial root span + {fromFile} re-read)"]
+  Dial --> Topo["topology.rs & slots.rs (standalone vs cluster primary map)"]
+  Topo --> Shards["shards.rs (per-primary Shard isolation + cluster fallback)"]
+  Shards --> Lookup["lookup.rs & transaction.rs (MULTI/EXEC, ACL fallback, SSCAN)"]
+  Shards --> Usage["usage.rs & write.rs (transactional HINCRBY/ZADD/SET/GET)"]
+  Lookup --> Valkey["Valkey standalone or cluster"]
+  Usage --> Valkey
+```
+
+## Architecture decisions & module map
+
+- **One batch per lookup call**: wraps segment lookups in `MULTI`/`EXEC` unless `atomic: false` (unset defaults to atomic, matching Semaphore).
+- **Per-primary shard isolation**: on clusters, queries hash-slot primaries through per-node `Shard` clients (`shards.rs`) so one degraded node affects only its own slots; `MOVED`/`ASK` falls back through the cluster client and refreshes slots.
+- **Snapshots & version keys**: reads snapshot sets via `SSCAN` pages of 1,000 members and explicit version keys with `GET`.
+- **Live `{fromFile}` password rotation (`main` / after `v0.3.0`)**: `connector.rs` / `dial.rs` re-read `{fromFile: PATH}` whenever a new client is built (`fromEnv`/`fromEnvB64` are read at startup only).
+- **Documented async lock exception**: `Endpoint::rebuild` takes an async lock only after a request hits no primary (never on a healthy connection); the client it constructs is lazy and background dialing is bounded by the connect timeout.
+- **Read-only replica awareness**: writes refused by a read-only replica surface as typed `StoreError::ReadOnly` (never retried, logged once, counted). Read-only endpoints (for example Global Datastore secondaries) are supported via `read_only_endpoint`.
+- **ACL fallback resilience**: when `HMGET`, `CLIENT ID`/`INFO`, `SET`, or `GET` (usage markers) are denied, logs once and degrades gracefully; when `MULTI`/`EXEC` is denied with `atomic` unset, falls back to plain calls and re-probes from 1 minute up to 15 minutes.
+- **Safe observability**: errors and logs never carry keys, member IDs, or credentials. Dials emit `valkey.dial` root client spans (failure class only, never error text); commands record `valkey_command_duration_seconds` and `valkey_command_errors`.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/lib.rs`, `src/errors.rs` | `ValkeyStore`, `GlideOptions`, error mapping to `StoreError` / `UsageError` |
+| `src/connect.rs`, `src/connector.rs`, `src/dial.rs` | Connection lifecycle, `Endpoint::rebuild`, `{fromFile}` secret reload, `valkey.dial` span & retry waiter |
+| `src/topology.rs`, `src/slots.rs`, `src/shards.rs` | Standalone/cluster detection, slot range table, per-primary `Shard` pool |
+| `src/lookup.rs`, `src/transaction.rs`, `src/reply.rs`, `src/probe.rs`, `src/stall.rs` | Lookup batching, `MULTI`/`EXEC` fallback, reply decoding, `CLIENT ID`/`INFO` scan probe, `PING` stall check |
+| `src/usage.rs`, `src/write.rs` | Transactional usage counter writes, retention, and optional `SET`/`GET` delivery markers |
+
+## Differences from Semaphore
+
+- Uses the official `valkey-glide` Rust client rather than Go's `valkey-go`.
+- Refuses Valkey `sentinel` and `tls.serverName` (when TLS is enabled); ignores `pipelining` and `blockingPipeline` (GLIDE manages pipelining).
+- Network retry only applies when `atomic: false` and `retry.attempts != 0`; uses a fixed internal pause bounded by `lookupTimeout` rather than `retry.attempts`/`retry.backoff` counts directly.
+- Re-reads `{fromFile}` passwords on each new client (`main` / after `v0.3.0`; `v0.3.0` reads at startup only).
+
+## Testing & links
+
+- Unit, contract, and emulator tests: `tests/data_contract.rs` (golden rows from `tools/golden/data_contract`), `tests/deadline.rs`, `tests/dial.rs`, `tests/replies.rs`, `tests/shards.rs`, `tests/valkey.rs`, `tests/write_codes.rs`.
+- Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#segments) · [docs/dev/README.md](../../docs/dev/README.md).

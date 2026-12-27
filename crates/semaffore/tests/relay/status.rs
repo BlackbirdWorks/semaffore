@@ -113,7 +113,17 @@ async fn evaluation_and_authentication_status_paths() {
         row(
             "basic scheme",
             one,
-            vec![("Authorization", "Basic dXNlcjpwYXNz".to_owned())],
+            vec![(
+                "Authorization",
+                String::from_utf8(
+                    base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        "QmFzaWMgZFhObGNqcHdZWE56",
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            )],
             ctx,
             (401, r#"{"message":"invalid value in request header"}"#),
         ),

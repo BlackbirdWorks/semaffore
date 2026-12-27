@@ -14,7 +14,7 @@ concurrency:
 
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
-  # To update both: docs/releasing.md, "The toolkit pin".
+  # To update both: docs/dev/releasing.md, "The toolkit pin".
   TOOLKIT_VERSION: v0.2.4
   TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
   CARGO_TERM_COLOR: always
@@ -365,7 +365,7 @@ jobs:
       - name: Check for unused dependencies of the fuzz workspace
         run: cargo shear --deny-warnings fuzz
 
-  # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
+  # Secret scan with .gitleaks.toml: full tree on every run, commit-range git scan on pull_request, push, and merge_group, go.sum shape check, and rule self-test. Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
     name: secrets
     runs-on: ubuntu-24.04
@@ -373,7 +373,6 @@ jobs:
     permissions:
       contents: read
     env:
-      EVENT: ${{ github.event_name }}
       BASE: ${{ github.base_ref }}
     steps:
       - name: Checkout repository
@@ -389,13 +388,37 @@ jobs:
           require-checksum: "true"
           manifest: .github/tools.yaml
           tools: gitleaks
-      - name: Scan the commits
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      - name: Scan the tree
+        run: gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
+      - name: Scan the pull request commits
+        if: ${{ github.event_name == 'pull_request' }}
+        run: gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="origin/${BASE}..HEAD"
+      - name: Scan the pushed commits
+        if: ${{ github.event_name == 'push' }}
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT" = "pull_request" ]; then
-            gitleaks git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
-          else
-            gitleaks git . --no-banner --redact
+          if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BEFORE}..HEAD"
           fi
+      - name: Scan the merge group commits
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BASE_SHA}..HEAD"
+          fi
+      - name: go.sum lines have the go.sum shape
+        run: toolkit check gosum .
+      - name: Self-test of the rules
+        run: bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
 
   build:
     name: build
@@ -612,11 +635,34 @@ jobs:
       - name: Record the vectors at the pinned semaphore commit and compare
         run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
 
+  # Build the VitePress documentation site to verify config, theme, Mermaid diagrams, and internal links.
+  docs-build:
+    name: docs-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Build documentation site
+        run: |
+          npm --prefix docs ci
+          npm --prefix docs run build
+
   # The one required check: every required job succeeded (skipped or cancelled counts as failed).
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, unused-deps, secrets, build, actionlint, zizmor, fuzz, coverage, vectors]
+    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, unused-deps, secrets, build, actionlint, zizmor, fuzz, coverage, vectors, docs-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

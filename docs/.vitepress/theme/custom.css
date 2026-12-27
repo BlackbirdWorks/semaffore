@@ -1,0 +1,395 @@
+:root {
+  color-scheme: light;
+  accent-color: #b53d15;
+  scrollbar-color: #9e8172 #f3eae2;
+
+  --vp-c-bg: #fdfaf7;
+  --vp-c-bg-alt: #f6efe9;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f3eae2;
+
+  --vp-c-border: #d9c7ba;
+  --vp-c-divider: #e4d5ca;
+  --vp-c-gutter: #e4d5ca;
+
+  --vp-c-text-1: #231915;
+  --vp-c-text-2: #57433a;
+  --vp-c-text-3: #6d5549;
+
+  --vp-c-brand-1: #b53d15;
+  --vp-c-brand-2: #9a3110;
+  --vp-c-brand-3: #83290d;
+  --vp-c-brand-soft: rgba(181, 61, 21, 0.12);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-bg: #b53d15;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-bg: #9a3110;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-bg: #83290d;
+  --vp-button-brand-active-text: #ffffff;
+
+  --vp-button-alt-border: #d4c0b0;
+  --vp-button-alt-bg: #f3eae2;
+  --vp-button-alt-text: #231915;
+  --vp-button-alt-hover-border: #b53d15;
+  --vp-button-alt-hover-bg: #ebded3;
+  --vp-button-alt-hover-text: #231915;
+
+  --vp-code-bg: #f4e8de;
+  --vp-code-color: #9c3311;
+  --vp-code-block-bg: #f6efe9;
+  --vp-code-tab-bg: #f6efe9;
+  --vp-code-tab-divider: #e4d5ca;
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(135deg, #9a2f0e 0%, #d95d22 55%, #b45309 100%);
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(181, 61, 21, 0.24) 50%,
+    rgba(217, 119, 6, 0.22) 50%
+  );
+  --vp-home-hero-image-filter: blur(56px);
+
+  --vp-custom-block-info-border: #b88c6c;
+  --vp-custom-block-info-text: #3d2c22;
+  --vp-custom-block-info-bg: #f6eee8;
+
+  --vp-custom-block-tip-border: #b53d15;
+  --vp-custom-block-tip-text: #3a1f15;
+  --vp-custom-block-tip-bg: #faf0e8;
+
+  --vp-custom-block-warning-border: #a16207;
+  --vp-custom-block-warning-text: #422a07;
+  --vp-custom-block-warning-bg: #fdf5e3;
+
+  --vp-custom-block-danger-border: #b91c1c;
+  --vp-custom-block-danger-text: #450a0a;
+  --vp-custom-block-danger-bg: #fcecec;
+}
+
+.dark {
+  color-scheme: dark;
+  accent-color: #f07b42;
+  scrollbar-color: #6b4e40 #1b1512;
+
+  --vp-c-bg: #14100e;
+  --vp-c-bg-alt: #1b1512;
+  --vp-c-bg-elv: #231b17;
+  --vp-c-bg-soft: #251c17;
+
+  --vp-c-border: #4d382e;
+  --vp-c-divider: #3a2b24;
+  --vp-c-gutter: #2d211b;
+
+  --vp-c-text-1: #f4ebe4;
+  --vp-c-text-2: #ccb9ac;
+  --vp-c-text-3: #ad9788;
+
+  --vp-c-brand-1: #f07b42;
+  --vp-c-brand-2: #d95d2b;
+  --vp-c-brand-3: #b8421a;
+  --vp-c-brand-soft: rgba(240, 123, 66, 0.16);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-bg: #b8421a;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-bg: #a33814;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-bg: #8f2f10;
+  --vp-button-brand-active-text: #ffffff;
+
+  --vp-button-alt-border: #5a4236;
+  --vp-button-alt-bg: #2a201b;
+  --vp-button-alt-text: #f4ebe4;
+  --vp-button-alt-hover-border: #785847;
+  --vp-button-alt-hover-bg: #362922;
+  --vp-button-alt-hover-text: #fff7ed;
+
+  --vp-code-bg: #2a1e18;
+  --vp-code-color: #f7a474;
+  --vp-code-block-bg: #181210;
+  --vp-code-tab-bg: #181210;
+  --vp-code-tab-divider: #3a2b24;
+
+  --vp-home-hero-name-background: linear-gradient(135deg, #fbbf24 0%, #f97316 52%, #e0532c 100%);
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(234, 88, 12, 0.38) 50%,
+    rgba(180, 83, 9, 0.3) 50%
+  );
+
+  --vp-custom-block-info-border: #7a5c49;
+  --vp-custom-block-info-text: #e6d7cc;
+  --vp-custom-block-info-bg: #201915;
+
+  --vp-custom-block-tip-border: #d96934;
+  --vp-custom-block-tip-text: #f4e6db;
+  --vp-custom-block-tip-bg: #241913;
+
+  --vp-custom-block-warning-border: #d99326;
+  --vp-custom-block-warning-text: #f7e6c4;
+  --vp-custom-block-warning-bg: #261c10;
+
+  --vp-custom-block-danger-border: #dc5b4a;
+  --vp-custom-block-danger-text: #fadad5;
+  --vp-custom-block-danger-bg: #2b1614;
+
+  --vp-nav-bg-color: rgba(20, 16, 14, 0.92);
+  --vp-local-search-bg: #1b1512;
+  --vp-local-search-result-bg: #251c17;
+  --vp-local-search-result-border: #4d382e;
+  --vp-local-search-result-selected-bg: #32251e;
+  --vp-local-search-result-selected-border: #f07b42;
+  --vp-local-search-highlight-bg: rgba(240, 123, 66, 0.25);
+  --vp-local-search-highlight-text: #ffedd5;
+}
+
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--vp-c-divider);
+}
+
+.VPHome .VPFeature {
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.VPHome .VPFeature:hover {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+}
+
+/* A table wider than the content column scrolls inside the column, so the outline on the right never covers it. */
+.vp-doc table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mermaid {
+  display: flex;
+  justify-content: safe center;
+  margin: 1.5rem 0;
+  padding: 1.25rem;
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-alt);
+  overflow-x: auto;
+}
+
+.mermaid svg {
+  max-width: none !important;
+  height: auto;
+}
+
+.dark .mermaid .node rect,
+.dark .mermaid .node polygon,
+.dark .mermaid .node circle,
+.dark .mermaid .node ellipse {
+  fill: #251c17 !important;
+  stroke: #d98254 !important;
+  stroke-width: 1.5px !important;
+}
+
+.dark .mermaid .nodeLabel,
+.dark .mermaid .nodeLabel p,
+.dark .mermaid .edgeLabel,
+.dark .mermaid .edgeLabel p,
+.dark .mermaid text {
+  color: #f4ebe4 !important;
+  fill: #f4ebe4 !important;
+}
+
+.dark .mermaid .edgeLabel rect,
+.dark .mermaid .edgeLabel span {
+  background-color: #1b1512 !important;
+  fill: #1b1512 !important;
+}
+
+.dark .mermaid .flowchart-link,
+.dark .mermaid path.path {
+  stroke: #f07b42 !important;
+}
+
+.dark .mermaid .marker {
+  fill: #f07b42 !important;
+  stroke: #f07b42 !important;
+}
+
+/* Keep Mermaid diagrams legible when the visitor switches to the warm-rust light theme. */
+html:not(.dark) .mermaid .node rect,
+html:not(.dark) .mermaid .node polygon,
+html:not(.dark) .mermaid .node circle,
+html:not(.dark) .mermaid .node ellipse {
+  fill: #fffdfb !important;
+  stroke: #b53d15 !important;
+  stroke-width: 1.5px !important;
+}
+
+html:not(.dark) .mermaid .nodeLabel,
+html:not(.dark) .mermaid .nodeLabel p,
+html:not(.dark) .mermaid .edgeLabel,
+html:not(.dark) .mermaid .edgeLabel p,
+html:not(.dark) .mermaid text {
+  color: #231915 !important;
+  fill: #231915 !important;
+}
+
+html:not(.dark) .mermaid .edgeLabel rect,
+html:not(.dark) .mermaid .edgeLabel span {
+  background-color: #f6efe9 !important;
+  fill: #f6efe9 !important;
+}
+
+html:not(.dark) .mermaid .flowchart-link,
+html:not(.dark) .mermaid path.path {
+  stroke: #9a3110 !important;
+}
+
+html:not(.dark) .mermaid .marker {
+  fill: #9a3110 !important;
+  stroke: #9a3110 !important;
+}
+
+.VPHome .VPHero .image {
+  min-width: 0;
+}
+
+.VPHome .VPHero .image-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.hero-ascii-card {
+  position: relative;
+  z-index: 1;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid rgba(181, 61, 21, 0.28);
+  background: #fffdfb;
+  box-shadow: 0 18px 42px -18px rgba(67, 20, 7, 0.18);
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.dark .hero-ascii-card {
+  border-color: rgba(240, 123, 66, 0.34);
+  background: #19120f;
+  box-shadow: 0 22px 48px -18px rgba(0, 0, 0, 0.72);
+}
+
+@media (min-width: 960px) and (max-width: 1200px) {
+  .VPHome .VPHero .image-container {
+    transform: translate(-12px, -16px);
+  }
+
+  .hero-ascii-card {
+    padding: 12px 14px;
+  }
+}
+
+.hero-ascii-pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: var(--vp-font-family-mono);
+  font-size: clamp(8.5px, 0.95vw, 13.5px);
+  line-height: 1.32;
+  letter-spacing: 0;
+  white-space: pre;
+  text-align: left;
+  color: var(--vp-c-text-1);
+}
+
+@media (min-width: 1200px) {
+  .hero-ascii-pre {
+    font-size: 13.5px;
+  }
+}
+
+.hero-ascii-pre .ac-mast {
+  color: #7c2d12;
+  font-weight: 600;
+}
+
+.hero-ascii-pre .ac-flag {
+  color: #9a3412;
+}
+
+.hero-ascii-pre .ac-claw {
+  color: #b45309;
+  font-weight: 700;
+}
+
+.hero-ascii-pre .ac-shell {
+  color: #c2410c;
+  font-weight: 600;
+}
+
+.hero-ascii-pre .ac-crest {
+  color: #9a3412;
+  font-weight: 700;
+}
+
+.hero-ascii-pre .ac-eye {
+  color: #1c1411;
+  font-weight: 700;
+}
+
+.hero-ascii-pre .ac-mouth {
+  color: #431407;
+  font-weight: 700;
+}
+
+.hero-ascii-pre .ac-leg {
+  color: #b45309;
+}
+
+.dark .hero-ascii-pre .ac-mast {
+  color: #b8734b;
+}
+
+.dark .hero-ascii-pre .ac-flag {
+  color: #d98254;
+}
+
+.dark .hero-ascii-pre .ac-claw {
+  color: #fb923c;
+}
+
+.dark .hero-ascii-pre .ac-shell {
+  color: #f2743b;
+}
+
+.dark .hero-ascii-pre .ac-crest {
+  color: #fbbf24;
+}
+
+.dark .hero-ascii-pre .ac-eye {
+  color: #fff7ed;
+}
+
+.dark .hero-ascii-pre .ac-mouth {
+  color: #fed7aa;
+}
+
+.dark .hero-ascii-pre .ac-leg {
+  color: #e06b3a;
+}
+
+@media (forced-colors: active) {
+  .hero-ascii-card,
+  .mermaid,
+  .vp-doc div[class*='language-'] {
+    border: 1px solid CanvasText;
+  }
+
+  .VPHome .VPFeature:hover {
+    outline: 2px solid Highlight;
+  }
+}

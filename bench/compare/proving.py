@@ -84,7 +84,12 @@ def configure(run, valkey):
 
 def upload(run):
     cred = open(c.p(run, "cred")).read()
-    env = dict(os.environ, AWS_ACCESS_KEY_ID=cred, AWS_SECRET_ACCESS_KEY=cred, AWS_DEFAULT_REGION="us-east-1")
+    env = {
+        **os.environ,
+        "AWS_ACCESS_KEY_ID": cred,
+        "AWS_SECRET_ACCESS_KEY": cred,
+        "AWS_DEFAULT_REGION": "us-east-1",
+    }
     c.sh(["aws", "--endpoint-url", c.load_state(run)["endpoint"], "s3", "sync", c.p(run, "data"),
           f"s3://{c.BUCKET}", "--delete", "--only-show-errors"], env=env)
 

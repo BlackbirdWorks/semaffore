@@ -31,17 +31,18 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task test` | test (golden, corpus, replay) |
 | `task test-emulator` | emulator (needs Docker) |
 | `task deny` | deny (needs cargo-deny) |
-| `task secrets-check` | secrets (needs gitleaks) |
+| `task secrets-check` | secrets (needs gitleaks, [toolkit](https://github.com/BlackbirdWorks/toolkit), and `jq`) |
 | `task build-release` | build |
 | `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
 | `task workflows-check` | actionlint, zizmor |
+| `task docs-build` | docs-build (needs Node.js 22 and npm) |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
 | `task bench` | the workflow `bench`: `main`, nightly, label `bench` (a report, never a gate) |
 | `task ci` | all the required ones but the coverage floor (`task coverage`) |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
-The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](../fuzz/README.md).
+The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](../../fuzz/README.md).
 The claude-review workflow posts one review comment on the owner's pull requests; it is a report, never a gate.
 
 ## Releases
@@ -57,7 +58,7 @@ The claude-review workflow posts one review comment on the owner's pull requests
   (`major`, `minor` or `patch`) from the highest stable tag (the first release is `v0.1.0`). The binary gets the version
   at build time (`SEMAFFORE_VERSION`), so `semaffore --version` and the version header report the tag, and no commit is
   made. `dry_run` is on by default: it prints the tag, builds everything and publishes nothing. See
-  [docs/releasing.md](releasing.md) for the steps, what is published and how to verify it.
+  [releasing.md](releasing.md) for the steps, what is published and how to verify it.
 - Repository settings the workflow relies on (they are not in the repository): an environment named `release` whose
   deployment branches are limited to `main` (the jobs that create the tag, push, sign, verify and publish declare it, so
   a run started on any other ref cannot reach them even with an edited copy of the workflow file), and `main`
@@ -111,7 +112,7 @@ The claude-review workflow posts one review comment on the owner's pull requests
 
 ## Rules
 
-The working rules are in [AGENTS.md](../AGENTS.md): the repository's own rules ("Rust rules": invalid states
+The working rules are in [AGENTS.md](../../AGENTS.md): the repository's own rules ("Rust rules": invalid states
 unrepresentable, errors as values, borrowing, async discipline, dependencies, visibility, tests, tools; tracing; the
 differential test; benchmarks), the "Testing" section (injectable time and I/O, table tests, fuzzing, community
 defaults) and the Rust guidelines copied from the minimaxir gist, under which the repository's rules win.

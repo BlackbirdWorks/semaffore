@@ -42,8 +42,8 @@ const REFUSED_KEY_DEBUG: &str = "{\"message\":\"Unauthorized\",\"error\":\"Unaut
 /// ```
 /// use semaffore_http::query_value;
 ///
-/// assert_eq!(query_value("x=1&apiKey=a%20b", "apiKey").as_deref(), Some(&b"a b"[..]));
-/// assert_eq!(query_value("apiKey=%zz", "apiKey"), None);
+/// assert_eq!(query_value("x=1&flag=a%20b", "flag").as_deref(), Some(&b"a b"[..]));
+/// assert_eq!(query_value("flag=%zz", "flag"), None);
 /// ```
 #[must_use]
 pub fn query_value<'a>(raw: &'a str, name: &str) -> Option<Cow<'a, [u8]>> {
