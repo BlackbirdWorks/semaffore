@@ -196,7 +196,7 @@ impl Loader {
         if previous.is_none() {
             if missed.is_none() {
                 // the listing answered: there is no such object
-                self.reads.note_read(&file_id, Some(&SourceError::NotFound));
+                self.reads.gone(&file_id);
             }
             lacks.unread |= self.reads.never_read(&file_id);
         }

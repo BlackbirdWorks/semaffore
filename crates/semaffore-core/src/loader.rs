@@ -1162,6 +1162,11 @@ impl Loader {
     ///     .with_start_timeout(Duration::from_secs(60));
     /// # drop(loader);
     /// ```
+    ///
+    /// The timeout only sizes the waits of the first passes: this loader keeps no clock of the start. The caller must
+    /// end the start through the [`Status`] it gave [`Loader::new`]: [`Status::end_first_pull_at_bound`] when the time
+    /// has passed, or, when something holds that back, [`Status::elapse_start_timeout`] and later
+    /// [`Status::pass_start_deadline`]. Without it a read that hangs holds the first pass.
     #[must_use]
     pub const fn with_start_timeout(mut self, timeout: Duration) -> Self {
         self.start_timeout = Some(timeout);

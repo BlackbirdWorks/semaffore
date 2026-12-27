@@ -14,6 +14,7 @@ pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
+use crate::guard::guarded;
 use crate::{
     BOOTSTRAP_CONNECTION, ReloadedPlaces, Restored, Watched,
     source::BoxFuture,
@@ -265,67 +266,74 @@ async fn run_writer(
     let mut backoff = Backoff::default();
     loop {
         let stopping = abandoned || *stop.borrow();
-        published.mark_unchanged();
-        passes.mark_unchanged();
-        // before the served sets are read: a reload is sent before the lanes follow it
-        if let Some(places) = &mut reload {
-            // asked of the borrowed value: the receiver's own `has_changed` is an error once the sender is gone, also
-            // while a reload is unseen
-            let places = places.borrow_and_update();
-            if places.has_changed() {
-                follow_block(&mut refused, &places);
-            }
-        }
-        // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
-        // sets and of the refused copy of the flag set `default` (below), and of nothing else: that copy is under the
-        // keys of the running block, or is a public one, which is restored under its own definition only. It does not
-        // wait until every source was read: a set that is removed, renamed, not valid or without its claim leaves the
-        // copy although another source is unread. A source that is down takes nothing away while its restored flag
-        // sets are served. The `flags` block is the exception: cut at the start bound, it is served no more and leaves
-        // the copy too, as in semaphore. Only a save that fails leaves an older copy: it is tried again after 0, 1, 3,
-        // 7 ... passes, at most `MOST_PASSES` apart, while the content stays the same, at once when the content
-        // changes and always at the stop; content that no try can save waits for a change. A copy that holds an API
-        // key that is served no more, or a public flag set that now asks for a key, is not held back: it is tried at
-        // every pass, so it is replaced as soon as the disk works. (semaphore does not wait for an unread source
-        // either, #838.)
-        let mut now: Vec<Arc<SetRecord>> = registry
-            .load()
-            .sets()
-            .filter_map(|set| set.record.clone())
-            .collect();
-        // a copy that was refused for its definition stays until the writer sees `default` served: reverting the edit, or
-        // the binary, while the store is down finds it again. A `default` that is served and gone again between two
-        // looks, as during a slow save, is not seen; the copy is then still under the keys of the block (`follow_block`)
-        // and restored under its own definition only
-        if now.iter().any(|set| set.connection == BOOTSTRAP_CONNECTION) {
-            refused.clear();
-        }
-        now.extend(refused.iter().cloned());
-        // the stop writes the last state, whatever came before
-        if now != saved && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now))) {
-            let worked = guarded_save(&mut *cache, &now).await;
-            status.saved(worked);
-            if worked {
-                saved = now;
-                backoff = Backoff::default();
-            } else {
-                let mut hopeless = cache.over_limit();
-                // no try can save this content, so the copy is made smaller: a set that accepts what is refused now
-                // goes rather than stays
-                if hopeless && holds_removed_key(&saved, &now) {
-                    let mut kept = saved.clone();
-                    let served = by_id(&now);
-                    kept.retain(|old| !accepts_refused(old, &served));
-                    if guarded_save(&mut *cache, &kept).await {
-                        saved = kept;
-                    } else {
-                        // the smaller copy is what can still be saved, so it is tried again
-                        hopeless = false;
-                    }
+        // a panic outside the save ends this round alone: what was saved is only taken as saved once it is, so the
+        // next change writes it, and the task, which the lanes are joined with, goes on
+        let round = async {
+            published.mark_unchanged();
+            passes.mark_unchanged();
+            // before the served sets are read: a reload is sent before the lanes follow it
+            if let Some(places) = &mut reload {
+                // asked of the borrowed value: the receiver's own `has_changed` is an error once the sender is gone, also
+                // while a reload is unseen
+                let places = places.borrow_and_update();
+                if places.has_changed() {
+                    follow_block(&mut refused, &places);
                 }
-                backoff.failed(now, hopeless);
             }
-        }
+            // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
+            // sets and of the refused copy of the flag set `default` (below), and of nothing else: that copy is under the
+            // keys of the running block, or is a public one, which is restored under its own definition only. It does not
+            // wait until every source was read: a set that is removed, renamed, not valid or without its claim leaves the
+            // copy although another source is unread. A source that is down takes nothing away while its restored flag
+            // sets are served. The `flags` block is the exception: cut at the start bound, it is served no more and leaves
+            // the copy too, as in semaphore. Only a save that fails leaves an older copy: it is tried again after 0, 1, 3,
+            // 7 ... passes, at most `MOST_PASSES` apart, while the content stays the same, at once when the content
+            // changes and always at the stop; content that no try can save waits for a change. A copy that holds an API
+            // key that is served no more, or a public flag set that now asks for a key, is not held back: it is tried at
+            // every pass, so it is replaced as soon as the disk works. (semaphore does not wait for an unread source
+            // either, #838.)
+            let mut now: Vec<Arc<SetRecord>> = registry
+                .load()
+                .sets()
+                .filter_map(|set| set.record.clone())
+                .collect();
+            // a copy that was refused for its definition stays until the writer sees `default` served: reverting the edit, or
+            // the binary, while the store is down finds it again. A `default` that is served and gone again between two
+            // looks, as during a slow save, is not seen; the copy is then still under the keys of the block (`follow_block`)
+            // and restored under its own definition only
+            if now.iter().any(|set| set.connection == BOOTSTRAP_CONNECTION) {
+                refused.clear();
+            }
+            now.extend(refused.iter().cloned());
+            // the stop writes the last state, whatever came before
+            if now != saved
+                && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now)))
+            {
+                let worked = guarded_save(&mut *cache, &now).await;
+                status.saved(worked);
+                if worked {
+                    saved = now;
+                    backoff = Backoff::default();
+                } else {
+                    let mut hopeless = cache.over_limit();
+                    // no try can save this content, so the copy is made smaller: a set that accepts what is refused now
+                    // goes rather than stays
+                    if hopeless && holds_removed_key(&saved, &now) {
+                        let mut kept = saved.clone();
+                        let served = by_id(&now);
+                        kept.retain(|old| !accepts_refused(old, &served));
+                        if guarded_save(&mut *cache, &kept).await {
+                            saved = kept;
+                        } else {
+                            // the smaller copy is what can still be saved, so it is tried again
+                            hopeless = false;
+                        }
+                    }
+                    backoff.failed(now, hopeless);
+                }
+            }
+        };
+        guarded("cache directory writer", round).await;
         if stopping {
             return;
         }

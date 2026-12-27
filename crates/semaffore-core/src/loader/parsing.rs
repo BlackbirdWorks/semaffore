@@ -244,6 +244,36 @@ pub(super) fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> 
     }
 }
 
+/// Why a flag set file does not decode: the line and the kind of the problem, never a text of the file (semaphore
+/// `yamlProblem`).
+fn set_file_problem(error: &ConfigError) -> String {
+    let ConfigError::Yaml(yaml) = error else {
+        return redact(error);
+    };
+    // the message of the reader, which holds no value
+    let told = yaml.to_string();
+    let kind = if told.contains("unknown field") {
+        "unknown field"
+    } else if [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown variant",
+        "expected ",
+    ]
+    .iter()
+    .any(|words| told.contains(words))
+    {
+        "wrong type"
+    } else {
+        "syntax error"
+    };
+    yaml.location().map_or_else(
+        || format!("not a flag set file: {kind}"),
+        |at| format!("not a flag set file: line {}: {kind}", at.line()),
+    )
+}
+
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
 pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
@@ -256,7 +286,7 @@ pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
                 | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
                 | ConfigError::Invalid { .. }
-                | ConfigError::Many(_) => Refusal::Document(redact(&error)),
+                | ConfigError::Many(_) => Refusal::Document(set_file_problem(&error)),
             })
         });
     let mut file = match decoded {

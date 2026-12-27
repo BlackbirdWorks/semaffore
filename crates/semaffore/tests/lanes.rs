@@ -10163,3 +10163,301 @@ async fn segments_kept_through_a_revocation_follow_a_rename() {
     assert!(rig.segmented("renamed"), "with its segments");
     rig.stopped().await;
 }
+
+/// Where a copy of [`Panicking`] panics, once.
+#[derive(Clone, Copy, PartialEq)]
+enum CachePanic {
+    Refused,
+    OverLimit,
+}
+
+/// A copy that panics once outside its save, and counts the saves. Its first save fails, so that it is asked about its
+/// limit.
+struct Panicking {
+    at: CachePanic,
+    armed: AtomicBool,
+    saves: watch::Sender<u64>,
+}
+
+impl Panicking {
+    fn once(&self, at: CachePanic) {
+        let fires = self.at == at && self.armed.swap(false, Ordering::SeqCst);
+        assert!(!fires, "the copy panicked");
+    }
+}
+
+impl SnapshotCache for Panicking {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn refused(&self) -> bool {
+        self.once(CachePanic::Refused);
+        false
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        let first = *self.saves.borrow() == 0;
+        self.saves.send_modify(|n| *n = n.saturating_add(1));
+        Box::pin(async move { !first })
+    }
+
+    fn over_limit(&self) -> bool {
+        self.once(CachePanic::OverLimit);
+        false
+    }
+}
+
+/// A panic of the copy outside its save is told and the lanes go on: the next change is served and, where the copy is
+/// still in use, saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_of_the_cache_writer_leaves_the_flags_loading() {
+    // a subscriber for the line: a call site first hit without one stays off for the tests that count it
+    let _log = capture_logs();
+    for (at, saved_again) in [(CachePanic::OverLimit, true), (CachePanic::Refused, false)] {
+        let case = if saved_again { "over_limit" } else { "refused" };
+        let a = Double::new(SET, ONE);
+        let (saves, seen) = watch::channel(0);
+        let cache = Panicking {
+            at,
+            armed: AtomicBool::new(true),
+            saves,
+        };
+        let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
+        rig.passes(1).await;
+        if saved_again {
+            let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                *seen.borrow() >= 1
+            });
+            assert!(reached.await, "{case}");
+        }
+        a.put("f.yaml", TWO);
+        rig.tick_until(case, || rig.flags_of_x() == Some(2)).await;
+        if saved_again {
+            let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                *seen.borrow() >= 2
+            });
+            assert!(reached.await, "{case}");
+        }
+        rig.stopped().await;
+    }
+}
+
+/// A flag set of the files `keys`, public.
+fn set_of(keys: &[&str]) -> String {
+    use std::fmt::Write as _;
+    keys.iter().fold(
+        "name: x\npublic: true\nflags:\n".to_owned(),
+        |mut set, key| {
+            let _ = writeln!(set, "  - key: {key}");
+            set
+        },
+    )
+}
+
+/// A request that the request limit refuses is no read: a flag set that was never served goes on waiting for the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_read_that_the_request_limit_refuses_keeps_the_set_waiting() {
+    let a = Double::new(&set_of(&["f.yaml", "g.yaml", "k.yaml"]), ONE);
+    a.put("g.yaml", &ONE.replace("one:", "other:"));
+    a.put("k.yaml", &ONE.replace("one:", "third:"));
+    *a.refused_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    // a read that fails as well ends the round of the limit, so that the next pass lists afresh
+    a.unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("k.yaml");
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), None);
+    // the next pass cannot ask for the key at all: the file is still one that was never read
+    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    rig.tick_until("the next pass", || rig.status.passes() >= 2)
+        .await;
+    assert_eq!(rig.serves("x"), None);
+    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.refused_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    a.unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    rig.tick_until("served whole", || rig.serves("x") == Some(3))
+        .await;
+    rig.stopped().await;
+}
+
+/// A rig with a time bound per read, past the start: the flag set file `set` arrives after the first pass.
+async fn after_the_start(a: &Arc<Double>, set: &str, reads: &Arc<ManualWaiter>) -> Rig {
+    a.files().remove("sets/x.yaml");
+    let bound = Some(Arc::clone(reads));
+    let rig = Rig::start_bounded(&[Arc::clone(a)], &[0], None, None, bound);
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    a.put("sets/x.yaml", set);
+    rig
+}
+
+/// Ticks the bound of a read until `passes` passes have ended: a tick before the wait is registered is lost.
+async fn leave_reads(rig: &Rig, reads: &ManualWaiter, passes: u64) {
+    let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        reads.tick();
+        rig.status.passes() >= passes
+    });
+    assert!(ended.await, "pass {passes} ends");
+}
+
+/// A read that was left running and ends refused by the request limit ends no wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
+    let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
+    a.put("g.yaml", &ONE.replace("one:", "other:"));
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = after_the_start(&a, &set_of(&["f.yaml", "g.yaml"]), &reads).await;
+    rig.ticks_until("the left read starts", || *a.parked.borrow() >= 1)
+        .await;
+    leave_reads(&rig, &reads, 2).await;
+    assert_eq!(rig.serves("x"), None);
+
+    *a.refused_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    a.slow_gate.add_permits(1);
+    let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        rig.status.slow_reads() == 0
+    });
+    assert!(ended.await, "the left read ends");
+    // the next pass cannot ask for the key at all, so what it knows of the file is what the left read gave
+    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    let before = rig.status.passes();
+    rig.tick_until("the next pass", || rig.status.passes() > before)
+        .await;
+    assert_eq!(rig.serves("x"), None);
+    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.refused_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    rig.tick_until("served whole", || rig.serves("x") == Some(2))
+        .await;
+    rig.stopped().await;
+}
+
+/// A file that a read found missing, or that failed before a listing which does not tell all of its prefix, does not
+/// hold its flag set again when a later read of it hangs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_ended_without_content_holds_its_set_no_more() {
+    struct Case {
+        name: &'static str,
+        key: &'static str,
+        error: fn() -> SourceError,
+        /// Files of the prefix `d/`, which a second flag set names; none: no such set.
+        folder: usize,
+    }
+    let cases = [
+        Case {
+            name: "a read that found no object",
+            key: "g.yaml",
+            error: || SourceError::NotFound,
+            folder: 0,
+        },
+        Case {
+            name: "a hidden file under a listed prefix",
+            key: "d/.g.yaml",
+            error: || SourceError::failed("down"),
+            folder: 1,
+        },
+        Case {
+            name: "a file beyond the key bound of a listed prefix",
+            key: "d/zz.yaml",
+            error: || SourceError::failed("down"),
+            folder: 1001,
+        },
+    ];
+    for case in cases {
+        let a = Double::new(&set_of(&[case.key, "h.yaml"]), ONE);
+        a.put(case.key, &ONE.replace("one:", "other:"));
+        a.put("h.yaml", ONE);
+        if case.folder > 0 {
+            a.put(
+                "sets/y.yaml",
+                "name: y\npublic: true\nflags:\n  - prefix: d/\n",
+            );
+        }
+        for n in 0..case.folder {
+            a.put(
+                &format!("d/a{n:04}.yaml"),
+                &ONE.replace("one:", &format!("f{n}:")),
+            );
+        }
+        *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("h.yaml");
+        // the reads of the folder are not the ones under test
+        *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = after_the_start(&a, &set_of(&[case.key, "h.yaml"]), &reads).await;
+        rig.ticks_until(case.name, || *a.parked.borrow() >= 1).await;
+        let failed = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            a.answered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|key| key == case.key)
+        });
+        assert!(failed.await, "{}", case.name);
+        leave_reads(&rig, &reads, 2).await;
+        assert_eq!(rig.serves("x"), None, "{}", case.name);
+
+        *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.key);
+        rig.ticks_until(case.name, || *a.parked.borrow() >= 2).await;
+        leave_reads(&rig, &reads, 3).await;
+        a.slow_gate.add_permits(1);
+        // the hung file does not end in this test: the set is served without it or not at all
+        rig.tick_until(case.name, || rig.serves("x") == Some(1))
+            .await;
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `yamlProblem`: a flag set file that does not decode is told by its line and the kind of the problem, never
+/// by its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flag_set_file_that_does_not_decode_is_told_by_its_kind() {
+    let cases = [
+        ("name: x\npublic: true\nnope: 1\n", "line 3: unknown field"),
+        ("name: x\npublic: true\nflags: 5\n", "line 3: wrong type"),
+        ("name: x\n\tpublic: true\n", "line 2: syntax error"),
+    ];
+    for (text, told) in cases {
+        let a = Double::new(text, ONE);
+        let rig = Rig::start(&[Arc::clone(&a)]);
+        rig.passes(1).await;
+        let reasons = slow_of_info(&rig)[1].to_string();
+        assert!(
+            reasons.contains(&format!("not a flag set file: {told}\"")),
+            "{told}: {reasons}"
+        );
+        rig.stopped().await;
+    }
+}
+
+/// A file that the start deadline cuts, not one that was left early, was never read: its flag set is not served
+/// without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_the_start_deadline_cuts_keeps_its_set_back() {
+    let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
+    a.put("g.yaml", &ONE.replace("one:", "other:"));
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(&[Arc::clone(&a)], &[0], None, None, Some(reads));
+    a.parked().await;
+    rig.status.pass_start_deadline();
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), None);
+    rig.tick_until("served whole", || rig.serves("x") == Some(2))
+        .await;
+    rig.stopped().await;
+}
