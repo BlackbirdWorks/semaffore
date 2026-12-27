@@ -27,7 +27,7 @@ use std::time::Duration;
 use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
-use glide::{GlideClient, GlideClusterClient, ServerCredentials, pipe};
+use glide::{GlideClient, GlideClusterClient, pipe};
 use semaffore_core::{Class, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
@@ -418,7 +418,7 @@ struct Link {
     connect_timeout: Duration,
     /// The roots the client trusts as PEM texts: set when TLS is on.
     tls: Option<Vec<Vec<u8>>>,
-    credentials: Option<ServerCredentials>,
+    login: connect::Login,
     db: i64,
     read_only_endpoint: bool,
 }

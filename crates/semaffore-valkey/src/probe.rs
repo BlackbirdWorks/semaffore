@@ -6,10 +6,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{
-    Client, Failure, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of,
-    probe_commands, slots::slot_groups,
+    Client, Failure, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, classify_check,
+    pipeline_of, probe_commands, slots::slot_groups,
 };
-use crate::connector;
+use crate::{connect::Login, connector};
 
 impl ValkeyStore {
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
@@ -183,14 +183,31 @@ impl ValkeyStore {
     /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
     /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
     async fn failed_class(&self, err: &GlideError) -> Class {
-        class_of(self.dial.as_ref(), err).await
+        self.named(class_of(self.dial.as_ref(), err).await).await
     }
 
     /// A try that was not answered: why the connection cannot be made, else a timeout.
     async fn unreached(&self) -> Class {
-        match &self.dial {
+        let class = match &self.dial {
             Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
             None => Class::Timeout,
+        };
+        self.named(class).await
+    }
+
+    /// GLIDE dials a lost connection again by itself and tells a refused login as nothing but a timeout, so a timeout
+    /// of a connection with a password is asked again: one client of its own, with the secret as it is now.
+    async fn named(&self, class: Class) -> Class {
+        if class != Class::Timeout || matches!(self.cluster_link.login, Login::Without) {
+            return class;
+        }
+        let mut link = self.cluster_link.clone();
+        link.addresses.truncate(1);
+        // the static way tells a refused login as a timeout
+        link.read_only_endpoint = false;
+        match tokio::time::timeout(self.connect_timeout, Box::pin(link.standalone(false))).await {
+            Ok(Err(err)) if classify_check(&err) == Class::Auth => Class::Auth,
+            _ => class,
         }
     }
 

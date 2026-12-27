@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    AttemptId, BoxFuture, BreakerTuning, Check, Class, FlushSettings, Flusher, OnExhausted,
-    ProbePlan, ProbeSegment, RetrySettings, SegmentSetup, Segments, Settlement, SnapshotProbe,
-    Store, StoreError, SystemTicker, Trace, UsageError, UsageLedger, UsageRecord, UsageSink,
-    Waiter, default_key,
+    AttemptId, BoxFuture, BreakerTuning, Check, CheckTally, Checked, Class, FlushSettings, Flusher,
+    OnExhausted, ProbePlan, ProbeSegment, RetrySettings, SegmentSetup, Segments, Settlement,
+    SnapshotProbe, Store, StoreError, SystemTicker, TimerWaiter, Trace, UsageError, UsageLedger,
+    UsageRecord, UsageSink, Waiter, default_key, run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -2965,10 +2965,7 @@ const FAR: &str = "1m";
 
 /// [`FAR`] as the bound of the segments, which is 2 s unless it is set.
 fn far_call() -> semaffore_core::CallBound {
-    semaffore_core::CallBound::new(
-        Some(Duration::from_secs(60)),
-        Arc::new(semaffore_core::TimerWaiter),
-    )
+    semaffore_core::CallBound::new(Some(Duration::from_secs(60)), Arc::new(TimerWaiter))
 }
 
 const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown}\n";
@@ -3827,7 +3824,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
         states: semaffore_core::ConnStates::default(),
-        call: semaffore_core::CallBound::new(None, Arc::new(semaffore_core::TimerWaiter))
+        call: semaffore_core::CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(cooldown)))),
         stores: BTreeMap::from([("v".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -4589,4 +4586,221 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
     )
     .await;
     assert!(followed, "the silent node connection was never replaced");
+}
+
+/// A password of this run only.
+fn password(which: u8) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("pw{which}-{nanos:x}-{}", std::process::id())
+}
+
+const ROTATED: &str = "segments:
+  - {name: s, connection: v, mode: lookup, onError: unknown}
+  - {name: snap, connection: v, mode: snapshot, version: {key: snap-version, interval: 1s}}
+";
+
+/// A server with the ACL user `relay`, the password file of the relay, and a store that logs in with it.
+struct Rotation {
+    server: Server,
+    file: tempfile::NamedTempFile,
+    old: String,
+    new: String,
+}
+
+impl Rotation {
+    async fn start(tag: &str) -> Self {
+        let server = Server::start(tag).await;
+        let (old, new) = (password(1), password(2));
+        server.cli(&[
+            "ACL",
+            "SETUSER",
+            "relay",
+            "on",
+            &format!(">{old}"),
+            "~*",
+            "&*",
+            "+@all",
+        ]);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{old}\n")).unwrap();
+        Self {
+            server,
+            file,
+            old,
+            new,
+        }
+    }
+
+    async fn store(&self) -> Arc<ValkeyStore> {
+        let extra = format!(
+            ", username: relay, password: {{fromFile: \"{}\"}}",
+            self.file.path().display()
+        );
+        let store = self.server.store_with(&extra).await;
+        assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+        store
+    }
+
+    fn write_file(&self) {
+        std::fs::write(self.file.path(), format!("{}\n", self.new)).unwrap();
+    }
+
+    fn acl(&self, rule: &str) {
+        assert_eq!(self.server.cli(&["ACL", "SETUSER", "relay", rule]), "OK");
+    }
+
+    fn drop_connections(&self) {
+        let dropped = self.server.cli(&["CLIENT", "KILL", "USER", "relay"]);
+        assert_ne!(dropped, "0", "no connection was logged in as the user");
+    }
+
+    fn no_password_in(&self, text: &str) {
+        assert!(!text.contains(&self.old), "the old password was logged");
+        assert!(!text.contains(&self.new), "the new password was logged");
+    }
+}
+
+/// Writes one count as the exporter does: a write with no answer is settled by its marker and sent again only when it
+/// was not applied.
+async fn export_once(sink: &ValkeyUsageSink, records: &[UsageRecord]) {
+    let mut lost = None;
+    let written = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            if let Some(attempt) = lost.take() {
+                match sink.settle(attempt).await {
+                    Settlement::Applied => return true,
+                    Settlement::NotApplied => {}
+                    _ => {
+                        lost = Some(attempt);
+                        return false;
+                    }
+                }
+            }
+            match sink.export(records, 0).await {
+                Ok(()) => true,
+                Err(UsageError::Lost(attempt)) => {
+                    lost = Some(attempt);
+                    false
+                }
+                Err(_) => false,
+            }
+        },
+    )
+    .await;
+    assert!(written, "the usage was not written");
+}
+
+async fn answers(segments: &Segments, id: &str) -> bool {
+    state(segments, "s", id).await == (SegmentState::Member, false)
+}
+
+/// The safe order: the new password is added on the server, the file is written, the old one is removed, and the
+/// connections are dropped. The relay reads the file again for the client it makes and goes on, with no restart.
+#[tokio::test]
+async fn a_rotated_password_file_is_read_again() {
+    let log = capture_logs();
+    let row = Rotation::start("rotate").await;
+    let set = default_key("", "s", semaffore_config::Layout::Set);
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    row.server.cli(&["SADD", &set, "alice", "bob"]);
+    row.server.cli(&["SADD", &snap, "alice"]);
+    row.server.cli(&["SET", "snap-version", "1"]);
+    let segments = segments(row.store().await, ROTATED);
+    let sink = usage_sink(row.store().await, Retention::default());
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(tick_next(&segments).await, 0);
+    assert!(answers(&segments, "alice").await);
+    export_once(&sink, &[record("s", "a", 3, NOW)]).await;
+
+    row.acl(&format!(">{}", row.new));
+    row.write_file();
+    row.acl(&format!("<{}", row.old));
+    row.drop_connections();
+
+    export_once(&sink, &[record("s", "a", 4, NOW)]).await;
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || { answers(&segments, "bob").await }
+        )
+        .await,
+        "the lookups never answered again: {}",
+        log.text()
+    );
+    row.server.cli(&["SADD", &snap, "carol"]);
+    row.server.cli(&["SET", "snap-version", "2"]);
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                tick_next(&segments).await;
+                state(&segments, "snap", "carol").await.0 == SegmentState::Member
+            }
+        )
+        .await,
+        "the snapshot never followed the change: {}",
+        log.text()
+    );
+    export_once(&sink, &[record("s", "a", 5, NOW)]).await;
+    assert_eq!(
+        row.server
+            .cli(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
+        "12"
+    );
+    row.no_password_in(&log.text());
+}
+
+/// The unsafe order: the server changes before the file. The lookups follow `onError`, the connection check says
+/// `auth`, and the relay recovers by itself once the file has the new value.
+#[tokio::test]
+async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
+    let log = capture_logs();
+    let row = Rotation::start("rotate-late").await;
+    let set = default_key("", "s", semaffore_config::Layout::Set);
+    row.server.cli(&["SADD", &set, "alice", "bob"]);
+    let store = row.store().await;
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), ROTATED);
+    assert!(answers(&segments, "alice").await);
+    store.declare(&ProbePlan::of(&[seg("lookup", &set, false, None)]));
+    assert_eq!(store.probe().await, Check::Passed);
+
+    row.acl("resetpass");
+    row.acl(&format!(">{}", row.new));
+    row.drop_connections();
+
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::Unknown, true)
+    );
+    assert_eq!(store.probe().await, Check::Failed(Class::Auth, ""));
+    let (_stopper, stop) = tokio::sync::watch::channel(false);
+    let checked = Checked {
+        name: "v",
+        store: store.as_ref(),
+        bound: scaled(Duration::from_secs(20)),
+    };
+    run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
+    assert_eq!(log.lines_with("error=auth cause="), 1, "{}", log.text());
+
+    row.write_file();
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || { answers(&segments, "bob").await }
+        )
+        .await,
+        "the lookups never recovered: {}",
+        log.text()
+    );
+    assert_eq!(store.probe().await, Check::Passed);
+    row.no_password_in(&log.text());
 }

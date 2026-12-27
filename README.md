@@ -130,6 +130,22 @@ INFO a segment metadata format is supported again      connection=main segment=s
 
 To recover, upgrade the relay, or have the writer write format `1` again.
 
+## Rotating a Valkey password
+
+A connection whose `password` is `{fromFile: PATH}` reads the file again for every client it makes, so a password is
+rotated with no restart and no `SIGHUP`. A password from `fromEnv` or `fromEnvB64` is read at the start only.
+
+In this order, with a server ACL user:
+
+1. Add the new password to the user, beside the old one (`ACL SETUSER <user> ><new>`).
+2. Write the new password to the file.
+3. Remove the old password (`ACL SETUSER <user> <<old>`).
+
+Connections that are open stay logged in. When one is lost, its redial with the old password is refused, and the relay
+makes a new client with the password of the file once calls go unanswered. Until then lookups follow `onError`.
+If the server is changed before the file, the same holds until the file has the new value, and the connection check
+says `auth`. A file that holds nothing or only white space is refused at the start.
+
 ## Flag set files
 
 A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as

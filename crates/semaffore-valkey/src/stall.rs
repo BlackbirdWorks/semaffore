@@ -266,8 +266,9 @@ impl Remaker {
             }
             Some(Ok(None)) => None,
             Some(Err(err)) => {
-                tracing::warn!(connection = %name, "the valkey client could not be made again");
-                Some(classify_check(&err))
+                let class = classify_check(&err);
+                tracing::warn!(connection = %name, error = %class.word(), "the valkey client could not be made again");
+                Some(class)
             }
             None => {
                 tracing::warn!(connection = %name, "the valkey client could not be made again");
