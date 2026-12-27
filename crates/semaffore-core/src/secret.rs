@@ -4,6 +4,8 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use semaffore_config::Secret;
 
+use crate::scrub::redact_in_panics;
+
 /// The padding `=` of a value removed, as semaphore `stripPadding`: none is accepted; with padding the value is whole
 /// groups of 4 with exactly the padding its last group needs, and `=` appears nowhere else.
 fn strip_padding(text: &str) -> Option<&str> {
@@ -53,24 +55,28 @@ pub fn decode_base64(text: &str) -> Option<String> {
 #[error("the secret cannot be resolved")]
 pub struct Unresolved;
 
+/// Every value read here is one that no panic message may carry, whoever asked for it and however often it is read.
 async fn secret_text(
     secret: &Secret,
     var: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, Unresolved> {
-    if let Some(name) = secret.from_env.as_deref().filter(|n| !n.is_empty()) {
-        return var(name).map(Some).ok_or(Unresolved);
-    }
-    if let Some(name) = secret.from_env_b64.as_deref().filter(|n| !n.is_empty()) {
+    let value = if let Some(name) = secret.from_env.as_deref().filter(|n| !n.is_empty()) {
+        var(name).ok_or(Unresolved)?
+    } else if let Some(name) = secret.from_env_b64.as_deref().filter(|n| !n.is_empty()) {
         let text = var(name).ok_or(Unresolved)?;
-        return decode_base64(&text).map(Some).ok_or(Unresolved);
-    }
-    let Some(path) = secret.from_file.as_deref().filter(|p| !p.is_empty()) else {
+        // as written too: it may be wrapped, which is not the form the scrubber makes
+        redact_in_panics(&text);
+        decode_base64(&text).ok_or(Unresolved)?
+    } else if let Some(path) = secret.from_file.as_deref().filter(|p| !p.is_empty()) {
+        let text = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|_| Unresolved)?;
+        text.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
         return Ok(None);
     };
-    let text = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|_| Unresolved)?;
-    Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
+    redact_in_panics(&value);
+    Ok(Some(value))
 }
 
 /// Gives the value of an environment variable by name, `None` when it is not set. `main` is the one that reads the

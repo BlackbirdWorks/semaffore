@@ -400,7 +400,7 @@ impl Reads {
                         .await
                         .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
                         .unwrap_or_else(|payload| {
-                            let panic = crate::panic_message(&*payload);
+                            let panic: &str = &crate::panic_message(&*payload);
                             tracing::error!(
                                 object = %name,
                                 panic,

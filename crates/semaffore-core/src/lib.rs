@@ -34,6 +34,7 @@ mod report;
 mod round;
 mod rulefail;
 mod scheduled;
+mod scrub;
 mod secret;
 mod segments;
 mod source;
@@ -85,6 +86,7 @@ pub use report::{
 pub use round::{Long, Round};
 pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
+pub use scrub::{redact_in_panics, redact_url_password_in_panics};
 pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,

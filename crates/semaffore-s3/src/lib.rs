@@ -42,7 +42,8 @@ use thiserror::Error;
 
 use semaffore_core::{
     Attr, BoxFuture, Child, FolderPage, Limit, Lookup, MAX_OBJECT_BYTES, Object, ObjectInfo,
-    PassTrace, Source, SourceError, SpanKind, TimedCall, Version, resolve_secret_with,
+    PassTrace, Source, SourceError, SpanKind, TimedCall, Version, redact_in_panics,
+    redact_url_password_in_panics, resolve_secret_with,
 };
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
@@ -295,6 +296,20 @@ fn timeouts(connection: &S3Connection, attempts: u32) -> TimeoutConfig {
         .build()
 }
 
+/// The credentials the default chain of the SDK takes from the environment: no panic message may carry them.
+fn redact_environment(var: &Lookup) {
+    for name in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    ] {
+        if let Some(value) = var(name) {
+            redact_in_panics(&value);
+        }
+    }
+}
+
 /// `client.retryMode: adaptive`; the other values are refused by [`S3Source::connect`].
 fn adaptive(connection: &S3Connection) -> bool {
     connection
@@ -420,6 +435,17 @@ impl S3Source {
         var: &Lookup,
     ) -> Result<Self, S3BuildError> {
         let (bucket, attempts) = Self::settings(name, connection)?;
+        redact_environment(var);
+        let sts = connection.credentials.as_ref();
+        for url in [
+            connection.endpoint.as_deref(),
+            sts.and_then(|block| block.sts_endpoint.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            redact_url_password_in_panics(url);
+        }
         let backoff = connection
             .retry
             .and_then(|r| r.max_backoff)
@@ -876,6 +902,7 @@ impl WebIdentity {
         let token = tokio::fs::read_to_string(&self.token_file)
             .await
             .map_err(CredentialsError::provider_error)?;
+        redact_in_panics(&token);
         let issued = self
             .sts
             .assume_role_with_web_identity()
@@ -889,6 +916,9 @@ impl WebIdentity {
             .ok_or_else(|| CredentialsError::unhandled("the answer has no credentials"))?;
         let expiry =
             SystemTime::try_from(issued.expiration).map_err(CredentialsError::unhandled)?;
+        redact_in_panics(&issued.access_key_id);
+        redact_in_panics(&issued.secret_access_key);
+        redact_in_panics(&issued.session_token);
         Ok(Credentials::new(
             issued.access_key_id,
             issued.secret_access_key,

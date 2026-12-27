@@ -968,7 +968,7 @@ fn watch_work(
                                     .await;
                             });
                             if let Err(payload) = read.catch_unwind().await {
-                                let panic = crate::panic_message(&*payload);
+                                let panic: &str = &crate::panic_message(&*payload);
                                 tracing::error!(connection = %name, panic, "a segment pass panicked; the next due tick reads again");
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

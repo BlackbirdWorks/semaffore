@@ -124,7 +124,8 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
   old keys is refused, and the refusal names the replacement. Decided by the maintainer on 2026-12-26.
 - A flag with `disable: true` and no scheduled rollout does not ask its lookup segments: its evaluation has no
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
-  is as semaphore's.
+  is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
+  maintainer on 2026-12-27.
 - `segments.resolver.default.concurrency` is an addition of this relay: `limit` caps the lookup calls that run at once
   on one segment connection (0 or unset: no cap). A call over it does not wait: its lookups follow `onError` with
   `STORE_ERROR`. Lookups that share a running call take no place, and a refusal does not count for the breaker.

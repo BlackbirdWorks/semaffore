@@ -59,7 +59,7 @@ fn spawn_logged<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(move || {
         dispatcher::with_default(&logs, || {
             catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|payload| {
-                let panic = crate::panic_message(&*payload);
+                let panic: &str = &crate::panic_message(&*payload);
                 tracing::error!(panic, "the parse of a fetched document panicked");
                 resume_unwind(payload)
             })

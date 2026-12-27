@@ -360,7 +360,7 @@ impl Dial {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(payload) => {
-                    let panic = semaffore_core::panic_message(&*payload);
+                    let panic: &str = &semaffore_core::panic_message(&*payload);
                     tracing::error!(connection = %self.name, panic, "the valkey dial panicked: the connection is dialled again");
                     self.phases
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));

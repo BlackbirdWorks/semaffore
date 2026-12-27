@@ -623,6 +623,10 @@ impl ValkeyStore {
         conn: &ValkeyConnection,
         var: &Lookup,
     ) -> Result<Login, ValkeyBuildError> {
+        // an address can be written as `user:password@host:port`
+        for address in &conn.addresses {
+            semaffore_core::redact_url_password_in_panics(address);
+        }
         let Some(secret) = conn.password.as_ref() else {
             return Ok(Login::Without);
         };

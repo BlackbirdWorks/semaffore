@@ -9,6 +9,7 @@ use semaffore_config::ApiKey;
 use tokio::sync::watch;
 
 use super::{Snapshot, Status};
+use crate::scrub::redact_api_keys;
 use crate::{
     Change, ContentDigest, DEFINED_TWICE, Followed, Looked, Parse, Parses, changes::ChangeSink,
     inprocess::InlineLimits, rulefail::RuleFailureLog, segments::SegmentConflict,
@@ -390,6 +391,14 @@ impl Registry {
         snapshot.number = previous.number.saturating_add(1);
         snapshot.rekey(&previous.hasher);
         snapshot.guard(Arc::clone(&writer.admin));
+        // here, on a publication, and never on a request: no panic message may carry a key of a flag set
+        redact_api_keys(
+            snapshot
+                .sets
+                .values()
+                .chain(&snapshot.public)
+                .flat_map(|set| set.api_keys.iter().map(ApiKey::expose)),
+        );
         self.tell_collisions(&mut writer.told, &snapshot);
         tell_conflicts(&mut writer.told_conflicts, &snapshot);
         if let Some(ledger) = &writer.usage {

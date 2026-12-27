@@ -104,7 +104,7 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     tokio::select! {
         done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
             |payload| {
-                let panic = crate::panic_message(&*payload);
+                let panic: &str = &crate::panic_message(&*payload);
                 tracing::error!(panic, "a flag source pass panicked; the previous state stays");
                 Ended::Failed
             },
@@ -467,7 +467,7 @@ impl Supervisor {
         let entry = self.running.remove(position);
         self.count.live.store(self.running.len(), Ordering::SeqCst);
         if let Some(payload) = panicked {
-            let panic = crate::panic_message(&*payload);
+            let panic: &str = &crate::panic_message(&*payload);
             tracing::error!(
                 panic,
                 "a flag source lane task panicked outside a pass and ended"
@@ -735,7 +735,7 @@ pub async fn run_lanes(
                     .map(|restored| {
                         restored
                             .map_err(|payload| {
-                                let panic = crate::panic_message(&*payload);
+                                let panic: &str = &crate::panic_message(&*payload);
                                 tracing::error!(
                                     panic,
                                     "the restore from the cache directory panicked, nothing is saved until a restart"

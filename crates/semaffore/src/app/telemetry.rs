@@ -7,6 +7,7 @@ use semaffore_http::Settings;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
 use std::collections::BTreeMap;
 use std::io;
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -201,13 +202,27 @@ pub fn log_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         if !tracing::dispatcher::has_been_set() {
-            before(panic);
+            // the earlier hook prints the payload as it is, so it gets only one that holds no secret
+            let payload = panic.payload();
+            let raw = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+            if raw.is_none_or(|raw| raw == semaffore_core::panic_message(payload)) {
+                before(panic);
+            } else {
+                let _ = writeln!(
+                    io::stderr(),
+                    "panic: {}",
+                    semaffore_core::panic_message(payload)
+                );
+            }
             return;
         }
         let location = panic
             .location()
             .map_or_else(String::new, ToString::to_string);
-        let panic = semaffore_core::panic_message(panic.payload());
+        let panic: &str = &semaffore_core::panic_message(panic.payload());
         tracing::error!(location = %location, panic, "panic");
     }));
 }
@@ -235,6 +250,9 @@ impl Telemetry {
 
     pub(super) async fn start(bootstrap: &Bootstrap, version: &str, variables: &Variables) -> Self {
         let tracing = bootstrap.observability.tracing.as_ref();
+        if let Some(endpoint) = tracing.and_then(|tracing| tracing.otlp_endpoint.as_deref()) {
+            semaffore_core::redact_url_password_in_panics(endpoint);
+        }
         let traces_on = semaffore_otel::enabled(tracing, variables);
         let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
         let info = describe::of_bootstrap(bootstrap, variables);

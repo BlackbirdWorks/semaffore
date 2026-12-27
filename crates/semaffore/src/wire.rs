@@ -145,7 +145,10 @@ pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKe
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
         match key {
-            AdminKey::Plain(plain) => keys.push(plain.clone()),
+            AdminKey::Plain(plain) => {
+                semaffore_core::redact_in_panics(plain.expose());
+                keys.push(plain.clone());
+            }
             AdminKey::Secret(secret) => {
                 let text = semaffore_core::resolve_secret_with(Some(secret), var)
                     .await
@@ -1281,6 +1284,10 @@ fn pem_secret(
     };
     if text.trim().is_empty() {
         return Err(fail(format!("environment variable {shown} is empty")));
+    }
+    // the certificate is public, the private key is not
+    if key == "key" {
+        semaffore_core::redact_in_panics(&text);
     }
     Ok(text.into_bytes())
 }
