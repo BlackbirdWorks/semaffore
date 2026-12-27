@@ -111,6 +111,41 @@ fn want(rows: &[(&str, u64)]) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// Two exporters of one ledger: the store of the first refuses one write as read-only.
+fn two_flushers(ledger: &Arc<UsageLedger>) -> [Arc<Flusher>; 2] {
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.script([Err(UsageError::ReadOnly)]);
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(ledger),
+        sink,
+        // room for one owed record: the second one of the failed flush is dropped by the bound
+        FlushSettings {
+            max_queued: Some(1),
+            ..FlushSettings::default()
+        },
+    ));
+    // a second exporter of the same ledger, whose store takes everything: each counts for itself
+    let second = Arc::new(flusher.another(
+        "other",
+        Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ));
+    [flusher, second]
+}
+
+/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
+fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u64> {
+    let mut all = want(rows);
+    let names = ["dropped", "flush_failures", "lost", "queued", "sent"];
+    for (exporter, values) in ["usage", "other"].into_iter().zip(usage) {
+        for (name, value) in names.into_iter().zip(values) {
+            all.insert(format!("semaffore.usage.{name} {exporter},valkey"), value);
+        }
+    }
+    all
+}
+
 /// One place that passed 90 s before the clock of the export, and one that never did.
 fn two_places() -> LoadReport {
     LoadReport {
@@ -157,26 +192,9 @@ async fn the_state_of_the_relay_is_exported() {
     )
     .unwrap();
     let ledger = Arc::new(UsageLedger::new());
-    let sink = Arc::new(MemoryUsageSink::new());
-    sink.script([Err(UsageError::ReadOnly)]);
-    let flusher = Arc::new(Flusher::new(
-        "usage",
-        Arc::clone(&ledger),
-        sink,
-        // room for one owed record: the second one of the failed flush is dropped by the bound
-        FlushSettings {
-            max_queued: Some(1),
-            ..FlushSettings::default()
-        },
-    ));
+    let [flusher, second] = two_flushers(&ledger);
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    // a second exporter of the same ledger, whose store takes everything: each counts for itself
-    let second = Arc::new(flusher.another(
-        "other",
-        Arc::new(MemoryUsageSink::new()),
-        FlushSettings::default(),
-    ));
     status.set_adapters(
         Stores(BTreeMap::new()),
         vec![Arc::clone(&flusher), Arc::clone(&second)],
@@ -190,18 +208,9 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
-        ("semaffore.usage.dropped usage,valkey", 0),
-        ("semaffore.usage.dropped other,valkey", 0),
-        ("semaffore.usage.flush_failures usage,valkey", 0),
-        ("semaffore.usage.flush_failures other,valkey", 0),
-        ("semaffore.usage.lost usage,valkey", 0),
-        ("semaffore.usage.lost other,valkey", 0),
-        ("semaffore.usage.queued usage,valkey", 0),
-        ("semaffore.usage.queued other,valkey", 0),
-        ("semaffore.usage.sent usage,valkey", 0),
-        ("semaffore.usage.sent other,valkey", 0),
     ];
-    assert_eq!(exported(&metrics, &exporter), want(&start));
+    let start = with_usage(&start, [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+    assert_eq!(exported(&metrics, &exporter), start);
 
     let mut report = two_places();
     report.place.invalid_count = 4;
@@ -238,18 +247,9 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsource.passes control/flagsets/,ok", 3),
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
-        ("semaffore.usage.dropped usage,valkey", 1),
-        ("semaffore.usage.dropped other,valkey", 0),
-        ("semaffore.usage.flush_failures usage,valkey", 1),
-        ("semaffore.usage.flush_failures other,valkey", 0),
-        ("semaffore.usage.lost usage,valkey", 0),
-        ("semaffore.usage.lost other,valkey", 0),
-        ("semaffore.usage.queued usage,valkey", 1),
-        ("semaffore.usage.queued other,valkey", 0),
-        ("semaffore.usage.sent usage,valkey", 0),
-        ("semaffore.usage.sent other,valkey", 2),
     ];
-    assert_eq!(exported(&metrics, &exporter), want(&after));
+    let after = with_usage(&after, [[1, 1, 0, 1, 0], [0, 0, 0, 0, 2]]);
+    assert_eq!(exported(&metrics, &exporter), after);
     let named = [
         "semaffore.flagsets.refused ",
         "semaffore.flagsets.served ",
