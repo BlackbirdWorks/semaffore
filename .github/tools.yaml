@@ -41,6 +41,20 @@ tools:
     url: https://github.com/rust-cross/cargo-zigbuild/releases/download/v{version}/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
     sha256: 58b40e7992d49d967f0f024577d608524ef10dc125ea6edc5aa9ab5828c80ecd
     strip_components: 1
+  # the same two for the arm64 leg of the release build
+  zig-aarch64:
+    version: "0.15.2"
+    url: https://ziglang.org/download/{version}/zig-aarch64-linux-{version}.tar.xz
+    sha256: 958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
+    binary: zig
+    tree: true
+    strip_components: 1
+  cargo-zigbuild-aarch64:
+    version: "0.25.1"
+    url: https://github.com/rust-cross/cargo-zigbuild/releases/download/v{version}/cargo-zigbuild-aarch64-unknown-linux-gnu.tar.xz
+    sha256: 87ebabb438bd71cc31c1a8602dd9e1d7c227f84aa120f85d57b3477d3bab9c38
+    binary: cargo-zigbuild
+    strip_components: 1
   cargo-about:
     version: "0.9.3"
     url: https://github.com/EmbarkStudios/cargo-about/releases/download/{version}/cargo-about-{version}-x86_64-unknown-linux-musl.tar.gz

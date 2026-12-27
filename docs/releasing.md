@@ -6,11 +6,10 @@
    The release build is checked by the release workflow's dry run, not by CI, so run a dry run before a release.
 2. Run the `Release` workflow (Actions, "Run workflow") with "Use workflow from" set to `main`:
    - `bump`: `patch`, `minor` or `major`, applied to the highest stable `vX.Y.Z` tag. No stable tag yet: `v0.1.0`.
-   - `dry_run`: on by default. A dry run prints the planned tag, builds the archives and the image for both
-     architectures, runs `goreleaser check`, checks that the amd64 image prints the planned version, packs the
-     profile-optimised binaries a second time as `release` does and checks the SBOMs of those archives, and publishes
-     nothing; it may run on any branch. A dry run fails, in its job `outcome of the run`, when a PGO step of any job did
-     not do its work (a release ships the plain binary then). Turn it off for a real release.
+   - `dry_run`: on by default. A dry run prints the planned tag, builds both binaries with PGO as a release does, packs
+     them into the archives and the image for both architectures, runs `goreleaser check`, checks the SBOMs, checks that
+     the amd64 image prints the planned version, and publishes nothing; it may run on any branch. Turn it off for a real
+     release.
 3. A real run: `plan` computes the tag, `build` compiles, `create tag` tags the built commit, `release` pushes the image
    under a staging tag and creates a draft GitHub Release, `images` signs and attests the digest, `verify` checks
    everything (signatures, attestations, and that the image of each platform and the binary of each archive print the
@@ -33,38 +32,29 @@ A release builds each binary with profile-guided optimisation (PGO). The profile
 against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
 `toolkit rust pgo` runs it as `.github/pgo-workload.yaml` says. No profile is committed: each release gathers its own.
 
-| Binary | Instrumented build | Training run | Optimised build | Optimised binary answers the workload |
-|---|---|---|---|---|
-| Linux amd64 | x86_64 runner | the same runner | x86_64 runner | in the optimised build, same runner |
-| Linux arm64 | x86_64 runner, cross-built | `ubuntu-24.04-arm` runner | x86_64 runner, cross-built | afterwards, in its own job on `ubuntu-24.04-arm` |
+The job `build` runs once per architecture, on a native runner of it:
 
-Both builds of a target use the same builder (`cargo zigbuild` in a release) on the same host architecture. Build
-scripts and procedural macros get other metadata hashes from another builder or host, and so do the symbol names of
-the crates that use them. Such a profile matches nothing, and the compiler says nothing by default.
+| Binary | Runner | Steps on that runner |
+|---|---|---|
+| Linux amd64 | `ubuntu-24.04` | instrumented build, training run, optimised build |
+| Linux arm64 | `ubuntu-24.04-arm` | instrumented build, training run, optimised build |
 
-The optimised build therefore counts the workspace functions that have no record in the profile. Above 200 of them
-the build counts as failed, and the plain binary ships.
+Both builds of a target use `cargo zigbuild` (glibc 2.36) and `cargo auditable` on the same host. Build scripts and
+procedural macros get other metadata hashes from another builder or host, and so do the symbol names of the crates that
+use them; such a profile matches nothing. The optimised build therefore fails when more than 200 workspace functions
+have no record in the profile.
 
-The plain build is made first, and only a finished, checked optimised binary replaces it. The amd64 one is replaced
-when the optimised build has answered the whole training workload. The arm64 one cannot run where it is built: the
-`arm64 optimised binary check` job runs the same workload against it on an arm64 runner (no profile is collected), and
-the `release` job takes it only when that step succeeded. When it fails, the job log holds the end of the relay log.
+Before the upload, each optimised binary is smoke tested on its own runner: it starts on a small configuration with a
+file source, must answer `/readyz`, `/health` and one OFREP evaluation, and must stop with status 0 on SIGTERM. The
+binaries are not run against the workload (the training run uses the instrumented binary only), and arm64 is not
+benchmarked. `verify` asks each published binary and image for its version, arm64 under QEMU.
 
-When a PGO step fails, the release goes on with the plain binary of that platform and the run says so in a warning and
-in its summary: read the summary of a release run. The job `outcome of the run` repeats these warnings per job. For a
-step whose command failed, it names the exit status and the first error line of its output (its last line when there
-is no error line); a build or training that fails inside the optimised build step is named the same way in its
-warning. A step that was stopped by its time limit, and a failed download or upload, is named with its outcome only;
-the step log has the rest.
+There is no plain fallback: when a PGO step or the smoke test fails, the run fails and nothing is published.
 
-The summaries of `build` (amd64) and `arm64 optimised binary check` (arm64) hold the requests per second, p50 and p99
-of the training workload against the plain and the optimised binary. A step of its own measures them, after everything
-that ships. The release notes end with the same lines; a platform that was not measured has no line there, or a "not measured" one. A measured arm64 line does not say that the optimised arm64 binary shipped: when its download or check fails, the plain one ships. Measuring cannot change a binary, and its 15 minutes are inside the job's time limit. The publish waits
-for both jobs, so measuring can delay it by up to 15 minutes in each. It reports and gates nothing: when it fails, the
-summary says "not measured", the job `outcome of the run` does not repeat it, and the same binaries ship. A dry run
-builds and checks the same way and publishes nothing; it lists the size and SHA-256 of the optimised binaries. The
-optimised binary is not bit-for-bit reproducible, because each profile run differs a little; signatures, attestations
-and SBOMs are made of the file that is published.
+The summary of `build x86_64` holds the requests per second, p50 and p99 of the training workload against a plain and
+the optimised binary, and the release notes end with the same lines. This is a report only: when it fails, the summary
+says "not measured" and the same binaries ship. The optimised binary is not bit-for-bit reproducible, because each
+profile run differs a little; signatures, attestations and SBOMs are made of the file that is published.
 
 To build one yourself (`toolkit` of the pinned version, Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 
