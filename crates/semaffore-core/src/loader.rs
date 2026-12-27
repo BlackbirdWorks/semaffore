@@ -42,7 +42,6 @@ mod publish;
 mod restore;
 mod served;
 mod slow;
-mod told;
 
 use crate::{
     BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
@@ -73,6 +72,7 @@ use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
+use problems::Told;
 use problems::told_as;
 use publish::Publishing;
 use restore::Unlisted;
@@ -98,7 +98,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::watch;
-use told::Told;
 
 const NO_SOURCE: &str = "needs at least one source";
 
@@ -770,6 +769,7 @@ type Namers = Arc<Mutex<BTreeMap<(String, String), usize>>>;
 
 /// Loads flag sets and publishes them.
 pub struct Loader {
+    // what one pass makes is in `pass`; every other field lives across passes
     cfg: LoaderConfig,
     // the most flag set files a pass takes from one place
     max_objects: usize,
@@ -786,7 +786,9 @@ pub struct Loader {
     objects: ObjectCache,
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
+    // not in `pass`: a place that was listed once stays read
     spec_read: Vec<bool>,
+    // not in `pass`: counted over the life of the loader
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
     // the parses that run on the blocking threads; they outlive a pass that is dropped
@@ -800,12 +802,15 @@ pub struct Loader {
     recording: bool,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, restore::RestoredDef>,
+    // not in `pass`: a line is not told again while what it says lasts
     told: Told,
+    // not in `pass`: a count over the life of the loader
     problem_events: usize,
     pass: PassState,
     // what a pass that the request limit cut keeps for the next one
     // not in `pass`: what a cut pass keeps is for the next one
     round: Round,
+    // not in `pass`: what earlier passes saw of the folders
     folders: prefetch::Folders,
     /// What the public flag sets of the running pass name.
     // not in `pass`: replaced whole once discovery has named the flag sets
@@ -826,8 +831,10 @@ pub struct Loader {
     /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
     read_once: bool,
     // when the pass that runs started, none without a clock
+    // not in `pass`: taken before the pass begins, while the schedules are advanced
     started: Option<jiff::Timestamp>,
     /// What the span of the next pass links to: the checks that asked for it.
+    // not in `pass`: asked between passes, taken by the next one
     causes: Vec<SpanLink>,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,

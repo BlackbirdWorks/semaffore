@@ -586,11 +586,12 @@ impl Loader {
 
     /// The names of the flag set files of a pass; the ones held whole are remembered.
     pub(super) fn note_live(&mut self, defs: &[SetDef]) -> BTreeSet<String> {
-        self.told.problems.held_sets = defs
+        let held = defs
             .iter()
             .filter(|d| d.standing != Standing::Current)
             .map(|d| d.label.clone())
             .collect();
+        self.told.hold_whole(held);
         defs.iter().map(|d| d.label.clone()).collect()
     }
 
