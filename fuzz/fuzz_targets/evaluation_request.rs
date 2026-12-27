@@ -6,6 +6,9 @@
 //! An input reads like a request: the path (a text without a leading slash is a flag key), header lines, a blank line,
 //! the body.
 
+#[path = "../shared/leak.rs"]
+mod leak;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -281,12 +284,17 @@ fn check(relay: &Relay, input: &Input) {
     // the answer repeats the flag key, which may hold the same word
     let asked = percent_decode_str(path).decode_utf8_lossy();
     for (_, key) in KEYED {
-        let holds = |bytes: &[u8]| bytes.windows(key.len()).any(|part| part == key.as_bytes());
         if !asked.contains(key) {
-            assert!(!holds(&body), "the answer holds an API key");
+            assert!(
+                !leak::answer_holds(&body, key),
+                "the answer holds an API key"
+            );
         }
         assert!(
-            !headers.values().any(|value| holds(value.as_bytes())),
+            !headers.values().any(|value| value
+                .as_bytes()
+                .windows(key.len())
+                .any(|part| part == key.as_bytes())),
             "a header of the answer holds an API key"
         );
     }
