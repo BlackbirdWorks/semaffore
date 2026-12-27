@@ -8,6 +8,37 @@ ported and tested against [semaphore](https://github.com/BlackbirdWorks/semaphor
 Parity baseline: semaphore v1.16.0. CI runs that release and this relay over the same stores and compares their
 answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
+## Workspace crates
+
+Package-scoped architecture decisions, module maps, Semaphore differences, and Mermaid diagrams live in each crate's root `README.md`:
+
+```mermaid
+flowchart TB
+  Bin["semaffore (wiring & CLI)"] --> Http["semaffore-http"]
+  Bin --> File["semaffore-file"]
+  Bin --> S3["semaffore-s3"]
+  Bin --> Valkey["semaffore-valkey"]
+  Bin --> OTel["semaffore-otel"]
+  Http --> Stream["semaffore-stream"]
+  Http --> Eval["semaffore-eval"]
+  Http --> Core["semaffore-core (ports & runtime)"]
+  Stream --> Core
+  File --> Core
+  S3 --> Core
+  Valkey --> Core
+  OTel --> Core
+  Core --> Eval
+  Core --> Config["semaffore-config"]
+  Eval --> Config
+  Eval --> Rules["semaffore-rules"]
+  Config --> Yaml["semaffore-yaml (libyaml-rs)"]
+  Config --> Rules
+```
+
+- **Core**: [`semaffore-yaml`](../../crates/semaffore-yaml/README.md), [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
+- **Adapters**: [`semaffore-file`](../../crates/semaffore-file/README.md), [`semaffore-s3`](../../crates/semaffore-s3/README.md), [`semaffore-valkey`](../../crates/semaffore-valkey/README.md), [`semaffore-http`](../../crates/semaffore-http/README.md), [`semaffore-otel`](../../crates/semaffore-otel/README.md)
+- **Binary & testing**: [`semaffore`](../../crates/semaffore/README.md), [`semaffore-testhelpers`](../../crates/semaffore-testhelpers/README.md)
+
 ## Scope
 
 - YAML configuration only; the same files that semaphore loads load unchanged.

@@ -271,6 +271,9 @@ meet the rule yet and new and changed code must.
     architecture notes, internals, full parity/known-differences details, measurements, and maintainer/release
     procedures. They are not built into the VitePress site (`srcDir: 'userguide'`), and user guide pages must not link
     into `docs/dev/` (except an optional single contributing/internals pointer in `docs/userguide/overview.md`).
+  - **Crate architecture READMEs (`crates/<pkg>/README.md`)** hold package-scoped architecture decisions, dependency
+    boundaries, module maps, Semaphore differences, and Mermaid diagrams (indexed from `docs/dev/README.md` and
+    `docs/dev/architecture.md`).
 - **Schema and example checks**: `crates/semaffore/tests/reference.rs` holds
   `docs/userguide/reference/configuration.md` against the bootstrap schema and `SEMAPHORE_*` variables, and
   `crates/semaffore/tests/examples.rs` checks every YAML configuration example in `README.md` and `docs/` with
