@@ -36,9 +36,14 @@ const MAX_AHEAD_BYTES: u64 = 1 << 30;
 /// How many passes keep an answer that no pass asked for (semaphore `latePasses`).
 const LATE_PASSES: u8 = 4;
 
+// the states of a read, in one value, so that no two of them hold at once
 const RUNNING: u8 = 0;
 const ABANDONED: u8 = 1;
-const DONE: u8 = 2;
+// the states from here on are ended ones
+const ANSWERED: u8 = 2;
+const FAILED: u8 = 3;
+/// Refused by the request limit: no end of a read, since the store was not asked.
+const REFUSED: u8 = 4;
 
 type Outcome = Result<Object, SourceError>;
 type Joined = Result<Outcome, JoinError>;
@@ -49,20 +54,21 @@ struct Ending {
     status: Arc<Status>,
     woken: Arc<Notify>,
     freed: Arc<Notify>,
-    // the read answered with content, and of how many bytes
-    good: Arc<AtomicBool>,
+    // how the read ended: a read that is dropped before it says failed
+    end: u8,
+    // of an answer with content
     bytes: Arc<AtomicU64>,
     starved: Arc<AtomicBool>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let before = self.state.swap(DONE, Ordering::AcqRel);
+        let before = self.state.swap(self.end, Ordering::AcqRel);
         self.freed.notify_one();
         if before == ABANDONED {
             self.status.slow_read_ended();
             // semaphore `settle`: a failure wakes no pass, unless the last one left a read unstarted
-            if self.good.load(Ordering::Acquire) || self.starved.load(Ordering::Acquire) {
+            if self.end == ANSWERED || self.starved.load(Ordering::Acquire) {
                 self.woken.notify_one();
             }
         }
@@ -78,10 +84,7 @@ struct Flight {
     expired: Arc<Semaphore>,
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
-    good: Arc<AtomicBool>,
     bytes: Arc<AtomicU64>,
-    // the request limit refused the read
-    unasked_store: Arc<AtomicBool>,
     // no public flag set named the object when the read started: its bytes are not given to one
     keyed: bool,
     unasked: u8,
@@ -91,14 +94,17 @@ impl Flight {
     /// Whether the read has ended. Not `task.is_finished()`: the read wakes a pass as it ends, and that pass may run
     /// before the task has returned.
     fn ended(&self) -> bool {
-        self.state.load(Ordering::Acquire) == DONE
+        self.state.load(Ordering::Acquire) >= ANSWERED
     }
 
-    /// Ended without content. A refusal of the request limit is no end of a read: the store was not asked.
+    /// Ended with content.
+    fn answered(&self) -> bool {
+        self.state.load(Ordering::Acquire) == ANSWERED
+    }
+
+    /// Ended without content, and not by a refusal of the request limit.
     fn failed(&self) -> bool {
-        self.ended()
-            && !self.good.load(Ordering::Acquire)
-            && !self.unasked_store.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == FAILED
     }
 
     /// The pass does not wait for this read any more. False when it has ended.
@@ -240,7 +246,7 @@ impl Reads {
     pub(super) fn answered(&self, id: &ObjectId) -> bool {
         self.flights
             .get(id)
-            .is_some_and(|f| !f.ahead && f.ended() && f.good.load(Ordering::Acquire))
+            .is_some_and(|f| !f.ahead && f.answered())
     }
 
     /// Asked by a pass for an object that it would answer from what it holds: whether a slow read of it has answered,
@@ -253,7 +259,7 @@ impl Reads {
         if flight.ahead || !flight.ended() {
             return false;
         }
-        if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
+        if flight.answered() && (keyed || !flight.keyed) {
             return true;
         }
         if flight.failed() {
@@ -336,12 +342,9 @@ impl Reads {
     /// Run one read on a task of its own.
     fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
-        let good = Arc::new(AtomicBool::new(false));
-        let unasked_store = Arc::new(AtomicBool::new(false));
-        let limited = Arc::clone(&unasked_store);
         let bytes = Arc::new(AtomicU64::new(0));
         let ending = Ending {
-            good: Arc::clone(&good),
+            end: FAILED,
             bytes: Arc::clone(&bytes),
             starved: Arc::clone(&self.starved),
             state: Arc::clone(&state),
@@ -360,6 +363,8 @@ impl Reads {
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
+                // bound here, so that how the read ended is told by the drop
+                let mut ending = ending;
                 // caught here: a read that no pass waits for would else end with nothing told
                 let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
                 // the request is dropped at the limit, so that the object is read again
@@ -388,15 +393,15 @@ impl Reads {
                     answer = answer => answer,
                     never = over_bound => never,
                 };
-                limited.store(
-                    matches!(answer, Err(SourceError::Throttled)),
-                    Ordering::Release,
-                );
-                ending.good.store(answer.is_ok(), Ordering::Release);
-                if let Ok(object) = &answer {
-                    let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
-                    ending.bytes.store(length, Ordering::Release);
-                }
+                ending.end = match &answer {
+                    Ok(object) => {
+                        let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
+                        ending.bytes.store(length, Ordering::Release);
+                        ANSWERED
+                    }
+                    Err(SourceError::Throttled) => REFUSED,
+                    Err(_) => FAILED,
+                };
                 answer
             })
             .in_current_span()
@@ -409,9 +414,7 @@ impl Reads {
             expired,
             task,
             state,
-            good,
             bytes,
-            unasked_store,
             keyed: ask.under_keys,
             unasked: 0,
         };
@@ -497,10 +500,7 @@ impl Reads {
                 && expired.is_closed()
                 && (*self.answered_at_start.of(set_file)
                     || self.flights.iter().any(|(other, flight)| {
-                        other != id
-                            && flight.set_file == set_file
-                            && flight.ended()
-                            && flight.good.load(Ordering::Acquire)
+                        other != id && flight.set_file == set_file && flight.answered()
                     }));
             let flight = self.flights.get_mut(id)?;
             if others && flight.abandon(status) {
