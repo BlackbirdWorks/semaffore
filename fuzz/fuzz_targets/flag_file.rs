@@ -183,6 +183,6 @@ fuzz_target!(|data: &[u8]| {
     }
 
     if let Some(marked) = marker::Marked::of(text) {
-        marked.check(&Flags::from_yaml_noting(&marked.text));
+        marked.check("input", &Flags::from_yaml_noting(&marked.text));
     }
 });
