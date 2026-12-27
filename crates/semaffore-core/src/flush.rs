@@ -347,6 +347,8 @@ pub struct Flusher {
     delivered: AtomicBool,
     /// True while more records are owed than are kept: the warning is told once for each such episode.
     over_bound: AtomicBool,
+    // the flag sets whose write ran out a flush
+    slow: Mutex<BTreeSet<String>>,
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
     /// by the drain window leaves here what it had not finished, so [`Flusher::owed_count`] still tells of it.
     in_flight: AtomicI64,
@@ -401,6 +403,7 @@ impl Flusher {
             read_only: AtomicBool::new(false),
             delivered: AtomicBool::new(false),
             over_bound: AtomicBool::new(false),
+            slow: Mutex::default(),
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
             last_failed: AtomicBool::new(false),
@@ -815,6 +818,7 @@ impl Flusher {
         });
         let mut chunks = cut(owed);
         self.start_where_cut(&mut chunks);
+        self.slow_last(&mut chunks);
         let asked = had_parked || !chunks.is_empty();
         unreached |= self
             .send_all(&chunks, &mut blocked, waiter, &mut pass)
@@ -829,6 +833,26 @@ impl Flusher {
             self.note(failed, unreached, &pass, dropped);
         }
         failed
+    }
+
+    /// Go `sendOrder`: the flag sets whose write ran out a flush go after the others.
+    fn slow_last(&self, chunks: &mut [Chunk]) {
+        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        chunks.sort_by_key(|chunk| flag_set_of(chunk).is_some_and(|set| slow.contains(set)));
+    }
+
+    /// Go `markSlow`, `settleSlow`: slow from a write that used a whole flush and was not done, until one is done.
+    /// A set that was cut after writes of this flush keeps its turn.
+    fn judge_slow(&self, flag_set: Option<&str>, done: bool, alone: bool, pass: &Pass) {
+        let Some(set) = flag_set else {
+            return;
+        };
+        let mut slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        if done {
+            slow.remove(set);
+        } else if alone && pass.over() {
+            slow.insert(set.to_owned());
+        }
     }
 
     /// Send the chunks in order, but none of a `blocked` flag set, and hand back what was not sent. True when the
@@ -848,6 +872,7 @@ impl Flusher {
         let mut cut = false;
         // the flag set that was sent first: it had the flush to itself
         let mut first: Option<&str> = None;
+        let mut written = false;
         for (position, chunk) in chunks.iter().enumerate() {
             let flag_set = flag_set_of(chunk);
             if flag_set.is_some_and(|set| blocked.contains(set)) {
@@ -864,7 +889,11 @@ impl Flusher {
             }
             let first = *first.get_or_insert_with(|| flag_set.unwrap_or_default());
             let had_the_flush = flag_set == Some(first);
-            match self.send(&chunk.records, chunk.index, waiter, pass).await {
+            let sent = self.send(&chunk.records, chunk.index, waiter, pass).await;
+            let done = matches!(sent, Sent::Done);
+            self.judge_slow(flag_set, done, !written, pass);
+            written |= done;
+            match sent {
                 Sent::Done => self.release(&chunk.records),
                 Sent::GivenUp => {
                     unreached = true;

@@ -702,3 +702,59 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() 
         );
     }
 }
+
+/// Every write of flag set `a` sends nothing and ends at the deadline it is given.
+#[derive(Default)]
+struct NeverA(Mutex<Vec<String>>);
+
+impl UsageSink for NeverA {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        self.export_by(records, index, later(IO_TIMEOUT))
+    }
+
+    fn export_by<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            let set = records.first().map(|r| r.flag_set.clone()).unwrap();
+            if set == "a" {
+                Store::unanswered(deadline).await;
+                return Err(UsageError::Unavailable);
+            }
+            self.0.lock().unwrap().push(set);
+            Ok(())
+        })
+    }
+}
+
+/// Go `markSlow`, `sendOrder`: a flag set whose write ran out the flush goes last until it is written, so the others
+/// are written in every flush after.
+#[tokio::test(start_paused = true)]
+async fn a_flag_set_whose_write_hangs_goes_last() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(NeverA::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<NeverA>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in 1..=5 {
+        count(&ledger, "a", round);
+        count(&ledger, "b", round);
+        flusher.flush(&TimerWaiter).await;
+    }
+    // the first flush is spent on `a`; `b` gets the records of every flush from the second on
+    assert_eq!(sink.0.lock().unwrap().len(), 4);
+}
