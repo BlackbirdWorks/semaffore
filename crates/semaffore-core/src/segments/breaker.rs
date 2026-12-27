@@ -13,7 +13,7 @@ const DEFAULT_FAILURES: u32 = 5;
 const DEFAULT_COOLDOWN: Duration = Duration::from_secs(10);
 
 /// The settings of the breakers (`failures` and `cooldown` of `segments.resolver.default.breaker`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BreakerTuning {
     failures: u32,
     cooldown: Duration,
@@ -31,6 +31,30 @@ impl BreakerTuning {
                 .filter(|d| !d.is_zero())
                 .unwrap_or(DEFAULT_COOLDOWN),
         }
+    }
+}
+
+impl BreakerTuning {
+    /// These settings with those given in their place; one that is unset or zero stays.
+    pub(super) fn overridden(self, failures: Option<i64>, cooldown: Option<Duration>) -> Self {
+        Self {
+            failures: failures
+                .filter(|n| *n > 0)
+                .map_or(self.failures, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            cooldown: cooldown.filter(|d| !d.is_zero()).unwrap_or(self.cooldown),
+        }
+    }
+
+    /// The consecutive failed calls that open the breaker.
+    #[must_use]
+    pub const fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// How long it stays open before one probe.
+    #[must_use]
+    pub const fn cooldown(&self) -> Duration {
+        self.cooldown
     }
 }
 
@@ -151,6 +175,11 @@ impl Breaker {
                 revived: false,
             }),
         }
+    }
+
+    /// The settings it was made with.
+    pub(super) const fn tuning(&self) -> BreakerTuning {
+        self.tuning
     }
 
     /// The state now.

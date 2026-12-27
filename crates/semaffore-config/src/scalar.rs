@@ -111,6 +111,16 @@ impl Duration {
     pub const fn get(self) -> std::time::Duration {
         self.0
     }
+
+    /// `length` to be written as a Go duration string; `None` for zero, which this type does not hold.
+    #[must_use]
+    pub const fn of(length: std::time::Duration) -> Option<Self> {
+        if length.is_zero() {
+            None
+        } else {
+            Some(Self(length))
+        }
+    }
 }
 
 impl FromStr for Duration {

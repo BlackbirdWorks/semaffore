@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, ConnState, FileId, MetaStatus, SegmentConflict, Segments, SettingMismatch,
-    SnapshotSegment, SnapshotVersion, Store,
+    BreakerState, BreakerTuning, ConnState, FileId, MetaStatus, SegmentConflict, Segments,
+    SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -87,7 +87,7 @@ pub struct HeldSets {
 /// ```
 /// use semaffore_core::LookupEntries;
 ///
-/// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2 };
+/// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2, breaker: None };
 /// assert_eq!(seg.entries, 2);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,6 +98,8 @@ pub struct LookupEntries {
     pub name: String,
     /// Cached answers.
     pub entries: usize,
+    /// The settings of its breaker in force; `None` with the breaker off.
+    pub breaker: Option<BreakerTuning>,
 }
 
 /// What the flag sets share of the dynamic segments: one binding for each segments file and connection, counted once
@@ -148,6 +150,7 @@ impl Bindings {
                         connection: seg.spec.connection.clone(),
                         name: name.clone(),
                         entries: seg.cache.len(),
+                        breaker: seg.breaker.as_ref().map(|b| b.tuning()),
                     });
                 }
                 if let Some(held) = (**seg.held.load()).as_ref() {
@@ -424,7 +427,7 @@ pub fn connection_counts<'a>(
                 unsupported.insert((&seg.spec.connection, name));
             }
             if let Some(breaker) = &seg.breaker
-                && seen.insert(Arc::as_ptr(seg))
+                && seen.insert(Arc::as_ptr(breaker))
             {
                 let slot = match breaker.state() {
                     BreakerState::Closed => &mut counts.closed,

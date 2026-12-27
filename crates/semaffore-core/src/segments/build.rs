@@ -8,8 +8,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
-    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError,
-    SegmentsDocument,
+    BreakerSettings, Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru,
+    SegmentOnError, SegmentsDocument,
 };
 
 use crate::poll::{TimerWaiter, Waiter};
@@ -44,7 +44,9 @@ const BACKSTOP_MARGIN: Duration = Duration::from_millis(100);
 pub struct CallBound {
     limit: Duration,
     waiter: Arc<dyn Waiter>,
-    breaker: Option<BreakerTuning>,
+    /// The settings of the default block, kept when it is off for a segment that turns its own breaker on.
+    breaker: BreakerTuning,
+    breaker_on: bool,
     concurrency: Option<NonZeroUsize>,
 }
 
@@ -55,7 +57,8 @@ impl CallBound {
         Self {
             limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
             waiter,
-            breaker: Some(BreakerTuning::default()),
+            breaker: BreakerTuning::default(),
+            breaker_on: true,
             concurrency: None,
         }
     }
@@ -63,7 +66,10 @@ impl CallBound {
     /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`breaker.enabled: false`).
     #[must_use]
     pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
-        self.breaker = breaker;
+        self.breaker_on = breaker.is_some();
+        if let Some(settings) = breaker {
+            self.breaker = settings;
+        }
         self
     }
 
@@ -82,12 +88,28 @@ impl CallBound {
         self
     }
 
+    /// As `with_breaker(None)`, with the settings of the default block kept for a segment that turns its own on.
+    #[must_use]
+    pub const fn with_breaker_off(mut self, settings: BreakerTuning) -> Self {
+        self.breaker = settings;
+        self.breaker_on = false;
+        self
+    }
+
     pub(super) const fn concurrency(&self) -> Option<NonZeroUsize> {
         self.concurrency
     }
 
-    pub(super) const fn breaker(&self) -> Option<BreakerTuning> {
-        self.breaker
+    /// The breaker in force for a segment whose definition writes `over`: each key left out, and a count or a time of
+    /// zero, is that of the default block. `None` is off.
+    pub(super) fn breaker(&self, over: Option<BreakerSettings>) -> Option<BreakerTuning> {
+        let on = over.and_then(|o| o.enabled).unwrap_or(self.breaker_on);
+        on.then(|| {
+            over.map_or(self.breaker, |o| {
+                self.breaker
+                    .overridden(o.failures, o.cooldown.map(semaffore_config::Duration::get))
+            })
+        })
     }
 
     /// What `call` answers, or `None` when the bound and its margin passed first; the call is then dropped.
@@ -203,7 +225,11 @@ impl Segments {
             if units.contains_key(id) {
                 continue;
             }
-            let unit = self.states.unit(id, || setup.unit(id, file));
+            let unit = self.states.unit(id, |earlier| {
+                let mut unit = setup.unit(id, file);
+                unit.keep_breakers(&earlier);
+                unit
+            });
             units_in_order.push((id, Arc::clone(&unit)));
             self.units.push(Arc::clone(&unit));
             units.insert(id, unit);
@@ -427,6 +453,7 @@ impl SegmentSetup {
                     .is_some_and(|v| v.key.is_some() || v.value.is_some());
                 segments.insert_lookup(
                     &def.name,
+                    self.call.breaker(def.breaker),
                     LookupSpec {
                         connection: connection.clone(),
                         layout,

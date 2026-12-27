@@ -440,17 +440,27 @@ impl ConnStates {
 
     /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
     /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
-    pub(super) fn unit(&self, file: &FileId, make: impl FnOnce() -> Segments) -> Arc<Segments> {
+    /// `make` is given the bindings of the other contents of the same file that are still held.
+    pub(super) fn unit(
+        &self,
+        file: &FileId,
+        make: impl FnOnce(Vec<Arc<Segments>>) -> Segments,
+    ) -> Arc<Segments> {
         // a file whose content has no checksum cannot be told from another version of it
         if !file.has_digest() {
-            return Arc::new(make());
+            return Arc::new(make(Vec::new()));
         }
         let mut units = lock(&self.units);
         units.retain(|_, held| held.strong_count() > 0);
         if let Some(unit) = units.get(file).and_then(Weak::upgrade) {
             return unit;
         }
-        let unit = Arc::new(make());
+        let earlier = units
+            .iter()
+            .filter(|(id, _)| id.same_object(file))
+            .filter_map(|(_, held)| held.upgrade())
+            .collect();
+        let unit = Arc::new(make(earlier));
         units.insert(file.clone(), Arc::downgrade(&unit));
         unit
     }

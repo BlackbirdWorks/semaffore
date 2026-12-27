@@ -57,5 +57,5 @@ flowchart TB
 
 ## Testing & links
 
-- Key tests: `tests/schema.rs`, `tests/apikey.rs`, `tests/bootstrap_golden.rs`, `tests/breaker_settings.rs`, `tests/client_block.rs`, `tests/concurrency_settings.rs`, `tests/listener_connections.rs`, `tests/listener_tls.rs`, `tests/sentinel.rs`, `tests/set_file_golden.rs`, `tests/segments_golden.rs`, `tests/stream_objects.rs`, `tests/streaming.rs`, `tests/tracing.rs`, `tests/url_golden.rs`, `tests/valkey_client_golden.rs`, `tests/valkey_retry.rs`, `tests/yaml_error_text.rs`, plus `tests/fuzz_*.rs`.
+- Key tests: `tests/schema.rs`, `tests/apikey.rs`, `tests/bootstrap_golden.rs`, `tests/breaker_settings.rs`, `tests/segment_breaker.rs`, `tests/client_block.rs`, `tests/concurrency_settings.rs`, `tests/listener_connections.rs`, `tests/listener_tls.rs`, `tests/sentinel.rs`, `tests/set_file_golden.rs`, `tests/segments_golden.rs`, `tests/stream_objects.rs`, `tests/streaming.rs`, `tests/tracing.rs`, `tests/url_golden.rs`, `tests/valkey_client_golden.rs`, `tests/valkey_retry.rs`, `tests/yaml_error_text.rs`, plus `tests/fuzz_*.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

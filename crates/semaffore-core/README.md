@@ -85,10 +85,11 @@ flowchart TB
 - **`cacheDir` provenance**: refuses Semaphore/legacy caches without source provenance and validates `flags` `sources`/`segments` and covering `flagSets.sources` prefixes.
 - **Safe `SIGHUP` key transitions**: removes revoked keys immediately and drops `flags` immediately when all keys are removed.
 - **Duplicate segments**: first definition wins and the flag set stays served (matching Semaphore PR #856 rather than v1.16.0).
+- **Breaker per segment**: the `breaker` block of a definition is merged over the default block once, when the segment is built (`CallBound`), so the request path reads nothing new. The state is per lookup segment, as before. When a segments file changes, a segment with the same connection, key, layout and settings shares the `Breaker` of the earlier content (`Segments::keep_breakers`), probe and all. The block is left out of the JSON of a definition, so definition hashes match semaphore's.
 - **`concurrency` cap & `withdrawn` cap**: adds `segments.resolver.default.concurrency.limit` (no wait, `onError`, excluded from breaker) and caps `config.withdrawn` at the last 256 flag sets (removing a set that returns).
 - **Lazy in-process refusal logs**: computes refusal metadata when a provider asks and logs on file changes only (not on every snapshot member update).
 
 ## Testing & links
 
-- Public-API adapter test & core suites: `tests/new_adapter.rs`, `tests/breaker.rs`, `tests/call_timeout.rs`, `tests/coalescing.rs`, `tests/flush.rs`, `tests/hold.rs`, `tests/inflight.rs`, `tests/loader_lifetimes.rs`, `tests/lookup_cap.rs`, `tests/lru.rs`, `tests/lru_bounds.rs`, `tests/meta.rs`, `tests/meta_watch.rs`, `tests/publish_order.rs`, `tests/refresh.rs`, `tests/scheduled.rs`, `tests/segments.rs`, `tests/shared_state.rs`, `tests/start_check.rs`, `tests/usage.rs`, `tests/version_watch.rs`.
+- Public-API adapter test & core suites: `tests/new_adapter.rs`, `tests/breaker.rs`, `tests/breaker_override.rs`, `tests/call_timeout.rs`, `tests/coalescing.rs`, `tests/flush.rs`, `tests/hold.rs`, `tests/inflight.rs`, `tests/loader_lifetimes.rs`, `tests/lookup_cap.rs`, `tests/lru.rs`, `tests/lru_bounds.rs`, `tests/meta.rs`, `tests/meta_watch.rs`, `tests/publish_order.rs`, `tests/refresh.rs`, `tests/scheduled.rs`, `tests/segments.rs`, `tests/shared_state.rs`, `tests/start_check.rs`, `tests/usage.rs`, `tests/version_watch.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

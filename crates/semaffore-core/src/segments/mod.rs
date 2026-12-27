@@ -296,8 +296,9 @@ struct LookupSegment {
     /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
-    /// `None` with `breaker.enabled: false`.
-    breaker: Option<Breaker>,
+    /// `None` with `breaker.enabled: false`. Shared with the segment of an earlier content of the same file that it
+    /// was kept from, see `Segments::keep_breakers`.
+    breaker: Option<Arc<Breaker>>,
     /// The reconnects of the store when the breaker last looked while open.
     recovered: AtomicU64,
     flights: Arc<Flights>,
@@ -639,6 +640,11 @@ impl FileId {
     fn label(&self) -> String {
         let (connection, key) = &self.0.0;
         format!("{connection}/{key}")
+    }
+
+    /// The same connection and key, whatever the content.
+    fn same_object(&self, other: &Self) -> bool {
+        self.0.0 == other.0.0
     }
 
     fn has_digest(&self) -> bool {
@@ -1241,17 +1247,23 @@ impl Segments {
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let declares_version = spec.version_key.is_some();
-        self.insert_lookup(name, spec, declares_version);
+        self.insert_lookup(name, self.call.breaker(None), spec, declares_version);
     }
 
-    fn insert_lookup(&mut self, name: &str, spec: LookupSpec, declares_version: bool) {
+    fn insert_lookup(
+        &mut self,
+        name: &str,
+        breaker: Option<BreakerTuning>,
+        spec: LookupSpec,
+        declares_version: bool,
+    ) {
         let cache = ShardedLru::new(spec.max_entries, spec.shards);
         let state = self.states.of(&spec.connection);
         self.lookups.insert(
             name.to_owned(),
             Arc::new(LookupSegment {
                 state,
-                breaker: self.call.breaker().map(Breaker::new),
+                breaker: breaker.map(Breaker::new).map(Arc::new),
                 recovered: AtomicU64::new(0),
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
@@ -1268,6 +1280,33 @@ impl Segments {
                 oversize: OversizeLog::default(),
             }),
         );
+    }
+
+    /// A lookup segment of a new content of a segments file keeps the breaker of the one of an `earlier` content that
+    /// is still served, when it asks the same key of the same connection under the same settings. So a reload that
+    /// changes the settings of one segment leaves the state of the others. The two share the breaker: a call that is
+    /// still out on the earlier one settles it, a probe included.
+    fn keep_breakers(&mut self, earlier: &[Arc<Self>]) {
+        for (name, seg) in &mut self.lookups {
+            let Some(seg) = Arc::get_mut(seg) else {
+                continue;
+            };
+            let kept = earlier
+                .iter()
+                .filter_map(|unit| unit.lookups.get(name))
+                .find(|old| {
+                    old.spec.connection == seg.spec.connection
+                        && old.spec.key == seg.spec.key
+                        && old.spec.layout == seg.spec.layout
+                        && old.breaker.as_ref().map(|b| b.tuning())
+                            == seg.breaker.as_ref().map(|b| b.tuning())
+                });
+            if let Some(old) = kept {
+                seg.breaker.clone_from(&old.breaker);
+                // or a reconnect seen before would let the open breaker probe once more
+                *seg.recovered.get_mut() = old.recovered.load(Ordering::Relaxed);
+            }
+        }
     }
 
     /// Define a snapshot segment; it answers by `on_error` until [`Segments::refresh`] has loaded it.
