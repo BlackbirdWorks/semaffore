@@ -1,6 +1,7 @@
 //! `https` collectors: an export reaches a TLS listener whose CA is trusted, an untrusted certificate is refused and
 //! told once in the log (a class and a fixed cause, never the address), and a recovery is told too.
 
+use semaffore_testhelpers::LogBuffer;
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -8,42 +9,8 @@ use semaffore_core::{ServerStart, SpanEnd, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use tracing_subscriber::fmt::MakeWriter;
-
-#[cfg(test)]
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-#[cfg(test)]
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-impl<'a> MakeWriter<'a> for Log {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
-#[cfg(test)]
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
 
 #[cfg(test)]
 struct Authority {
@@ -168,7 +135,7 @@ fn one_span(tracer: &OtelTracer) {
 
 #[test]
 fn https_collector_export_trusted_and_untrusted() {
-    let log = Log::default();
+    let log = LogBuffer::default();
     tracing::subscriber::set_global_default(
         tracing_subscriber::fmt()
             .with_writer(log.clone())

@@ -8,6 +8,7 @@ pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -808,24 +809,6 @@ async fn denied_credentials_are_not_ready_until_they_are_accepted() {
     assert!(served(&denied, 1).is_some());
 }
 
-/// What the `tracing` events of a row said.
-#[derive(Clone, Default)]
-struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// A denied pass (Go: the class of the failure is logged, the relay stays not ready, the login is never printed):
 /// the key id and the secret, whole or in part, are in no log line and in no error text. Credentials are built at run
 /// time from base64, the emulator does not check them (it cannot deny; the proxy does). At the default level (info).
@@ -840,7 +823,7 @@ async fn a_denied_pass_logs_no_credential_material() {
     let (emulator, _bucket, _) = Box::pin(seeded("denylog", 1)).await;
     let target = emulator.endpoint.trim_start_matches("http://").to_owned();
     let (proxy, _deny) = denying_proxy(target).await;
-    let log = Log::default();
+    let log = LogBuffer::default();
     let writer = log.clone();
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
@@ -863,11 +846,7 @@ async fn a_denied_pass_logs_no_credential_material() {
         denied.status.readiness(),
         Readiness::NotReady("flag-source-unread")
     );
-    let text = format!(
-        "{}{report:?}{:?}",
-        String::from_utf8_lossy(&log.0.lock().unwrap()),
-        denied.status.readiness()
-    );
+    let text = format!("{}{report:?}{:?}", log.text(), denied.status.readiness());
     for part in [
         secret.as_str(),
         secret.get(..8).unwrap(),

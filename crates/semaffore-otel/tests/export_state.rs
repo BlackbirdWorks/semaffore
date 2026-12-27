@@ -1,10 +1,11 @@
 //! Export-state log parity tests (port of Go `export_state_test.go`).
 #![cfg(test)]
 
+use semaffore_testhelpers::LogBuffer;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
@@ -15,42 +16,6 @@ use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use semaffore_core::{Component, Elapsed, Tracer};
 use semaffore_otel::export_state::{Observed, StateMetricExporter, StateSpanExporter};
 use semaffore_otel::{OtelTracer, Settings, Variables};
-use tracing_subscriber::fmt::MakeWriter;
-
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Log {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-
-    fn clear(&self) {
-        self.0.lock().unwrap().clear();
-    }
-}
 
 #[derive(Default)]
 struct ManualClock(AtomicU64);
@@ -194,7 +159,7 @@ async fn export_once(
 
 async fn run_state_case(
     case: &StateCase,
-    log: &Log,
+    log: &LogBuffer,
     batch: &[SpanData],
     resource_metrics: &ResourceMetrics,
 ) {
@@ -284,7 +249,7 @@ async fn export_state_transitions_and_15_minute_reminder() {
             count_field: "items=1",
         },
     ];
-    let log = Log::default();
+    let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
@@ -316,7 +281,7 @@ fn http_error_status_is_logged_without_collector_url_or_body() {
             want_field: "httpStatus=401",
         },
     ];
-    let log = Log::default();
+    let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
