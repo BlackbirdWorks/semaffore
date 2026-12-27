@@ -3,9 +3,9 @@
 [![codecov](https://codecov.io/gh/BlackbirdWorks/semaffore/graph/badge.svg)](https://codecov.io/gh/BlackbirdWorks/semaffore)
 [![CodeFactor](https://www.codefactor.io/repository/github/blackbirdworks/semaffore/badge)](https://www.codefactor.io/repository/github/blackbirdworks/semaffore)
 
-A feature flag relay written in Rust: it reads flag set files, flag files and segments files from S3, resolves segments
-from YAML or Valkey, and answers OpenFeature clients over OFREP. It does one use case of the Go relay
-[semaphore](https://github.com/BlackbirdWorks/semaphore) and reads the same files.
+A feature flag relay written in Rust: it reads YAML flag set files, flag files and segments files from S3, resolves
+segments from YAML or Valkey, and answers OpenFeature clients over OFREP. It does one use case of the Go relay
+[semaphore](https://github.com/BlackbirdWorks/semaphore) and reads the same YAML files; JSON and TOML are not read.
 
 Parity baseline: semaphore v1.16.0. CI runs that release and this relay over the same stores and compares their
 answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
@@ -102,11 +102,13 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
 
 ## Non-goals
 
-- Other connection types, other retriever and exporter kinds, and notifiers.
+- JSON and TOML documents, other connection types, other retriever and exporter kinds, and notifiers.
 - A Prometheus endpoint and an admin API.
 
 ## Known differences
 
+- semaphore also reads flag files written in JSON or TOML, and segments files written in JSON. This relay reads YAML
+  only (`.yaml`, `.yml`): such a file that is named is refused (`only YAML is read`), and a listing of a folder skips it.
 - The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`
   or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
 - A log line can be dropped when standard error is not read fast enough (see [Logs](docs/operations.md#logs)); semaphore waits instead.

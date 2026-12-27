@@ -166,10 +166,10 @@ Segment members and usage counts. No flag files are read through Valkey.
 |---|---|---|---|
 | `flagSets.pollInterval` | duration, 1s or more | `60s` | Time between two looks at the sources. |
 | `flagSets.jitter` | 0 up to, not including, 1 | `0.1` | Spread of the interval. |
-| `flagSets.maxObjects` | number, 1 or more | `20000` | Most objects read from one source in a look. |
-| `flagSets.sources` | list | none | The places that hold [flag set files](flag-sets.md). |
+| `flagSets.maxObjects` | number, 1 or more | `20000` | Most flag set files under one source. A source with more, or with more than twice that many keys in all, is not read: its flag sets stay as they are. |
+| `flagSets.sources` | list | required without `flags` | The places that hold [flag set files](flag-sets.md). Two entries with the same connection and prefix are refused. |
 | `flagSets.sources[].connection` | name | required | An `s3` or `file` connection. |
-| `flagSets.sources[].prefix` | text | none | The folder of the files; no leading `/`, no `..`. |
+| `flagSets.sources[].prefix` | text | none (the whole bucket or directory) | The folder of the flag set files; no leading `/`, no `..`. Only `.yaml` and `.yml` files are read, and none whose name starts with a dot. |
 | `flagSets.sources[].key` | text | none | One object. Refused for the connections this relay reads files from. |
 
 ### The `flags` block
@@ -178,13 +178,13 @@ Segment members and usage counts. No flag files are read through Valkey.
 |---|---|---|---|
 | `flags.sources` | list | required | Flag files of the flag set `default`. |
 | `flags.sources[].connection` | name | required | An `s3` or `file` connection. |
-| `flags.sources[].key` | text | | One file: `.yaml`, `.yml`, `.json` or `.toml`. Exactly one of `key` and `prefix`. |
-| `flags.sources[].prefix` | text | | Every file in a folder. |
+| `flags.sources[].key` | text | | One file, `.yaml` or `.yml`; no leading `/`, no `..`. Exactly one of `key` and `prefix`. A `.json` or `.toml` name passes the start checks, but the file is refused (`only YAML is read`); another extension fails the start. |
+| `flags.sources[].prefix` | text | | A folder; no leading `/`, no `..`. Its `.yaml` and `.yml` files are read; other files, and names that start with a dot, are skipped. |
 | `flags.segments` | list | none | Segments files. |
 | `flags.segments[].connection` | name | required | An `s3` or `file` connection. |
-| `flags.segments[].key` | text | | One segments file: `.yaml`, `.yml` or `.json`. |
-| `flags.segments[].prefix` | text | | Every segments file in a folder. |
-| `flags.apiKeys` | list of texts | none (public) | Keys that may read the flag set. |
+| `flags.segments[].key` | text | | One segments file, `.yaml` or `.yml`; no leading `/`, no `..`. Exactly one of `key` and `prefix`. A `.json` name passes the start checks, but the file is refused (`only YAML is read`); another extension fails the start. |
+| `flags.segments[].prefix` | text | | A folder of segments files, read as `flags.sources[].prefix` is. |
+| `flags.apiKeys` | list of texts | none (public) | Keys that may read the flag set; no blank and no repeated key. |
 
 ## Segments
 
@@ -199,8 +199,8 @@ How segments are written: [segments](segments.md).
 | `segments.lru.ttl` | duration | `30s` | Time a member is cached. |
 | `segments.lru.negativeTtl` | duration | `5s` | Time a non-member is cached. |
 | `segments.resolver` | mapping | defaults | How ids are looked up. |
-| `segments.resolver.callTimeout` | duration | `2s` | Bound of one store call. |
-| `segments.resolver.maxIdBytes` | 1 or more | `512` | Longest id that is looked up. |
+| `segments.resolver.callTimeout` | duration | `2s` | Bound of one lookup call to a store. A Valkey lookup also ends at its `lookupTimeout`. |
+| `segments.resolver.maxIdBytes` | 1 or more | `512` | A longer id is not looked up: it is a member of no segment, and a `warn` line says so. |
 | `segments.resolver.default` | mapping | | Settings of every dynamic segment. |
 | `segments.resolver.default.normalize` | `none`, `trimLower` | `none` | How an id is changed before it is looked up. |
 | `segments.resolver.default.breaker` | mapping | on | Circuit breaker of the lookup segments. |

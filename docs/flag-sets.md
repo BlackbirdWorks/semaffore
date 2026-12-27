@@ -2,6 +2,9 @@
 
 A flag set file names a flag set, says who may read it and lists its flag files. `flagSets.sources` of the [bootstrap file](configuration.md#flag-sets) says where they are.
 
+Flag set files, flag files and segments files are YAML (`.yaml`, `.yml`). JSON and TOML are not read, unlike in
+semaphore: a named file of another kind is refused (`only YAML is read`), and a listing of a folder skips it.
+
 A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
 in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing of `team-secret/`.
 
