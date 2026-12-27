@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use semaffore_testhelpers::{free_port, scaled, wait_until};
@@ -54,7 +54,7 @@ struct Counts {
 struct Seen {
     mode: Mode,
     counts: Counts,
-    /// The counts as they were at each first page of the listing of `sets/`: one for each pass.
+    /// The counts as they were at the first try of each first page of the listing of `sets/`: one for each pass.
     passes: Vec<Counts>,
 }
 
@@ -84,10 +84,6 @@ impl Store {
 
     fn set_mode(&self, mode: Mode) {
         self.seen.lock().unwrap().mode = mode;
-    }
-
-    fn counts(&self) -> Counts {
-        self.seen.lock().unwrap().counts
     }
 
     fn passes(&self) -> Vec<Counts> {
@@ -131,15 +127,26 @@ impl Store {
     }
 }
 
-async fn serve(State(store): State<Arc<Store>>, method: Method, uri: Uri) -> Response {
+async fn serve(
+    State(store): State<Arc<Store>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     let query: BTreeMap<String, String> =
         url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .into_owned()
             .collect();
     let listing = query.contains_key("list-type");
+    // the SDK numbers the tries of one operation: a retry is not another pass
+    let first_try = headers
+        .get("amz-sdk-request")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("attempt=1;"));
     let mode = {
         let mut seen = store.seen.lock().unwrap();
         if listing
+            && first_try
             && query.get("prefix").is_some_and(|p| p == "sets/")
             && !query.contains_key("continuation-token")
         {
@@ -355,10 +362,8 @@ async fn a_store_that_fails_after_a_good_start_is_told_once_and_the_content_stay
                 relay.output().contains(FAILED)
             })
             .await;
-        let before = relay.store.counts();
-        relay.passed(2).await;
-        // the SDK asks again within a pass
-        assert!(relay.store.counts().lists >= before.lists.saturating_add(2));
+        // three more passes begin, so with the one already told at least three have failed
+        relay.passed(3).await;
         assert_eq!(
             relay.output().matches(FAILED).count(),
             1,

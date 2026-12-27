@@ -1,7 +1,7 @@
 //! A rolling deploy behind a load balancer: the relay process under keep-alive and new-connection load gets SIGTERM
 //! with a drain delay. The load acts as the balancer does: it goes on while `/readyz` turns not-ready, sends
 //! [`AFTER`] more requests each, and stops. No request may fail, the requests in flight when the listener closes are
-//! answered, and every connection ends cleanly.
+//! answered, and every connection, long-lived or short, ends without an error.
 
 #![cfg(test)]
 
@@ -29,6 +29,17 @@ use tokio::task::{JoinHandle, JoinSet};
 const BOUND: Duration = Duration::from_secs(20);
 /// Long enough for [`AFTER`] requests of every worker, which take milliseconds.
 const DRAIN: Duration = Duration::from_secs(4);
+/// The most a drain delay is scaled to: the request held across it must end within the read limit of the relay (30 s),
+/// which does not scale.
+const DRAIN_CEILING: Duration = Duration::from_secs(20);
+/// The drain delay of a connection that asks only after it: never scaled, far inside the 5 s a stop gives it and the
+/// 10 s header limit.
+const UNASKED_DRAIN: Duration = Duration::from_secs(1);
+
+/// The drain delay of a relay under load.
+fn load_drain() -> Duration {
+    scaled(DRAIN).min(DRAIN_CEILING)
+}
 /// The requests each worker still sends after it learnt that the relay is not ready.
 const AFTER: usize = 25;
 const WORKERS: usize = 4;
@@ -47,7 +58,7 @@ struct Relay {
 }
 
 impl Relay {
-    async fn start(protocols: &str) -> Self {
+    async fn start(protocols: &str, drain: Duration) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("s.yaml"), SET).unwrap();
         let port = free_port();
@@ -57,7 +68,7 @@ impl Relay {
             format!(
                 "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflags:\n  sources:\n    - {{connection: control, key: s.yaml}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"{protocols}}}\n  shutdown: {{drainDelay: {}s, timeout: {}s}}\n",
                 dir.path().display(),
-                scaled(DRAIN).as_secs(),
+                drain.as_secs(),
                 scaled(BOUND).as_secs(),
             ),
         )
@@ -297,7 +308,7 @@ impl Load<'_> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http1_load_fails_no_request() {
-    let relay = Relay::start("").await;
+    let relay = Relay::start("", load_drain()).await;
     let port = relay.port;
     let balancer = Arc::new(Balancer::default());
     let mut keep_alive = JoinSet::new();
@@ -318,6 +329,8 @@ async fn a_stop_under_http1_load_fails_no_request() {
             while load.more() {
                 let mut client = Http1::connect(port).await.expect("accepted");
                 load.answered(&client.evaluate().await);
+                drop(client.sender);
+                client.connection.await.unwrap().unwrap();
             }
         });
     }
@@ -347,7 +360,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
-    let relay = Relay::start(", protocols: [h2c]").await;
+    let relay = Relay::start(", protocols: [h2c]", load_drain()).await;
     let port = relay.port;
     let balancer = Arc::new(Balancer::default());
     let mut shared = JoinSet::new();
@@ -366,8 +379,10 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
         fresh.spawn(async move {
             let mut load = balancer_of.load();
             while load.more() {
-                let (mut client, _connection) = Http2::connect(port).await;
+                let (mut client, connection) = Http2::connect(port).await;
                 load.answered(&client.evaluate().await);
+                drop(client);
+                connection.await.unwrap().unwrap();
             }
         });
     }
@@ -404,7 +419,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_connection_that_has_not_asked_yet_is_still_answered() {
     for protocols in ["", ", protocols: [h2c]"] {
-        let relay = Relay::start(protocols).await;
+        let relay = Relay::start(protocols, UNASKED_DRAIN).await;
         let mut late = Http1::connect(relay.port).await.unwrap();
         // accepts are in order: once a later connection is answered, `late` is accepted
         assert_eq!(readiness(relay.port).await, Some(StatusCode::OK));

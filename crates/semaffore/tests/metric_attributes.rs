@@ -1,9 +1,11 @@
 //! No metric of a running relay is labelled by what a caller or a flag file can multiply: flag keys, member ids, API
-//! keys, paths, methods. The relay process exports to a collector in the test; the protobuf of the export holds its
+//! keys, paths, methods. The one exception is `semaffore.rules.failures`, labelled by flag key for a flag whose rule
+//! fails to evaluate, for at most 100 flags and then one overflow series. The relay process exports to a collector in the test; the protobuf of the export holds its
 //! strings as they are, so every one of them is searched for in every metric export.
 
 #![cfg(test)]
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -26,6 +28,12 @@ const UNKNOWN_FLAG: &str = "marker-unknown-flag";
 const MEMBER: &str = "marker-member-id";
 const PATH: &str = "marker-path";
 const METHOD: &str = "MARKERVERB";
+/// The flags `semaffore.rules.failures` names before the overflow series.
+const NAMED: usize = 100;
+
+fn failing(index: usize) -> String {
+    format!("failing-{index:03}")
+}
 
 fn decode(value: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -57,11 +65,17 @@ fn site(port: u16, collector: &str, key: &str) -> tempfile::TempDir {
         format!("apiKeys: [{key}]\nflags:\n  - key: flags.yaml\n"),
     )
     .unwrap();
-    std::fs::write(
-        dir.path().join("flags.yaml"),
-        format!("{FLAG}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n"),
-    )
-    .unwrap();
+    let mut flags =
+        format!("{FLAG}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n");
+    // one more flag with a rule that fails than the metric names
+    for index in 0..=NAMED {
+        let _ = write!(
+            flags,
+            "{}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  targeting: [{{query: 'shape.part eq \"x\"', variation: b}}]\n",
+            failing(index)
+        );
+    }
+    std::fs::write(dir.path().join("flags.yaml"), flags).unwrap();
     std::fs::write(
         dir.path().join("bootstrap.yaml"),
         format!(
@@ -112,20 +126,23 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
     let output = || std::fs::read_to_string(&log).unwrap_or_default();
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{port}");
-    let ready = wait_until(Duration::from_millis(20), BOUND, async || {
+    let body = format!(r#"{{"context":{{"targetingKey":"{MEMBER}","shape":"text"}}}}"#);
+    let evaluate = "/ofrep/v1/evaluate/flags";
+    let asked = reqwest::Method::POST;
+    let verb = reqwest::Method::from_bytes(METHOD.as_bytes()).unwrap();
+    // the flag set is served; `/readyz` alone does not say that
+    let served = wait_until(Duration::from_millis(20), BOUND, async || {
         client
-            .get(format!("{base}/readyz"))
+            .post(format!("{base}{evaluate}/{FLAG}"))
+            .header("x-api-key", &key)
+            .header("content-type", "application/json")
+            .body(body.clone())
             .send()
             .await
             .is_ok_and(|answer| answer.status() == 200)
     })
     .await;
-    assert!(ready, "{}", output());
-
-    let body = format!(r#"{{"context":{{"targetingKey":"{MEMBER}"}}}}"#);
-    let evaluate = "/ofrep/v1/evaluate/flags";
-    let asked = reqwest::Method::POST;
-    let verb = reqwest::Method::from_bytes(METHOD.as_bytes()).unwrap();
+    assert!(served, "{}", output());
     for (method, path, key, want) in [
         (&asked, format!("{evaluate}/{FLAG}"), &key, 200),
         (&asked, format!("{evaluate}/{UNKNOWN_FLAG}"), &key, 404),
@@ -142,7 +159,7 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
             .send()
             .await
             .unwrap();
-        assert_eq!(answer.status(), want, "{method} {path}");
+        assert_eq!(answer.status(), want, "{method} {path}: {}", output());
     }
 
     // the stop flushes the metrics, so the export holds every request above
@@ -171,4 +188,12 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
     for absent in [FLAG, UNKNOWN_FLAG, MEMBER, PATH, METHOD, &key, &wrong] {
         assert!(!holds(&exported, absent), "{absent} in a metric");
     }
+    let named = (0..=NAMED)
+        .filter(|&index| holds(&exported, &failing(index)))
+        .count();
+    assert_eq!(named, NAMED, "flags named by semaffore.rules.failures");
+    assert!(
+        holds(&exported, "otel.metric.overflow"),
+        "no overflow series"
+    );
 }
