@@ -293,6 +293,9 @@ impl Loader {
             if !(own_keyed || of_name) {
                 continue;
             }
+            if of_name && self.sets.state(&def.name).is_some() {
+                self.turned_public.insert(def.name.clone());
+            }
             self.forget_content(def, of_name, &others);
             // a file that lost its name forgets only its own: the flag set is not public for that
             if of_name {

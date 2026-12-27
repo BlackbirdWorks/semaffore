@@ -13,7 +13,7 @@ use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
     Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
 };
-use semaffore_testhelpers::{LogCapture, capture_logs};
+use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -1695,4 +1695,55 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     loader.pass().await;
     loader.pass().await;
     assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
+}
+
+/// An API key, in base64.
+const PUBLIC_TURN_KEY: &str = "b2xkLWtleQ==";
+
+/// Flags of the served flag set `x`, and nothing else.
+fn flags_of_x(rig: &Rig) -> Option<usize> {
+    let snapshot = rig.registry.load();
+    let mut sets = snapshot.sets();
+    sets.find(|set| set.name == "x").map(|set| set.flags.len())
+}
+
+/// A keyed flag set that was served and turns public is served without a file that is slow, as semaphore serves it:
+/// it was served before, so it does not wait for every file to be read once.
+#[tokio::test]
+async fn a_served_keyed_set_that_turns_public_does_not_wait_for_a_slow_file() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
+    let key = decode_base64(PUBLIC_TURN_KEY).unwrap();
+    rig.files.put(
+        "g.yaml",
+        "f2:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    );
+    let flags = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    let keyed = format!("name: x\napiKeys: [{key}]\n{flags}");
+    rig.files.put("flagsets/x.yaml", &keyed);
+    rig.pass().await;
+    assert_eq!(flags_of_x(&rig), Some(2));
+
+    rig.files.hung.lock().unwrap().insert("g.yaml".to_owned());
+    rig.files.put(
+        "flagsets/x.yaml",
+        &format!("name: x\npublic: true\n{flags}"),
+    );
+    let waits = bound.waits();
+    let ticked = async {
+        let waited = wait_until(
+            Duration::from_millis(1),
+            Duration::from_secs(60),
+            async || bound.waits() > waits,
+        )
+        .await;
+        assert!(waited, "the slow read is bounded");
+        bound.tick();
+    };
+    tokio::join!(rig.pass(), ticked);
+    assert_eq!(flags_of_x(&rig), Some(1), "served without the slow file");
 }
