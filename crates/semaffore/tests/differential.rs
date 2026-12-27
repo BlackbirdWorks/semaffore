@@ -6,6 +6,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/random_differential.rs"]
+mod random_differential;
 #[path = "common/sdkwriter.rs"]
 pub mod sdkwriter;
 
@@ -50,6 +52,7 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// Known differences: (case name prefixes, the categories that differ, note). The first entry that has a prefix of the
 /// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
+/// `random_differential.rs` reads the same table.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["scope/goff-allflags"],
