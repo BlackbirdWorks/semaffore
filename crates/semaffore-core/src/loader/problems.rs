@@ -1,6 +1,6 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
-use super::set_file::{CachedSetFile, Refused};
+use super::set_file::Refused;
 use super::{
     Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner, SetAnswer, SetDef,
     SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
     report::InvalidFile, report::PlaceReport, source::MAX_SET_FILE_BYTES, source::ObjectInfo,
-    source::SourceError, source::Version,
+    source::SourceError,
 };
 use semaffore_config::ConfigError;
 use semaffore_config::ReadFault;
@@ -488,14 +488,8 @@ impl Loader {
             claims_only: None,
             revoked: false,
         };
-        self.keep_refused(id, &info.version, now);
+        self.set_files.read_refused(id, info.version.clone(), now);
         SetAnswer::new(previous, read)
-    }
-
-    /// Remember that the listed flag set file was refused; the last good content and its checksum stay.
-    pub(super) fn keep_refused(&mut self, id: ObjectId, listed: &Version, refused: Refused) {
-        let cached = CachedSetFile::refused(self.set_files.get(&id), listed.clone(), refused);
-        self.set_files.insert(id, cached);
     }
 
     pub(super) fn judge_read_error(

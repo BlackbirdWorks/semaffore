@@ -262,7 +262,7 @@ impl Loader {
 
     /// Where a flag set file of this lane writes the claim it lost.
     async fn claim_line(&self, file: &str, reason: &str) -> Option<Finding> {
-        let id = self.set_files.keys().find(|id| label(id) == file)?;
+        let id = self.set_files.ids().find(|id| label(id) == file)?;
         let text = self.text_of(FileKind::Set, id).await?;
         // the words of `lanes::lost_file`
         let path = if reason.starts_with("the flag set name") {
@@ -453,7 +453,7 @@ impl Loader {
             .filter_map(|problem| problem.object.as_ref())
             .filter(|(of, _)| *of == FileKind::Set)
             .map(|(_, id)| id);
-        let sets: BTreeSet<&ObjectId> = self.set_files.keys().chain(refused).collect();
+        let sets: BTreeSet<&ObjectId> = self.set_files.ids().chain(refused).collect();
         for set in sets {
             found.extend(self.audit_set(set, told).await);
         }

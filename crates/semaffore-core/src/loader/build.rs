@@ -285,7 +285,7 @@ impl Loader {
             // whose key settings were revoked, which has no definition
             let of_pass = files.get(def.name.as_str()).into_iter().flatten().copied();
             let others: BTreeSet<ObjectId> = of_pass
-                .chain(self.revoked_names.keys())
+                .chain(self.set_files.revocation_ids())
                 .filter(|id| def.file.as_ref() != Some(*id))
                 .cloned()
                 .collect();
@@ -311,11 +311,7 @@ impl Loader {
         let held = held.map(|(_, entry)| entry);
         let served = held.and_then(|entry| entry.last.state());
         let taken = held.and_then(|entry| entry.taken.as_ref());
-        let revoked = self
-            .revoked_names
-            .iter()
-            .filter(|(id, _)| !others.contains(id))
-            .filter_map(|(_, sets)| sets.get(name)?.as_ref());
+        let mut revoked = self.set_files.kept_of(name, others);
         served.is_some_and(|state| !state.api_keys.is_empty())
             || held.is_some_and(|entry| entry.good.as_ref().is_some_and(Good::keyed))
             || held.is_some_and(|entry| entry.segments.as_ref().is_some_and(|p| p.keyed))
@@ -323,7 +319,7 @@ impl Loader {
             || self.pending.of(name).any(|pending| {
                 !foreign(pending.file.as_ref()) && !pending.state.api_keys.is_empty()
             })
-            || revoked.into_iter().any(|kept| kept.provider.keyed)
+            || revoked.any(|kept| kept.provider.keyed)
     }
 
     /// Forget what the file of `def` holds, and with `of_name` also what stands for the name and is not of one of the
@@ -344,14 +340,8 @@ impl Loader {
         }
         if !of_name {
             // the segments kept of this file at a revocation were read under its keys too
-            if let Some(file) = &def.file
-                && let Some(kept) = self
-                    .revoked_names
-                    .get_mut(file)
-                    .and_then(|sets| sets.get_mut(name))
-                && kept.as_ref().is_some_and(|kept| kept.provider.keyed)
-            {
-                *kept = None;
+            if let Some(file) = &def.file {
+                self.set_files.forget_keyed_kept(file, name);
             }
             // the file that has the name keeps what it holds, saved copy and waiting build included
             self.pending
@@ -392,13 +382,7 @@ impl Loader {
         if let Some((connection, key)) = &def.file {
             self.restored.remove(&set_id(Some((connection, key))));
         }
-        for (id, sets) in &mut self.revoked_names {
-            if !others.contains(id)
-                && let Some(kept) = sets.get_mut(name)
-            {
-                *kept = None;
-            }
-        }
+        self.set_files.forget_kept_of(name, others);
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with

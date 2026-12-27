@@ -87,7 +87,7 @@ use semaffore_config::require_yaml;
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use served::Sets;
-use set_file::CachedSetFile;
+use set_file::SetFiles;
 use sha1::Digest;
 use sha1::Sha1;
 use sha2::Sha256;
@@ -778,13 +778,11 @@ pub struct Loader {
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    set_files: HashMap<ObjectId, CachedSetFile>,
+    set_files: SetFiles,
     // the prefixes and keys that the last pass of every place named, each with its connection
     named_places: BTreeSet<(String, String)>,
     // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
     namers: Namers,
-    // what the last listing that worked named at each place: `set_files` holds nothing else
-    place_files: HashMap<usize, BTreeSet<ObjectId>>,
     // the flag files, segments files and refusals of the objects
     objects: ObjectCache,
     // what each set source listed last time it could be listed
@@ -803,8 +801,6 @@ pub struct Loader {
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
     recording: bool,
-    // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
-    revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, restore::RestoredDef>,
     told: Told,
@@ -933,8 +929,7 @@ impl Loader {
             sources,
             registry,
             status,
-            set_files: HashMap::new(),
-            place_files: HashMap::new(),
+            set_files: SetFiles::default(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
             objects: ObjectCache::default(),
@@ -951,7 +946,6 @@ impl Loader {
             published: None,
             cache: None,
             recording: false,
-            revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             gather: std::sync::Weak::new(),

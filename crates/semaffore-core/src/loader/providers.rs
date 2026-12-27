@@ -236,7 +236,7 @@ impl Loader {
             None
         } else {
             let file = def.file.as_ref()?;
-            Some(self.revoked_names.get(file)?.get(&def.name)?.clone()?)
+            Some(self.set_files.kept(file, &def.name)?.clone())
         };
         let provider = match &own {
             Some(own) => own.provider.clone(),

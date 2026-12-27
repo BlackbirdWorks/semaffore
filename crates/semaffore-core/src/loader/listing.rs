@@ -655,12 +655,6 @@ impl Loader {
         connection: &str,
         listed: &[ObjectInfo],
     ) {
-        let ids = listed
-            .iter()
-            .map(|info| (connection.to_owned(), info.key.clone()));
-        self.place_files.insert(place, ids.collect());
-        let named = &self.place_files;
-        self.set_files
-            .retain(|id, _| named.values().any(|files| files.contains(id)));
+        self.set_files.place_listed(place, connection, listed);
     }
 }

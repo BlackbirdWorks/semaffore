@@ -214,9 +214,7 @@ impl Loader {
     /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
     /// a later read with no answer does not bring them back. The refused version is read again if it is listed again.
     pub(super) fn give_up_claims(&mut self, id: &ObjectId) {
-        if let Some(cached) = self.set_files.get_mut(id) {
-            cached.give_up_claims();
-        }
+        self.set_files.give_up_claims(id);
     }
 
     /// The claims that stand through a read that failed: none, and given up, when the failure drops them.
@@ -330,10 +328,8 @@ impl Loader {
                 // never of the bytes, which hold the API keys
                 let digest = ContentDigest::of(file.without_keys().as_bytes());
                 let file = Arc::new(file);
-                self.set_files.insert(
-                    id,
-                    CachedSetFile::accepted(object.version, Arc::clone(&file), digest, modified),
-                );
+                self.set_files
+                    .read_well(id, object.version, Arc::clone(&file), (digest, modified));
                 SetAnswer::new(Some(file), SetRead::Fine)
             }
             Err(reason) => self.refuse_set_file(
@@ -435,7 +431,7 @@ impl Loader {
             claims_only: claims_only.clone(),
             revoked,
         };
-        self.keep_refused(id, listed, now);
+        self.set_files.read_refused(id, listed.clone(), now);
         SetAnswer::new(claims_only.or(previous), how)
     }
 
@@ -477,7 +473,7 @@ impl Loader {
                 entry.last.withhold();
             }
         }
-        let revoked = self.revoked_names.entry(id.clone()).or_default();
+        self.set_files.revoke(id);
         for name in names {
             let kept = self.sets.of(&name, key.as_ref()).and_then(|entry| {
                 let files = entry
@@ -492,11 +488,7 @@ impl Loader {
                     files,
                 })
             });
-            // what an earlier revocation kept stays: nothing of this file was served since
-            let slot = revoked.entry(name).or_default();
-            if slot.is_none() {
-                *slot = kept;
-            }
+            self.set_files.keep_revoked(id, name, kept);
         }
     }
 

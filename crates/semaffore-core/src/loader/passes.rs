@@ -316,27 +316,17 @@ impl Loader {
             .filter(|(_, _, entry)| entry.taken.is_some())
             .map(|(name, ..)| name.to_owned())
             .collect();
-        let files = &self.set_files;
         // until the file reads well and serves again: a version refused for something else does not undo the
         // revocation, and a repaired set may not be served at once
         let sets = &self.sets;
-        self.revoked_names.retain(|id, _| {
-            let repaired = || {
-                sets.holders().any(|(_, from, entry)| {
-                    entry.last.place().is_some()
-                        && from.object() == Some(id)
-                        && entry.last.state().is_some()
-                })
-            };
-            files
-                .get(id)
-                .is_some_and(|c| c.refused_read().is_some() || !repaired())
+        self.set_files.end_revocations(|id| {
+            sets.holders().any(|(_, from, entry)| {
+                entry.last.place().is_some()
+                    && from.object() == Some(id)
+                    && entry.last.state().is_some()
+            })
         });
-        let revoked: BTreeSet<&String> = self
-            .revoked_names
-            .values()
-            .flat_map(BTreeMap::keys)
-            .collect();
+        let revoked: BTreeSet<&String> = self.set_files.revoked_names().collect();
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
         let stays = |name: &str| {
@@ -368,18 +358,7 @@ impl Loader {
         self.sets.follow(&renamed);
         // and what was kept through a revocation of its keys goes with it too
         for (file, name) in &renamed {
-            let Some(kept) = self.revoked_names.get_mut(*file) else {
-                continue;
-            };
-            if kept.contains_key(*name) {
-                continue;
-            }
-            let old = kept.iter().find(|(_, segments)| segments.is_some());
-            if let Some(old) = old.map(|(old, _)| old.clone())
-                && let Some(segments) = kept.remove(&old)
-            {
-                kept.insert((*name).to_owned(), segments);
-            }
+            self.set_files.rename_kept(file, name);
         }
         // semaphore `dropChangedUnserved`: a file that changed its keys and lost a claim keeps no served version
         // lost to a file of this pass, told before the merge: else what is held would take the new keys first, and a
@@ -409,9 +388,9 @@ impl Loader {
             .iter()
             .map(|def| (def.name.as_str(), FileKey::of(def.file.as_ref())))
             .collect();
-        let revoked = &self.revoked_names;
+        let set_files = &self.set_files;
         self.sets.retain_files(|name, file| {
-            let kept = || file.object().is_some_and(|id| revoked.contains_key(id));
+            let kept = || file.object().is_some_and(|id| set_files.is_revocation(id));
             defined.contains(&(name, file.clone())) || kept()
         });
     }
@@ -463,7 +442,7 @@ impl Loader {
             .retain_named(&touched, |id| named.holds(id));
         let set_files = &self.set_files;
         self.objects
-            .retain_touched(&touched, |id| set_files.contains_key(id));
+            .retain_touched(&touched, |id| set_files.get(id).is_some());
     }
 
     /// Read the snapshot segment sets of the flag sets again.
@@ -717,17 +696,15 @@ impl Loader {
             }
             mark_standing(def, &mut entries);
         }
-        let revoked_names = std::mem::take(&mut self.revoked_names);
-        for name in revoked_names.values().flat_map(BTreeMap::keys) {
+        let revoked: Vec<String> = self.set_files.revoked_names().cloned().collect();
+        for name in &revoked {
             self.touch_held(name);
         }
-        self.revoked_names = revoked_names;
         self.end_round();
         // as asked after discovery: an entry that fails later is no place of the pass
         self.tell_pass(unlisted);
         // a revoked file was read and has no flag set: what another owner holds for it goes too
-        let revoked = self.set_files.iter().filter(|(_, c)| c.revoked());
-        skipped.extend(revoked.map(|(id, _)| id.clone()));
+        skipped.extend(self.set_files.revoked().cloned());
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
