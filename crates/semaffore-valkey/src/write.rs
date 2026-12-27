@@ -8,6 +8,7 @@ use super::{
     ValkeyStore, Via,
     errors::{WriteError, classify_write},
 };
+use tokio::time::Instant;
 
 impl ValkeyStore {
     /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
@@ -21,6 +22,19 @@ impl ValkeyStore {
         &self,
         commands: &[Vec<String>],
     ) -> Result<Vec<Option<String>>, WriteError> {
+        self.transaction_by(commands, None).await
+    }
+
+    /// [`Self::transaction`] that waits no longer than `deadline`: a transaction not sent by then is
+    /// [`WriteError::Owed`], one sent with no answer by then [`WriteError::Lost`].
+    ///
+    /// # Errors
+    /// [`WriteError`] when the transaction fails.
+    pub(crate) async fn transaction_by(
+        &self,
+        commands: &[Vec<String>],
+        deadline: Option<Instant>,
+    ) -> Result<Vec<Option<String>>, WriteError> {
         let mut pipeline = pipe();
         pipeline.atomic();
         for command in commands {
@@ -32,13 +46,20 @@ impl ValkeyStore {
                 pipeline.arg(arg);
             }
         }
-        self.reached().await?;
-        match tokio::time::timeout(
-            self.io_timeout,
-            self.run_mode(&pipeline, true, Via::Cluster),
-        )
-        .await
-        {
+        match deadline {
+            Some(at) => tokio::time::timeout_at(at, self.reached())
+                .await
+                .map_err(|_| WriteError::Owed)??,
+            None => self.reached().await?,
+        }
+        let limit = deadline.map_or(self.io_timeout, |at| {
+            self.io_timeout
+                .min(at.saturating_duration_since(Instant::now()))
+        });
+        if limit.is_zero() {
+            return Err(WriteError::Owed);
+        }
+        match tokio::time::timeout(limit, self.run_mode(&pipeline, true, Via::Cluster)).await {
             Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
                 .into_iter()
                 .map(|reply| match reply {

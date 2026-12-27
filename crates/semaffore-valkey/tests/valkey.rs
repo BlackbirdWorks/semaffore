@@ -1353,6 +1353,34 @@ async fn the_usage_sink_passes_the_rows_of_the_port() {
     .await;
 }
 
+/// A server that stops answering: the write ends at the deadline of the flush with its outcome unknown, and the marker
+/// settles it, so the count is written once.
+#[tokio::test]
+async fn a_silent_server_ends_the_write_at_the_deadline_and_the_count_lands_once() {
+    let server = Server::start("usage-silent").await;
+    let sink = usage_sink(server.store().await, Retention::default());
+    sink.export(&[record("s", "warm", 1, NOW)], 0)
+        .await
+        .unwrap();
+    // held until the unpause below, far past the deadline
+    server.cli(&["CLIENT", "PAUSE", "600000", "WRITE"]);
+    let records = [record("s", "a", 1, NOW)];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let outcome = sink.export_by(&records, 0, deadline).await;
+    let Err(UsageError::Lost(attempt)) = outcome else {
+        panic!("sent and never answered: {outcome:?}");
+    };
+    server.cli(&["CLIENT", "UNPAUSE"]);
+    let settlement = sink.settle(attempt).await;
+    if settlement == Settlement::NotApplied {
+        sink.export(&records, 0).await.unwrap();
+    } else {
+        assert_eq!(settlement, Settlement::Applied);
+    }
+    let key = "semaphore:usage:v1:{s}:d:2099-12-31";
+    assert_eq!(server.cli(&["HGET", key, "a"]), "1");
+}
+
 /// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
 #[tokio::test]
 async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {
