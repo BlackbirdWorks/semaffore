@@ -3456,6 +3456,7 @@ dependencies = [
  "mimalloc",
  "opentelemetry 0.33.1",
  "opentelemetry_sdk 0.33.1",
+ "proptest",
  "pulldown-cmark",
  "rcgen",
  "reqwest",

@@ -70,7 +70,10 @@ fn yaml_blocks(root: &Path, file: &Path) -> Vec<Block> {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(language)))
                 if matches!(&*language, "yaml" | "yml") =>
             {
-                let line = text[..range.start].lines().count().saturating_add(1);
+                let line = text
+                    .get(..range.start)
+                    .map_or(0, |before| before.lines().count())
+                    .saturating_add(1);
                 open = Some((format!("{name}:{line}"), String::new()));
             }
             Event::Text(part) => {
