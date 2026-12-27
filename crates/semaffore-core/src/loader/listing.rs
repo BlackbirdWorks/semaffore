@@ -5,6 +5,7 @@ use super::set_file::CachedSetFile;
 use super::{
     Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
 };
+use crate::report::UnreadFiles;
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
     source::ObjectInfo, source::SourceError, source::Version,
@@ -539,13 +540,15 @@ impl Loader {
                     let mut any = false;
                     let mut any_read = false;
                     let mut names_read: HashMap<ObjectId, String> = HashMap::new();
-                    self.set_failure = None;
+                    let mut unread: Option<UnreadFiles> = None;
                     let taken_over = self.sets.taken_over();
                     self.queue_set_files(&spec.connection, &objects);
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
-                        let file = self.set_file(&spec, info, failures).await;
-                        any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
+                        let answer = self.set_file(&spec, info, failures).await;
+                        let (file, how) = (answer.file, answer.read);
+                        unread = unread.or(answer.unread);
+                        any_read |= !matches!(how, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(
                             file.is_none(),
                             &spec.connection,
@@ -568,7 +571,7 @@ impl Loader {
                                 modified,
                                 label: label(&read),
                                 file: Some(read.clone()),
-                                standing: Standing::from(self.set_read),
+                                standing: Standing::from(how),
                                 place: index,
                                 cached: false,
                             });
@@ -576,7 +579,7 @@ impl Loader {
                     }
                     self.forget_renamed(&names_read);
                     if any && !any_read {
-                        self.pass.unread_files = self.set_failure.take();
+                        self.pass.unread_files = unread;
                     }
                     // as semaphore: a place whose flag set files the store could give none of is not read yet
                     if (!any || any_read)

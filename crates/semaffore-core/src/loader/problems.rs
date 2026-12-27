@@ -2,9 +2,9 @@
 
 use super::set_file::{CachedSetFile, Refused};
 use super::{
-    Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner, SetDef, SetRead,
-    build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS, listing::refused_entries,
-    unusable_reason, without_files_reason,
+    Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner, SetAnswer, SetDef,
+    SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
+    listing::refused_entries, unusable_reason, without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
@@ -467,7 +467,7 @@ impl Loader {
         info: &ObjectInfo,
         previous: Option<Arc<SetFile>>,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let first = self
             .set_files
             .get(&id)
@@ -481,9 +481,7 @@ impl Loader {
         self.objects.refuse(&id, reason.clone());
         let shown = self.serves_from(&id);
         self.note_set(&id, ProblemKind::Oversized, reason, shown);
-        if kept {
-            self.set_read = SetRead::Held;
-        }
+        let read = if kept { SetRead::Held } else { SetRead::Fine };
         let now = Refused {
             read: info.version.clone(),
             last_good: previous.clone(),
@@ -491,7 +489,7 @@ impl Loader {
             revoked: false,
         };
         self.keep_refused(id, &info.version, now);
-        previous
+        SetAnswer::new(previous, read)
     }
 
     /// Remember that the listed flag set file was refused; the last good content and its checksum stay.

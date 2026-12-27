@@ -439,8 +439,25 @@ impl Loader {
     }
 }
 
-/// What stands for a flag set file that is not read again: a file, or nothing.
-struct HeldSet(Option<Arc<SetFile>>);
+/// What one flag set file gave a discovery.
+struct SetAnswer {
+    /// The definition that stands for the file, none when there is none.
+    file: Option<Arc<SetFile>>,
+    /// How the read went.
+    read: SetRead,
+    /// Why the source could not give the file, when it could not.
+    unread: Option<UnreadFiles>,
+}
+
+impl SetAnswer {
+    const fn new(file: Option<Arc<SetFile>>, read: SetRead) -> Self {
+        Self {
+            file,
+            read,
+            unread: None,
+        }
+    }
+}
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
 #[derive(Default)]
@@ -828,10 +845,6 @@ pub struct Loader {
     unclaimed: Unlisted,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
-    // set when the last flag set file read failed in the store (not: refused content, not: missing)
-    set_read: SetRead,
-    /// The first flag set file of the last discovery that the source could not give.
-    set_failure: Option<UnreadFiles>,
     /// The flag set files that lost a claim at the last merge, from any place: nothing is served from them.
     lost_files: Arc<BTreeSet<String>>,
     // the entry of each flag set file: what was served of it and what stays known
@@ -958,8 +971,6 @@ impl Loader {
             started: None,
             causes: Vec::new(),
             clock: None,
-            set_read: SetRead::Fine,
-            set_failure: None,
             lost_files: Arc::default(),
             sets: Sets::default(),
             pending: Builds::default(),

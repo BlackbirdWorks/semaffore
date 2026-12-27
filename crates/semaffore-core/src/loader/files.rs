@@ -4,7 +4,6 @@ use super::CachedFlags;
 use super::Child;
 use super::DatedBody;
 use super::FlagsEntry;
-use super::HeldSet;
 use super::KeptSegments;
 use super::Loader;
 use super::ObjectId;
@@ -12,6 +11,7 @@ use super::Owner;
 use super::ReadFile;
 use super::Refusal;
 use super::RefusedSet;
+use super::SetAnswer;
 use super::SetDef;
 use super::SetRead;
 use super::SetSource;
@@ -203,15 +203,13 @@ impl Loader {
         id: &ObjectId,
         (kind, reason): (ProblemKind, &str),
         previous: Option<Arc<SetFile>>,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         self.give_up_claims(id);
         let kept = previous.is_some();
         let shown = self.serves_from(id);
         self.note_set(id, kind, reason.to_owned(), shown);
-        if kept {
-            self.set_read = SetRead::Held;
-        }
-        previous
+        let read = if kept { SetRead::Held } else { SetRead::Fine };
+        SetAnswer::new(previous, read)
     }
 
     /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
@@ -236,8 +234,8 @@ impl Loader {
         claimed
     }
 
-    /// semaphore `unreadOf`: what the first flag set file that could not be read tells.
-    pub(super) fn note_unread_file(&mut self, err: &SourceError) {
+    /// semaphore `unreadOf`: what a flag set file that could not be read tells.
+    pub(super) fn unread_reason(err: &SourceError) -> UnreadFiles {
         let code = match err {
             SourceError::Denied => "refused",
             SourceError::BadKey => "unresolved",
@@ -253,7 +251,7 @@ impl Loader {
             | SourceError::Unseen { .. } => "unavailable",
         };
         let reason = err.to_string();
-        self.set_failure.get_or_insert(UnreadFiles { code, reason });
+        UnreadFiles { code, reason }
     }
 
     /// Whether a flag set is served from the file `id`: what a problem of the file says is kept (semaphore
@@ -269,12 +267,11 @@ impl Loader {
         spec: &SetSource,
         info: &ObjectInfo,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
-        self.set_read = SetRead::Fine;
         if let Some(held) = self.unchanged_set(&id, info) {
-            return held.0;
+            return held;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file().cloned());
         let claimed = self
@@ -282,7 +279,10 @@ impl Loader {
             .get(&id)
             .and_then(|c| c.claims_only().cloned());
         let kept = previous.is_some();
-        let object = match self.fetch_set(connection, info).await? {
+        let Some(fetched) = self.fetch_set(connection, info).await else {
+            return SetAnswer::new(None, SetRead::Fine);
+        };
+        let object = match fetched {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
@@ -306,14 +306,15 @@ impl Loader {
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
                 let refusal_drops = err == SourceError::Denied;
                 if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
-                    self.set_read = SetRead::BadKeys;
                     self.note_set(&id, kind, reason, false);
-                    return Some(claimed);
+                    return SetAnswer::new(Some(claimed), SetRead::BadKeys);
                 }
                 self.note_set(&id, kind, reason, self.serves_from(&id));
-                self.set_read = SetRead::store_failed(kept, &err);
-                self.note_unread_file(&err);
-                return previous;
+                return SetAnswer {
+                    file: previous,
+                    read: SetRead::store_failed(kept, &err),
+                    unread: Some(Self::unread_reason(&err)),
+                };
             }
         };
         let modified = date_of(info, &object);
@@ -334,7 +335,7 @@ impl Loader {
                     id,
                     CachedSetFile::accepted(object.version, Arc::clone(&file), digest, modified),
                 );
-                Some(file)
+                SetAnswer::new(Some(file), SetRead::Fine)
             }
             Err(reason) => self.refuse_set_file(
                 RefusedSet {
@@ -353,7 +354,7 @@ impl Loader {
 
     /// What a flag set file that is not read again says: the listing names the content that is held, and no slow read
     /// of it has answered since. None when it is to be read.
-    pub(super) fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<HeldSet> {
+    pub(super) fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<SetAnswer> {
         let late = self.reads.take_late(id, false);
         if let Some(cached) = self
             .set_files
@@ -364,18 +365,16 @@ impl Loader {
             })
         {
             if let Some(claimed) = cached.claims_only().cloned() {
-                self.set_read = SetRead::BadKeys;
                 if let Some(reason) = self.objects.refusal(id).cloned() {
                     self.note_set(id, ProblemKind::Invalid, reason, false);
                 }
-                return Some(HeldSet(Some(claimed)));
+                return Some(SetAnswer::new(Some(claimed), SetRead::BadKeys));
             }
             let (file, revoked) = (cached.file().cloned(), cached.revoked());
             let shown = self.serves_from(id);
-            if self.renote_refusal(id, revoked, shown) && file.is_some() {
-                self.set_read = SetRead::Held;
-            }
-            return Some(HeldSet(file));
+            let held = self.renote_refusal(id, revoked, shown) && file.is_some();
+            let read = if held { SetRead::Held } else { SetRead::Fine };
+            return Some(SetAnswer::new(file, read));
         }
         None
     }
@@ -394,7 +393,7 @@ impl Loader {
         &mut self,
         refused: RefusedSet<'_>,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let RefusedSet {
             id,
             listed,
@@ -424,11 +423,13 @@ impl Loader {
         let kind = ProblemKind::of_set_file(revoked);
         let shown = !bad_keys && self.serves_from(&id);
         self.note_set(&id, kind, reason, shown);
-        if bad_keys {
-            self.set_read = SetRead::BadKeys;
+        let how = if bad_keys {
+            SetRead::BadKeys
         } else if kept {
-            self.set_read = SetRead::Held;
-        }
+            SetRead::Held
+        } else {
+            SetRead::Fine
+        };
         let now = Refused {
             read,
             last_good: previous.clone(),
@@ -436,7 +437,7 @@ impl Loader {
             revoked,
         };
         self.keep_refused(id, listed, now);
-        claims_only.or(previous)
+        SetAnswer::new(claims_only.or(previous), how)
     }
 
     /// semaphore `assignPhaseTwo`: invalid key settings never fall back to previously served keys or public access, so
