@@ -99,13 +99,9 @@ fn main() -> ExitCode {
     let Err(err) = result else {
         return ExitCode::SUCCESS;
     };
-    // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well; with a log it goes
-    // through its queue, so that a stalled reader does not hold the exit
-    let report = format!("semaffore: {}\n", err.report());
-    let Some(output) = &program.log else {
-        let _ = std::io::stderr().write_all(report.as_bytes());
-        return ExitCode::FAILURE;
-    };
-    let _ = output.writer().write_all(report.as_bytes());
+    // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
+    // are written first, and the reason is not queued: a full queue would drop it
+    drop(program.log.take());
+    let _ = std::io::stderr().write_all(format!("semaffore: {}\n", err.report()).as_bytes());
     ExitCode::FAILURE
 }

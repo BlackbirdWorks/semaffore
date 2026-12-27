@@ -2,7 +2,9 @@
 //! `tracing-appender`.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::LogFormat;
 use semaffore_core::LineDrops;
@@ -48,8 +50,9 @@ pub const QUEUED_LINES: usize = 16_384;
 
 /// The thread that writes the log and its queue: a thread that logs hands its line over and never waits for the writer.
 ///
-/// Dropping it writes what is queued, and gives up on a writer that does not take it: it waits about a second, so that a
-/// stalled reader does not hold the process. Keep it until nothing logs any more.
+/// Dropping it waits until every line that the queue took is written, however long the writer takes, so that the last
+/// lines of the process are not lost: semaphore writes each line before it goes on. A reader of the log that stays open
+/// and takes nothing holds the drop, as it holds semaphore. Keep it until nothing logs any more.
 ///
 /// ```
 /// use std::io::Write as _;
@@ -62,21 +65,84 @@ pub struct Output {
     writer: NonBlocking,
     drops: ErrorCounter,
     _flush: WorkerGuard,
+    /// In a `Mutex` only so that an `Output` is `Sync`: it is never locked.
+    reached: Mutex<Receiver<()>>,
+}
+
+/// How long the drop of an [`Output`] waits before it asks a full queue again.
+const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
+
+/// The writer of the log thread. An empty line, which no formatter writes, is the mark of the drop of an [`Output`]:
+/// every line queued before it is written when it arrives.
+struct Marked<W> {
+    writer: W,
+    reached: Sender<()>,
+}
+
+impl<W: Write> Write for Marked<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writer.write(bytes)
+    }
+
+    fn write_all(&mut self, line: &[u8]) -> std::io::Result<()> {
+        if !line.is_empty() {
+            return self.writer.write_all(line);
+        }
+        let flushed = self.writer.flush();
+        // an error is an output that is already gone
+        let _ = self.reached.send(());
+        flushed
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        // the guard of the library gives up after about a second: the wait for the queued lines is here, before it
+        let reached = self
+            .reached
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let dropped = self.drops.dropped_lines();
+            let _ = self.writer.write_all(b"");
+            if self.drops.dropped_lines() == dropped {
+                // an error is a writer thread that is gone
+                let _ = reached.recv();
+                return;
+            }
+            // the queue is full: ask again, unless an earlier mark arrived or the writer thread is gone
+            if !matches!(
+                reached.recv_timeout(FULL_QUEUE_RETRY),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+        }
+    }
 }
 
 impl Output {
     /// A thread that writes to `writer`, with a queue of `lines`.
     #[must_use]
     pub fn new<W: Write + Send + 'static>(writer: W, lines: usize) -> Self {
+        let (sender, reached) = std::sync::mpsc::channel();
         let (writer, flush) = NonBlockingBuilder::default()
             .lossy(true)
             .buffered_lines_limit(lines)
             .thread_name("semaffore-log")
-            .finish(writer);
+            .finish(Marked {
+                writer,
+                reached: sender,
+            });
         Self {
             drops: writer.error_counter(),
             writer,
             _flush: flush,
+            reached: Mutex::new(reached),
         }
     }
 
