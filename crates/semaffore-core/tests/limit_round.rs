@@ -49,8 +49,9 @@ struct Files {
     late_failing: Mutex<BTreeMap<String, Arc<Semaphore>>>,
     /// Keys whose `HeadObject` is answered only once as many are held as the barrier takes.
     held_heads: Mutex<BTreeMap<String, Arc<Barrier>>>,
-    /// The keys whose `HeadObject` was asked for.
+    /// The keys whose `HeadObject` was asked for, and those it finds missing while the listing is refused.
     heads: Mutex<Vec<String>>,
+    bare: Mutex<BTreeSet<String>>,
     /// The reads of hung and late failing keys that were asked for, and the late failing ones.
     waiting_reads: AtomicU64,
     late_reads: AtomicU64,
@@ -105,6 +106,9 @@ impl Source for Shared {
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
             self.0.heads.lock().unwrap().push(key.to_owned());
+            if self.0.bare.lock().unwrap().contains(key) {
+                return (Err(SourceError::Unseen { down: true }), false);
+            }
             let held = self.0.held_heads.lock().unwrap().get(key).cloned();
             if let Some(barrier) = held {
                 barrier.wait().await;
@@ -1890,6 +1894,44 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
         _ = rig.pass() => panic!("the held probe ended"),
         asked = last_asked => assert!(asked, "the tenth key waits for the held one"),
     }
+}
+
+/// semaphore `probe`, `confirmAbsent`: after a first key that is refused, the next is still asked by itself, so that a
+/// refused listing it shows stops the keys after it.
+#[tokio::test]
+async fn a_refused_first_key_does_not_send_the_rest_together() {
+    let files = Arc::new(Files::default());
+    files.denied.lock().unwrap().insert("h0.yaml".to_owned());
+    for key in ["h1.yaml", "h2.yaml"] {
+        files.bare.lock().unwrap().insert(key.to_owned());
+    }
+    files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - {connection: keys, key: h0.yaml}\n  - {connection: keys, key: h1.yaml}\n  - {connection: keys, key: h2.yaml}\n",
+    );
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    // the keys are on a connection that no listing of the pass reaches
+    let sources = ["flags", "keys"].map(|name| {
+        let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+        (name.to_owned(), source)
+    });
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from(sources),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    loader.pass().await;
+    let heads = files.heads.lock().unwrap().clone();
+    assert!(heads.iter().any(|k| k == "h1.yaml"), "{heads:?}");
+    assert!(!heads.iter().any(|k| k == "h2.yaml"), "{heads:?}");
 }
 
 /// Hung reads that take all eight readers at the start: a flag set whose file got no reader is not served without it,
