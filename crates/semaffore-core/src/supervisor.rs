@@ -16,6 +16,7 @@ use crate::{
     source::BoxFuture,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -673,6 +674,17 @@ pub struct Schedule {
     pub spread: Spread,
 }
 
+/// Whether the cache directory is written to. A place that cannot say whether it is in use is not.
+fn in_use(cache: &dyn SnapshotCache) -> bool {
+    let refused = guarded_call("cache directory writer", || cache.refused());
+    if refused.is_none() {
+        tracing::error!(
+            "the cache directory cannot say whether it is in use, nothing is saved until a restart"
+        );
+    }
+    refused == Some(false)
+}
+
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
 /// `count` is told how many lanes run.
@@ -744,7 +756,7 @@ pub async fn run_lanes(
     };
     status.set_restoring(false);
     // a refused directory is not in use: there is nothing to write and `/info` does not say there is
-    let cache = cache.filter(|cache| !cache.refused() && restored.is_some());
+    let cache = cache.filter(|cache| in_use(cache.as_ref()) && restored.is_some());
     let restored = restored.unwrap_or_default();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
@@ -829,56 +841,72 @@ async fn supervise(
 ) {
     let mut again: Option<BoxFuture<'static, ()>> = None;
     loop {
-        tokio::select! {
-            () = halted(stop) => break,
-            next_places = changed_places(reload.as_mut()) => match next_places {
-                Some(places) => {
-                    let follow = supervisor.follow(loader, places, &mut next);
-                    // a follow that panicked may be half done: it is applied again from what the supervisor knows,
-                    // because an equal reload is not sent twice
-                    if guarded("flag source supervisor", follow).await.is_none() {
-                        let bound = Arc::clone(&supervisor.env.bound);
-                        again = Some(Box::pin(async move {
-                            pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY).await;
-                        }));
+        // what the loop holds is borrowed, so a panic outside the guarded parts starts its next turn with it
+        let turn = async {
+            tokio::select! {
+                () = halted(stop) => return ControlFlow::Break(()),
+                next_places = changed_places(reload.as_mut()) => match next_places {
+                    Some(places) => {
+                        let follow = supervisor.follow(loader, places, &mut next);
+                        // a follow that panicked may be half done: it is applied again from what the supervisor knows,
+                        // because an equal reload is not sent twice
+                        if guarded("flag source supervisor", follow).await.is_none() {
+                            let bound = Arc::clone(&supervisor.env.bound);
+                            again = Some(Box::pin(async move {
+                                pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY).await;
+                            }));
+                        }
+                    }
+                    None => reload = None,
+                },
+                () = async {
+                    match again.as_mut() {
+                        Some(wait) => wait.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    again = None;
+                    if let Some(places) = reload.as_mut() {
+                        places.mark_changed();
                     }
                 }
-                None => reload = None,
-            },
-            () = async {
-                match again.as_mut() {
-                    Some(wait) => wait.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                again = None;
-                if let Some(places) = reload.as_mut() {
-                    places.mark_changed();
-                }
-            }
-            sent = merged.recv() => {
-                // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
-                // since then may have the same key
-                if let Some(Sent { key, out, failed, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
-                    // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
-                    guarded_call("flag source supervisor", || {
-                        let gather = &supervisor.gather;
-                        let _ = merged.send(if failed {
-                            gather.publish_failed(&key, out)
-                        } else {
-                            gather.publish(&key, out)
+                sent = merged.recv() => {
+                    // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
+                    // since then may have the same key
+                    if let Some(Sent { key, out, failed, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
+                        // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
+                        guarded_call("flag source supervisor", || {
+                            let gather = &supervisor.gather;
+                            let _ = merged.send(if failed {
+                                gather.publish_failed(&key, out)
+                            } else {
+                                gather.publish(&key, out)
+                            });
                         });
-                    });
+                    }
+                }
+                ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
+                    if let Some(ended) = ended {
+                        guarded_call("flag source supervisor", || supervisor.joined(ended));
+                    }
                 }
             }
-            ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
-                if let Some(ended) = ended {
-                    guarded_call("flag source supervisor", || supervisor.joined(ended));
+            ControlFlow::Continue(())
+        };
+        match guarded("flag source supervisor", turn).await {
+            Some(ControlFlow::Break(())) => break,
+            Some(ControlFlow::Continue(())) => {}
+            None => {
+                let bound = Arc::clone(&supervisor.env.bound);
+                tokio::select! {
+                    () = pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY) => {}
+                    () = halted(stop) => break,
                 }
             }
         }
     }
-    supervisor.finish().await;
+    // a panic of the join must not keep the places from being told of the stop; the lanes left are aborted with the set
+    guarded("flag source supervisor", supervisor.finish()).await;
     if let Some(places) = &supervisor.env.places {
         places.stop();
     }

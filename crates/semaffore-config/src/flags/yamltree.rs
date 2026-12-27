@@ -27,7 +27,7 @@ pub(super) use tolerant::fields_of;
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
-use crate::error::{ConfigError, ReadFault, YamlError};
+use crate::error::{ConfigError, ReadFault, YamlError, YamlFault};
 use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, schema, shown_key};
 pub(super) use json::is_json;
 
@@ -1804,6 +1804,12 @@ fn told_fault(
     if bootstrap {
         shown_keys(&mut marked.path);
     }
+    // a reason of the tree itself is about the document, not about a value that does not fit
+    let fault = match &marked.error {
+        error if error.is_unknown_field() => YamlFault::UnknownField,
+        ReadError::Decode(text) if !text.starts_with("duplicate field") => YamlFault::WrongType,
+        ReadError::Decode(_) | ReadError::Reason(_) | ReadError::Marked(_) => YamlFault::Syntax,
+    };
     let mut message = path_text(&marked.path);
     let mut told = YamlError::told(&message, &marked.error.to_string());
     let kept = schema.map_or(marked.path.len(), |root| {
@@ -1828,7 +1834,7 @@ fn told_fault(
         message.push_str(": ");
     }
     message.push_str(&told);
-    ConfigError::Yaml(YamlError::new(&message, marked.at))
+    ConfigError::Yaml(YamlError::new(&message, marked.at).of(fault))
 }
 
 impl Tree {

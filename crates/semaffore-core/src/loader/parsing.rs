@@ -17,6 +17,7 @@ use semaffore_config::ConfigError;
 use semaffore_config::Flags;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
+use semaffore_config::YamlFault;
 use semaffore_config::check_span_header;
 use semaffore_config::require_yaml;
 use semaffore_config::valid_name;
@@ -244,6 +245,23 @@ pub(super) fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> 
     }
 }
 
+/// Why a flag set file does not decode: the line and the kind of the problem, never a text of the file (semaphore
+/// `yamlProblem`).
+fn set_file_problem(error: &ConfigError) -> String {
+    let ConfigError::Yaml(yaml) = error else {
+        return redact(error);
+    };
+    let kind = match yaml.fault() {
+        YamlFault::Syntax => "syntax error",
+        YamlFault::UnknownField => "unknown field",
+        YamlFault::WrongType => "wrong type",
+    };
+    yaml.location().map_or_else(
+        || format!("not a flag set file: {kind}"),
+        |at| format!("not a flag set file: line {}: {kind}", at.line()),
+    )
+}
+
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
 pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
@@ -256,7 +274,7 @@ pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
                 | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
                 | ConfigError::Invalid { .. }
-                | ConfigError::Many(_) => Refusal::Document(redact(&error)),
+                | ConfigError::Many(_) => Refusal::Document(set_file_problem(&error)),
             })
         });
     let mut file = match decoded {

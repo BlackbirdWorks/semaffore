@@ -440,11 +440,14 @@ impl Loader {
             (None, None) => Vec::new(),
         };
         let keys = found.len();
+        // every key the store gave, hidden ones too; a listing cut at its bound does not say what is gone
+        if let (None, Some(prefix)) = (key, prefix)
+            && keys <= self.bound_of(connection, prefix)
+        {
+            self.reads.forget_unlisted(connection, prefix, &found);
+        }
         if key.is_none() {
             found.retain(|o| is_listed(&o.key));
-        }
-        if let (None, Some(prefix)) = (key, prefix) {
-            self.reads.forget_unlisted(connection, prefix, &found);
         }
         Ok((found, keys))
     }

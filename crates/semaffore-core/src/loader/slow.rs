@@ -79,6 +79,8 @@ struct Flight {
     state: Arc<AtomicU8>,
     good: Arc<AtomicBool>,
     bytes: Arc<AtomicU64>,
+    // the request limit refused the read
+    unasked_store: Arc<AtomicBool>,
     // no public flag set named the object when the read started: its bytes are not given to one
     keyed: bool,
     unasked: u8,
@@ -91,9 +93,11 @@ impl Flight {
         self.state.load(Ordering::Acquire) == DONE
     }
 
-    /// Ended without content.
+    /// Ended without content. A refusal of the request limit is no end of a read: the store was not asked.
     fn failed(&self) -> bool {
-        self.ended() && !self.good.load(Ordering::Acquire)
+        self.ended()
+            && !self.good.load(Ordering::Acquire)
+            && !self.unasked_store.load(Ordering::Acquire)
     }
 
     /// The pass does not wait for this read any more. False when it has ended.
@@ -269,33 +273,37 @@ impl Reads {
     }
 
     /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
-    /// read. A read that has not finished (still running, cut at the start deadline, or not started) begins the mark.
-    /// A read that ended, in content or in any failure, ends it: a file that failed is then as one whose first read
-    /// failed. That holds for the reads after it too: once an object ended without content, marked or not, a later
-    /// read of it that has not finished does not mark it, so that a file that never answers delays its flag set by one
-    /// time limit only. A cut at the start deadline is no end of a read, and a refusal of the request limit is no read
-    /// at all.
+    /// read. A read that has not finished (still running, cut at the start deadline, not started, or refused by the
+    /// request limit before the store was asked) begins the mark. A read that ended, in content or in any failure, ends
+    /// it: a file that failed, a missing one included, is then as one whose first read failed. That holds for the reads
+    /// after it too: once an object ended without content, marked or not, a later read of it that has not finished does
+    /// not mark it, so that a file that never answers delays its flag set by one time limit only. A cut at the start
+    /// deadline is no end of a read.
     pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
         match failed {
             Some(
-                SourceError::StillRunning(_) | SourceError::StartCut | SourceError::NotStarted,
+                SourceError::StillRunning(_)
+                | SourceError::StartCut
+                | SourceError::NotStarted
+                | SourceError::Throttled,
             ) => {
                 if !self.gave_none.contains(id) {
                     self.never_read.insert(id.clone());
                 }
             }
-            // it has content, or it is gone: nothing of the reads before is remembered
-            None | Some(SourceError::NotFound) => {
-                self.never_read.remove(id);
-                self.gave_none.remove(id);
-            }
-            // the store was not asked: the mark stands as it is
-            Some(SourceError::Throttled) => {}
+            // it has content: nothing of the reads before is remembered
+            None => self.gone(id),
             Some(_) => {
                 self.never_read.remove(id);
                 self.gave_none.insert(id.clone());
             }
         }
+    }
+
+    /// The listing answered and does not give the object: nothing of the reads before is remembered.
+    pub(super) fn gone(&mut self, id: &ObjectId) {
+        self.never_read.remove(id);
+        self.gave_none.remove(id);
     }
 
     fn ended_without_content(&mut self, id: &ObjectId) {
@@ -402,6 +410,8 @@ impl Reads {
     fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
         let good = Arc::new(AtomicBool::new(false));
+        let unasked_store = Arc::new(AtomicBool::new(false));
+        let limited = Arc::clone(&unasked_store);
         let bytes = Arc::new(AtomicU64::new(0));
         let ending = Ending {
             good: Arc::clone(&good),
@@ -451,6 +461,10 @@ impl Reads {
                     answer = answer => answer,
                     never = over_bound => never,
                 };
+                limited.store(
+                    matches!(answer, Err(SourceError::Throttled)),
+                    Ordering::Release,
+                );
                 ending.good.store(answer.is_ok(), Ordering::Release);
                 if let Ok(object) = &answer {
                     let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
@@ -470,6 +484,7 @@ impl Reads {
             state,
             good,
             bytes,
+            unasked_store,
             keyed: ask.under_keys,
             unasked: 0,
         };

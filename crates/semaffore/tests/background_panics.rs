@@ -479,3 +479,33 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
     stop.send_replace(true);
     assert!(task.await.is_ok());
 }
+
+/// A panic of the join at the stop is told and the loop still ends as one that was stopped.
+#[tokio::test]
+async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
+    let log = capture_logs();
+    let source = Arc::new(Counted::default());
+    let (stop, stopped) = watch::channel(false);
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::new(ManualWaiter::new()),
+        Arc::new(PanicsAtJoin::default()),
+    );
+    let lanes = tokio::spawn(run_lanes(
+        loader(&[("a", &source)]),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
+        stopped,
+        None,
+        None,
+    ));
+    until("the lane reads", || source.0.load(Ordering::SeqCst) >= 1).await;
+    stop.send_replace(true);
+    assert!(matches!(
+        tokio::time::timeout(scaled(GUARD), lanes).await,
+        Ok(Ok(()))
+    ));
+    assert_eq!(log.lines_with("background task panicked"), 1);
+}
