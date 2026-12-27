@@ -1248,3 +1248,61 @@ async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
     look(&relay, &[(30, &[1], true)], "served without the file").await;
     assert_eq!(locked(&store.named).len(), 1);
 }
+
+/// A first read that failed outright ended too: a later read of that file that has not finished does not keep the
+/// never served flag set back.
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_first_read_failed_does_not_keep_its_flag_set_back_later() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let third = "three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    locked(&store.files).insert("f/002.yaml".to_owned(), third.to_owned());
+    locked(&store.denied).insert("f/001.yaml".to_owned());
+    // cut at the start deadline, and it answers after it
+    locked(&store.slow_once).insert("f/002.yaml".to_owned(), Duration::from_secs(100));
+    let block = DefaultSet {
+        sources: vec![
+            entry("f/000.yaml"),
+            entry("f/001.yaml"),
+            entry("f/002.yaml"),
+        ],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
+    look(&relay, &[(20, &[], false)], "the third file is slow").await;
+    // from the next pass on the second file hangs, and the first one has changed, so that the pass reads something
+    locked(&store.denied).clear();
+    store.hang("f/001.yaml");
+    let changed =
+        "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n  disable: true\n";
+    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    look(&relay, &[(300, &[2], true)], "the second file hangs").await;
+}
+
+/// A `startup: wait` connection that has not answered holds the start deadline back, not the end of the short retry:
+/// after `startTimeout` a source that cannot be listed is tried as after the start.
+#[tokio::test(start_paused = true)]
+async fn the_short_retry_ends_at_the_start_timeout_while_a_connection_is_waited_for() {
+    let store = Store::with_sets(1);
+    store.down_for(Duration::from_hours(1));
+    let relay = Relay::start(Arc::<Store>::clone(&store), START);
+    relay.status.waiting_for_connections(true);
+    tokio::time::sleep(Duration::from_mins(15)).await;
+    let late: Vec<Instant> = store
+        .listed()
+        .into_iter()
+        .filter(|at| at.duration_since(relay.began) > Duration::from_secs(70))
+        .collect();
+    assert!(late.len() >= 3, "{} listings", late.len());
+    let gaps: Vec<u64> = late
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [first, second] => Some(second.duration_since(*first).as_secs()),
+            _ => None,
+        })
+        .collect();
+    assert!(gaps.iter().all(|gap| *gap >= 54), "{gaps:?}");
+}

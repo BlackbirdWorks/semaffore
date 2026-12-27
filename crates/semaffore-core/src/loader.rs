@@ -1180,9 +1180,12 @@ impl Loader {
 
     /// The longest wait before the pass after `passes` of them while the start waits: it doubles from one second up to
     /// an eighth of `startTimeout` (10 s at most), so that several attempts fit before the start ends. `None` after
-    /// the first read, and after the start: the schedule is then the only wait.
+    /// the first read, and once `startTimeout` has elapsed: the schedule is then the only wait.
     pub(crate) fn start_retry(&self, passes: u32, unit: f64) -> Option<Duration> {
-        let timeout = self.start_timeout.filter(|_| self.start_waits())?;
+        // `startTimeout` alone ends the retry: a connection that is waited for holds the start deadline back, and the
+        // passes until then are still those of the start
+        let waits = self.start_waits() && !self.status.start_timeout_elapsed();
+        let timeout = self.start_timeout.filter(|_| waits)?;
         let cap = timeout.checked_div(8)?.min(START_RETRY_CAP);
         let doubled = START_RETRY_FIRST.saturating_mul(1 << passes.saturating_sub(1).min(16));
         Some(
