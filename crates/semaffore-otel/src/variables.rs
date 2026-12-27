@@ -3,20 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_core::{redact_in_panics, redact_url_password_in_panics};
-
-/// The values of exporter headers carry the credentials of a collector: no panic message may hold one, whole or
-/// without its scheme (`Bearer <token>`).
-fn redact_headers(raw: &str) {
-    redact_in_panics(raw);
-    for value in crate::parse_headers(raw).into_values() {
-        redact_in_panics(&value);
-        if let Some((_, token)) = value.split_once(' ') {
-            redact_in_panics(token.trim());
-        }
-    }
-}
-
 /// The variables [`Variables::read`] asks for.
 pub const NAMES: [&str; 36] = [
     "OTEL_SDK_DISABLED",
@@ -81,18 +67,12 @@ impl Variables {
     /// Read the variables through `lookup` (the binary passes the process environment).
     #[must_use]
     pub fn read(lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let read: BTreeMap<String, String> = NAMES
-            .iter()
-            .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
-            .collect();
-        for (name, value) in &read {
-            if name.ends_with("_HEADERS") {
-                redact_headers(value);
-            } else if name.ends_with("_ENDPOINT") {
-                redact_url_password_in_panics(value);
-            }
-        }
-        Self(read)
+        Self(
+            NAMES
+                .iter()
+                .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
+                .collect(),
+        )
     }
 
     /// The value of a variable; a variable that is set and empty counts as not set.

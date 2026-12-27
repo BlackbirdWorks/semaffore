@@ -1,36 +1,30 @@
 //! The one way a background task goes on after a panic (semaphore recovers in its background loops).
 
 use std::any::Any;
-use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use futures_util::FutureExt;
 
 use crate::poll::Waiter;
-use crate::scrub::scrubbed;
 
 /// The message of a panic, for the log line that tells it (Go logs it too). It never goes into an answer or a span.
-///
-/// Every panic line takes its message from here: configured secret values are replaced with `[redacted]`
-/// (see [`redact_in_panics`](crate::redact_in_panics)).
 ///
 /// ```
 /// let payload = std::panic::catch_unwind(|| panic!("boom")).unwrap_err();
 /// assert_eq!(semaffore_core::panic_message(&*payload), "boom");
 /// assert_eq!(semaffore_core::panic_message(&1_u8), "<non-string payload>");
 /// ```
-pub fn panic_message(payload: &(dyn Any + Send)) -> Cow<'_, str> {
-    let text = payload
+pub fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("<non-string payload>");
-    scrubbed(text)
+        .unwrap_or("<non-string payload>")
 }
 
 fn told(task: &'static str, payload: &(dyn Any + Send)) {
-    let panic: &str = &panic_message(payload);
+    let panic = panic_message(payload);
     tracing::error!(task, panic, "a background task panicked; it goes on");
 }
 

@@ -366,7 +366,7 @@ const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 /// panic is logged once, at error level, with its message (Go logs it too); the answer and the span carry none of it.
 /// The panic hook of the relay (`app::log_panics`) tells the place.
 fn panic_response(payload: &(dyn std::any::Any + Send)) -> Response {
-    let panic: &str = &semaffore_core::panic_message(payload);
+    let panic = semaffore_core::panic_message(payload);
     tracing::error!(
         panic,
         "a request handler panicked; the request is answered with 500"

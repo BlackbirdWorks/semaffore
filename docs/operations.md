@@ -47,14 +47,17 @@ With in-process evaluation on, a change is followed by semaphore's `warn` line w
 are served disabled to in-process providers: `flags_in_reloaded_flag_sets` (their number) and `metadata`.
 
 A panic is logged with its message (field `panic`), as semaphore logs it. Before that line is written, every secret
-value the relay is configured with is replaced by `[redacted]`: store passwords (again after a password file is read
-again), AWS keys and tokens given to it or read by its own web identity provider, the TLS private key, OTLP exporter
-headers, URL passwords, admin keys and the API keys of the served flag sets. The value is found as written, escaped,
-percent-encoded or in base64. Not covered: a value shorter than 6 bytes (it would take ordinary words out of the
-message), part of a value, another encoding, credentials the AWS SDK obtains by itself (profile files, instance or
-container roles, an assumed role), and secrets the relay was never configured with, such as a value a caller sends
-in a header or in the evaluation context. At most 10,000 credentials and 10,000 API keys are held, the ones registered
-longest ago dropped first.
+value the relay is configured with is replaced by `[redacted]` (only the lines of panics are searched; before the log
+is set up, a panic is told by its location alone, without its message): store passwords (again each time a password
+file is read again), AWS keys and tokens given to it, read by it from the environment or issued to its web identity,
+the TLS private key (from the environment or from `keyFile`, again when the file is replaced; whole and line by line),
+OTLP exporter headers, the passwords in proxy and OTLP endpoint URLs of the environment, admin keys and the API keys of
+the flag sets (from the moment a set is served). A value is found as written, escaped, percent-encoded or in base64.
+Not covered: a value shorter than 6 bytes (it would take ordinary words out of the message), part of a value, another
+encoding (such as the binary form of a key), credentials the AWS SDK obtains by itself (profile files, instance or
+container roles, an assumed role), and secrets the relay was never configured with, such as a value a caller sends in a
+header or in the evaluation context. Configured credentials, renewed ones (issued tokens, key files) and API keys are
+held apart, at most 10,000 of each, the ones registered longest ago dropped first.
 
 ### Access log
 

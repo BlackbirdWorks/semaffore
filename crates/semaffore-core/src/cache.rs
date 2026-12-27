@@ -215,7 +215,7 @@ async fn guarded_save(cache: &mut dyn SnapshotCache, sets: &[Arc<SetRecord>]) ->
         .catch_unwind()
         .await
         .unwrap_or_else(|payload| {
-            let panic: &str = &crate::panic_message(&*payload);
+            let panic = crate::panic_message(&*payload);
             tracing::error!(panic, "the save of the cache directory panicked");
             false
         })

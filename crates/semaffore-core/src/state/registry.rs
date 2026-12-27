@@ -9,7 +9,7 @@ use semaffore_config::ApiKey;
 use tokio::sync::watch;
 
 use super::{Snapshot, Status};
-use crate::scrub::redact_api_keys;
+use crate::Scrubber;
 use crate::{
     Change, ContentDigest, DEFINED_TWICE, Followed, Looked, Parse, Parses, changes::ChangeSink,
     inprocess::InlineLimits, rulefail::RuleFailureLog, segments::SegmentConflict,
@@ -67,6 +67,8 @@ struct Writer {
     members: Option<InlineLimits>,
     /// The members of the running snapshot, to see when a segment holds others.
     looked: BTreeMap<String, Looked>,
+    /// Takes the keys of each publication out of the panic lines of the log.
+    scrubber: Scrubber,
 }
 
 impl Parses {
@@ -220,6 +222,20 @@ impl Registry {
         let running = Snapshot::clone(&self.load());
         self.publish(&mut writer, running);
         drop(writer);
+    }
+
+    /// Hand the API keys of every later publication, and the admin keys, to `scrubber`.
+    ///
+    /// ```
+    /// use semaffore_core::{Registry, Scrubber};
+    ///
+    /// let registry = Registry::new();
+    /// registry.scrub_keys_with(Scrubber::default());
+    /// ```
+    pub fn scrub_keys_with(&self, scrubber: Scrubber) {
+        let mut writer = self.writer();
+        scrubber.add_api_keys(writer.admin.iter().map(ApiKey::expose));
+        writer.scrubber = scrubber;
     }
 
     /// Count the usage of the served flags into `ledger`: the running flag sets get their counters now, and every
@@ -391,13 +407,15 @@ impl Registry {
         snapshot.number = previous.number.saturating_add(1);
         snapshot.rekey(&previous.hasher);
         snapshot.guard(Arc::clone(&writer.admin));
-        // here, on a publication, and never on a request: no panic message may carry a key of a flag set
-        redact_api_keys(
+        // here, on a publication, and never on a request
+        writer.scrubber.add_api_keys(
             snapshot
                 .sets
                 .values()
                 .chain(&snapshot.public)
-                .flat_map(|set| set.api_keys.iter().map(ApiKey::expose)),
+                .flat_map(|set| &set.api_keys)
+                .chain(writer.admin.iter())
+                .map(ApiKey::expose),
         );
         self.tell_collisions(&mut writer.told, &snapshot);
         tell_conflicts(&mut writer.told_conflicts, &snapshot);

@@ -1,7 +1,7 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
+use semaffore_core::{Monotonic, Registry, Scrubber, SharedTracer, Status, TimerWaiter};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
@@ -111,7 +111,14 @@ impl Drop for Return {
     }
 }
 
-pub(super) fn logging(bootstrap: &Bootstrap, returned: Arc<AtomicBool>, program: &mut Program) {
+/// Sets up the log and gives the set of secret values that it takes out of the line of a panic: built here, at the
+/// start, and handed to whoever reads a secret.
+pub(super) fn logging(
+    bootstrap: &Bootstrap,
+    returned: Arc<AtomicBool>,
+    program: &mut Program,
+) -> Scrubber {
+    let scrubber = Scrubber::default();
     let level = match bootstrap
         .observability
         .logging
@@ -135,7 +142,8 @@ pub(super) fn logging(bootstrap: &Bootstrap, returned: Arc<AtomicBool>, program:
         queued: output.writer(),
         returned,
     };
-    let layer = logs::layer(format, writer).with_filter(log_filter(level));
+    let layer = logs::layer(format, logs::Scrubbing::new(scrubber.clone(), writer))
+        .with_filter(log_filter(level));
     if tracing_subscriber::registry()
         .with(layer)
         .try_init()
@@ -146,6 +154,7 @@ pub(super) fn logging(bootstrap: &Bootstrap, returned: Arc<AtomicBool>, program:
     if let Some(allocator) = program.allocator {
         tracing::info!(allocator, "memory allocator");
     }
+    scrubber
 }
 
 /// `/info` and the metrics tell the lines that the writer of the log dropped.
@@ -197,34 +206,51 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
 
 /// Makes a panic one log line with its location and its message (Go logs it too).
 ///
-/// Until a logger is set, the hook that was there before tells the panic.
+/// The writer of the log takes the secrets out of that line. Until there is a logger, only the location is told: there
+/// is nothing yet that could take a secret out of the message.
 pub fn log_panics() {
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic| {
-        if !tracing::dispatcher::has_been_set() {
-            // the earlier hook prints the payload as it is, so it gets only one that holds no secret
-            let payload = panic.payload();
-            let raw = payload
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-            if raw.is_none_or(|raw| raw == semaffore_core::panic_message(payload)) {
-                before(panic);
-            } else {
-                let _ = writeln!(
-                    io::stderr(),
-                    "panic: {}",
-                    semaffore_core::panic_message(payload)
-                );
-            }
-            return;
-        }
+    std::panic::set_hook(Box::new(|panic| {
         let location = panic
             .location()
             .map_or_else(String::new, ToString::to_string);
-        let panic: &str = &semaffore_core::panic_message(panic.payload());
+        if !tracing::dispatcher::has_been_set() {
+            let _ = writeln!(io::stderr(), "panic at {location}");
+            return;
+        }
+        let panic = semaffore_core::panic_message(panic.payload());
         tracing::error!(location = %location, panic, "panic");
     }));
+}
+
+/// Hands the collectors' credentials, which only the variables can carry (the file refuses them), to `scrubber`.
+///
+/// ```
+/// use semaffore::app::hold_exporter_secrets;
+/// use semaffore_core::Scrubber;
+/// use semaffore_otel::Variables;
+///
+/// let scrubber = Scrubber::default();
+/// let headers = |name: &str| (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "team=platform".to_owned());
+/// hold_exporter_secrets(&Variables::read(headers), &scrubber);
+/// assert_eq!(scrubber.scrub("platform"), "[redacted]");
+/// ```
+pub fn hold_exporter_secrets(variables: &Variables, scrubber: &Scrubber) {
+    for signal in ["", "TRACES_", "METRICS_"] {
+        if let Some(endpoint) = variables.get(&format!("OTEL_EXPORTER_OTLP_{signal}ENDPOINT")) {
+            scrubber.add_url_password(endpoint);
+        }
+        let Some(headers) = variables.get(&format!("OTEL_EXPORTER_OTLP_{signal}HEADERS")) else {
+            continue;
+        };
+        scrubber.add(headers);
+        // a value whole and without its scheme (`Bearer <token>`)
+        for value in semaffore_otel::parse_headers(headers).into_values() {
+            scrubber.add(&value);
+            if let Some((_, token)) = value.split_once(' ') {
+                scrubber.add(token.trim());
+            }
+        }
+    }
 }
 
 /// The OpenTelemetry parts that are on: none when no endpoint is set (Go `OtelService.Enabled`).
@@ -250,9 +276,6 @@ impl Telemetry {
 
     pub(super) async fn start(bootstrap: &Bootstrap, version: &str, variables: &Variables) -> Self {
         let tracing = bootstrap.observability.tracing.as_ref();
-        if let Some(endpoint) = tracing.and_then(|tracing| tracing.otlp_endpoint.as_deref()) {
-            semaffore_core::redact_url_password_in_panics(endpoint);
-        }
         let traces_on = semaffore_otel::enabled(tracing, variables);
         let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
         let info = describe::of_bootstrap(bootstrap, variables);
