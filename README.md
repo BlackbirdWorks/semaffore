@@ -473,10 +473,13 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - In a flag set source, during the start, a read that hangs while other files of its kind answer is left running after
   half of `startTimeout` (a flag set file) or a quarter (a flag file or segments file), or after its read bound when
   that is shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time
-  left for the files that come after it. A flag set is not served without a file that was never read: while the store
-  has given no content for a flag file whose read a pass left running (in the start or later), could not start (every
-  reader busy) or cut at the start deadline (its `HeadObject` too), the flag set that names it is held back until a
-  read of the file has ended. A read that ends without content ends the wait: an answer that the object is missing or
+  left for the files that come after it. A flag set that has never been served is served whole or not at all: it waits
+  for every file it names to be read once. A flag set that is already served keeps moving: a new file whose first read
+  has not ended is left out until it reads, as semaphore leaves it out, and every other change of the set goes live. A
+  segments file of which no copy is held still keeps its flag set back, served or not, as in semaphore. The wait of a
+  flag set that was never served holds while a read of a flag file was left running (in the start or later), could not
+  start (every reader busy) or was cut at the start deadline (its `HeadObject` too), until a read of the file has ended.
+  A read that ends without content ends the wait: an answer that the object is missing or
   empty, or any failure (denied, too large, throttled, a store error), after which the file is as one whose first read
   failed. A complete listing of its prefix that no longer names it ends the wait too. A flag file that was read before serves its last good content while it is slow.
   A flag file whose first read fails outright is left out of its flag set, as in semaphore; a flag set that holds no

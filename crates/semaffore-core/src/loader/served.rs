@@ -75,8 +75,11 @@ pub(super) struct Served {
 impl Served {
     /// Are `keys` the ones that the content was last committed under, in whatever order?
     pub(super) fn committed_under(&self, keys: &[ApiKey]) -> bool {
-        keys.iter().all(|key| self.committed.contains(key))
-            && self.committed.iter().all(|key| keys.contains(key))
+        // both lists are configuration of the same flag set file, not input of a caller, so this comparison may end
+        // early; it spares a long list the comparison of every key with every key in each pass
+        self.committed.as_slice() == keys
+            || (keys.iter().all(|key| self.committed.contains(key))
+                && self.committed.iter().all(|key| keys.contains(key)))
     }
 
     /// Is anything here read, or served, under API keys?

@@ -323,6 +323,14 @@ impl Relay {
         flags
     }
 
+    /// Whether a served flag set holds `flag` turned off.
+    fn off(&self, flag: &str) -> bool {
+        let registry = self.registry.load();
+        registry
+            .sets()
+            .any(|set| set.flags.get(flag).is_some_and(|f| f.disable == Some(true)))
+    }
+
     fn ready(&self) -> bool {
         matches!(self.status.readiness(), Readiness::Ready(_))
     }
@@ -706,7 +714,7 @@ fn whole_cases() -> [Whole; 7] {
     ]
 }
 
-/// Whatever read the start leaves behind, a flag set is served whole or not at all: looked at while the slow read
+/// Whatever read the start leaves behind, a flag set that was never served is served whole or not at all: looked at while the slow read
 /// still runs, and after its answer.
 #[tokio::test(start_paused = true)]
 async fn a_flag_set_is_served_whole_or_not_at_all() {
@@ -758,7 +766,7 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
     }
 }
 
-/// A flag file that was never read keeps its flag set back in any pass that leaves its read running, not only in one
+/// A flag file that was never read keeps a never served flag set back in any pass that leaves its read running, not only in one
 /// of the start: the flag set file itself answers late, or appears after the start.
 #[tokio::test(start_paused = true)]
 async fn a_flag_file_left_by_any_pass_keeps_its_flag_set_back() {
@@ -865,6 +873,71 @@ async fn a_flag_file_with_no_free_reader_keeps_its_flag_set_back() {
     }
     // a reader comes free when a hung read is given up, and the last set is then served whole
     assert_eq!(seen, [vec![1], vec![1, 2]]);
+}
+
+/// A flag set that is already served keeps moving: a new file whose first read has not ended is left out until it
+/// reads, and every other change of the set goes live.
+#[tokio::test(start_paused = true)]
+async fn a_served_flag_set_keeps_moving_while_a_new_file_is_slow() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let off = format!("{second}  disable: true\n");
+    let late = "three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    for (name, takes) in [("it hangs", None), ("it is slow", Some(100))] {
+        let store = Store::with_sets(1);
+        let set = locked(&store.files).get("sets/s000.yaml").cloned();
+        let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
+        locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+        locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+        let relay = Relay::start(Arc::<Store>::clone(&store), START);
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(relay.flags(), [2], "{name}");
+        match takes {
+            Some(takes) => {
+                let takes = Duration::from_secs(takes);
+                locked(&store.slow).insert("g/001.yaml".to_owned(), takes);
+            }
+            None => store.hang("g/001.yaml"),
+        }
+        locked(&store.files).insert("g/001.yaml".to_owned(), late.to_owned());
+        locked(&store.files).insert("g/000.yaml".to_owned(), off.clone());
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(
+            (relay.flags(), relay.off("two"), relay.status.slow_reads()),
+            (vec![2], true, 1),
+            "{name}: while the new file is read"
+        );
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let whole = if takes.is_some() { 3 } else { 2 };
+        assert_eq!(
+            (relay.flags(), relay.off("two"), relay.ready()),
+            (vec![whole], true, true),
+            "{name}: at the end"
+        );
+    }
+}
+
+/// What was served under API keys is dropped when its set turns public, so the public set has never been served: it
+/// waits for every file to be read again, and the old content is not served without a key.
+#[tokio::test(start_paused = true)]
+async fn a_set_that_turns_public_does_not_serve_what_was_read_under_keys() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    let public = "name: s000\npublic: true\nflags:\n  - key: f/000.yaml\n  - key: g/000.yaml\n";
+    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = format!("{}  - key: g/000.yaml\n", set.unwrap_or_default());
+    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    let relay = Relay::start(Arc::<Store>::clone(&store), START);
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(relay.flags(), [2]);
+    let takes = Duration::from_secs(100);
+    locked(&store.slow).insert("g/000.yaml".to_owned(), takes);
+    locked(&store.files).insert("sets/s000.yaml".to_owned(), public.to_owned());
+    // the read still runs
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(relay.flags(), [0; 0]);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(relay.flags(), [2]);
 }
 
 /// A flag file that was read before and is slow now keeps serving what it held, and the rest of its flag set changes.
@@ -992,13 +1065,13 @@ async fn a_slow_new_file_that_is_then_denied_does_not_keep_its_flag_set_back() {
     let set = locked(&store.files).get("sets/s000.yaml").cloned();
     let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
     locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
-    let relay = Relay::start(Arc::<Store>::clone(&store), START);
-    tokio::time::sleep(Duration::from_secs(100)).await;
-    assert_eq!(relay.flags(), [1]);
     let takes = Duration::from_secs(35);
     locked(&store.slow_once).insert("g/000.yaml".to_owned(), takes);
     locked(&store.denied).insert("g/000.yaml".to_owned());
     locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    let relay = Relay::start(Arc::<Store>::clone(&store), START);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(relay.flags(), [0; 0]);
     tokio::time::sleep(Duration::from_secs(300)).await;
     // the slow read was made
     assert!(locked(&store.slow_once).is_empty());
