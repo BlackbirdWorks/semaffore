@@ -441,6 +441,9 @@ impl Loader {
             .history
             .retain_named(&touched, |id| named.holds(id));
         let set_files = &self.set_files;
+        self.reads.forget_unnamed(|id| {
+            touched.contains(id) || named.holds(id) || set_files.get(id).is_some()
+        });
         self.objects
             .retain_touched(&touched, |id| set_files.get(id).is_some());
     }

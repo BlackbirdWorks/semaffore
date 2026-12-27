@@ -447,9 +447,7 @@ impl Loader {
         if let (None, Some(prefix)) = (key, prefix)
             && keys <= self.bound_of(connection, prefix)
         {
-            self.reads
-                .history
-                .forget_unlisted(connection, prefix, &found);
+            self.reads.forget_unlisted(connection, prefix, &found);
         }
         if key.is_none() {
             found.retain(|o| is_listed(&o.key));
