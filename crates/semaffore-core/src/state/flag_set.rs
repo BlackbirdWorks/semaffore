@@ -116,7 +116,7 @@ type Grouped = Box<[(SegmentsHandle, Box<[SegmentTerm]>)]>;
 struct Gathered {
     grouped: Grouped,
     /// The flags with a rule that uses a segment whose members live in a store.
-    dynamic: HashSet<String>,
+    dynamic: HashSet<String, foldhash::fast::RandomState>,
 }
 
 /// Made from `terms` and `segments`, so a copy of a flag set, which may change them, has none.
@@ -248,7 +248,8 @@ impl FlagSetState {
         self.whole_terms.0.get_or_init(|| {
             type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
             let mut groups: Groups<Distinct<'_>> = Groups::default();
-            let mut dynamic = HashSet::new();
+            // flag keys of the files, looked up by the keys of the set itself: the faster hasher
+            let mut dynamic = HashSet::default();
             for (flag, terms) in self.terms.iter() {
                 let Some(segments) = self.segments_of(flag) else {
                     continue;
