@@ -4,8 +4,8 @@
 //! One task for each store call, at most one for a `(segment, id)` of one generation, and none for a cache hit.
 //!
 //! [`ConnStates`](super::ConnStates) owns the tasks, so that a stop waits for them and ends what outlives its bound. Each ends at the call bound, so the
-//! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. There is no count limit,
-//! as in semaphore (its `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
+//! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. By default there is no count
+//! limit, as in semaphore; `segments.resolver.default.concurrency` sets one for each connection (semaphore's `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::SegmentState;
+use tokio::sync::OwnedSemaphorePermit;
 use tracing::Instrument;
 
 use super::meta::UnknownReason;
@@ -33,6 +34,13 @@ struct Asked {
     lead: Option<Lead>,
 }
 
+/// What let one call through: the breakers of its segments, and its place under the cap of the connection.
+pub(super) struct Admitted {
+    pub(super) permits: Vec<Permit>,
+    /// `None` with no cap.
+    pub(super) place: Option<OwnedSemaphorePermit>,
+}
+
 /// The call of one connection.
 struct Call {
     /// `None`: the connection has no store, or there is nothing to send.
@@ -41,6 +49,8 @@ struct Call {
     slots: Vec<Slot>,
     asked: Vec<Asked>,
     permits: Vec<Permit>,
+    /// The place of this call under the cap of its connection; `None` with no cap.
+    place: Option<OwnedSemaphorePermit>,
     bound: CallBound,
     now: Duration,
     /// Times the store call.
@@ -54,7 +64,7 @@ impl Segments {
     pub(super) fn start<'w>(
         &self,
         misses: Vec<Miss<'w>>,
-        permits: Vec<Permit>,
+        admitted: Admitted,
         now: Duration,
         trace: &Trace,
     ) -> impl Future<Output = Prefetched> + use<'w> {
@@ -85,12 +95,18 @@ impl Segments {
                 lead: miss.lead,
             });
         }
+        // the misses are of one connection: the state of any of their segments is its state
+        let counted = store
+            .as_ref()
+            .and_then(|_| asked.first())
+            .map(|asked| Arc::clone(&asked.segment));
         let call = Call {
             store,
             commands,
             slots,
             asked,
-            permits,
+            permits: admitted.permits,
+            place: admitted.place,
             bound: self.call.clone(),
             now,
             clock: Arc::clone(&self.clock),
@@ -98,13 +114,18 @@ impl Segments {
         };
         // a panic is logged and leaves the lookups without an answer, as a stop that ends the call does
         let end = self.states.end.clone();
-        let run = async move { end.run_until_cancelled(call.run()).await };
-        let task = self
-            .states
-            .calls
-            .spawn(guarded("segment lookup", run).in_current_span());
+        let run = async move {
+            let ended = guarded("segment lookup", end.run_until_cancelled(call.run())).await;
+            if ended.is_none()
+                && let Some(segment) = counted
+            {
+                segment.state.count_store_error();
+            }
+            ended.flatten()
+        };
+        let task = self.states.calls.spawn(run.in_current_span());
         async move {
-            let ended = task.await.ok().flatten().flatten();
+            let ended = task.await.ok().flatten();
             let (tally, states) = ended.unwrap_or_else(|| {
                 let tally = SegmentTally {
                     store_calls: sent,
@@ -188,6 +209,9 @@ impl Call {
     async fn run(mut self) -> (SegmentTally, Vec<(SegmentState, bool)>) {
         let mut call = SegmentTally::default();
         let replies = self.ask(&mut call).await;
+        // the store call is over: its place is free before any waiter is told. A call that is ended or panics before
+        // this drops it with the call.
+        drop(self.place.take());
         let Decoded {
             states,
             cacheable,

@@ -855,6 +855,13 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             format!("this key is removed: write segments.resolver.default.{new}"),
         ));
     }
+    let limit = tuning.and_then(|d| d.concurrency).and_then(|c| c.limit);
+    if limit.is_some_and(|v| v < 0) {
+        errs.push(invalid(
+            "segments.resolver.default.concurrency.limit",
+            "invalid value: expected at least 0",
+        ));
+    }
     let counts = [
         ("maxOverdue", resolver.max_overdue),
         ("maxIdBytes", resolver.max_id_bytes),

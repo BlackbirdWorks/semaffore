@@ -381,6 +381,8 @@ pub struct ConnectionCounts {
     pub half_open: u64,
     /// Segments whose metadata format is not read, each name once (semaphore `UnsupportedFormat`).
     pub unsupported_format: u64,
+    /// Lookups refused by the cap on the calls of the connection (`segments.resolver.default.concurrency`).
+    pub refused: u64,
     unknown: [u64; 5],
     transitions: [u64; 3],
 }
@@ -455,5 +457,6 @@ fn entry<'a>(
     let counts = found.entry(connection.to_owned()).or_default();
     (counts.lookups, counts.cache_hits, counts.store_errors) = state.counts();
     (counts.unknown, counts.transitions) = state.event_counts();
+    counts.refused = state.refused_count();
     counts
 }

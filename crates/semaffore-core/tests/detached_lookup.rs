@@ -344,17 +344,22 @@ async fn an_abandoned_probe_settles_the_breaker() {
 async fn a_call_that_panics_fails_its_waiters() {
     let rig = rig();
     rig.store.panics.store(true, Ordering::SeqCst);
-    let ids = [("s", "bob")];
-    let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
-    let mut second = pin!(rig.segments.prefetch_traced(&ids, &OFF));
-    start(first.as_mut()).await;
-    start(second.as_mut()).await;
-    rig.store.gate.add_permits(1);
-    let got = [told(&first.await, "bob"), told(&second.await, "bob")];
+    let got = {
+        let ids = [("s", "bob")];
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        let mut second = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        start(first.as_mut()).await;
+        start(second.as_mut()).await;
+        rig.store.gate.add_permits(1);
+        [told(&first.await, "bob"), told(&second.await, "bob")]
+    };
     assert_eq!(
         (rig.store.calls(), got),
         (1, [(Member, 1, 0, false), (Member, 0, 1, false)])
     );
+    // `semaffore.segment.store_errors`: the one call, once
+    let counts = connection_counts([&Arc::new(rig.segments)]);
+    assert_eq!(counts.get("c").map(|counts| counts.store_errors), Some(1));
 }
 
 /// A call whose request left is timed and counted as any other, once.
