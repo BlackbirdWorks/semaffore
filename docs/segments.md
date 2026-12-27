@@ -55,15 +55,15 @@ ids getting 80% of the requests (a 24-core Linux machine with everything on it, 
 
 | `maxEntries` | load | hit rate | Valkey round trips per request | CPU per request |
 |---|---|---|---|---|
-| 10,000 (default) | unbounded | 41.5% | 0.585 | 64 us |
-| 200,000 | unbounded | 54.3% | 0.457 | 60 us |
-| 1,100,000 (every set held) | unbounded | 100% | 0 | 38 us |
+| 10,000 (default) | maximum | 41.5% | 0.585 | 64 us |
+| 200,000 | maximum | 54.3% | 0.457 | 60 us |
+| 1,100,000 (every set held) | maximum | 100% | 0 | 38 us |
 | 10,000 | 20,000 req/s | 38.2% | 0.618 | 110 us |
 | 200,000 | 20,000 req/s | 40.9% | 0.591 | 108 us |
 | 1,100,000 (every set held) | 20,000 req/s | 100% | 0 | 83 us |
 
 The cache of 200,000 entries was already at the limit that the lifetimes allow, so a longer `ttl` or a held set are the
-only ways past it. Resident memory in the unbounded runs was 352 MiB, 541 MiB and 753 MiB.
+only ways past it. Resident memory in the maximum load runs was 352 MiB, 541 MiB and 753 MiB.
 
 The default stays at 10,000, the same as semaphore's.
 
