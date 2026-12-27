@@ -120,7 +120,9 @@ impl Loader {
                     reads.reader_free().await;
                     fetch(source.as_ref(), info, limit).await
                 };
-                (cut::until_bound(&self.status, request).await, under_keys)
+                let outcome = cut::until_bound(&self.status, request).await;
+                self.reads.note_read(&ask_id, &outcome);
+                (outcome, under_keys)
             }
         } else {
             self.reads.read(ask, source, &self.status).await

@@ -33,14 +33,17 @@ struct Store {
     down_until: Mutex<Option<Instant>>,
     /// Keys whose read never ends.
     hung: Mutex<BTreeSet<String>>,
+    /// Keys that cannot be listed or read.
+    broken: Mutex<BTreeSet<String>>,
     /// Keys whose `HeadObject` never ends.
     hung_heads: Mutex<BTreeSet<String>>,
     /// Keys whose read takes this long.
     slow: Mutex<BTreeMap<String, Duration>>,
     /// The listings of the flag set files, with their instants.
     lists: Mutex<Vec<Instant>>,
-    /// The listings of the flag file `f/000.yaml`: a `flags` block that names it asks for it once a pass.
-    named: Mutex<usize>,
+    /// The listings of the flag file `f/000.yaml`, with their instants: a `flags` block that names it asks for it
+    /// once a pass.
+    named: Mutex<Vec<Instant>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -110,13 +113,15 @@ impl Source for Store {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             if prefix == "f/000.yaml" {
-                let mut named = locked(&self.named);
-                *named = named.saturating_add(1);
+                locked(&self.named).push(Instant::now());
             }
             if prefix == "sets/" {
                 locked(&self.lists).push(Instant::now());
             }
             self.up()?;
+            if locked(&self.broken).contains(prefix) {
+                return Err(SourceError::failed("broken"));
+            }
             Ok(locked(&self.files)
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
@@ -153,6 +158,9 @@ impl Source for Store {
                 tokio::time::sleep(delay).await;
             }
             self.up()?;
+            if locked(&self.broken).contains(key) {
+                return Err(SourceError::failed("broken"));
+            }
             let text = locked(&self.files)
                 .get(key)
                 .cloned()
@@ -215,8 +223,18 @@ impl Relay {
     fn start_cached(
         source: Arc<dyn Source>,
         timeout: Duration,
-        (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
+        places: (Vec<SetSource>, Option<DefaultSet>),
         cache: Option<Saved>,
+    ) -> Self {
+        // the byte budget of semaphore, the default of the loader
+        Self::start_with(source, timeout, places, (cache, 1 << 30))
+    }
+
+    fn start_with(
+        source: Arc<dyn Source>,
+        timeout: Duration,
+        (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
+        (cache, ahead_bytes): (Option<Saved>, u64),
     ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
@@ -233,6 +251,7 @@ impl Relay {
             Arc::clone(&status),
         )
         .with_read_bound(Arc::clone(&waiter), settings.interval)
+        .with_read_ahead_bytes(ahead_bytes)
         .with_start_timeout(timeout);
         if let Some(cache) = cache {
             loader = loader.with_cache(Box::new(cache));
@@ -364,11 +383,11 @@ async fn a_flags_block_restored_from_the_cache_is_not_tried_again_soon() {
     assert!(!locked(&cache.0).is_empty(), "nothing was saved");
     drop(first);
     store.down_for(Duration::from_hours(1));
-    *locked(&store.named) = 0;
+    locked(&store.named).clear();
     let source = Arc::<Store>::clone(&store);
     let relay = Relay::start_cached(source, START, places(), Some(cache));
     tokio::time::sleep(Duration::from_secs(45)).await;
-    assert_eq!((relay.served(), *locked(&store.named)), (1, 1));
+    assert_eq!((relay.served(), locked(&store.named).len()), (1, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -404,6 +423,48 @@ async fn after_the_first_read_a_failed_pass_waits_as_before() {
         .collect();
     // the interval of 60 s, then at least half of twice it
     assert!(gaps.iter().all(|gap| *gap >= 54), "{gaps:?}");
+}
+
+/// The retries of the start do not count towards the backoff: the first wait after it is the one of one failed pass.
+#[tokio::test(start_paused = true)]
+async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failure() {
+    let store = Store::with_sets(1);
+    store.down_for(Duration::from_secs(75));
+    let block = DefaultSet {
+        sources: vec![entry("f/000.yaml")],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let source = Arc::<Store>::clone(&store);
+    let relay = Relay::start_from(source, START, Vec::new(), Some(block));
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert_eq!((relay.ready(), relay.served()), (true, 0));
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    let asked = locked(&store.named).clone();
+    // the retries are at most 7.5 s apart: the first longer gap is the wait of the schedule
+    let wait = asked
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [first, second] => Some(second.duration_since(*first)),
+            _ => None,
+        })
+        .find(|gap| *gap > Duration::from_secs(10));
+    assert!(
+        wait.is_some_and(|wait| {
+            (Duration::from_secs(60)..=Duration::from_secs(120)).contains(&wait)
+        }),
+        "{wait:?}"
+    );
+    assert_eq!(relay.served(), 1);
+}
+
+fn entry(key: &str) -> Entry {
+    Entry {
+        connection: Some("s3".to_owned()),
+        key: Some(key.to_owned()),
+        prefix: None,
+    }
 }
 
 /// A clock of the request limit that stands still: its one token is never given back.
@@ -559,38 +620,42 @@ async fn a_head_object_that_hangs_leaves_the_flag_sets_served() {
     }
 }
 
-/// Whatever read the start leaves behind, a flag set is served whole or not at all: looked at while the slow read
-/// still runs, and after its answer.
-#[tokio::test(start_paused = true)]
-async fn a_flag_set_is_served_whole_or_not_at_all() {
-    struct Case {
-        name: &'static str,
-        slow: &'static str,
-        takes: u64,
-        block: bool,
-        // the seconds after the start, the flags of each served flag set then, and whether the relay is ready
-        looks: &'static [(u64, &'static [usize], bool)],
-    }
-    let cases = [
-        Case {
+/// A flag set and what of it is served over time, with one file of it slow.
+struct Whole {
+    name: &'static str,
+    slow: &'static str,
+    takes: u64,
+    block: bool,
+    // false: nothing is read ahead, so the second file is asked for by the pass itself; a flag set file that names
+    // it is the last one, as such a read holds back every one after it
+    ahead: bool,
+    // the seconds after the start, the flags of each served flag set then, and whether the relay is ready
+    looks: &'static [(u64, &'static [usize], bool)],
+}
+fn whole_cases() -> [Whole; 7] {
+    [
+        Whole {
             name: "the flags block with two files",
             slow: "f/001.yaml",
             takes: 35,
             block: true,
+            ahead: true,
             looks: &[(20, &[], false), (36, &[2], true)],
         },
-        Case {
+        Whole {
             name: "a flag set file that names two flag files",
             slow: "g/000.yaml",
             takes: 35,
             block: false,
+            ahead: true,
             looks: &[(20, &[1], true), (36, &[1, 2], true)],
         },
-        Case {
+        Whole {
             name: "one of the two answers after the start",
             slow: "g/000.yaml",
             takes: 200,
             block: false,
+            ahead: true,
             looks: &[
                 (20, &[1], true),
                 (70, &[1], true),
@@ -598,35 +663,66 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
                 (201, &[1, 2], true),
             ],
         },
-        Case {
+        Whole {
             name: "a flag set file",
             slow: "sets/s001.yaml",
             takes: 35,
             block: false,
+            ahead: true,
             looks: &[(20, &[], false), (36, &[1, 2], true)],
         },
-    ];
+        Whole {
+            name: "the flags block, the second file cut at the deadline",
+            slow: "f/001.yaml",
+            takes: 200,
+            block: true,
+            ahead: true,
+            looks: &[(20, &[], false), (70, &[], true), (500, &[2], true)],
+        },
+        Whole {
+            name: "a second flag file with no read ahead answers before the deadline",
+            slow: "g/000.yaml",
+            takes: 35,
+            block: false,
+            ahead: false,
+            looks: &[(36, &[1, 2], true)],
+        },
+        Whole {
+            name: "the flags block with nothing read ahead, the second file cut at the deadline",
+            slow: "f/001.yaml",
+            takes: 200,
+            block: true,
+            ahead: false,
+            looks: &[(20, &[], false), (70, &[], true), (500, &[2], true)],
+        },
+    ]
+}
+
+/// Whatever read the start leaves behind, a flag set is served whole or not at all: looked at while the slow read
+/// still runs, and after its answer.
+#[tokio::test(start_paused = true)]
+async fn a_flag_set_is_served_whole_or_not_at_all() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-    for case in cases {
+    for case in whole_cases() {
         let store = Store::with_sets(2);
         // the block merges its files, so the second one names another flag
         let (file, set) = if case.block {
             ("f/001.yaml", None)
         } else {
-            let text = locked(&store.files).get("sets/s000.yaml").cloned();
+            let of = if case.ahead {
+                "sets/s000.yaml"
+            } else {
+                "sets/s001.yaml"
+            };
+            let text = locked(&store.files).get(of).cloned();
             let text = text.map(|text| format!("{text}  - key: g/000.yaml\n"));
-            ("g/000.yaml", text)
+            ("g/000.yaml", text.map(|text| (of, text)))
         };
         locked(&store.files).insert(file.to_owned(), second.to_owned());
-        if let Some(set) = set {
-            locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+        if let Some((of, text)) = set {
+            locked(&store.files).insert(of.to_owned(), text);
         }
         locked(&store.slow).insert(case.slow.to_owned(), Duration::from_secs(case.takes));
-        let entry = |key: &str| Entry {
-            connection: Some("s3".to_owned()),
-            key: Some(key.to_owned()),
-            prefix: None,
-        };
         let block = case.block.then(|| DefaultSet {
             sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
             segments: Vec::new(),
@@ -638,7 +734,9 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
             prefix: "sets/".to_owned(),
         });
         let source = Arc::<Store>::clone(&store);
-        let relay = Relay::start_from(source, START, places.into_iter().collect(), block);
+        let places = places.into_iter().collect();
+        let ahead_bytes = if case.ahead { 1 << 30 } else { 0 };
+        let relay = Relay::start_with(source, START, (places, block), (None, ahead_bytes));
         for &(at, flags, ready) in case.looks {
             let until = relay.began.checked_add(Duration::from_secs(at));
             tokio::time::sleep_until(until.unwrap_or_else(Instant::now)).await;
@@ -649,6 +747,74 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
                 case.name
             );
         }
+    }
+}
+
+/// A `flags` block waits for the `HeadObject` of a named key to the start deadline. A key that the deadline cut was
+/// never read: the block is not served without it, also when the next pass cannot list it.
+#[tokio::test(start_paused = true)]
+async fn a_head_object_cut_at_the_deadline_keeps_the_flags_block_back() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    locked(&store.hung_heads).insert("f/001.yaml".to_owned());
+    let block = DefaultSet {
+        sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let source = Arc::<Store>::clone(&store);
+    let relay = Relay::start_from(source, START, Vec::new(), Some(block));
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert_eq!((relay.flags(), relay.ready()), (vec![], true));
+    // a later pass gives up the `HeadObject` and reads the key: a read that fails is no content
+    locked(&store.broken).insert("f/001.yaml".to_owned());
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    assert_eq!((relay.flags(), relay.ready()), (vec![], true));
+    locked(&store.broken).clear();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!((relay.flags(), relay.ready()), (vec![2], true));
+}
+
+/// A named key that cannot be listed says nothing of its content: a flag file that was never read keeps its flag set
+/// back then too. A listing that says the file is missing ends that.
+#[tokio::test(start_paused = true)]
+async fn a_left_flag_file_that_cannot_be_listed_is_still_unread() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    for (name, deleted_first, flags) in [
+        ("never listed again", false, [1].as_slice()),
+        (
+            "missing before it cannot be listed",
+            true,
+            [1, 2].as_slice(),
+        ),
+    ] {
+        let store = Store::with_sets(2);
+        let set = locked(&store.files).get("sets/s000.yaml").cloned();
+        let set = set.map(|text| format!("{text}  - key: g/000.yaml\n"));
+        locked(&store.files).insert("sets/s000.yaml".to_owned(), set.unwrap_or_default());
+        locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+        locked(&store.slow).insert("g/000.yaml".to_owned(), Duration::from_secs(35));
+        let relay = Relay::start(Arc::<Store>::clone(&store), START);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        // the read that was left ends with a failure
+        if deleted_first {
+            locked(&store.files).remove("g/000.yaml");
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            assert_eq!(relay.flags(), [1, 1], "{name}: while missing");
+        }
+        locked(&store.broken).insert("g/000.yaml".to_owned());
+        // another file of the set changes: served only when the set is whole again
+        let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
+                       two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+        locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(
+            (relay.flags(), relay.ready()),
+            (flags.to_vec(), true),
+            "{name}"
+        );
     }
 }
 

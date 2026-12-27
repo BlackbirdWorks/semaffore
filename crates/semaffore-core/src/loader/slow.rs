@@ -138,7 +138,7 @@ pub(super) struct Reads {
     bound: Option<(Arc<dyn Waiter>, Duration)>,
     // `startTimeout`, in a pass of the start: a read is then expired after a part of it at the latest
     start_timeout: Option<Duration>,
-    // whether a flag file or segments file (first) and a flag set file (second) of this pass of the start answered
+    // whether a flag set file (first) and a flag file or segments file (second) of this pass of the start answered
     answered_at_start: AnsweredAtStart,
     // how long one read may take from its start, waited for or not (semaphore `startRead`: the pass timeout)
     limit: Duration,
@@ -156,7 +156,7 @@ pub(super) struct Reads {
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
-    // left behind by a pass of the start, and the store has given no answer about them since
+    // left behind or cut at the deadline by a pass of the start, and the store has given no answer about them since
     never_read: BTreeSet<ObjectId>,
 }
 
@@ -256,13 +256,17 @@ impl Reads {
         self.never_read.contains(id)
     }
 
-    /// The store said what `id` is: content, or that there is none. A failed read says nothing.
-    fn note_read(&mut self, id: &ObjectId, answer: &Outcome) {
-        if matches!(
-            answer,
-            Ok(_) | Err(SourceError::NotFound | SourceError::Empty)
-        ) {
-            self.never_read.remove(id);
+    /// What one request told of `id`. Content, or that there is none, ends the wait for it; a request that the start
+    /// deadline cut begins one. A failed read says nothing.
+    pub(super) fn note_read(&mut self, id: &ObjectId, answer: &Outcome) {
+        match answer {
+            Ok(_) | Err(SourceError::NotFound | SourceError::Empty) => {
+                self.never_read.remove(id);
+            }
+            Err(SourceError::StartCut) => {
+                self.never_read.insert(id.clone());
+            }
+            Err(_) => {}
         }
     }
 

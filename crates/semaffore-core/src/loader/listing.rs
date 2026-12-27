@@ -333,8 +333,9 @@ impl Loader {
             request.await
         };
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
-            self.starting
-                .was_cut((connection.to_owned(), prefix.to_owned()));
+            let id = (connection.to_owned(), prefix.to_owned());
+            self.reads.note_read(&id, &Err(SourceError::StartCut));
+            self.starting.was_cut(id);
         }
         // a key the store did not describe is read next, and that read says why; it is no success of the connection
         // (semaphore `probe`, `confirmAbsent`)
