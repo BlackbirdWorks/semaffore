@@ -426,12 +426,7 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
                 tokio::task::yield_now().await;
             }
         };
-        let guard = semaffore_testhelpers::scaled(Duration::from_secs(20));
-        assert!(
-            tokio::time::timeout(guard, all).await.is_ok(),
-            "{}",
-            row.name
-        );
+        semaffore_testhelpers::within_test_timeout(&row.name, all).await;
         // the note is written beside the flush: its place among the commands is no part of the contract
         seen.sort_by_key(|words| !words.iter().any(|word| word.ends_with(":retention")));
         assert_eq!(seen, row.commands, "{}", row.name);

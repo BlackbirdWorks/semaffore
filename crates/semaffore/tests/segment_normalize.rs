@@ -134,12 +134,7 @@ async fn two_raw_ids_of_one_evaluation_with_one_key_are_one_lookup() {
     let asks = [("looked", "Ada"), ("looked", "ada")];
     let trace = Trace::off();
     let prefetch = segments.prefetch_traced(&asks, &trace);
-    let got = tokio::time::timeout(
-        semaffore_testhelpers::scaled(std::time::Duration::from_secs(20)),
-        prefetch,
-    )
-    .await
-    .unwrap();
+    let got = semaffore_testhelpers::within_test_timeout("the prefetch", prefetch).await;
     for (name, id) in asks {
         let id_value = serde_json::Value::String(id.to_owned());
         assert_eq!(

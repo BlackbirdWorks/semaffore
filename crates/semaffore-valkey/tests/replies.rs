@@ -983,14 +983,10 @@ async fn a_retentions_note_is_not_tried_while_the_store_does_not_answer() {
         drop_at_exec: false,
         ..script.clone()
     });
-    let noted = wait_until(
-        Duration::from_millis(10),
-        Duration::from_secs(60),
-        async || {
-            let _ = sink.export(&one_use(), 0).await;
-            script.notes.load(Ordering::SeqCst) > 0
-        },
-    )
+    let noted = wait_until(Duration::from_millis(10), async || {
+        let _ = sink.export(&one_use(), 0).await;
+        script.notes.load(Ordering::SeqCst) > 0
+    })
     .await;
     assert!(noted, "once the store answers");
     assert_eq!(script.notes.load(Ordering::SeqCst), 1);
@@ -1058,25 +1054,21 @@ async fn an_unanswered_retentions_note_is_tried_once_and_takes_no_time_from_a_fl
         }];
         let flush = async || {
             for index in 0..3 {
-                let guard = semaffore_testhelpers::scaled(Duration::from_secs(20));
-                let got = tokio::time::timeout(guard, sink.export(&records, index)).await;
-                assert_eq!(got, Ok(Ok(())), "{name}: chunk {index}");
+                let export = sink.export(&records, index);
+                let got = semaffore_testhelpers::within_test_timeout(name, export).await;
+                assert_eq!(got, Ok(()), "{name}: chunk {index}");
             }
         };
         flush().await;
-        let arrived = wait_until(
-            Duration::from_millis(10),
-            Duration::from_secs(60),
-            async || script.notes.load(Ordering::SeqCst) > 0,
-        )
+        let arrived = wait_until(Duration::from_millis(10), async || {
+            script.notes.load(Ordering::SeqCst) > 0
+        })
         .await;
         assert!(arrived, "{name}");
         if row.fails {
-            let told = wait_until(
-                Duration::from_millis(10),
-                Duration::from_secs(60),
-                async || log.lines_with("cannot write its retentions note") > 0,
-            )
+            let told = wait_until(Duration::from_millis(10), async || {
+                log.lines_with("cannot write its retentions note") > 0
+            })
             .await;
             assert!(told, "{name}: {}", log.text());
         }

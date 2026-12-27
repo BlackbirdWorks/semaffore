@@ -1736,16 +1736,12 @@ async fn a_denied_listing_with_nothing_served_is_degraded() {
 /// holds such a read until the pass ends.
 async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
     let files = Arc::clone(&rig.files);
-    let ticks = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(60),
-        async || {
-            if files.waiting_reads.load(Ordering::SeqCst) > 0 {
-                bound.tick();
-            }
-            false
-        },
-    );
+    let ticks = wait_until(Duration::from_millis(1), async || {
+        if files.waiting_reads.load(Ordering::SeqCst) > 0 {
+            bound.tick();
+        }
+        false
+    });
     tokio::select! {
         _ = rig.pass() => {}
         ended = ticks => assert!(ended, "the pass never ended"),
@@ -1790,12 +1786,7 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
     assert_eq!(flags_of_x(&rig), None, "not whole yet");
     gate.add_permits(1);
     let status = Arc::clone(&rig.status);
-    let ended = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(60),
-        async || status.slow_reads() == 0,
-    )
-    .await;
+    let ended = wait_until(Duration::from_millis(1), async || status.slow_reads() == 0).await;
     assert!(ended, "the late read fails");
     bounded_pass(&mut rig, &bound).await;
     assert_eq!(
@@ -1809,12 +1800,7 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
     // the second read fails late too: the set stays served
     gate.add_permits(1);
     let status = Arc::clone(&rig.status);
-    let ended = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(60),
-        async || status.slow_reads() == 0,
-    )
-    .await;
+    let ended = wait_until(Duration::from_millis(1), async || status.slow_reads() == 0).await;
     assert!(ended, "the second late read fails");
     bounded_pass(&mut rig, &bound).await;
     assert_eq!(
@@ -1885,11 +1871,9 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
         &format!("name: x\npublic: true\nflags:\n{entries}"),
     );
     let files = Arc::clone(&rig.files);
-    let last_asked = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(1),
-        async || files.heads.lock().unwrap().iter().any(|k| k == "h9.yaml"),
-    );
+    let last_asked = wait_until(Duration::from_millis(1), async || {
+        files.heads.lock().unwrap().iter().any(|k| k == "h9.yaml")
+    });
     tokio::select! {
         _ = rig.pass() => panic!("the held probe ended"),
         asked = last_asked => assert!(asked, "the tenth key waits for the held one"),
@@ -1964,20 +1948,16 @@ async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it()
     );
     let files = Arc::clone(&rig.files);
     let status = Arc::clone(&rig.status);
-    let start_end = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(60),
-        async || {
-            let waiting = files.waiting_reads.load(Ordering::SeqCst);
-            if waiting > 0 {
-                bound.tick();
-            }
-            if waiting >= 8 {
-                status.pass_start_deadline();
-            }
-            false
-        },
-    );
+    let start_end = wait_until(Duration::from_millis(1), async || {
+        let waiting = files.waiting_reads.load(Ordering::SeqCst);
+        if waiting > 0 {
+            bound.tick();
+        }
+        if waiting >= 8 {
+            status.pass_start_deadline();
+        }
+        false
+    });
     tokio::select! {
         _ = rig.pass() => {}
         ended = start_end => assert!(ended, "the start never ended"),
