@@ -72,8 +72,11 @@ pub struct Output {
 /// How long the drop of an [`Output`] waits before it asks a full queue again.
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
 
-/// The writer of the log thread. An empty line, which no formatter writes, is the mark of the drop of an [`Output`]:
-/// every line queued before it is written when it arrives.
+/// The mark that the drop of an [`Output`] queues behind the lines. A formatted line ends with a line feed, so no
+/// formatter writes this; an empty write of a caller of [`Output::writer`] is not taken for it.
+const MARK: &[u8] = b"\0semaffore-log-mark\0";
+
+/// The writer of the log thread. It takes [`MARK`] for itself: every line queued before it is written when it arrives.
 struct Marked<W> {
     writer: W,
     reached: Sender<()>,
@@ -85,7 +88,7 @@ impl<W: Write> Write for Marked<W> {
     }
 
     fn write_all(&mut self, line: &[u8]) -> std::io::Result<()> {
-        if !line.is_empty() {
+        if line != MARK {
             return self.writer.write_all(line);
         }
         let flushed = self.writer.flush();
@@ -108,7 +111,7 @@ impl Drop for Output {
             .unwrap_or_else(PoisonError::into_inner);
         loop {
             let dropped = self.drops.dropped_lines();
-            let _ = self.writer.write_all(b"");
+            let _ = self.writer.write_all(MARK);
             if self.drops.dropped_lines() == dropped {
                 // an error is a writer thread that is gone
                 let _ = reached.recv();
@@ -144,6 +147,20 @@ impl Output {
             _flush: flush,
             reached: Mutex::new(reached),
         }
+    }
+
+    /// [`drop`] on a blocking thread, for async code: it returns when the queued lines are written, and the runtime
+    /// thread does other work meanwhile.
+    ///
+    /// ```
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// semaffore::logs::Output::new(std::io::sink(), 16).close().await;
+    /// # });
+    /// ```
+    pub async fn close(self) {
+        // a task that is cancelled by a runtime that ends drops the closure, and with it the output, right there
+        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
     }
 
     /// The writer for [`layer`].

@@ -4,9 +4,11 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use semaffore::app;
 use semaffore::environment::{Environment, resolve};
+use tokio::signal::unix::{SignalKind, signal};
 
 // used by the library of this package
 use clap as _;
@@ -96,12 +98,68 @@ fn main() -> ExitCode {
     } else {
         runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
-    let Err(err) = result else {
-        return ExitCode::SUCCESS;
-    };
+    let hard_stop = matches!(result, Err(app::RunError::HardStop));
     // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
     // are written first, and the reason is not queued: a full queue would drop it
-    drop(program.log.take());
-    let _ = std::io::stderr().write_all(format!("semaffore: {}\n", err.report()).as_bytes());
+    let reason = result
+        .as_ref()
+        .err()
+        .map(|err| format!("semaffore: {}\n", err.report()));
+    let log = program.log.take();
+    let written = last_lines(hard_stop, move || {
+        drop(log);
+        if let Some(reason) = reason {
+            let _ = std::io::stderr().write_all(reason.as_bytes());
+        }
+    });
+    if written && result.is_ok() {
+        return ExitCode::SUCCESS;
+    }
     ExitCode::FAILURE
+}
+
+/// How long a hard stop waits for a reader of standard error to take the last lines.
+const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// Run `write`, the writes that wait for the reader of standard error, on a thread that the process can leave behind.
+///
+/// After a hard stop it has [`HARD_STOP_LOG_WAIT`]. Otherwise it has all the time the reader takes, as in semaphore,
+/// which writes each line before it goes on; one more SIGTERM or SIGINT ends the wait, so that a reader that takes
+/// nothing does not leave a process that only SIGKILL ends. Returns whether the writes ended.
+fn last_lines(hard_stop: bool, write: impl FnOnce() + Send + 'static) -> bool {
+    let (done, written) = tokio::sync::oneshot::channel();
+    let writer = std::thread::Builder::new()
+        .name("semaffore-exit".to_owned())
+        .spawn(move || {
+            write();
+            let _ = done.send(());
+        });
+    // the runtime of the relay is gone; this one only waits
+    let waiting = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let (Ok(writer), Ok(waiting)) = (writer, waiting) else {
+        return false;
+    };
+    let ended = waiting.block_on(async {
+        if hard_stop {
+            return tokio::time::timeout(HARD_STOP_LOG_WAIT, written)
+                .await
+                .is_ok();
+        }
+        let stops = signal(SignalKind::terminate())
+            .and_then(|term| signal(SignalKind::interrupt()).map(|interrupt| (term, interrupt)));
+        let Ok((mut term, mut interrupt)) = stops else {
+            return written.await.is_ok();
+        };
+        tokio::select! {
+            ended = written => ended.is_ok(),
+            _ = term.recv() => false,
+            _ = interrupt.recv() => false,
+        }
+    });
+    if ended {
+        let _ = writer.join();
+    }
+    ended
 }

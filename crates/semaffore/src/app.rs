@@ -243,17 +243,24 @@ pub async fn run_with(
     // a caller of the library chose its own allocator, which the relay cannot see
     let mut program = Program::default();
     // the logger of the process stays after this returns: the writer thread is stopped with what is queued written, and
-    // every later line of the caller goes to standard error itself. Declared after `program`, so it is dropped first
+    // every later line of the caller goes to standard error itself. Declared after `program`, so a future that is
+    // dropped drops it first
     let returned = Arc::new(AtomicBool::new(false));
-    let _return = Return(Arc::clone(&returned));
-    Box::pin(run_logged(
+    let return_log = Return(Arc::clone(&returned));
+    let result = Box::pin(run_logged(
         (&mut program, returned),
         config,
         overrides,
         variables,
         var,
     ))
-    .await
+    .await;
+    // first the later lines of the caller go to standard error, then the queued ones are waited for off the runtime
+    drop(return_log);
+    if let Some(log) = program.log.take() {
+        log.close().await;
+    }
+    result
 }
 
 /// [`run_with`] for a program: the start log names its allocator, its lines are queued for a writer thread, and the

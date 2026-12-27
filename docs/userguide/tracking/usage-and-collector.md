@@ -42,6 +42,9 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 
 - `readConnection`, `maxBytes`, `blockTimeout`, and `overflowPolicy` (other than `dropNewest`) are ignored with a startup warning.
 - Track usage exporter health with OpenTelemetry metrics (`semaffore.usage.queued`, `semaffore.usage.sent`, `semaffore.usage.lost`, `semaffore.usage.dropped`), each labelled by exporter name, and `/info`.
+- `/info` shows for each exporter, under `exporters`:
+  - `usageWritten`: the uses this exporter's store took.
+  - `usageDropped`: the uses this exporter gave up for good (refused or unconfirmed writes, `onExhausted: drop`, or its queue being full).
 - A flag set whose write runs out a whole flush is sent after the other flag sets until it is written.
 - Evaluations executed in-process by GO Feature Flag providers are **not** included in relay usage counts.
 

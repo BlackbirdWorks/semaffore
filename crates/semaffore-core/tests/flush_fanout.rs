@@ -165,8 +165,9 @@ async fn the_bound_and_the_counters_are_per_exporter() {
         let counters = ledger.retain("set", std::iter::once("x"));
         let [(a, _), (b, bt)] = pair(&ledger, case.max_queued);
         bt.down.store(true, Ordering::SeqCst);
-        for at in 1..=3 {
-            counters.count("x", at);
+        // an hour apart: three records, as the counts of one hour are one
+        for hour in 1..=3 {
+            counters.count("x", hour * 3600);
             a.flush(&NoWait).await;
             b.flush(&NoWait).await;
         }
@@ -178,4 +179,75 @@ async fn the_bound_and_the_counters_are_per_exporter() {
         });
         assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+/// A healthy exporter that flushes rarely holds one record per flag and hour however often another one drains the
+/// ledger: a small bound drops nothing and both stores end up with the same totals.
+#[tokio::test]
+async fn an_exporter_that_flushes_rarely_drops_nothing() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", ["x", "y"].into_iter());
+    let [(fast, at), (slow, bt)] = pair(&ledger, Some(3));
+    for second in 0..50 {
+        counters.count("x", second);
+        counters.count("y", second);
+        fast.flush(&NoWait).await;
+    }
+    let queued = slow.state().queued;
+    slow.flush(&NoWait).await;
+    let total = |store: &Store| store.applied().iter().map(|(_, n)| n).sum::<i64>();
+    assert_eq!(
+        (queued, slow.stats().dropped(), total(&at), total(&bt)),
+        (2, 0, 100, 100)
+    );
+    assert_eq!(bt.applied(), uses(&[("x", 50), ("y", 50)]));
+}
+
+/// Uses of two hours stay two records, so each is written to the hour it was made in.
+#[tokio::test]
+async fn hours_are_not_merged() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", std::iter::once("x"));
+    let [(fast, _), (slow, bt)] = pair(&ledger, None);
+    for at in [10, 20, 3_700] {
+        counters.count("x", at);
+        fast.flush(&NoWait).await;
+    }
+    slow.flush(&NoWait).await;
+    assert_eq!(bt.applied(), uses(&[("x", 1), ("x", 2)]));
+}
+
+/// Counts that the drain of another exporter pushed over the bound fail the next flush of the one that lost them,
+/// once.
+#[tokio::test]
+async fn a_drop_by_the_drain_of_another_exporter_fails_the_next_flush() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", ["x", "y"].into_iter());
+    let [(a, _), (b, _)] = pair(&ledger, Some(1));
+    counters.count("x", 1);
+    counters.count("y", 2);
+    a.flush(&NoWait).await;
+    b.flush(&NoWait).await;
+    let after_loss = (b.stats().failed_flushes(), b.state().last_error);
+    b.flush(&NoWait).await;
+    assert_eq!(
+        (after_loss, b.stats().failed_flushes(), b.stats().dropped()),
+        ((1, "other"), 1, 1)
+    );
+}
+
+/// A flusher that is dropped leaves no queue behind for the others to fill.
+#[tokio::test]
+async fn a_dropped_flusher_leaves_no_queue() {
+    let ledger = Arc::new(UsageLedger::new());
+    let first = Flusher::new(
+        "a",
+        Arc::clone(&ledger),
+        Arc::new(Store::default()),
+        settings(None),
+    );
+    let second = first.another("b", Arc::new(Store::default()), settings(None));
+    let stats = second.stats();
+    drop(second);
+    assert_eq!(Arc::strong_count(&stats), 1);
 }

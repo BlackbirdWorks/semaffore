@@ -1151,7 +1151,17 @@ async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_i
         let second = Arc::clone(&second);
         async move { second.flush(&NoWait).await }
     });
+    // both records are out of the queue and in the send of that flush
+    let sending = wait_until(Duration::from_millis(5), async || {
+        second.stats().flushes() == 2 && second.state().queued == 2
+    })
+    .await;
+    assert!(sending, "the flush of the paused store never began");
     relay.flusher.flush(&NoWait).await;
+    assert!(
+        !held.is_finished(),
+        "the healthy exporter waited for the paused store"
+    );
     assert_eq!(hourly(&first), want("8", "4"));
     assert_eq!(
         second.stats().written(),

@@ -4,22 +4,23 @@
 #![cfg(test)]
 
 use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore::logs::Output;
 use semaffore_core::Status;
-use semaffore_testhelpers::{test_timeout, wait_until};
+use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 
 /// What fills the buffer of standard error before the relay starts.
 const FILL: u8 = b'x';
 
-/// Whether the threads of `pid` are the main one and the writer of the log: the runtime is gone, the process is at its
-/// end. A sanitizer adds a thread of its own, so a third one passes.
+/// Whether the threads of `pid` are the main one, the writer of the log and the one that waits for it: the runtime is
+/// gone, the process is at its end. A sanitizer adds a thread of its own, so a fourth one passes.
 fn at_its_end(pid: u32) -> bool {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
@@ -28,7 +29,7 @@ fn at_its_end(pid: u32) -> bool {
         .filter_map(Result::ok)
         .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
         .collect();
-    names.len() <= 3
+    names.len() <= 4
         && names.iter().any(|name| name.starts_with("semaffore-log"))
         && !names.iter().any(|name| name.starts_with("tokio"))
 }
@@ -174,4 +175,187 @@ async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     drop(release);
     dropping.join().unwrap();
     assert_eq!(*written.lock().unwrap(), b"one\ntwo\n");
+}
+
+/// Send `SIG<name>` to `pid`.
+fn kill(pid: u32, name: &str) {
+    let status = Command::new("kill")
+        .args([format!("-{name}"), pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -{name}");
+}
+
+/// The relay on `bootstrap` with a standard error that nobody reads.
+fn unread(bootstrap: &str, env: &[(&str, &str)]) -> (Child, UnixStream, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    let dir_text = dir.path().display().to_string();
+    std::fs::write(&config, bootstrap.replace("DIR", &dir_text)).unwrap();
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    std::fs::write(
+        dir.path().join("flagsets").join("s.yaml"),
+        "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let (reader, stderr) = full_stderr();
+    let relay = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env("SEMAPHORE_CONFIG", &config)
+        .env_remove("SEMAPHORE_LOG_LEVEL")
+        .env_remove("SEMAPHORE_LOG_FORMAT")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    (relay, reader, dir)
+}
+
+/// Whether the relay exits; `again` runs before each look.
+async fn exits(relay: &mut Child, mut again: impl FnMut()) -> Option<i32> {
+    let mut code = None;
+    let exited = wait_until(Duration::from_millis(20), async || {
+        again();
+        code = relay.try_wait().unwrap();
+        code.is_some()
+    })
+    .await;
+    assert!(exited || code.is_none());
+    code.and_then(|status| status.code())
+}
+
+/// One more signal ends a process that waits for a reader that takes nothing.
+#[tokio::test]
+async fn a_signal_ends_the_wait_for_a_reader_that_takes_nothing() {
+    // the start fails: the flag sets are in a folder that is not there
+    let (mut relay, _reader, _dir) = unread(
+        "version: 2\nconnections:\n  files: {type: file, path: DIR/none}\nflags:\n  apiKeys: []\n  \
+         sources:\n    - {connection: files, key: flags.yaml}\n",
+        &[],
+    );
+    let pid = relay.id();
+    let came = wait_until(Duration::from_millis(5), async || at_its_end(pid)).await;
+    // sent again and again: one that comes before the wait is set up is not heard
+    let code = if came {
+        exits(&mut relay, || kill(pid, "TERM")).await
+    } else {
+        None
+    };
+    let _ = relay.kill();
+    let _ = relay.wait();
+    assert_eq!((came, code), (true, Some(1)));
+}
+
+/// A second signal during the shutdown ends the relay although nobody reads its lines.
+#[tokio::test]
+async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
+    let port = free_port();
+    let (mut relay, _reader, _dir) = unread(
+        &format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+        ),
+        &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "5m")],
+    );
+    let pid = relay.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    kill(pid, "TERM");
+    let draining = ready
+        && wait_until(Duration::from_millis(5), async || {
+            readiness(port) == Some(503)
+        })
+        .await;
+    let code = if draining {
+        kill(pid, "INT");
+        exits(&mut relay, || {}).await
+    } else {
+        None
+    };
+    let _ = relay.kill();
+    let _ = relay.wait();
+    assert_eq!((ready, draining, code), (true, true, Some(1)));
+}
+
+/// The status of `/readyz`, none when nothing answers.
+fn readiness(port: u16) -> Option<u16> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(test_timeout())).ok()?;
+    write!(stream, "GET /readyz HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+/// An empty write of a caller is not taken for the mark of the drop: the drop still waits for the lines behind it.
+#[tokio::test]
+async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
+    let (gate, in_write, release, written) = gate();
+    let output = Output::new(gate, 16);
+    let release = release;
+    let mut writer = output.writer();
+    writer.write_all(b"").unwrap();
+    writer.write_all(b"one\n").unwrap();
+    in_write.recv_timeout(test_timeout()).unwrap();
+    let dropping = std::thread::spawn(move || drop(output));
+    // a window for a wrong return, not a wait for something to happen
+    let returned = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_until(Duration::from_millis(20), async || dropping.is_finished()),
+    )
+    .await
+    .is_ok();
+    drop(release);
+    dropping.join().unwrap();
+    assert!(!returned, "the drop returned with a line unwritten");
+    assert_eq!(*written.lock().unwrap(), b"one\n");
+}
+
+/// The close of an output leaves the runtime thread to other tasks while it waits for the writer.
+#[test]
+fn a_close_does_not_block_the_runtime_thread() {
+    let (gate, in_write, release, written) = gate();
+    let output = Output::new(gate, 16);
+    output.writer().write_all(b"one\n").unwrap();
+    in_write.recv_timeout(test_timeout()).unwrap();
+    let (done, ended) = mpsc::channel();
+    let runtime = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // the writer is let go by the task beside the close, on the one thread of the runtime
+        runtime.block_on(async {
+            tokio::join!(biased; output.close(), async move { drop(release) });
+        });
+        let _ = done.send(());
+    });
+    ended
+        .recv_timeout(test_timeout())
+        .expect("the close held the runtime thread");
+    runtime.join().unwrap();
+    assert_eq!(*written.lock().unwrap(), b"one\n");
+}
+
+/// A [`Gate`], the signal of its first write, what lets it go and what it wrote.
+type Parts = (
+    Gate,
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    Arc<Mutex<Vec<u8>>>,
+);
+
+fn gate() -> Parts {
+    let (entered, in_write) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let gate = Gate {
+        entered,
+        release: held,
+        written: Arc::clone(&written),
+    };
+    (gate, in_write, release, written)
 }

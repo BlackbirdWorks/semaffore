@@ -393,9 +393,9 @@ async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_f
 }
 
 /// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
-/// the hours it happened in.
+/// the hours it happened in. Here the drains of one hour are added up, which the sink stores the same.
 #[tokio::test]
-async fn owed_counts_keep_one_record_for_each_drain() {
+async fn owed_counts_keep_one_record_for_each_hour() {
     let ledger = Arc::new(UsageLedger::new());
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
@@ -430,7 +430,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
     };
     let flusher = flusher(&ledger, &sink, settings);
     sink.script([Err(UsageError::ReadOnly); 3]);
-    for (at, flag) in [(100, "zz"), (200, "aa"), (300, "zz")] {
+    for (at, flag) in [(100, "zz"), (3_700, "aa"), (7_300, "zz")] {
         count(&ledger, "s", flag, at);
         count(&ledger, "s", "mm", at);
         flusher.flush(&waiter).await;
@@ -445,7 +445,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
         .map(|r| (r.last_used, r.flag.clone()))
         .collect();
     got.sort_unstable();
-    let want: Vec<(i64, String)> = [(200, "aa"), (200, "mm"), (300, "mm"), (300, "zz")]
+    let want: Vec<(i64, String)> = [(3_700, "aa"), (3_700, "mm"), (7_300, "mm"), (7_300, "zz")]
         .iter()
         .map(|(t, f)| (*t, (*f).to_owned()))
         .collect();
@@ -566,13 +566,15 @@ async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
         };
         let flusher = flusher(&ledger, &sink, settings);
         sink.script([Err(UsageError::ReadOnly); 6]);
-        // one record for each flag and each drain: a few flags, many drains, so the ledger stays small
+        // one record for each flag and hour: a few flags, a new hour for each drain, so the ledger stays small
         let flags: Vec<String> = (0..records.min(10_001)).map(|n| n.to_string()).collect();
         let mut left = records;
+        let mut at = 100_i64;
         while left > 0 {
             for flag in flags.iter().take(left) {
-                count(&ledger, "s", flag, 100);
+                count(&ledger, "s", flag, at);
             }
+            at = at.saturating_add(3600);
             left = left.saturating_sub(flags.len());
             flusher.flush(&ManualWaiter::new()).await;
         }

@@ -6,7 +6,7 @@ use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::{RunError, tasks::Flushing, telemetry::Telemetry};
 use crate::wire::Parts;
@@ -296,15 +296,19 @@ async fn drain_exporters(flushing: Vec<(JoinHandle<()>, Arc<Flusher>)>) {
     if flushing.is_empty() {
         return;
     }
-    // every window starts now: a task that is awaited late has run all along
-    let waits: Vec<_> = flushing
-        .into_iter()
-        .map(|(task, flusher)| (task, deadline_in(flusher.drain_timeout()), flusher))
-        .collect();
+    // every window starts now and runs beside the others: each exporter is cut at its own bound
+    let mut waits = JoinSet::new();
+    for (task, flusher) in flushing {
+        let deadline = deadline_in(flusher.drain_timeout());
+        waits.spawn(async move { (join_until(task, deadline).await, flusher) });
+    }
     let mut cut = 0_u32;
     let mut flushers = Vec::with_capacity(waits.len());
-    for (task, deadline, flusher) in waits {
-        cut = cut.saturating_add(u32::from(!join_until(task, deadline).await));
+    while let Some(ended) = waits.join_next().await {
+        let Ok((ended, flusher)) = ended else {
+            continue;
+        };
+        cut = cut.saturating_add(u32::from(!ended));
         flushers.push(flusher);
     }
     // counted when every task has ended: one that ends late may still drain the ledger into the other queues
