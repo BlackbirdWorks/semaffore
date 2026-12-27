@@ -830,7 +830,8 @@ async fn a_flag_file_left_by_any_pass_keeps_its_flag_set_back() {
         } else {
             vec![vec![], vec![1]]
         };
-        whole.extend(takes.map(|_| vec![1, 2]));
+        // a file that hangs is left out once the time limit of its read has ended it
+        whole.push(takes.map_or_else(|| vec![1, 1], |_| vec![1, 2]));
         assert_eq!(seen, whole, "{name}");
         assert!(relay.ready(), "{name}");
     }
@@ -871,8 +872,9 @@ async fn a_flag_file_with_no_free_reader_keeps_its_flag_set_back() {
             seen.push(flags);
         }
     }
-    // a reader comes free when a hung read is given up, and the last set is then served whole
-    assert_eq!(seen, [vec![1], vec![1, 2]]);
+    // a reader comes free when a hung read is given up: the last set is then served whole, and the set of the hung
+    // files without them, as their reads have ended at the time limit
+    assert_eq!(seen, [vec![1], vec![1, 1, 2]]);
 }
 
 /// A flag set that is already served keeps moving: a new file whose first read has not ended is left out until it
@@ -1096,4 +1098,84 @@ async fn a_read_left_during_the_start_is_told() {
         .matches("the read of an object reached its time bound")
         .count();
     assert_eq!(told, 1);
+}
+
+/// What is looked at: the seconds after the start, the flags that are served and whether the relay is ready.
+async fn look(relay: &Relay, looks: &[(u64, &[usize], bool)], name: &str) {
+    for &(at, flags, ready) in looks {
+        let until = relay.began.checked_add(Duration::from_secs(at));
+        tokio::time::sleep_until(until.unwrap_or_else(Instant::now)).await;
+        assert_eq!(
+            (relay.flags(), relay.ready()),
+            (flags.to_vec(), ready),
+            "{name} at {at} s"
+        );
+    }
+}
+
+/// A read that the relay drops at its time limit (five minutes here) has ended: a never served flag set waits for it
+/// once, and is then served without the file, which joins when a later read of it answers.
+#[tokio::test(start_paused = true)]
+async fn a_new_flag_set_waits_for_a_hung_file_one_time_limit_only() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let third = "three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    let relay = Relay::start(Arc::<Store>::clone(&store), START);
+    look(&relay, &[(100, &[1], true)], "before").await;
+    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = set
+        .unwrap_or_default()
+        .replace("name: s000", "name: s001")
+        .replace("000]", "001]")
+        .replace("f/000.yaml", "g/000.yaml\n  - key: g/001.yaml");
+    store.hang("g/001.yaml");
+    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    locked(&store.files).insert("g/001.yaml".to_owned(), third.to_owned());
+    locked(&store.files).insert("sets/s001.yaml".to_owned(), set);
+    let looks: &[(u64, &[usize], bool)] = &[(300, &[1], true), (600, &[1, 1], true)];
+    look(&relay, looks, "the file hangs").await;
+    // later reads stay unserved without it, and nothing is taken back
+    look(&relay, &[(2000, &[1, 1], true)], "the file still hangs").await;
+    locked(&store.hung).clear();
+    look(&relay, &[(3000, &[1, 2], true)], "the file answers").await;
+}
+
+/// The same for the `flags` block, whose first read the start deadline cut: that cut is no end of the read, the time
+/// limit of the next one is.
+#[tokio::test(start_paused = true)]
+async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    store.hang("f/001.yaml");
+    let block = DefaultSet {
+        sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
+    let looks: &[(u64, &[usize], bool)] = &[(300, &[], true), (900, &[1], true)];
+    look(&relay, looks, "the file hangs").await;
+    locked(&store.hung).clear();
+    look(&relay, &[(4000, &[2], true)], "the file answers").await;
+}
+
+/// A `flags` block with a file that is refused is read: it is served without the file and the next pass comes after
+/// the polling interval, not after the short retry of a block that was never read.
+#[tokio::test(start_paused = true)]
+async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let store = Store::with_sets(1);
+    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    locked(&store.denied).insert("f/001.yaml".to_owned());
+    let block = DefaultSet {
+        sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
+    look(&relay, &[(30, &[1], true)], "served without the file").await;
+    assert_eq!(locked(&store.named).len(), 1);
 }

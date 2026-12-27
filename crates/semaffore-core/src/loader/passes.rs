@@ -372,6 +372,7 @@ impl Loader {
         );
         let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
         touched.extend(taken.flatten().map(|copy| copy.id.clone()));
+        self.reads.retain_named(&touched);
         let set_files = &self.set_files;
         self.objects
             .retain_touched(&touched, |id| set_files.contains_key(id));
@@ -660,7 +661,8 @@ impl Loader {
         let flags = served.values().map(|s| s.flags.len()).sum();
         let sets = served.len();
         let failed = self.failed(failures, unlisted);
-        self.read_once |= failed == 0;
+        // a refused file was asked for and answered: the pass that only refusals failed has read the block
+        self.read_once |= failed <= self.refusal_failures;
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,

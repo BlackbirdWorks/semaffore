@@ -164,6 +164,9 @@ pub(super) struct Reads {
     // a read of them ended a pass without an answer, and the store has given none since: it matters where no copy is
     // held
     never_read: BTreeSet<ObjectId>,
+    // the ones of them whose read has since ended without content (a failure, or the time limit of a read): they are
+    // not marked again until a read gives content. Only objects that the last full pass looked at, or newer ones
+    gave_none: BTreeSet<ObjectId>,
 }
 
 /// What one read is asked with.
@@ -252,6 +255,9 @@ impl Reads {
         if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
             return true;
         }
+        if flight.failed() {
+            self.ended_without_content(id);
+        }
         self.flights.remove(id);
         false
     }
@@ -265,18 +271,36 @@ impl Reads {
     /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
     /// read. A read that has not finished (still running, cut at the start deadline, or not started) begins the mark.
     /// A read that ended, in content or in any failure, ends it: a file that failed is then as one whose first read
-    /// failed.
+    /// failed. That holds for the reads after it too: once a marked object ended without content, a later read of it
+    /// that has not finished does not mark it again, so that a file that never answers delays its flag set by one time
+    /// limit only. A cut at the start deadline is no end of a read.
     pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
         match failed {
             Some(
                 SourceError::StillRunning(_) | SourceError::StartCut | SourceError::NotStarted,
             ) => {
-                self.never_read.insert(id.clone());
+                if !self.gave_none.contains(id) {
+                    self.never_read.insert(id.clone());
+                }
             }
-            _ => {
+            // it has content, or it is gone: nothing of the reads before is remembered
+            None | Some(SourceError::NotFound) => {
                 self.never_read.remove(id);
+                self.gave_none.remove(id);
             }
+            Some(_) => self.ended_without_content(id),
         }
+    }
+
+    fn ended_without_content(&mut self, id: &ObjectId) {
+        if self.never_read.remove(id) {
+            self.gave_none.insert(id.clone());
+        }
+    }
+
+    /// The end of a full pass: what it did not look at is named by no flag set any more.
+    pub(super) fn retain_named(&mut self, named: &BTreeSet<ObjectId>) {
+        self.gave_none.retain(|id| named.contains(id));
     }
 
     /// A complete listing of `prefix` no longer names them: they are not asked for again, so nothing else ends their
@@ -287,13 +311,15 @@ impl Reads {
         prefix: &str,
         listed: &[ObjectInfo],
     ) {
-        if self.never_read.is_empty() {
+        if self.never_read.is_empty() && self.gave_none.is_empty() {
             return;
         }
         let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
-        self.never_read.retain(|(of, key)| {
+        let stays = |(of, key): &ObjectId| {
             of != connection || !key.starts_with(prefix) || listed.contains(key.as_str())
-        });
+        };
+        self.never_read.retain(stays);
+        self.gave_none.retain(stays);
     }
 
     fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
@@ -313,9 +339,11 @@ impl Reads {
         self.drop_ahead();
         self.refused = false;
         // a left read that failed has ended its mark, also when no pass takes its answer (a key that cannot be listed)
-        let flights = &self.flights;
-        self.never_read
-            .retain(|id| !flights.get(id).is_some_and(Flight::failed));
+        let failed = self.flights.iter().filter(|(_, flight)| flight.failed());
+        let failed: Vec<ObjectId> = failed.map(|(id, _)| id.clone()).collect();
+        for id in &failed {
+            self.ended_without_content(id);
+        }
         // an answer that was read ahead and never asked for is of the pass that started it
         self.flights
             .retain(|_, flight| !(flight.ahead && flight.ended()));
@@ -607,6 +635,9 @@ impl Reads {
         if let Some(flight) = self.flights.get(&ask.id).filter(|f| !f.ahead) {
             if !flight.ended() && flight.abandon(status) {
                 return (Err(SourceError::StillRunning(bound)), under_keys);
+            }
+            if flight.failed() {
+                self.ended_without_content(&ask.id);
             }
             if let Some(mut flight) = self.flights.remove(&ask.id) {
                 let answer = (&mut flight.task).await;
