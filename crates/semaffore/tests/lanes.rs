@@ -6055,7 +6055,7 @@ fn segmented_z(key: &str, flags: &str, segments: &str) -> String {
 /// A segments file whose one segment is looked up in the store, in the set `key`.
 fn looked_up(key: &str) -> String {
     format!(
-        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, connection: mem, key: {key}}}\n"
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, connection: mem, mode: lookup, key: {key}}}\n"
     )
 }
 
