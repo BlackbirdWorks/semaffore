@@ -171,31 +171,32 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
   files (denied, too large, invalid) are left out.
 - In a flag set source, during the start, a read that hangs while other files of its kind answer is left running after
   half of `startTimeout` (a flag set file) or a quarter (a flag file or segments file), or after its read bound when
-  that is shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time
-  left for the files that come after it. A flag set that has never been served is served whole or not at all: it waits
-  for every file it names to be read once. A flag set that is already served keeps moving: a new file whose first read
-  has not ended is left out until it reads, as semaphore leaves it out, and every other change of the set goes live. A
-  segments file of which no copy is held still keeps its flag set back, served or not, as in semaphore. A flag set
-  that was never served waits for every flag file it names until that file's first read has ended: by an answer, a
-  failure, or the relay's own time limit (five polling intervals, 5 min at least). Until then the read was left
-  running (in the start or later), could not start (every reader busy) or was cut at the start deadline (its
-  `HeadObject` too), which is no end of a read. A request that the relay's own request limit refuses is no read and
-  ends no wait. After a read that ended without content (the object is missing or empty, or any failure: denied, too
-  large, a store error, the time limit) the file is as one whose first read failed: left out of its set, read again at
-  every pass, and no later read of it keeps the set back until one has
-  given content. A complete listing of its prefix that no longer names it ends the wait too. So one object that hangs
-  for good delays a never served flag set, the `flags` block included, by one time limit and the wait for the next
-  pass; the set is then served without it, and the file joins when a read of it answers. While the set waits, the
-  relay reports ready (`/readyz` answers 200, `degraded`) and none of its flags is served. The log has one `warn` line
-  `flag source: the read of an object reached its time bound, the last good version stays`, which names the object,
-  and `flag data: a flag set file is not usable`, which names the flag set file (`the flags section of the bootstrap
-  file` for the block); `/info` lists the latter under `config.flagSources.invalid`, with the object in the reason, and
-  counts it in `invalidCount`. A flag file that was read before serves its last good content while it is slow.
-  A flag file whose first read fails outright is left out of its flag set, as in semaphore; a flag set that holds no
-  copy of a segments file it names is held back. The `HeadObject` of a named key is given up after that
-  quarter too (or the read bound), and the key is then read. The `flags` block leaves no read early and waits for each
-  to the deadline. Until a hung flag set file answers, its keys and name are not known: another file that
-  declares the same API key or name answers for it until then (a configuration error, told once both are read).
+  that is shorter, so that the other flag sets are served. A flag set file is left sooner, after 5 s, when it alone is
+  outstanding in its source: every other flag set file read of the pass has ended, none waits to be read, and none
+  ended after running for 5 s or more. semaphore waits for it to the deadline and then has no time left for the files
+  that come after it. A flag set that has never been served is served whole or not at all: it waits for every file it
+  names to be read once. A flag set that is already served keeps moving: a new file whose first read has not ended is
+  left out until it reads, as semaphore leaves it out, and every other change of the set goes live. A segments file of
+  which no copy is held still keeps its flag set back, served or not, as in semaphore. A flag set that was never served
+  waits for every flag file it names until that file's first read has ended: by an answer, a failure, or the relay's
+  own time limit (five polling intervals, 5 min at least). Until then the read was left running (in the start or
+  later), could not start (every reader busy) or was cut at the start deadline (its `HeadObject` too), which is no end
+  of a read. A request that the relay's own request limit refuses is no read and ends no wait. After a read that ended
+  without content (the object is missing or empty, or any failure: denied, too large, a store error, the time limit)
+  the file is as one whose first read failed: left out of its set, read again at every pass, and no later read of it
+  keeps the set back until one has given content. A complete listing of its prefix that no longer names it ends the
+  wait too. So one object that hangs for good delays a never served flag set, the `flags` block included, by one time
+  limit and the wait for the next pass; the set is then served without it, and the file joins when a read of it
+  answers. While the set waits, the relay reports ready (`/readyz` answers 200, `degraded`) and none of its flags is
+  served. The log has one `warn` line `flag source: the read of an object reached its time bound, the last good version
+  stays`, which names the object, and `flag data: a flag set file is not usable`, which names the flag set file (`the
+  flags section of the bootstrap file` for the block); `/info` lists the latter under `config.flagSources.invalid`,
+  with the object in the reason, and counts it in `invalidCount`. A flag file that was read before serves its last good
+  content while it is slow. A flag file whose first read fails outright is left out of its flag set, as in semaphore; a
+  flag set that holds no copy of a segments file it names is held back. The `HeadObject` of a named key is given up
+  after that quarter too (or the read bound), and the key is then read. The `flags` block leaves no read early and
+  waits for each to the deadline. Until a hung flag set file answers, its keys and name are not known: another file
+  that declares the same API key or name answers for it until then (a configuration error, told once both are read).
 - A served flag set with API keys that is changed to `public: true` while the read of one of its files is slow is not
   served until that read ends; semaphore serves it without the slow file. Accepted difference: content read while a set
   had keys is never served without a key, so after the change the set counts as never served, its files are read again

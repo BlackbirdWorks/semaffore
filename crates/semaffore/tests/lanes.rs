@@ -101,6 +101,8 @@ struct Double {
     slow_prefix: Mutex<Option<&'static str>>,
     /// The listing of this prefix is refused by the request limit, of 7 a second.
     throttled: Mutex<Option<&'static str>>,
+    /// The number of the last listing that `hang` or `gated` held.
+    held_lists: watch::Sender<u64>,
     /// The key whose next read waits for `slow_gate` and then panics.
     panic_read: Mutex<Option<&'static str>>,
     /// Every `HeadObject` says nothing, as a store that answers it with an error.
@@ -168,6 +170,7 @@ impl Double {
             held_reads: std::sync::atomic::AtomicU64::new(0),
             most_held: std::sync::atomic::AtomicU64::new(0),
             throttled: Mutex::new(None),
+            held_lists: watch::channel(0).0,
             panic_read: Mutex::new(None),
             unseen_heads: AtomicBool::new(false),
             hang_list: Mutex::new(None),
@@ -233,12 +236,14 @@ impl Double {
                 .load(Ordering::SeqCst)
                 .then(|| HeldDrop(self));
             self.parked.send_modify(|n| *n = n.saturating_add(1));
+            self.held_lists.send_replace(self.lists());
             std::future::pending::<()>().await;
         }
-        if self.gated.load(Ordering::SeqCst)
-            && let Ok(permit) = self.gate.acquire().await
-        {
-            permit.forget();
+        if self.gated.load(Ordering::SeqCst) {
+            self.held_lists.send_replace(self.lists());
+            if let Ok(permit) = self.gate.acquire().await {
+                permit.forget();
+            }
         }
         if self.fail.load(Ordering::SeqCst) {
             return Err(SourceError::failed("down"));
@@ -7222,6 +7227,14 @@ async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
             rig.bound.tick();
             // the read after the abandoned one hangs too: the lane is past the merge of that one
             listed_by_ticks(rig, a, next.saturating_add(1)).await;
+            // a listing is counted before it looks whether it hangs: cleared in between, it would end, and the tick
+            // that is to abandon it would be left to abandon a later read that works
+            let mut held = a.held_lists.subscribe();
+            let last = next.saturating_add(1);
+            let holds = tokio::time::timeout(scaled(GUARD), held.wait_for(|n| *n >= last))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(holds, "the last listing hangs");
         }
         Read::HangsThenErrors | Read::HangsThenAnswers => {
             a.fail
@@ -10029,29 +10042,58 @@ async fn one_hung_set_file_among_100_does_not_hold_the_others_back() {
     }
 }
 
-/// While flag set files still wait for a reader, one that runs for the least bound of a read is not left: it is slow
-/// like the rest, and not the one that the pass waits for alone.
-#[tokio::test]
-async fn a_slow_set_file_is_not_left_while_others_wait_for_a_reader() {
-    let double = hundred_sets();
-    double.put("sets/000.yaml", SET);
-    *double
-        .slow_prefix
+/// How many reads of keys with `prefix` have ended.
+fn answered_under(double: &Double, prefix: &str) -> usize {
+    let answered = double
+        .answered
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("sets/1");
-    let rig = Rig::start_timed(&double);
-    rig.status.bootstrapped();
-    let full = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-        double.held_reads.load(Ordering::SeqCst) == 8
-    });
-    assert!(full.await, "every reader is taken");
-    run_until_idle().await;
-    assert_eq!(rig.status.slow_reads(), 0, "none is left");
-    double.slow_gate.add_permits(100);
-    rig.passes(1).await;
-    // the last reads of the listing may be left, the ones before them may not
-    assert!(rig.registry.load().sets().count() >= 92);
-    rig.stopped().await;
+        .unwrap_or_else(PoisonError::into_inner);
+    answered
+        .iter()
+        .filter(|key| key.starts_with(prefix))
+        .count()
+}
+
+/// A store that is slow for the flag set files, and not for one of them alone, loses no flag set from the first pass:
+/// each read answers after the least bound of a read, one after another, and every one of them is waited for.
+#[tokio::test]
+async fn flag_set_files_that_are_all_slow_are_waited_for() {
+    let cases = [
+        // one answers at once, listed before the slow ones
+        ("all but one", "sets/1", 101),
+        // every flag set file is slow
+        ("all of them", "sets/", 100),
+    ];
+    for (name, slow, count) in cases {
+        let double = hundred_sets();
+        if count > 100 {
+            double.put("sets/000.yaml", SET);
+        }
+        *double
+            .slow_prefix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(slow);
+        let rig = Rig::start_timed(&double);
+        rig.status.bootstrapped();
+        let full = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            double.held_reads.load(Ordering::SeqCst) == 8
+        });
+        assert!(full.await, "{name}: every reader is taken");
+        for n in 1..=100 {
+            run_until_idle().await;
+            if rig.status.passes() > 0 {
+                break;
+            }
+            double.slow_gate.add_permits(1);
+            let one = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                answered_under(&double, slow) >= n
+            });
+            assert!(one.await, "{name}: read {n} answers");
+        }
+        rig.passes(1).await;
+        assert_eq!(rig.registry.load().sets().count(), count, "{name}");
+        rig.stopped().await;
+    }
 }
 
 /// Two flag set files claim one name and one of them hangs at start: the other has the name until the hung one answers,
