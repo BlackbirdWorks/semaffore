@@ -1,4 +1,4 @@
-//! `server.streams`, `server.ofrepEventStream`, `server.inProcessEvaluation` and `server.collector`: values, error
+//! `server.streams`, `server.inProcessEvaluation` and `server.collector`: values, error
 //! paths and texts (semaphore `server_settings_test.go`, `stream_origins_test.go`, `inprocess_test.go`).
 
 use std::time::Duration;
@@ -50,87 +50,89 @@ fn refusals(server: &str) -> Vec<String> {
 fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
     const WINDOW: &str =
         "server.streams.reconnectMin: expected at most server.streams.reconnectMax";
-    const URL: &str = "server.ofrepEventStream.baseUrl";
+    const URL: &str = "server.streams.sse.publicUrl";
     let cases: [(&str, &str, Vec<String>); 16] = [
         (
             "cap",
-            "  streams: {maxConnections: -1}",
+            "  streams: {sse: {enabled: true}, maxConnections: -1}",
             vec!["server.streams.maxConnections: expected zero (no cap) or more".into()],
         ),
         (
             "per key",
-            "  streams: {maxConnectionsPerKey: -1}",
+            "  streams: {sse: {enabled: true}, maxConnectionsPerKey: -1}",
             vec!["server.streams.maxConnectionsPerKey: expected zero (no limit) or more".into()],
         ),
         (
             "anonymous",
-            "  streams: {maxAnonymousConnections: -1}",
+            "  streams: {sse: {enabled: true}, maxAnonymousConnections: -1}",
             vec!["server.streams.maxAnonymousConnections: expected zero (no limit) or more".into()],
         ),
         (
             "window",
-            "  streams: {reconnectMin: 20s, reconnectMax: 5s}",
+            "  streams: {sse: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}",
             vec![WINDOW.into()],
         ),
         (
             "over the default end",
-            "  streams: {reconnectMin: 20s}",
+            "  streams: {sse: {enabled: true}, reconnectMin: 20s}",
             vec![WINDOW.into()],
         ),
         (
             "one stream off",
-            "  streams: {sse: false, reconnectMin: 20s, reconnectMax: 5s}",
+            "  streams: {sse: {enabled: false}, websocket: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}",
             vec![WINDOW.into()],
         ),
         (
             "both off",
-            "  streams: {sse: false, websocket: false, reconnectMin: 20s, reconnectMax: 5s, maxConnections: -1, allowedOrigins: [x]}",
+            "  streams: {sse: {enabled: false}, websocket: {enabled: false}, reconnectMin: 20s, reconnectMax: 5s, maxConnections: -1, allowedOrigins: [x]}",
             vec![],
         ),
         (
             "end too long",
-            "  streams: {reconnectMax: 11m}",
+            "  streams: {sse: {enabled: true}, reconnectMax: 11m}",
             vec!["server.streams.reconnectMax: expected at most 10m0s".into()],
         ),
-        ("no hint", "  streams: {reconnectMax: 0s}", vec![]),
+        (
+            "no hint",
+            "  streams: {sse: {enabled: true}, reconnectMax: 0s}",
+            vec![],
+        ),
         (
             "unknown key",
-            "  streams: {maxConnection: 5}",
+            "  streams: {sse: {enabled: true}, maxConnection: 5}",
             vec![UNKNOWN_STREAMS.into()],
         ),
         (
             "cap as text",
-            "  streams: {maxConnections: \"5\"}",
+            "  streams: {sse: {enabled: true}, maxConnections: \"5\"}",
             vec![r"yaml: server.streams.maxConnections: expected an integer".into()],
         ),
         (
             "sse as text",
-            "  streams: {sse: yes}",
-            vec![r"yaml: server.streams.sse: expected a boolean".into()],
+            "  streams: {sse: {enabled: yes}}",
+            vec![r"yaml: server.streams.sse.enabled: expected a boolean".into()],
         ),
         (
             "scheme",
-            "  ofrepEventStream: {baseUrl: \"ftp://f.example.com\"}",
+            "  streams: {sse: {enabled: true, publicUrl: \"ftp://f.example.com\"}}",
             vec![format!("{URL}: expected an http or https URL")],
         ),
         (
             "query",
-            "  ofrepEventStream: {baseUrl: \"https://f.example.com/?a=b\"}",
+            "  streams: {sse: {enabled: true, publicUrl: \"https://f.example.com/?a=b\"}}",
             vec![format!("{URL}: a query or a fragment is not allowed")],
         ),
         (
             "sse off",
-            "  streams: {sse: false}\n  ofrepEventStream: {baseUrl: \"https://f.example.com\"}",
+            "  streams: {sse: {enabled: false, publicUrl: \"https://f.example.com\"}}",
             vec![format!(
-                "{URL}: must not be set while server.streams.sse is false: the answers would point clients at a stream that is not served"
+                "{URL}: must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl"
             )],
         ),
         (
             "delay",
-            "  ofrepEventStream: {inactivityDelaySec: -1}",
-            vec![
-                "server.ofrepEventStream.inactivityDelaySec: expected zero or more seconds".into(),
-            ],
+            "  streams: {sse: {inactivityDelaySec: -1}}",
+            vec!["server.streams.sse.inactivityDelaySec: expected zero or more seconds".into()],
         ),
     ];
     for (name, server, want) in cases {
@@ -231,11 +233,19 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
     const SIZE: &str =
         "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
     for (server, path, reason) in [
-        ("streams: {sse: 1}", "server.streams.sse", BOOL),
-        ("streams: {sse: \"true\"}", "server.streams.sse", BOOL),
         (
-            "streams: {websocket: [1]}",
-            "server.streams.websocket",
+            "streams: {sse: {enabled: 1}}",
+            "server.streams.sse.enabled",
+            BOOL,
+        ),
+        (
+            "streams: {sse: {enabled: \"true\"}}",
+            "server.streams.sse.enabled",
+            BOOL,
+        ),
+        (
+            "streams: {websocket: {enabled: [1]}}",
+            "server.streams.websocket.enabled",
             BOOL,
         ),
         (
@@ -284,8 +294,8 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
             SIZE,
         ),
         (
-            "ofrepEventStream: {baseUrl: 1}",
-            "server.ofrepEventStream.baseUrl",
+            "streams: {sse: {publicUrl: 1}}",
+            "server.streams.sse.publicUrl",
             STRING,
         ),
         (
@@ -299,7 +309,6 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
             LIST,
         ),
         ("streams: 3", "server.streams", MAPPING),
-        ("ofrepEventStream: 3", "server.ofrepEventStream", MAPPING),
         ("collector: 3", "server.collector", MAPPING),
         (
             "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
@@ -340,9 +349,9 @@ fn every_value_that_does_not_read_is_told_at_once() {
     for (name, server, want) in [
         (
             "two bad values",
-            "  streams: {sse: 1, maxConnections: a}",
+            "  streams: {sse: {enabled: 1}, maxConnections: a}",
             vec![
-                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.sse.enabled: expected a boolean".to_owned(),
                 "server.streams.maxConnections: expected an integer".to_owned(),
             ],
         ),
@@ -368,14 +377,14 @@ fn every_value_that_does_not_read_is_told_at_once() {
         ),
         (
             "a key that is no scalar",
-            "  streams: {sse: true, ? [a] : 1}",
+            "  streams: {sse: {enabled: true}, ? [a] : 1}",
             vec!["server.streams.: unknown key: \"\"".to_owned()],
         ),
         (
             "keys that are no scalars, with another fault",
-            "  streams: {sse: 1, ? {a: b} : 1, ? [c] : 2}",
+            "  streams: {sse: {enabled: 1}, ? {a: b} : 1, ? [c] : 2}",
             vec![
-                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.sse.enabled: expected a boolean".to_owned(),
                 "server.streams.: unknown key: \"\"".to_owned(),
                 format!("server.streams.: {TWICE}"),
             ],
@@ -387,7 +396,7 @@ fn every_value_that_does_not_read_is_told_at_once() {
         ),
         (
             "a key written twice",
-            "  streams: {sse: true, sse: false}",
+            "  streams: {sse: {enabled: true}, sse: {enabled: false}}",
             vec![format!("server.streams.sse: {TWICE}")],
         ),
         (
@@ -410,7 +419,11 @@ fn every_value_that_does_not_read_is_told_at_once() {
 #[test]
 fn an_allowed_origin_is_an_origin_as_a_browser_sends_it() {
     const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
-    let entry = |text: &str| refusals(&format!("  streams: {{allowedOrigins: [{text}]}}"));
+    let entry = |text: &str| {
+        refusals(&format!(
+            "  streams: {{sse: {{enabled: true}}, allowedOrigins: [{text}]}}"
+        ))
+    };
     let refused = |what: &str| vec![format!("server.streams.allowedOrigins: entry {what}")];
     for good in [
         "\"*\"",
@@ -493,7 +506,7 @@ fn limits(server: &str) -> Result<Limits, ConfigError> {
 #[test]
 fn the_defaults_and_the_given_values() {
     let defaults = || Limits {
-        on: (true, true),
+        on: (false, false),
         streams: [Some(10_000), Some(5_000), Some(2_500)],
         window: (Duration::from_secs(1), Duration::from_secs(15)),
         in_process: (false, [1000, 65_536, 262_144, 8_388_608]),
@@ -507,7 +520,7 @@ fn the_defaults_and_the_given_values() {
         ("nothing", "  hideBanner: false", defaults()),
         (
             "null blocks",
-            "  streams:\n  collector:\n  inProcessEvaluation:\n  ofrepEventStream:",
+            "  streams:\n  collector:\n  inProcessEvaluation:",
             defaults(),
         ),
         (
@@ -548,7 +561,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "all given",
-            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
+            "  streams: {websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
             Limits {
                 on: (false, true),
                 window: (Duration::from_secs(2), Duration::from_secs(30)),
@@ -564,14 +577,14 @@ fn the_defaults_and_the_given_values() {
 
 #[test]
 fn the_keys_of_the_streams_are_applied() {
-    let file = read("  streams: {sse: true, websocket: true}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true\n  ofrepEventStream: {baseUrl: \"https://f.example.com\", inactivityDelaySec: 3}")
+    let file = read("  streams: {sse: {enabled: true, publicUrl: \"https://f.example.com\", inactivityDelaySec: 3}, websocket: {enabled: true}}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true")
         .expect("a good file");
     // both streams and the advertisement are served
     let keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
     assert_eq!(keys, Vec::<String>::new());
-    let stream = file.server.ofrep_event_stream;
+    let streams = file.server.streams;
     assert_eq!(
-        (stream.base_url(), stream.inactivity_delay_sec()),
+        (streams.public_url(), streams.inactivity_delay_sec()),
         (Some("https://f.example.com/"), Some(3))
     );
 }
@@ -607,12 +620,12 @@ fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_
             "  apiAddress: \":1031\"\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}"
         )
     };
-    let server = format!("  ofrepEventStream: {{baseUrl: {url}}}");
+    let server = format!("  streams: {{sse: {{enabled: true, publicUrl: {url}}}}}");
     assert_eq!(
         refusals(&server),
-        ["server.ofrepEventStream.baseUrl: expected an http or https URL"]
+        ["server.streams.sse.publicUrl: expected an http or https URL"]
     );
-    let server = format!("  streams: {{allowedOrigins: [{url}]}}");
+    let server = format!("  streams: {{sse: {{enabled: true}}, allowedOrigins: [{url}]}}");
     assert_eq!(refusals(&server).len(), 1, "allowedOrigins");
     for (path, settings) in [
         ("connections.s.endpoint", format!("endpoint: {url}")),
@@ -642,8 +655,8 @@ fn a_url_setting_holds_what_the_url_library_read() {
     let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\n  s:\n    type: s3\n    bucket: b\n    region: r\n    \
         endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
         stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
-        ofrepEventStream:\n    baseUrl: |\n      HTTPS://Flags.Example.com:443/base\n  \
-        streams: {allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]}\n";
+        streams:\n    sse:\n      enabled: true\n      publicUrl: |\n        HTTPS://Flags.Example.com:443/base\n    \
+        allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]\n";
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
         panic!("no S3 connection");
@@ -656,7 +669,7 @@ fn a_url_setting_holds_what_the_url_library_read() {
         (
             s3.endpoint.as_deref(),
             sts,
-            file.server.ofrep_event_stream.base_url(),
+            file.server.streams.public_url(),
         ),
         (
             Some("http://minio.local/"),
@@ -674,8 +687,8 @@ fn a_url_setting_holds_what_the_url_library_read() {
 fn an_unquoted_date_is_told_as_the_wrong_value_of_its_key() {
     for (server, want) in [
         (
-            "  streams: {sse: 2030-01-01}",
-            "server.streams.sse: expected a boolean",
+            "  streams: {sse: {enabled: 2030-01-01}}",
+            "server.streams.sse.enabled: expected a boolean",
         ),
         (
             "  streams: {reconnectMin: 2030-01-01}",
@@ -697,8 +710,8 @@ fn an_unquoted_date_is_told_as_the_wrong_value_of_its_key() {
 /// A URL is one that the `url` library takes; the rules after it (scheme, no user part) are of the settings.
 #[test]
 fn a_base_url_is_judged_by_the_url_library() {
-    const BAD: &str = "server.ofrepEventStream.baseUrl: expected an http or https URL";
-    const QUERY: &str = "server.ofrepEventStream.baseUrl: a query or a fragment is not allowed";
+    const BAD: &str = "server.streams.sse.publicUrl: expected an http or https URL";
+    const QUERY: &str = "server.streams.sse.publicUrl: a query or a fragment is not allowed";
     for (url, want) in [
         ("http://[::1", Some(BAD)),
         ("http://[x]", Some(BAD)),
@@ -717,7 +730,7 @@ fn a_base_url_is_judged_by_the_url_library() {
         ("http://h?a=b", Some(QUERY)),
         ("http://h#", Some(QUERY)),
     ] {
-        let server = format!("  ofrepEventStream: {{baseUrl: \"{url}\"}}");
+        let server = format!("  streams: {{sse: {{enabled: true, publicUrl: \"{url}\"}}}}");
         let want: Vec<String> = want.map(str::to_owned).into_iter().collect();
         assert_eq!(refusals(&server), want, "{url}");
     }
@@ -812,7 +825,7 @@ fn an_origin_that_semaphore_refuses_is_refused() {
         },
     ] {
         let file = format!(
-            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{allowedOrigins: [\"{origin}\"]}}\n"
+            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{sse: {{enabled: true}}, allowedOrigins: [\"{origin}\"]}}\n"
         );
         let got = semaffore_testhelpers::bootstrap(&file)
             .err()

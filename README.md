@@ -15,12 +15,16 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 ## Scope
 
-- YAML configuration only; the same files that semaphore loads load unchanged.
+- YAML configuration only; the same files that semaphore loads load unchanged, except that the stream settings are
+  objects, `server.ofrepEventStream` is removed, and the change streams, the data collector and the flag change route
+  are off by default: see [Known differences](#known-differences).
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
-- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
-- Change streams over SSE and WebSocket, both on by default (`server.streams.sse: false` and
-  `server.streams.websocket: false` switch them off): see [change streams](docs/streams.md).
-- `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
+- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes). The GO Feature Flag routes are
+  behind the switches under Modes below.
+- Change streams over SSE and WebSocket, both off by default (`server.streams.sse.enabled: true` and
+  `server.streams.websocket.enabled: true` turn them on): see [change streams](docs/streams.md).
+- With `server.inProcessEvaluation: true`, `POST /v1/data/collector` takes the evaluations and tracking events that
+  GO Feature Flag providers send, with the
   limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
   only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
@@ -35,8 +39,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   names it as ignored): `maxBodySize` is what bounds the collector's memory here, so lower that one to use less. Where
   semaphore answers 503 to a body that does not fit its `maxInFlightSize`, this relay makes it wait for its turn to be
   decoded, and answers 503 only when the read buffers are full.
-- The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
-  with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
+- The routes that in-process GO Feature Flag providers poll, `GET /v1/flag/change` and `POST /v1/flag/configuration`,
+  are served with `server.inProcessEvaluation: true` (off by default: they answer 404). The members of a static segment and of a
   loaded snapshot segment are written into the rules of the flag, for a flag set with an API key and within the
   `maxInlined...` bounds; `/readyz` waits for the first load of those snapshot segments, at the latest until
   `startTimeout`. A flag whose segments cannot be written (a lookup segment, a public flag set, over a bound), or that
@@ -56,6 +60,19 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   in `segmentStores` of `/info` (left out at zero) and, with OpenTelemetry metrics on,
   `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data. It holds the API keys; keep it private.
+
+### Modes
+
+| Setting | Default | Routes of the main port |
+|---|---|---|
+| always | | OFREP (`POST /ofrep/v1/evaluate/flags` and `/{flagKey}`), `/health`, `/livez`, `/readyz`, `/startupz` |
+| `server.inProcessEvaluation: true` | off | `POST /v1/data/collector`, `GET /v1/flag/change`, `POST /v1/flag/configuration` |
+| `server.streams.sse.enabled: true` | off | `GET /stream/v1/sse/flag/change` (OFREP event stream) |
+| `server.streams.websocket.enabled: true` | off | `GET /stream/v1/ws/flag/change` (GO Feature Flag change stream) |
+
+A route that is off answers 404 as an unknown path does: no key is checked and no body is read. `/info` on the ops port
+shows what is on under `modes`. A `server.collector` block given while in-process evaluation is off is not applied, and
+so are the other settings of `server.streams` while neither stream is on: the start log says so.
 
 ## Segments
 
@@ -239,16 +256,18 @@ server:
 ## Change stream
 
 `GET /stream/v1/sse/flag/change` tells an OFREP client to fetch its evaluations again when its flag set changes or a
-scheduled date passes, as semaphore does. It is on by default; `server.streams.sse: false` removes the route (404).
-The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.ofrepEventStream.baseUrl` set,
-bulk answers hold `eventStreams` with a URL that carries the key of the caller. `server.streams` also sets the caps of
+scheduled date passes, as semaphore does. It is off by default; `server.streams.sse.enabled: true` serves the route (404
+otherwise).
+The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.streams.sse.publicUrl` set (the
+address clients reach the relay at), bulk answers hold `eventStreams` with a URL that carries the key of the caller;
+without it the route is served and nothing is advertised. `server.streams` also sets the caps of
 open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
 
 - Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
 - A stream whose key was removed gets no further event and ends at once, also when a write to it waits.
 
-`GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is on by
-default; `server.streams.websocket: false` removes the route. semaphore's deprecated `/ws/v1/flag/change` is not
+`GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is off by
+default; `server.streams.websocket.enabled: true` serves the route. semaphore's deprecated `/ws/v1/flag/change` is not
 served.
 
 - A browser may connect from the relay's own origin and from those of `server.streams.allowedOrigins` (`*` for all).
@@ -261,7 +280,7 @@ served.
 Guides, each with a full example: [change streams](docs/streams.md), [stream limits](docs/stream-limits.md),
 [in-process evaluation](docs/in-process-evaluation.md).
 
-With `server.streams.sse: false` and `server.streams.websocket: false` no stream route exists and no stream task runs.
+With neither stream on, no stream route exists and no stream task runs.
 
 ## Logs
 
@@ -391,16 +410,16 @@ do not add up exactly):
 | Change streams: bookkeeping of the listener | +0.41 to +0.49 µs | no switch: measured with the streams off |
 | Access log, and the metrics of the relay's state (one change) | +0.9 µs | no switch |
 | Paths answered as semaphore answers them | +0.34 to +0.40 µs | no switch |
-| The data collector route | +0.15 to +0.21 µs | no switch |
+| The data collector route | +0.15 to +0.21 µs | off unless `server.inProcessEvaluation: true`; the saving of leaving it off was not measured |
 | Smaller changes right after v0.2.0 (bounds and refusals as semaphore), none measurable alone | +0.4 to +0.8 µs together | no switch |
 
 About the second row, with the default configuration: a line of the [access log](#access-log) is written for a 5xx
 answer and for a 4xx other than a 401, a 404 of a path with no route and a client that went away (499), not for those
 nor for a success or a monitoring path, and the metrics of the relay's state are recorded only with OpenTelemetry metrics on,
 which they are not unless an endpoint or an exporter is set. The cost is paid all the same. `observability.logging.level:
-error` showed no clear difference. `server.streams.sse: false` with `server.streams.websocket: false` removes the stream
-routes and tasks; this version reads a socket once for each request with streams on or off, and no CPU gain from switching
-them off was measured.
+error` showed no clear difference. With the streams off (the default) there are no stream routes and tasks;
+this version reads a socket once for each request with streams on or off, and no CPU gain from leaving them off was
+measured.
 
 ## Which build, and what it needs from the CPU
 
@@ -447,10 +466,22 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.
+- `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
+  answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay
+  serves OFREP only (BlackbirdWorks/semaphore#862). A GO Feature Flag provider that reports events or polls for changes
+  needs the setting.
+- Both change streams are off unless `server.streams.sse.enabled` or `server.streams.websocket.enabled` is `true`;
+  semaphore has them on unless turned off. Accepted by the maintainer on 2026-12-26 (BlackbirdWorks/semaphore#862,
+  BlackbirdWorks/semaphore#864).
+- Each stream is an object: `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and
+  `server.streams.websocket: {enabled}`. semaphore keeps the boolean switches `server.streams.sse` and
+  `server.streams.websocket`, and `server.ofrepEventStream.baseUrl` with its delay; this relay refuses them with what to
+  write instead. A `publicUrl` with the stream off is refused too. Accepted by the maintainer on 2026-12-26;
+  BlackbirdWorks/semaphore#864 is the same shape on semaphore's side.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
 - A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line
-  and a class around the path and the reason. In `server.streams`, `server.ofrepEventStream`,
+  and a class around the path and the reason. In `server.streams`,
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:

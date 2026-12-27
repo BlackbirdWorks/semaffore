@@ -134,92 +134,102 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
     }
 }
 
+/// (name, the server block read again, what waits for a restart). semaphore compares the blocks after its defaults,
+/// which fill the cap and the reconnect window alone; a stream that is absent and one that is not enabled are the same.
+const SETTING_CASES: [(&str, &str, &[&str]); 18] = [
+    (
+        "a stream turned on",
+        "  streams: {sse: {enabled: true}}\n",
+        &["server.streams"],
+    ),
+    (
+        "the share of a key written out",
+        "  streams: {maxConnectionsPerKey: 5000}\n",
+        &["server.streams"],
+    ),
+    (
+        "the event limit written out",
+        "  collector: {maxEvents: 20000}\n",
+        &["server.collector"],
+    ),
+    (
+        "a bound written out",
+        "  inProcessEvaluation: {maxInlinedFlagBytes: 256KiB}\n",
+        &["server.inProcessEvaluation"],
+    ),
+    (
+        "an empty list of origins written out",
+        "  streams: {allowedOrigins: []}\n",
+        &["server.streams"],
+    ),
+    (
+        "a null list of origins",
+        "  streams: {allowedOrigins: ~}\n",
+        &[],
+    ),
+    (
+        "an empty event stream URL",
+        "  streams: {sse: {publicUrl: \"\"}}\n",
+        &[],
+    ),
+    (
+        "no inactivity delay written out",
+        "  streams: {sse: {inactivityDelaySec: 0}}\n",
+        &[],
+    ),
+    (
+        "streams that are off written out",
+        "  streams: {sse: {enabled: false}, websocket: {enabled: false}}\n",
+        &[],
+    ),
+    (
+        "an empty and a null stream",
+        "  streams: {sse: {}, websocket: ~}\n",
+        &[],
+    ),
+    (
+        "defaults written out",
+        "  streams: {maxConnections: 10000, reconnectMin: 1s, reconnectMax: 15s}\n  collector: {}\n  inProcessEvaluation: false\n",
+        &[],
+    ),
+    ("an empty object is off", "  inProcessEvaluation: {}\n", &[]),
+    (
+        "the other stream turned on",
+        "  streams: {websocket: {enabled: true}}\n",
+        &["server.streams"],
+    ),
+    (
+        "a cap",
+        "  streams: {maxConnections: 7}\n",
+        &["server.streams"],
+    ),
+    (
+        "event stream",
+        "  streams: {sse: {inactivityDelaySec: 5}}\n",
+        &["server.streams"],
+    ),
+    (
+        "in process",
+        "  inProcessEvaluation: true\n",
+        &["server.inProcessEvaluation"],
+    ),
+    (
+        "bounds",
+        "  inProcessEvaluation: {maxInlinedFlagBytes: 1MiB}\n",
+        &["server.inProcessEvaluation"],
+    ),
+    (
+        "collector",
+        "  collector: {maxEvents: 5}\n",
+        &["server.collector"],
+    ),
+];
+
 /// semaphore `pendingRestart`: the settings of streams, in-process evaluation and the collector wait for a restart.
 /// The defaults written out are no change.
 #[tokio::test]
 async fn a_changed_stream_setting_waits_for_a_restart() {
-    let cases: [(&str, &str, &[&str]); 17] = [
-        // semaphore compares the blocks after its defaults, which fill the cap and the reconnect window alone: every
-        // other written-out default differs from an absent one
-        (
-            "a stream switch written out",
-            "  streams: {sse: true}\n",
-            &["server.streams"],
-        ),
-        (
-            "the share of a key written out",
-            "  streams: {maxConnectionsPerKey: 5000}\n",
-            &["server.streams"],
-        ),
-        (
-            "the event limit written out",
-            "  collector: {maxEvents: 20000}\n",
-            &["server.collector"],
-        ),
-        (
-            "a bound written out",
-            "  inProcessEvaluation: {maxInlinedFlagBytes: 256KiB}\n",
-            &["server.inProcessEvaluation"],
-        ),
-        (
-            "an empty list of origins written out",
-            "  streams: {allowedOrigins: []}\n",
-            &["server.streams"],
-        ),
-        (
-            "a null list of origins",
-            "  streams: {allowedOrigins: ~}\n",
-            &[],
-        ),
-        (
-            "an empty event stream URL",
-            "  ofrepEventStream: {baseUrl: \"\"}\n",
-            &[],
-        ),
-        (
-            "no inactivity delay written out",
-            "  ofrepEventStream: {inactivityDelaySec: 0}\n",
-            &[],
-        ),
-        ("an empty event stream", "  ofrepEventStream: {}\n", &[]),
-        (
-            "defaults written out",
-            "  streams: {maxConnections: 10000, reconnectMin: 1s, reconnectMax: 15s}\n  collector: {}\n  inProcessEvaluation: false\n",
-            &[],
-        ),
-        ("an empty object is off", "  inProcessEvaluation: {}\n", &[]),
-        (
-            "streams",
-            "  streams: {websocket: false}\n",
-            &["server.streams"],
-        ),
-        (
-            "a cap",
-            "  streams: {maxConnections: 7}\n",
-            &["server.streams"],
-        ),
-        (
-            "event stream",
-            "  ofrepEventStream: {baseUrl: \"https://f.example.com\"}\n",
-            &["server.ofrepEventStream"],
-        ),
-        (
-            "in process",
-            "  inProcessEvaluation: true\n",
-            &["server.inProcessEvaluation"],
-        ),
-        (
-            "bounds",
-            "  inProcessEvaluation: {maxInlinedFlagBytes: 1MiB}\n",
-            &["server.inProcessEvaluation"],
-        ),
-        (
-            "collector",
-            "  collector: {maxEvents: 5}\n",
-            &["server.collector"],
-        ),
-    ];
-    for (name, server, want) in cases {
+    for (name, server, want) in SETTING_CASES {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bootstrap.yaml");
         std::fs::write(&path, format!("{RUNNING}server:\n{server}")).unwrap();

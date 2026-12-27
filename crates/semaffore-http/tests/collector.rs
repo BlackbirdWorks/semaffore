@@ -21,8 +21,8 @@ use http_body_util::BodyExt;
 use proptest::prelude::{Strategy, prop, prop_assert_eq, prop_oneof, proptest};
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    ClientEvent, EventCounts, EventIntake, EventKind, EventSink, FlagSetState, Registry, Snapshot,
-    Status, UsageLedger,
+    ClientEvent, EventCounts, EventIntake, EventKind, EventSink, FlagSetState, InProcess, Registry,
+    Snapshot, Status, UsageLedger,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{
@@ -167,6 +167,7 @@ fn relay(sink: Option<Arc<Recorder>>, limits: CollectLimits, keys: Vec<ApiKey>) 
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings {
+            in_process: Some(Arc::new(InProcess::default())),
             usage: Some(Arc::clone(&ledger)),
             collector: limits,
             events: Arc::clone(&events),
@@ -897,6 +898,7 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             status: Arc::new(Status::new()),
             clock: Arc::new(FixedClock::epoch()),
             settings: Arc::new(Settings {
+                in_process: Some(Arc::new(InProcess::default())),
                 collector: CollectLimits::default(),
                 events: Arc::clone(&events),
                 collector_budget: Arc::clone(&budget),
@@ -1778,6 +1780,7 @@ fn relay_over(sink: Arc<dyn EventSink>) -> Relay {
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings {
+            in_process: Some(Arc::new(InProcess::default())),
             collector: CollectLimits::default(),
             events,
             collector_budget: Arc::clone(&relay.budget),

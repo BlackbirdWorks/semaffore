@@ -69,6 +69,22 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
+    // the cases under `default/` run with the settings left out: `both_relays_differ_in_their_defaults_as_accepted`
+    (
+        &["default/collector", "default/flag-change"],
+        &["status"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; semaphore serves both always",
+    ),
+    (
+        &["default/stream"],
+        &["status"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; semaphore serves them unless turned off",
+    ),
+    (
+        &["default/removed-settings"],
+        &["start"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; semaphore takes them",
+    ),
 ];
 
 fn decode(b64: &str) -> String {
@@ -1905,7 +1921,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         }
     }
     for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
-        if !seen[i] {
+        if !seen[i] && !prefixes.iter().all(|p| p.starts_with("default/")) {
             let _ = writeln!(
                 unexpected,
                 "known difference {prefixes:?} matched no differing case"
@@ -1950,6 +1966,135 @@ async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
         .unwrap();
 }
 
+/// The categories that [`KNOWN_DIFFERENCES`] lists for a case.
+fn listed(name: &str) -> &'static [&'static str] {
+    KNOWN_DIFFERENCES
+        .iter()
+        .find(|(prefixes, _, _)| prefixes.iter().any(|p| name.starts_with(p)))
+        .map_or(&[], |(_, categories, _)| categories)
+}
+
+/// With the settings of the routes and streams left out, both relays run over the same file and differ only as
+/// [`KNOWN_DIFFERENCES`] lists. The setting forms that semaphore has and this relay removed start the Go relay alone.
+#[tokio::test]
+async fn both_relays_differ_in_their_defaults_as_accepted() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("\n*** DIFFERENTIAL TEST SKIPPED: docker pull {GO_RELAY_IMAGE} ***\n");
+        return;
+    }
+    let key = decode(TENANT_B64);
+    let ports = [free_port(), free_port()];
+    let dir = default_files(ports, "");
+    let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
+    // (case, method, path, the status of the Go relay, which serves the route)
+    for (name, method, path, served) in [
+        (
+            "default/collector",
+            reqwest::Method::POST,
+            "/v1/data/collector",
+            200,
+        ),
+        (
+            "default/flag-change",
+            reqwest::Method::GET,
+            "/v1/flag/change",
+            200,
+        ),
+        (
+            "default/stream-sse",
+            reqwest::Method::GET,
+            "/stream/v1/sse/flag/change",
+            200,
+        ),
+        (
+            "default/stream-websocket",
+            reqwest::Method::GET,
+            "/stream/v1/ws/flag/change",
+            400,
+        ),
+    ] {
+        let mut statuses = Vec::new();
+        for base in &bases {
+            let request = http
+                .request(method.clone(), format!("{base}{path}"))
+                .header("X-API-Key", &key)
+                .header("content-type", "application/json")
+                .body(if method == reqwest::Method::POST {
+                    r#"{"events":[]}"#
+                } else {
+                    ""
+                });
+            // the status alone: a stream has no end
+            statuses.push(request.send().await.unwrap().status().as_u16());
+        }
+        assert_eq!(statuses, [served, 404], "{name}");
+        assert_eq!(listed(name), ["status"], "{name}");
+    }
+
+    // the Go relay is ready on the removed forms; this relay refuses the same file
+    let ports = [free_port(), free_port()];
+    let old = default_files(
+        ports,
+        "  streams: {sse: true, websocket: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+    );
+    let _pair = stream_pair(old.path(), ports).await;
+    let taken = std::fs::read_to_string(old.path().join("go.yaml")).unwrap();
+    let refused = semaffore_testhelpers::bootstrap(&taken).expect_err("the removed forms");
+    assert_eq!(
+        refused.to_string(),
+        "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true\n\
+         server.streams.sse: the boolean form is removed: write server.streams.sse.enabled: true\n\
+         server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: true",
+        "default/removed-settings"
+    );
+    assert_eq!(listed("default/removed-settings"), ["start"]);
+}
+
+/// A directory with one flag set and a `go.yaml` and `semaffore.yaml` that leave the routes and streams out, at
+/// `ports`; `go_extra` ends the `server` block of the Go relay alone.
+fn default_files(ports: [u16; 2], go_extra: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    // the Go image runs as a non-root user
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    for folder in ["flagsets", "flags"] {
+        std::fs::create_dir(dir.path().join(folder)).unwrap();
+        std::fs::set_permissions(
+            dir.path().join(folder),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    replace_file(
+        &dir.path().join("flagsets/diff.yaml"),
+        &format!(
+            "name: diff\napiKeys: [{}]\nflags:\n  - key: flags/main.yaml\n",
+            decode(TENANT_B64)
+        ),
+    );
+    replace_file(&dir.path().join("flags/main.yaml"), FLAGS);
+    let host = dir.path().display().to_string();
+    for (name, root, port, extra) in [
+        ("go.yaml", "/cfg", ports[0], go_extra),
+        ("semaffore.yaml", host.as_str(), ports[1], ""),
+    ] {
+        replace_file(
+            &dir.path().join(name),
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}"
+            ),
+        );
+    }
+    dir
+}
+
 /// `server.ofrepEventStream.baseUrl` values that the two relays judge differently: (the URL, whether the Go relay is the
 /// one that refuses it, note). A listed URL that starts to match fails the row, as in [`KNOWN_DIFFERENCES`].
 const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
@@ -1965,29 +2110,101 @@ const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
     ),
 ];
 
+/// A refusal with the paths of this relay's stream settings written as semaphore's. The text of the URL that is given
+/// while its stream is off is each relay's own, so only its place is compared.
+fn in_semaphore_words(line: &str) -> String {
+    let line = [
+        ("server.streams.sse.enabled:", "server.streams.sse:"),
+        (
+            "server.streams.websocket.enabled:",
+            "server.streams.websocket:",
+        ),
+        (
+            "server.streams.sse.publicUrl:",
+            "server.ofrepEventStream.baseUrl:",
+        ),
+        (
+            "server.streams.sse.inactivityDelaySec:",
+            "server.ofrepEventStream.inactivityDelaySec:",
+        ),
+    ]
+    .iter()
+    .fold(line.to_owned(), |line, (ours, theirs)| {
+        line.replace(ours, theirs)
+    });
+    match line.split_once(": must not be set while") {
+        Some((path, _)) => format!("{path}: must not be set while the stream is off"),
+        None => line,
+    }
+}
+
+/// The server blocks of bad stream settings, each as the Go relay reads it and as this relay does: the same settings in
+/// its own form.
+fn bad_stream_files() -> &'static [(&'static str, &'static str)] {
+    &[
+        (
+            "  streams: {sse: true, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+            "  streams: {sse: {enabled: true, inactivityDelaySec: -1}, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+        ),
+        (
+            "  streams: {sse: false, websocket: true, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+            "  streams: {sse: {enabled: false, publicUrl: \"https://flags.example.com\"}, websocket: {enabled: true}, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n",
+        ),
+        (
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
+            "  streams: {sse: {enabled: true, publicUrl: \"ftp://flags.example.com\"}}\n",
+        ),
+        (
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
+            "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com/?a=b\"}}\n",
+        ),
+        (
+            "  inProcessEvaluation: yes please\n",
+            "  inProcessEvaluation: yes please\n",
+        ),
+        // values that do not read: an unknown key, a repeated key, and several bad values told at once
+        (
+            "  streams: {zzqqbanana: 1}\n",
+            "  streams: {zzqqbanana: 1}\n",
+        ),
+        (
+            "  streams: {sse: true, sse: false}\n",
+            "  streams: {sse: {enabled: true}, sse: {enabled: false}}\n",
+        ),
+        (
+            "  streams: {sse: true, ? [a] : 1}\n",
+            "  streams: {sse: {enabled: true}, ? [a] : 1}\n",
+        ),
+        (
+            "  streams: {sse: 1, ? [a] : 1}\n",
+            "  streams: {sse: {enabled: 1}, ? [a] : 1}\n",
+        ),
+        (
+            "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+            "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: {enabled: 1}\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+        ),
+        ("  inProcessEvaluation: []\n", "  inProcessEvaluation: []\n"),
+        // URLs that both `url.Parse` of Go and the `url` library refuse
+        (
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
+            "  streams: {sse: {enabled: true, publicUrl: \"http://[::1\"}}\n",
+        ),
+        (
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
+            "  streams: {sse: {enabled: true, publicUrl: \"http://[x]\"}}\n",
+        ),
+        (
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
+            "  streams: {sse: {enabled: true, publicUrl: \"http://%zz\"}}\n",
+        ),
+    ]
+}
+
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
 /// refuses it at the same paths with the same texts.
 #[tokio::test]
 async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
-    let files = [
-        "  streams: {maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
-        "  streams: {sse: false, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
-        "  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
-        "  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
-        "  inProcessEvaluation: yes please\n",
-        // values that do not read: an unknown key, a repeated key, and several bad values told at once
-        "  streams: {zzqqbanana: 1}\n",
-        "  streams: {sse: true, sse: false}\n",
-        "  streams: {sse: true, ? [a] : 1}\n",
-        "  streams: {sse: 1, ? [a] : 1}\n",
-        "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
-        "  inProcessEvaluation: []\n",
-        // URLs that both `url.Parse` of Go and the `url` library refuse
-        "  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
-        "  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
-        "  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
-    ];
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -1998,12 +2215,18 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     }
     // the delay makes both relays refuse the file of a URL that only one of them refuses, so both list their faults
     let differing = KNOWN_URL_DIFFERENCES.iter().map(|&(url, go_refuses, _)| {
-        let server =
-            format!("  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n");
-        (server, Some(go_refuses))
+        let server = format!(
+            "  streams: {{sse: true}}\n  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n"
+        );
+        let ours = format!(
+            "  streams: {{sse: {{enabled: true, inactivityDelaySec: -1, publicUrl: \"{url}\"}}}}\n"
+        );
+        (server, ours, Some(go_refuses))
     });
-    let files = files.iter().map(|&server| (server.to_owned(), None));
-    for (server, only_go) in files.chain(differing) {
+    let files = bad_stream_files()
+        .iter()
+        .map(|&(server, ours)| (server.to_owned(), ours.to_owned(), None));
+    for (server, ours, only_go) in files.chain(differing) {
         let text = format!("{HEAD}{server}");
         let dir = tempfile::tempdir().unwrap();
         // the Go image runs as a non-root user: it must be able to read the file
@@ -2046,7 +2269,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 format!("{path}: {reason}")
             })
             .collect();
-        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(&server);
+        let refused = semaffore_testhelpers::bootstrap(&format!("{HEAD}{ours}")).expect_err(&ours);
         // the log of the Go relay hides what looks like a URL, also in this fixed text
         let mut ours: Vec<String> = refused
             .to_string()
@@ -2055,7 +2278,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 // a reading fault has the relay's own frame: `yaml:` and the place, which are not part of the text
                 let line = line.strip_prefix("yaml: ").unwrap_or(line);
                 let line = line.split_once(" at line ").map_or(line, |(line, _)| line);
-                line.replace("scheme://host[:port", "[REDACTED]")
+                in_semaphore_words(&line.replace("scheme://host[:port", "[REDACTED]"))
             })
             .collect();
         if let Some(go_refuses) = only_go {
@@ -2068,6 +2291,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 .unwrap_or_else(|| panic!("no refusal of the URL where one is listed: {server}"));
             side.remove(at);
         }
+        let mut go: Vec<String> = go.iter().map(|line| in_semaphore_words(line)).collect();
         go.sort_unstable();
         ours.sort_unstable();
         assert_eq!(ours, go, "{server}");
@@ -2661,14 +2885,19 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     set("open", "public: true\n");
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
-    for (name, root, port) in [
-        ("go.yaml", "/cfg", ports[0]),
-        ("semaffore.yaml", host.as_str(), ports[1]),
+    for (name, root, port, switches) in [
+        ("go.yaml", "/cfg", ports[0], "sse: true, websocket: true"),
+        (
+            "semaffore.yaml",
+            host.as_str(),
+            ports[1],
+            "sse: {enabled: true}, websocket: {enabled: true}",
+        ),
     ] {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{{switches}, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
@@ -2799,14 +3028,24 @@ async fn stream_changes_alike(in_process: bool) {
     replace_file(&flags, &format!("{flag}{}", others(1)));
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
-    for (name, root, port) in [
-        ("go.yaml", "/cfg", ports[0]),
-        ("semaffore.yaml", host.as_str(), ports[1]),
+    for (name, root, port, streaming) in [
+        (
+            "go.yaml",
+            "/cfg",
+            ports[0],
+            "  streams: {sse: true, websocket: true, reconnectMin: 2s, reconnectMax: 2s}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}\n",
+        ),
+        (
+            "semaffore.yaml",
+            host.as_str(),
+            ports[1],
+            "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com\", inactivityDelaySec: 9}, websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 2s}\n",
+        ),
     ] {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}{streaming}  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }

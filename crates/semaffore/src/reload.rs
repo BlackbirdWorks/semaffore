@@ -306,7 +306,7 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
         _ => false,
     };
     let on = |value: Option<bool>| value.unwrap_or(true);
-    let rows: [(&'static str, bool); 25] = [
+    let rows: [(&'static str, bool); 24] = [
         ("version", base.version != next.version),
         ("server.listeners", b.listeners != n.listeners),
         (
@@ -333,12 +333,8 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
         (
             "server.streams",
             !b.streams.same_settings(&n.streams)
-                || base.written.allowed_origins != next.written.allowed_origins,
-        ),
-        (
-            "server.ofrepEventStream",
-            b.ofrep_event_stream != n.ofrep_event_stream
-                || base.written.base_url != next.written.base_url,
+                || base.written.allowed_origins != next.written.allowed_origins
+                || base.written.public_url != next.written.public_url,
         ),
         (
             "server.inProcessEvaluation",

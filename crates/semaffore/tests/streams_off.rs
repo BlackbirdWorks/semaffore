@@ -34,10 +34,11 @@ const KEY_ONE: &str = "a2V5LW9uZQ==";
 #[tokio::test]
 async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
     for (streams, tasks) in [
-        ("{sse: false, websocket: false}", 0),
-        ("{websocket: false}", 3),
-        ("{sse: false}", 2),
-        ("{}", 4),
+        ("{}", 0),
+        ("{sse: {enabled: false}, websocket: {enabled: false}}", 0),
+        ("{sse: {enabled: true}}", 3),
+        ("{websocket: {enabled: true}}", 2),
+        ("{sse: {enabled: true}, websocket: {enabled: true}}", 4),
     ] {
         let bootstrap = semaffore_testhelpers::bootstrap(&format!(
             "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
@@ -49,12 +50,12 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
         assert_eq!(settings.streams.is_some(), tasks > 0, "{streams}");
         assert_eq!(
             settings.sse.is_some(),
-            !streams.contains("sse: false"),
+            streams.contains("sse: {enabled: true}"),
             "{streams}"
         );
         assert_eq!(
             settings.ws.is_some(),
-            !streams.contains("websocket: false"),
+            streams.contains("websocket: {enabled: true}"),
             "{streams}"
         );
         let (_stop, stopped) = watch::channel(false);
@@ -108,7 +109,7 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
     let cases = [
         Case {
             name: "all off",
-            server: "  streams: {sse: false, websocket: false}\n  inProcessEvaluation: false\n",
+            server: "  streams: {sse: {enabled: false}, websocket: {enabled: false}}\n  inProcessEvaluation: false\n",
             want: Seen {
                 values: values.clone(),
                 of_both: Vec::new(),
@@ -116,7 +117,7 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
         },
         Case {
             name: "all on",
-            server: "  inProcessEvaluation: true\n",
+            server: "  streams: {sse: {enabled: true}, websocket: {enabled: true}}\n  inProcessEvaluation: true\n",
             want: Seen {
                 values,
                 of_both: ALL.to_vec(),

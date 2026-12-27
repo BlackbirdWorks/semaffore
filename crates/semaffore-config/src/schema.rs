@@ -294,8 +294,15 @@ const SERVER: Node = open(&[
     (
         "streams",
         &open(&[
-            ("sse", &VALUE),
-            ("websocket", &VALUE),
+            (
+                "sse",
+                &open(&[
+                    ("enabled", &VALUE),
+                    ("publicUrl", &VALUE),
+                    ("inactivityDelaySec", &VALUE),
+                ]),
+            ),
+            ("websocket", &open(&[("enabled", &VALUE)])),
             ("maxConnections", &VALUE),
             ("maxConnectionsPerKey", &VALUE),
             ("maxAnonymousConnections", &VALUE),
@@ -304,10 +311,7 @@ const SERVER: Node = open(&[
             ("allowedOrigins", &VALUE),
         ]),
     ),
-    (
-        "ofrepEventStream",
-        &open(&[("baseUrl", &VALUE), ("inactivityDelaySec", &VALUE)]),
-    ),
+    ("ofrepEventStream", &VALUE),
     ("validateFlags", &VALUE),
     (
         "collector",

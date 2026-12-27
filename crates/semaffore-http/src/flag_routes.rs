@@ -1,7 +1,7 @@
 //! The routes that the in-process providers poll: port of semaphore `internal/relay/handler/semaphore`
 //! (`flag_change.go`, `flag_configuration.go`).
 //!
-//! `GET /v1/flag/change` is always there; `POST /v1/flag/configuration` only with `server.inProcessEvaluation`.
+//! Both are there only with `server.inProcessEvaluation`.
 
 use crate::{Admitted, JSON, Message, ReadError, auth::Refusal, json_body, matches_tag};
 use std::sync::Arc;

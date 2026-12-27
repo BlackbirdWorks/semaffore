@@ -257,7 +257,8 @@ async fn the_answers_are_the_bytes_of_semaphore() {
 async fn the_hash_of_a_flag_follows_its_segments() {
     const SEGMENT_FLAGS: &str = "beta-flag:\n  variations: {on: true, off: false}\n  targeting:\n    - {name: members, query: 'targetingKey in segment(\"beta\")', variation: on}\n  defaultRule: {variation: off}\nstaff-flag:\n  variations: {on: true, off: false}\n  targeting:\n    - {name: staff, query: 'targetingKey in segment(\"staff\")', variation: on}\n  defaultRule: {variation: off}\n";
     let change = async |segments| {
-        let relay = Relay::new(set_of(SEGMENT_FLAGS, Some(segments), true), None);
+        let in_process = Some(ShownEnrichment::default());
+        let relay = Relay::new(set_of(SEGMENT_FLAGS, Some(segments), true), in_process);
         relay.ask(Method::GET, FLAG_CHANGE, None).await.json()
     };
     let first =
@@ -311,7 +312,7 @@ async fn the_routes_are_there_for_their_methods_only() {
             &off,
             Method::GET,
             FLAG_CHANGE,
-            StatusCode::OK,
+            StatusCode::NOT_FOUND,
         ),
         ("on, change", &on, Method::GET, FLAG_CHANGE, StatusCode::OK),
         (
@@ -392,7 +393,7 @@ async fn a_wrong_key_is_refused_before_routing() {
     for (name, relay, method, path, ahead) in [
         ("change", &on, Method::GET, FLAG_CHANGE, true),
         ("change, head", &on, Method::HEAD, FLAG_CHANGE, true),
-        ("change, route off", &off, Method::GET, FLAG_CHANGE, true),
+        ("change, route off", &off, Method::GET, FLAG_CHANGE, false),
         ("configuration", &on, Method::POST, FLAG_CONFIGURATION, true),
         (
             "configuration off",

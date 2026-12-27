@@ -1,7 +1,8 @@
 # In-process evaluation
 
 An in-process provider fetches the flag configuration and evaluates in its own process. It polls
-`GET /v1/flag/change` and reads `POST /v1/flag/configuration`. The second route is off by default (404).
+`GET /v1/flag/change`, reads `POST /v1/flag/configuration` and reports to `POST /v1/data/collector`. All three are off by
+default (404); `server.inProcessEvaluation: true` turns them on.
 
 A provider cannot ask a segment store. The relay therefore writes the members of static segments and of loaded snapshot
 segments into the rules of the flag, for a flag set with an API key. A flag is served switched off, with the reason in
