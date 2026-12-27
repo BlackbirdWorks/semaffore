@@ -17,6 +17,7 @@ use semaffore_config::ConfigError;
 use semaffore_config::Flags;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
+use semaffore_config::YamlFault;
 use semaffore_config::check_span_header;
 use semaffore_config::require_yaml;
 use semaffore_config::valid_name;
@@ -250,23 +251,10 @@ fn set_file_problem(error: &ConfigError) -> String {
     let ConfigError::Yaml(yaml) = error else {
         return redact(error);
     };
-    // the message of the reader, which holds no value
-    let told = yaml.to_string();
-    let kind = if told.contains("unknown field") {
-        "unknown field"
-    } else if [
-        "invalid type",
-        "invalid value",
-        "invalid length",
-        "unknown variant",
-        "expected ",
-    ]
-    .iter()
-    .any(|words| told.contains(words))
-    {
-        "wrong type"
-    } else {
-        "syntax error"
+    let kind = match yaml.fault() {
+        YamlFault::Syntax => "syntax error",
+        YamlFault::UnknownField => "unknown field",
+        YamlFault::WrongType => "wrong type",
     };
     yaml.location().map_or_else(
         || format!("not a flag set file: {kind}"),

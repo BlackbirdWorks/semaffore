@@ -108,11 +108,35 @@ const UNKNOWN_FIELD: &str = "unknown field";
 /// `auth`, where a mis-indented admin key is a key (semaphore tells no name there either).
 const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`", "`adminKeys`"];
 
+/// What kind of fault a [`YamlError`] is, told by where the reader found it and not by its words.
+///
+/// ```
+/// use semaffore_config::{ConfigError, SetFile, YamlFault};
+///
+/// let fault = |text| match SetFile::from_yaml(text) {
+///     Err(ConfigError::Yaml(yaml)) => Some(yaml.fault()),
+///     _ => None,
+/// };
+/// assert_eq!(fault("flags: [a\n"), Some(YamlFault::Syntax));
+/// assert_eq!(fault("nope: 1\n"), Some(YamlFault::UnknownField));
+/// assert_eq!(fault("flags: 5\n"), Some(YamlFault::WrongType));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YamlFault {
+    /// The text is no document that can be read: bad syntax, a key written twice, a second document.
+    Syntax,
+    /// A key that the model does not know.
+    UnknownField,
+    /// A value that does not fit its field.
+    WrongType,
+}
+
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
     message: String,
     location: Option<Location>,
+    fault: YamlFault,
 }
 
 impl YamlError {
@@ -124,7 +148,20 @@ impl YamlError {
         Self {
             message: message.to_owned(),
             location: at.map(|(line, column)| Location { line, column }),
+            fault: YamlFault::Syntax,
         }
+    }
+
+    /// The same error for a fault of another kind than [`YamlFault::Syntax`].
+    pub(crate) const fn of(mut self, fault: YamlFault) -> Self {
+        self.fault = fault;
+        self
+    }
+
+    /// The kind of the fault.
+    #[must_use]
+    pub const fn fault(&self) -> YamlFault {
+        self.fault
     }
 
     pub(crate) fn message(&self) -> &str {

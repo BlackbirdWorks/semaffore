@@ -674,6 +674,17 @@ pub struct Schedule {
     pub spread: Spread,
 }
 
+/// Whether the cache directory is written to. A place that cannot say whether it is in use is not.
+fn in_use(cache: &dyn SnapshotCache) -> bool {
+    let refused = guarded_call("cache directory writer", || cache.refused());
+    if refused.is_none() {
+        tracing::error!(
+            "the cache directory cannot say whether it is in use, nothing is saved until a restart"
+        );
+    }
+    refused == Some(false)
+}
+
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
 /// `count` is told how many lanes run.
@@ -745,11 +756,7 @@ pub async fn run_lanes(
     };
     status.set_restoring(false);
     // a refused directory is not in use: there is nothing to write and `/info` does not say there is
-    let cache = cache.filter(|cache| {
-        // a place that cannot say whether it is in use is not written to
-        let refused = guarded_call("cache directory writer", || cache.refused());
-        !refused.unwrap_or(true) && restored.is_some()
-    });
+    let cache = cache.filter(|cache| in_use(cache.as_ref()) && restored.is_some());
     let restored = restored.unwrap_or_default();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();

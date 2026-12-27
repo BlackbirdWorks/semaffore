@@ -10210,10 +10210,11 @@ impl SnapshotCache for Panicking {
 
 /// A panic of the copy outside its save is told and the lanes go on: the next change is served and, where the copy is
 /// still in use, saved.
-#[tokio::test(flavor = "multi_thread")]
+// one thread: the captured log is that of the thread of the test
+#[tokio::test]
 async fn a_panic_of_the_cache_writer_leaves_the_flags_loading() {
     // a subscriber for the line: a call site first hit without one stays off for the tests that count it
-    let _log = capture_logs();
+    let log = capture_logs();
     for (at, saved_again) in [(CachePanic::OverLimit, true), (CachePanic::Refused, false)] {
         let case = if saved_again { "over_limit" } else { "refused" };
         let a = Double::new(SET, ONE);
@@ -10241,6 +10242,10 @@ async fn a_panic_of_the_cache_writer_leaves_the_flags_loading() {
         }
         rig.stopped().await;
     }
+    // only the copy that cannot say whether it is in use is left alone until a restart
+    let off =
+        "the cache directory cannot say whether it is in use, nothing is saved until a restart";
+    assert_eq!(log.lines_with(off), 1);
 }
 
 /// A flag set of the files `keys`, public.
@@ -10430,6 +10435,12 @@ async fn a_flag_set_file_that_does_not_decode_is_told_by_its_kind() {
         ("name: x\npublic: true\nnope: 1\n", "line 3: unknown field"),
         ("name: x\npublic: true\nflags: 5\n", "line 3: wrong type"),
         ("name: x\n\tpublic: true\n", "line 2: syntax error"),
+        ("name: x\npublic: true\nflags: [a\n", "line 4: syntax error"),
+        (
+            "name: x\npublic\nflags:\n  - key: a\n",
+            "line 3: syntax error",
+        ),
+        ("name: x\nname: y\n", "line 2: syntax error"),
     ];
     for (text, told) in cases {
         let a = Double::new(text, ONE);
