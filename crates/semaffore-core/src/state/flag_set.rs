@@ -59,6 +59,14 @@ impl From<Arc<PreparedFlag>> for FlagEntry {
     }
 }
 
+impl FlagEntry {
+    /// Whether the flag is disabled and no scheduled step can enable it: no evaluation of it reads a segment.
+    pub(crate) fn never_asks(&self) -> bool {
+        let flag = self.prepared.flag();
+        flag.disable == Some(true) && flag.scheduled_rollout.as_ref().is_none_or(Vec::is_empty)
+    }
+}
+
 impl std::ops::Deref for FlagEntry {
     type Target = PreparedFlag;
 
@@ -255,6 +263,10 @@ impl FlagSetState {
                 };
                 if terms.iter().any(|term| segments.is_dynamic(&term.name)) {
                     dynamic.insert(flag.clone());
+                }
+                // a flag that no date enables again asks no store
+                if self.flags.get(flag).is_some_and(FlagEntry::never_asks) {
+                    continue;
                 }
                 if let Some((list, seen)) = groups.entry(segments) {
                     list.extend(terms.iter().filter(|term| seen.insert(*term)));
