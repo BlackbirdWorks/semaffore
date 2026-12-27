@@ -1,0 +1,3 @@
+version: 2
+connections:
+  a: {type: valkey, addresses: ["h:1"], client: {maxFlushDelay: 20us}}

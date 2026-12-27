@@ -244,7 +244,12 @@ fn each_limit_is_refused_one_past_it_with_its_own_error() {
             rule: |n| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n)),
         },
     ];
-    for row in rows {
+    // Miri parses a rule of megabytes for hours: it takes the limits of a few hundred terms or levels, the native runs
+    // all of them. The crate forbids unsafe code, and the parsers are the same at any size
+    for row in rows
+        .iter()
+        .filter(|row| !cfg!(miri) || row.max <= MAX_NESTING_DEPTH)
+    {
         let at = Query::parse(&(row.rule)(row.max)).map(|_| ());
         assert_eq!(at, Ok(()), "{}: at the limit", row.name);
         let past = Query::parse(&(row.rule)(row.max + 1)).map(|_| ());

@@ -87,20 +87,9 @@ fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool)
     (rendered, ok)
 }
 
-/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
-/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
-/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
-fn sample() -> Option<usize> {
-    let set = std::env::var("SEMAFFORE_SAMPLE")
-        .ok()
-        .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(300))
-        .filter(|rows| *rows > 0)
-}
-
 /// Every `step`th row, so that the sample spreads over the whole corpus (the rows are grouped by flag or by case).
 fn step(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+    semaffore_testhelpers::corpus_sample().map_or(1, |rows| total.div_ceil(rows).max(1))
 }
 
 const ROWS: &str = include_str!("go_corpus_rows.json");
@@ -112,7 +101,7 @@ const ROW_START: &str = r#"{"name":""#;
 /// that the cut found the same rows.
 fn read_rows() -> Option<(Vec<Value>, usize)> {
     let body = ROWS.trim().strip_prefix('[')?.strip_suffix(']')?;
-    if let Some(keep) = sample() {
+    if let Some(keep) = semaffore_testhelpers::corpus_sample() {
         return read_spread(body, keep);
     }
     let pieces: Vec<&str> = body.split(format!("}},{ROW_START}").as_str()).collect();
@@ -157,7 +146,7 @@ fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
 #[test]
 fn go_corpus_rows() {
     let (rows, total) = read_rows().unwrap();
-    if sample().is_none() {
+    if semaffore_testhelpers::corpus_sample().is_none() {
         let whole: Vec<Value> = serde_json::from_str(ROWS).unwrap();
         assert_eq!(
             whole, rows,

@@ -1,0 +1,3 @@
+version: 2
+connections:
+  client: {type: valkey, addresses: ["h:19"], tls: x}

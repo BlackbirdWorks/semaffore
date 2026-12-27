@@ -42,6 +42,10 @@ flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_
 so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
 `jsonlogic_structured` and `query_structured`, 512 bytes for `jsonlogic_differential`, 16 bytes for `jsonlogic_recorded`.
 
+The weekly run of `jsonlogic_structured` sets `ASAN_OPTIONS=malloc_context_size=0:quarantine_size_mb=16`: with the
+defaults, the memory that AddressSanitizer itself holds grows past libFuzzer's 2 GiB limit during the run. To see where
+memory was allocated or freed, reproduce without it.
+
 The weekly time is 10 minutes for the four document targets and `rule_expression`, which were still finding new coverage
 after 5 minutes. `jsonlogic_differential` has 10 minutes because it was still finding new inputs at the end of 5 minutes.
 `rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest

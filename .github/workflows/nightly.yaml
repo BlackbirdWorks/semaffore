@@ -19,16 +19,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Miri on the pure crates, one job each: the golden and corpus tests read a spread sample (about SEMAFFORE_SAMPLE rows).
+  # Miri on the pure crates: the golden and corpus tests read a spread sample (about SEMAFFORE_SAMPLE rows). The config
+  # crate takes the longest, so its test targets are split by first letter; the last pattern takes every other name, so a
+  # new target is always in one of them.
   miri:
-    name: miri (${{ matrix.crate }})
+    name: miri (${{ matrix.crate }} ${{ matrix.tests }})
     runs-on: ubuntu-24.04
     # the interpreter is slow: the config crate reads YAML at about a kilobyte a minute
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        crate: [semaffore-yaml, semaffore-config, semaffore-rules, semaffore-eval]
+        include:
+          - { crate: semaffore-yaml, tests: "*" }
+          - { crate: semaffore-config, tests: "[a-e]*" }
+          - { crate: semaffore-config, tests: "f*" }
+          - { crate: semaffore-config, tests: "[g-r]*" }
+          - { crate: semaffore-config, tests: "sc*" }
+          - { crate: semaffore-config, tests: "s[!c]*" }
+          - { crate: semaffore-config, tests: "[!a-s]*" }
+          - { crate: semaffore-rules, tests: "*" }
+          - { crate: semaffore-eval, tests: "*" }
     permissions:
       contents: read
     env:
@@ -45,7 +56,10 @@ jobs:
       - name: Install nightly with Miri
         run: rustup toolchain install nightly --profile minimal --component miri --component rust-src
       - name: Run Miri
-        run: cargo +nightly miri test --locked -p ${{ matrix.crate }} --test '*'
+        env:
+          CRATE: ${{ matrix.crate }}
+          TESTS: ${{ matrix.tests }}
+        run: cargo +nightly miri test --locked -p "$CRATE" --test "$TESTS"
 
   # AddressSanitizer with leak detection over the whole workspace and the emulator targets.
   asan:

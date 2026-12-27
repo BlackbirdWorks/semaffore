@@ -170,7 +170,8 @@ fn a_shape_that_grows_ends_at_its_budget() {
 #[test]
 fn a_text_read_for_each_element_is_charged_for_each() {
     type Rule = fn(String) -> Value;
-    const ELEMENTS: usize = 50;
+    // Miri: fewer elements, the charge for each is the same; the crate forbids unsafe code
+    const ELEMENTS: usize = if cfg!(miri) { 3 } else { 50 };
     let digits = |length: usize| "1".repeat(length);
     let rows: [(&str, Rule); 5] = [
         (
@@ -290,7 +291,8 @@ fn any_operator_over_a_large_context_ends_in_its_budget() {
 /// An operator that reads a text is charged more for a longer one.
 #[test]
 fn an_operator_that_reads_a_text_is_charged_by_its_length() {
-    const LONG: usize = 1 << 16;
+    // Miri: a shorter text still costs many steps more than a short one; the crate forbids unsafe code
+    const LONG: usize = if cfg!(miri) { 1 << 10 } else { 1 << 16 };
     let v = json!({"var": "v"});
     let rows = [
         ("==", json!([v, v])),

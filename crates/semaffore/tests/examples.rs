@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::write_file;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -108,12 +109,6 @@ fn markdown(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn write(dir: &Path, name: &str, text: &str) {
-    let path = dir.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
 /// The objects that the entries of `section` of a flag set file name.
 fn keys<'a>(set: &'a Value, section: &str) -> impl Iterator<Item = &'a str> {
     set.get(section)
@@ -134,22 +129,22 @@ fn world(dir: &Path, block: &Block, segments: Option<&str>) {
     match block.kind {
         Kind::Bootstrap => {
             bootstrap.clone_from(&block.text);
-            write(&folder, "flags.yaml", FLAG);
-            write(&folder, "flagsets/stub.yaml", public);
+            write_file(&folder, "flags.yaml", FLAG);
+            write_file(&folder, "flagsets/stub.yaml", public);
         }
         Kind::Server => {
             bootstrap.push_str(&block.text);
-            write(&folder, "flags.yaml", FLAG);
-            write(&folder, "flagsets/stub.yaml", public);
+            write_file(&folder, "flags.yaml", FLAG);
+            write_file(&folder, "flagsets/stub.yaml", public);
         }
         Kind::SetFile => {
             let set: Value = yaml_serde::from_str(&block.text).unwrap();
-            write(&folder, "flagsets/example.yaml", &block.text);
+            write_file(&folder, "flagsets/example.yaml", &block.text);
             for key in keys(&set, "flags") {
-                write(&folder, key, FLAG);
+                write_file(&folder, key, FLAG);
             }
             for key in keys(&set, "segments") {
-                write(&folder, key, NO_SEGMENTS);
+                write_file(&folder, key, NO_SEGMENTS);
             }
         }
         Kind::Segments | Kind::SegmentList => {
@@ -158,22 +153,22 @@ fn world(dir: &Path, block: &Block, segments: Option<&str>) {
             } else {
                 ""
             };
-            write(&folder, "flags.yaml", FLAG);
-            write(&folder, "segments.yaml", &format!("{header}{}", block.text));
-            write(&folder, "flagsets/stub.yaml", &with_segments);
+            write_file(&folder, "flags.yaml", FLAG);
+            write_file(&folder, "segments.yaml", &format!("{header}{}", block.text));
+            write_file(&folder, "flagsets/stub.yaml", &with_segments);
         }
         Kind::Flags => {
-            write(&folder, "flags.yaml", &block.text);
+            write_file(&folder, "flags.yaml", &block.text);
             let set = segments.map_or(public, |text| {
-                write(&folder, "segments.yaml", text);
+                write_file(&folder, "segments.yaml", text);
                 &with_segments
             });
-            write(&folder, "flagsets/stub.yaml", set);
+            write_file(&folder, "flagsets/stub.yaml", set);
         }
     }
     // the examples of a whole bootstrap file keep their files under `./data`
     std::fs::create_dir_all(dir.join("data")).unwrap();
-    write(dir, "bootstrap.yaml", &bootstrap);
+    write_file(dir, "bootstrap.yaml", &bootstrap);
 }
 
 /// A warning that is no fault of the example: what a check never does (dial, bind), and for a `server` fragment the

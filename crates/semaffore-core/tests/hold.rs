@@ -3,6 +3,7 @@
 //! `min(ttl/2, negativeTtl)`, a held set answers for the ttl, the cache is emptied when a set is held).
 
 use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::segments_on;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -16,25 +17,6 @@ use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
 use tokio::sync::watch;
-
-#[cfg(test)]
-fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
-    let clock = Arc::new(ManualTicker::default());
-    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
-    let setup = SegmentSetup {
-        states: semaffore_core::ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("v".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-    };
-    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
-        .unwrap();
-    (setup.build(&doc.segments), clock)
-}
 
 async fn ask(segments: &Segments, id: &str) -> SegmentState {
     let got = segments.prefetch_traced(&[("s", id)], &Trace::off()).await;
@@ -57,7 +39,7 @@ const DEFAULT: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
 async fn defaults_ttl_negative_ttl_and_hold_period() {
     // no hold: the defaults alone. A member is cached 30 s, a non-member 5 s.
     let store = store_of(&["alice"]);
-    let (segments, clock) = rig(
+    let (segments, clock) = segments_on(
         "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
         &store,
     );
@@ -82,7 +64,7 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
     let ids: Vec<String> = (0..1000).map(|n| format!("m-{n:04}")).collect();
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let store = store_of(&refs);
-    let (segments, clock) = rig(DEFAULT, &store);
+    let (segments, clock) = segments_on(DEFAULT, &store);
     assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(store.set_reads(), 1, "due at once");
     for round in 0..3_u64 {
@@ -104,7 +86,7 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
 #[tokio::test]
 async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_down() {
     let store = store_of(&["alice"]);
-    let (segments, clock) = rig(DEFAULT, &store);
+    let (segments, clock) = segments_on(DEFAULT, &store);
     assert_eq!(refresh_held(&segments, None).await, 0);
     store.put_set("semaphore:segment:{s}", &["alice", "bob"]);
     clock.advance(Duration::from_secs(4));
@@ -164,7 +146,7 @@ async fn sets_that_are_not_held() {
     for (yaml, size) in rows {
         let ids = ["a", "b", "c"];
         let store = store_of(&ids[..size]);
-        let (segments, _) = rig(yaml, &store);
+        let (segments, _) = segments_on(yaml, &store);
         assert_eq!(refresh_held(&segments, None).await, 0, "{yaml}");
         let _ = ask(&segments, "a").await;
         assert_eq!(store.calls(), 1, "{yaml}");
@@ -174,7 +156,7 @@ async fn sets_that_are_not_held() {
 #[tokio::test]
 async fn a_missing_set_that_means_not_member_is_held_empty() {
     let store = Arc::new(MemoryStore::new());
-    let (segments, _) = rig(DEFAULT, &store);
+    let (segments, _) = segments_on(DEFAULT, &store);
     assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(ask(&segments, "a").await, NotMember);
     assert_eq!(store.calls(), 0);
@@ -296,7 +278,7 @@ async fn overtaken(yaml: &str, then: MetaRead, down: bool) -> (usize, u64) {
     for name in ["s", "t"] {
         store.put_meta(&meta_key("", name), announced(1));
     }
-    let segments = Arc::new(rig(yaml, &store).0);
+    let segments = Arc::new(segments_on(yaml, &store).0);
     segments.follow_meta().await;
     store.hold_back();
     let step = tokio::spawn({

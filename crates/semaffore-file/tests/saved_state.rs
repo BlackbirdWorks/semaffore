@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,21 +11,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
+use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
 use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
 
-/// A clock that stands still.
-struct At(jiff::Timestamp);
-
-impl Clock for At {
-    fn now(&self) -> jiff::Timestamp {
-        self.0
-    }
-}
-
 fn state_dir(dir: &Path) -> StateDir {
-    StateDir::new(dir, Arc::new(At(jiff::Timestamp::UNIX_EPOCH)))
+    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
 /// A `snapshot.json` whose digest holds for `document`, so the document decoder is reached.

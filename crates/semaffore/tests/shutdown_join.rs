@@ -2,6 +2,7 @@
 //! `joinLoops`), so nothing of a task that was cut runs while the telemetry stops.
 #![cfg(test)]
 
+use semaffore_testhelpers::count;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,13 +19,6 @@ use semaffore_core::{
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 use tokio::sync::{Notify, Semaphore, watch};
-
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
-}
 
 const BOUND: Duration = Duration::from_millis(200);
 

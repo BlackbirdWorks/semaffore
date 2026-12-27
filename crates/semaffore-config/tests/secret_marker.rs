@@ -236,7 +236,8 @@ const CASES: &[Case] = &[
 #[test]
 fn a_secret_is_told_nowhere() {
     let mut shown = Vec::new();
-    for case in CASES {
+    // under Miri a spread sample of the places: a reading takes many seconds there and this crate has no `unsafe` code
+    for case in semaffore_testhelpers::sample(CASES.iter().collect(), 14) {
         let connections = if case.connection.is_empty() {
             format!("connections: {{{FS}}}")
         } else {
@@ -302,8 +303,14 @@ const SETTINGS: &[&str] = &[
 #[test]
 fn a_key_below_a_secret_setting_is_never_told() {
     let mut shown = Vec::new();
-    for setting in SETTINGS {
-        for key in KEYS {
+    for (at, setting) in SETTINGS.iter().enumerate() {
+        // under Miri, where a reading takes many seconds, one key for each setting, each key in turn
+        let (skip, take) = if cfg!(miri) {
+            (at % KEYS.len(), 1)
+        } else {
+            (0, KEYS.len())
+        };
+        for key in KEYS.iter().skip(skip).take(take) {
             let yaml =
                 format!("version: 2\n{}\n", setting.replace("{K}", key)).replace("{M}", MARKER);
             let load = match semaffore_testhelpers::bootstrap(&yaml) {
@@ -316,7 +323,7 @@ fn a_key_below_a_secret_setting_is_never_told() {
             }
         }
     }
-    for key in KEYS {
+    for key in semaffore_testhelpers::sample(KEYS.to_vec(), 3) {
         let yaml = format!("apiKeys: {key}\nflags: [{{connection: v, key: f.yaml}}]\n")
             .replace("{M}", MARKER);
         let load = SetFile::from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));

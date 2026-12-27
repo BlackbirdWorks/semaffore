@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
         FlagSetDocument::from_yaml(text).ok()
     );
     if let Some(marked) = marker::Marked::of(text) {
-        marked.check(&SetFile::from_yaml(&marked.text));
-        marked.check(&FlagSetDocument::from_yaml(&marked.text));
+        marked.check("input", &SetFile::from_yaml(&marked.text));
+        marked.check("input", &FlagSetDocument::from_yaml(&marked.text));
     }
 });

@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use semaffore_core::{
     CallBound, ConnStates, Due, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
     Segments, SegmentsHandle, Snapshot, Status, Store, SystemTicker,
 };
-use semaffore_eval::{Clock, Queries};
+use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, ops_router, router};
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, SSE_PATH, WS_PATH, serve_any};
 use semaffore_testhelpers::{MemoryStore, segments_document, segments_file, watch_pass};
@@ -63,15 +64,6 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
         let started = start(clients, Members::default(), &registry, None, &stopped);
         assert_eq!(started.len(), tasks, "{streams}");
         started.iter().for_each(JoinHandle::abort);
-    }
-}
-
-/// The clock of the evaluations, which stands still.
-struct Fixed;
-
-impl Clock for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
     }
 }
 
@@ -154,7 +146,7 @@ async fn seen(server: &str) -> Seen {
     let state = AppState {
         registry: Arc::clone(&registry),
         status: Arc::new(Status::new()),
-        clock: Arc::new(Fixed),
+        clock: Arc::new(FixedClock(Timestamp::UNIX_EPOCH)),
         settings: Arc::new(settings),
     };
     let (api, main_done, main_task) = serve(router(state.clone())).await;

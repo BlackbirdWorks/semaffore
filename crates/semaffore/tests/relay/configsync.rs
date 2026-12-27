@@ -8,8 +8,8 @@
 //! start does and when a request asks. The interval of the gate and the bound of the wait have timers of their own that
 //! the test ticks, and the clock of the gate is moved by hand: no real time passes.
 
+use semaffore_testhelpers::ManualTicker;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::common_serve::serve;
@@ -29,22 +29,6 @@ use super::{AppState, Prepared, Rig};
 
 const SECOND: Duration = Duration::from_secs(1);
 const BODY: &str = r#"{"context":{"targetingKey":"u"}}"#;
-
-#[derive(Default)]
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn advance(&self, by: Duration) {
-        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl Elapsed for TestClock {
-    fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.0.load(Ordering::SeqCst))
-    }
-}
 
 /// The value of the flag in a file; the sizes differ, so a change is always seen.
 fn flag(value: u32) -> String {
@@ -66,7 +50,7 @@ struct Sync {
     slots: Arc<ManualWaiter>,
     /// The bound of the wait of a request.
     bound: Arc<ManualWaiter>,
-    clock: Arc<TestClock>,
+    clock: Arc<ManualTicker>,
     stop: watch::Sender<bool>,
     ended: Vec<oneshot::Sender<()>>,
     tasks: Vec<JoinHandle<()>>,
@@ -89,8 +73,8 @@ impl Sync {
         let interval = Arc::new(ManualWaiter::new());
         let slots = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
-        let clock = Arc::new(TestClock::default());
-        let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+        let clock = Arc::new(ManualTicker::default());
+        let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
         let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval);
         let bound_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
         let slots_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&slots);

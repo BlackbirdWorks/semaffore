@@ -2,10 +2,11 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::LogBuffer;
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -31,7 +32,6 @@ use tokio::sync::{Notify, mpsc};
 use tower::ServiceExt as _;
 use tracing::instrument::WithSubscriber as _;
 use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 /// The key of the flag set.
@@ -301,38 +301,13 @@ async fn text_format_is_the_library_one() {
     assert!(line.split_once('Z').is_some(), "{line}");
 }
 
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Sink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
 async fn broken() -> &'static str {
     std::panic::resume_unwind(Box::new("no text of this is logged"))
 }
 
 #[tokio::test]
 async fn a_server_error_in_a_traced_request() {
-    let sink = Sink::default();
+    let sink = LogBuffer::default();
     let subscriber = lines_of(&sink, tracing::Level::INFO);
     let _default = tracing::subscriber::set_default(subscriber);
     let state = AppState {
@@ -358,7 +333,7 @@ async fn a_server_error_in_a_traced_request() {
     let service = Traced::new(MainService::keyed(routes, &state), Arc::new(tracer));
     let request = Request::get("/broken").body(Body::empty()).unwrap();
     assert_eq!(service.oneshot(request).await.unwrap().status(), 500);
-    let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    let log = sink.text();
     let lines: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -389,14 +364,17 @@ async fn a_server_error_in_a_traced_request() {
 }
 
 /// Lines of `level` and up, as the relay writes them, into `sink`.
-fn lines_of(sink: &Sink, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync + use<> {
+fn lines_of(
+    sink: &LogBuffer,
+    level: tracing::Level,
+) -> impl tracing::Subscriber + Send + Sync + use<> {
     tracing_subscriber::registry()
         .with(LevelFilter::from_level(level))
         .with(logs::layer(LogFormat::Json, sink.clone()))
 }
 
-fn parsed(sink: &Sink) -> Vec<Value> {
-    let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+fn parsed(sink: &LogBuffer) -> Vec<Value> {
+    let log = sink.text();
     log.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
@@ -454,7 +432,7 @@ async fn gated(State(gates): State<Gates>, Path(request): Path<usize>) -> Status
 /// several threads: each line has the trace ID of its own request and one span ID of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
-    let sink = Sink::default();
+    let sink = LogBuffer::default();
     let subscriber = tracing::Dispatch::new(lines_of(&sink, tracing::Level::WARN));
     let (entered, mut inside) = mpsc::channel(REQUESTS);
     let gates = Gates {
@@ -517,7 +495,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
 /// with the context of the request).
 #[tokio::test]
 async fn the_line_of_an_abandoned_request_has_its_ids() {
-    let sink = Sink::default();
+    let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
     let routes = Router::new().route("/never", get(std::future::pending::<()>));
     let asked = Request::get("/never").body(Body::empty()).unwrap();
@@ -563,7 +541,7 @@ async fn info_is_logged_at_debug_only() {
         },
     ];
     for case in cases {
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
         let asked = Request::get("/info").body(Body::empty()).unwrap();
         let answer = ops_router(state()).oneshot(asked).await.unwrap();
@@ -613,7 +591,7 @@ async fn a_refused_key_builds_no_line_below_debug() {
         },
     ];
     for case in cases {
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
         let flags = semaffore_testhelpers::flags(
             "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
@@ -765,7 +743,7 @@ async fn a_line_is_of_the_routes_of_its_listener() {
     ];
     let (mut got, mut want) = (Vec::new(), Vec::new());
     for case in cases {
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
         let request = case.request.body(Body::empty()).unwrap();
         if case.ops {
@@ -789,7 +767,7 @@ async fn a_line_is_of_the_routes_of_its_listener() {
 async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
     let mut got = Vec::new();
     for path in ["/never", "/broken"] {
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
         let routes = Router::new()
             .route("/broken", get(broken))
@@ -821,7 +799,7 @@ async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
 /// A monitoring path that its listener has no route for is a path with no route: its 404 is `debug`.
 #[test]
 fn a_404_of_a_monitoring_path_is_a_debug_line() {
-    let sink = Sink::default();
+    let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
     let request = asked("GET", "/metrics").body(Body::empty()).unwrap();
     Line::of(&request, Duration::ZERO, Port::Ops).write(Duration::ZERO, 404, 0, None);
@@ -888,7 +866,7 @@ async fn a_stream_that_is_off_is_logged_as_a_path_with_no_route() {
             settings: Arc::new(settings),
             ..state()
         };
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
         let request = asked("GET", case.path).body(Body::empty()).unwrap();
         router(state).oneshot(request).await.unwrap();
@@ -962,7 +940,7 @@ async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line() {
         ("accepted key", decode(KEY_B64), 400, 1),
     ];
     for (name, key, status, spans) in cases {
-        let sink = Sink::default();
+        let sink = LogBuffer::default();
         let made = IdSpans::default();
         let subscriber = lines_of(&sink, tracing::Level::INFO).with(made.clone());
         let flags = semaffore_testhelpers::flags(

@@ -1,23 +1,15 @@
 //! A flag set that names a file twice, over a save and a restore of the cache directory.
 
+use semaffore_testhelpers::FixedClock;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
+use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, set_id};
 use semaffore_file::StateDir;
 
-/// A clock that stands still.
-struct At(jiff::Timestamp);
-
-impl Clock for At {
-    fn now(&self) -> jiff::Timestamp {
-        self.0
-    }
-}
-
 fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
-    StateDir::new(dir, Arc::new(At(jiff::Timestamp::UNIX_EPOCH)))
+    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
 // a later flag file wins on a flag key and the first segments file keeps a segment name
@@ -89,7 +81,7 @@ struct Envelope {
 async fn a_saved_generation_is_dated_by_the_clock_it_was_given() {
     let dir = tempfile::tempdir().unwrap();
     let at = "2001-02-03T04:05:06Z".parse().unwrap();
-    let mut state = StateDir::new(dir.path().join("cache"), Arc::new(At(at)));
+    let mut state = StateDir::new(dir.path().join("cache"), Arc::new(FixedClock(at)));
     let set = Arc::new(SetRecord {
         name: "s".to_owned(),
         connection: "c".to_owned(),

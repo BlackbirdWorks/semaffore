@@ -3,65 +3,22 @@
 
 #![cfg(test)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, Reply, SegmentSetup, Segments, Store, StoreError,
-    TimerWaiter, Trace,
-};
-use semaffore_testhelpers::ManualTicker;
-use tokio::sync::Semaphore;
-
-/// A call answers only when the test lets it.
-struct Gated {
-    gate: Semaphore,
-    open: AtomicBool,
-}
-
-impl Store for Gated {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            if !self.open.load(Ordering::SeqCst) {
-                self.gate.acquire().await.unwrap().forget();
-            }
-            Ok(commands
-                .iter()
-                .map(|command| {
-                    Ok(match command {
-                        Command::Members { ids, .. } => Reply::Flags(vec![false; ids.len()]),
-                        Command::Exists { .. } => Reply::Exists(true),
-                    })
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Segments, Store, TimerWaiter, Trace};
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 async fn ask(segments: &Segments, id: &str) {
     segments.prefetch_traced(&[("s", id)], &Trace::off()).await;
 }
 
-fn segments(store: &Arc<Gated>, clock: &Arc<ManualTicker>) -> Segments {
-    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(store);
+fn segments(store: &Arc<SwitchStore>, clock: &Arc<ManualTicker>) -> Segments {
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -128,9 +85,9 @@ async fn refusals_are_told_once_when_they_begin_and_once_when_they_end() {
             .with_writer(move || writer.clone())
             .finish(),
     );
-    let store = Arc::new(Gated {
-        gate: Semaphore::new(0),
-        open: AtomicBool::new(false),
+    let store = Arc::new(SwitchStore {
+        member: |_| false,
+        ..SwitchStore::gated()
     });
     let clock = Arc::new(ManualTicker::default());
     let segments = segments(&store, &clock);

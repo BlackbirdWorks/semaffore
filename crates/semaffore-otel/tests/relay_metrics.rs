@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,17 +18,11 @@ use semaffore_core::{
     SegmentsHandle, SetReport, Snapshot, SourceReport, Status, Store, Stores, TimedCall, Trace,
     UsageError, UsageLedger,
 };
-use semaffore_eval::{Clock, RuleFailure};
+use semaffore_eval::RuleFailure;
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
-struct Epoch;
-
-impl Clock for Epoch {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
+const EPOCH: FixedClock = FixedClock::epoch();
 
 fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
     let mut labels: Vec<String> = attributes.map(|label| label.value.to_string()).collect();
@@ -178,7 +173,7 @@ async fn the_state_of_the_relay_is_exported() {
     let status = Arc::new(Status::new());
     status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
     status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
-    metrics.observe_relay(&registry, &status, Arc::new(Epoch));
+    metrics.observe_relay(&registry, &status, Arc::new(EPOCH));
 
     // before the first pass there is no age
     let start = [
@@ -386,7 +381,7 @@ async fn the_segment_counts_are_exported_by_connection() {
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
     });
     registry.store(Snapshot::new(flag_sets.into()));
-    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     let of_segments = || {
         let mut found = exported(&metrics, &exporter);
         found.retain(|name, _| name.starts_with("semaffore.segment."));
@@ -516,7 +511,7 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
     });
     registry.store(Snapshot::new(flag_sets.into()));
-    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     for (round, meta, count) in [
         ("both unsupported", Some(MetaRead::Unsupported(Some(2))), 2),
         ("read again", None, 0),
@@ -603,7 +598,7 @@ fn rig_with(call: CallBound) -> Rig {
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
     registry.store(Snapshot::new(vec![flag_set]));
-    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     Rig {
         metrics,
         exporter,

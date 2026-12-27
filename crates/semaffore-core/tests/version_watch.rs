@@ -5,14 +5,15 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::announced;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    ConnStates, MetaRead, MetaWatch, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle,
-    Snapshot, Store, Trace, run_meta_watch,
+    ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store,
+    Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
@@ -77,16 +78,6 @@ fn republish(registry: &Registry, segments: &Arc<Segments>) {
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
     registry.store(Snapshot::new(vec![set]));
-}
-
-fn announced(version: i64) -> MetaRead {
-    MetaRead::Found(SdkMeta {
-        version: Some(version),
-        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
-        members: Some(1),
-        pending: false,
-        writer: semaffore_core::WriterHints::default(),
-    })
 }
 
 /// How many times the watcher read the version key.

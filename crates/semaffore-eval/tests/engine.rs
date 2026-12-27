@@ -1,5 +1,6 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
+use semaffore_testhelpers::FixedClock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
@@ -8,13 +9,6 @@ use semaffore_eval::{
     COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag, Queries, RuleFailure,
     evaluate, evaluate_folding,
 };
-
-struct Fixed;
-impl Clock for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
 
 fn prepared(flag: &Flag) -> PreparedFlag {
     PreparedFlag::new(flag.clone(), &Queries::for_flags([flag]))
@@ -140,7 +134,10 @@ fn reasons() {
             &flag,
             name,
             ctx,
-            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+            EvalInputs::new(
+                &FixedClock(Timestamp::UNIX_EPOCH),
+                &semaffore_rules::NoSegments,
+            ),
         );
         let label = format!("{name} {ctx:?}");
         assert_eq!(got.variation, want_variation, "{label}");
@@ -163,7 +160,10 @@ fn rule_name_and_metadata() {
         &ruled,
         "ruled",
         &admin,
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(got.evaluated_rule_name(), Some("admins"));
     assert!(!got.metadata.contains_key("evaluatedRuleName"));
@@ -200,7 +200,10 @@ sub-micro:
             &flag,
             "sub-micro",
             &ctx,
-            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+            EvalInputs::new(
+                &FixedClock(Timestamp::UNIX_EPOCH),
+                &semaffore_rules::NoSegments,
+            ),
         )
         .variation
         .into_owned()
@@ -243,7 +246,10 @@ late:
             &flag,
             "late",
             &ctx,
-            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+            EvalInputs::new(
+                &FixedClock(Timestamp::UNIX_EPOCH),
+                &semaffore_rules::NoSegments,
+            ),
         )
         .variation
         .into_owned()
@@ -276,7 +282,10 @@ f:
         &flag,
         "f",
         &Context::default(),
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(got.variation, "on");
     assert_eq!(
@@ -323,7 +332,10 @@ f:
         &flag,
         "f",
         &ctx,
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(got.error_code.map(ErrorCode::as_str), Some("FLAG_CONFIG"));
     assert_eq!(
@@ -407,7 +419,10 @@ unset:
             &flag,
             case.flag,
             &ctx,
-            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+            EvalInputs::new(
+                &FixedClock(Timestamp::UNIX_EPOCH),
+                &semaffore_rules::NoSegments,
+            ),
         );
         assert_eq!(got.variation, case.want_variation, "{}", case.name);
         assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);
@@ -440,7 +455,10 @@ f:
         ..Context::default()
     };
     let answer = |role: &str| {
-        let inputs = EvalInputs::new(&Fixed, &semaffore_rules::NoSegments);
+        let inputs = EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        );
         evaluate(&flag, "f", &as_role(role), inputs).metadata
     };
     let unnamed = answer("guest");
@@ -506,7 +524,10 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
         &flag,
         "broken",
         &context,
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(outcome.error_code, Some(ErrorCode::FlagConfig));
     let cost = outcome.costly_rule.unwrap();
@@ -538,7 +559,10 @@ two:
         attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),
         ..Context::default()
     };
-    let inputs = EvalInputs::new(&Fixed, &semaffore_rules::NoSegments);
+    let inputs = EvalInputs::new(
+        &FixedClock(Timestamp::UNIX_EPOCH),
+        &semaffore_rules::NoSegments,
+    );
     let mut folds = Folds::default();
     let got: Vec<String> = flags
         .iter()
