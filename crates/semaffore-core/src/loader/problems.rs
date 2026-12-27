@@ -474,7 +474,7 @@ impl Loader {
             .is_none_or(|c| c.refused_read() != Some(&info.version));
         if first {
             *failures = failures.saturating_add(1);
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         }
         let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
         let kept = previous.is_some();
@@ -507,7 +507,7 @@ impl Loader {
     ) -> (ProblemKind, String) {
         if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
-            (self.pass.incomplete, self.missed) = (true, Missed::Place);
+            (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
         }
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
@@ -543,7 +543,7 @@ impl Loader {
 
     /// The set source at `index` could not list its flag set files.
     pub(super) fn note_place_failure(&mut self, index: usize, err: &SourceError) {
-        self.listing = Listing::Failed;
+        self.pass.listing = Listing::Failed;
         let place = self
             .cfg
             .set_sources
@@ -591,7 +591,7 @@ impl Loader {
         if entry {
             self.pass.unlisted_entries.push(place.clone());
         } else {
-            self.missed = Missed::Place;
+            self.pass.missed = Missed::Place;
         }
         self.pass.unlisted.push(place);
         self.pass
@@ -1025,7 +1025,7 @@ impl Loader {
             .filter(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| (file.clone(), problem.clone()))
             .collect::<Vec<_>>();
-        self.collapsed.insert(def.label.clone(), dropped);
+        self.pass.collapsed.insert(def.label.clone(), dropped);
         self.pass
             .problems
             .retain(|file, _| !file.starts_with(&prefix));

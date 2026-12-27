@@ -237,7 +237,11 @@ impl Loader {
     /// The flags and segments files whose faults the pass of this lane told.
     fn told_files(&self) -> impl Iterator<Item = (FileKind, ObjectId)> {
         let explained = |(name, problem): (&String, &Problem)| {
-            let files = self.collapsed.get(name).filter(|files| !files.is_empty());
+            let files = self
+                .pass
+                .collapsed
+                .get(name)
+                .filter(|files| !files.is_empty());
             files.map_or_else(
                 || vec![problem.object.clone()],
                 |files| {
@@ -313,7 +317,12 @@ impl Loader {
             ));
         }
         for (name, problem) in &self.pass.problems {
-            match self.collapsed.get(name).filter(|files| !files.is_empty()) {
+            match self
+                .pass
+                .collapsed
+                .get(name)
+                .filter(|files| !files.is_empty())
+            {
                 Some(files) => {
                     for (name, problem) in files {
                         found.extend(self.explain(name, problem).await);
@@ -435,7 +444,8 @@ impl Loader {
             .problems
             .values()
             .chain(
-                self.collapsed
+                self.pass
+                    .collapsed
                     .values()
                     .flatten()
                     .map(|(_, problem)| problem),

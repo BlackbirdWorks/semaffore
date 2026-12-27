@@ -191,7 +191,7 @@ impl Loader {
         (missed, lacks): (Option<ProblemKind>, &mut Lacks),
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
-        self.touched.insert(file_id.clone());
+        self.pass.touched.insert(file_id.clone());
         let previous = self.good_flags(owner, &file_id);
         if previous.is_none() {
             if missed.is_none() {
@@ -488,7 +488,7 @@ impl Loader {
             let found = self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await;
-            self.listed_entry.note(&found);
+            self.pass.listed_entry.note(&found);
             let (objects, missed) = match found {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
@@ -708,7 +708,8 @@ impl Loader {
     pub(super) fn touch_held(&mut self, set: &str) {
         for entry in self.sets.named(set) {
             let listed = entry.segment_ids.iter().flatten();
-            self.touched
+            self.pass
+                .touched
                 .extend(entry.last.files().chain(listed).cloned());
         }
     }
@@ -775,7 +776,7 @@ impl Loader {
             kept.0.rekey(&def.api_keys);
         }
         entry.yields = false;
-        self.touched.extend(pending.touched.iter().cloned());
+        self.pass.touched.extend(pending.touched.iter().cloned());
         Some(entry)
     }
 
@@ -797,9 +798,9 @@ impl Loader {
         let events = self.problem_events;
         let failed_before = *failures;
         let cut_before = self.round.refused();
-        let seen_before = std::mem::take(&mut self.touched);
+        let seen_before = std::mem::take(&mut self.pass.touched);
         let (mut state, build) = Box::pin(self.build(def, failures)).await;
-        let files = self.touched.clone();
+        let files = self.pass.touched.clone();
         let unknown = self.note_touched(seen_before);
         let cut = self.round.refused() != cut_before;
         let had_problem = self.problem_events != events;

@@ -184,7 +184,6 @@ impl UnreadConnections {
 }
 
 /// What lives for one pass: made anew by `Loader::begin_pass`, read by `/info` and the lane until the next one.
-#[derive(Default)]
 pub(super) struct PassState {
     /// The problems of the pass by the name of the file.
     pub(super) problems: BTreeMap<String, Problem>,
@@ -199,6 +198,49 @@ pub(super) struct PassState {
     pub(super) unlisted: Vec<IncompleteSource>,
     /// The ones of `unlisted` that are entries of flag sets.
     pub(super) unlisted_entries: Vec<IncompleteSource>,
+    /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
+    /// `degraded`), or a key that could not be listed and was read.
+    pub(super) refusal_failures: usize,
+    // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
+    pub(super) touched: BTreeSet<ObjectId>,
+    // whether the last pass listed the flag set files of the place
+    pub(super) listing: Listing,
+    /// An entry of a flag set was listed since the last answer of the lane ([`LaneOut::listed`]).
+    pub(super) listed_entry: Listed,
+    // the flag set files the last pass of a lane listed
+    pub(super) found_set_files: Option<BTreeSet<(String, String)>>,
+    /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
+    pub(super) missed: Missed,
+    // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
+    pub(super) reached: BTreeSet<String>,
+    // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
+    pub(super) unconfirmed: BTreeSet<String>,
+    /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
+    pub(super) collapsed: BTreeMap<String, Vec<(String, Problem)>>,
+}
+
+impl Default for PassState {
+    fn default() -> Self {
+        Self {
+            problems: BTreeMap::new(),
+            unlisted_problems: BTreeSet::new(),
+            listing_failures: Vec::new(),
+            incomplete: false,
+            listed_keys: 0,
+            unlisted: Vec::new(),
+            unlisted_entries: Vec::new(),
+            refusal_failures: 0,
+            touched: BTreeSet::new(),
+            listing: Listing::Read,
+            // a pass that was abandoned or panicked never handed this on
+            listed_entry: Listed::Nothing,
+            found_set_files: None,
+            missed: Missed::Entries,
+            reached: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
+            collapsed: BTreeMap::new(),
+        }
+    }
 }
 
 impl Loader {
@@ -219,7 +261,8 @@ impl Loader {
         let limit_only =
             self.round.refused() > 0 && !self.round.hard() && !self.round.listing_failed();
         let degraded = !self.cfg.set_sources.is_empty()
-            && (self.listing == Listing::Failed || failures > self.refusal_failures && !limit_only);
+            && (self.pass.listing == Listing::Failed
+                || failures > self.pass.refusal_failures && !limit_only);
         (unread, degraded)
     }
 
@@ -354,18 +397,19 @@ impl Loader {
         mut seen_before: BTreeSet<ObjectId>,
     ) -> Vec<UnknownFields> {
         let unknown = self
+            .pass
             .touched
             .iter()
             .filter_map(|id| self.objects.unknown(id).cloned())
             .collect();
-        seen_before.append(&mut self.touched);
-        self.touched = seen_before;
+        seen_before.append(&mut self.pass.touched);
+        self.pass.touched = seen_before;
         unknown
     }
 
     /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
     pub(super) fn forget_untouched(&mut self) {
-        let mut touched = std::mem::take(&mut self.touched);
+        let mut touched = std::mem::take(&mut self.pass.touched);
         touched.extend(
             self.restored_records
                 .values()
@@ -579,15 +623,8 @@ impl Loader {
     pub(super) async fn pass_body(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
-        self.refusal_failures = 0;
         self.begin_pass();
-        self.touched.clear();
-        self.listing = Listing::Read;
-        // a pass that was abandoned or panicked never handed this on
-        self.listed_entry = Listed::Nothing;
-        self.found_set_files = None;
         self.forget_cut_copy();
-        self.missed = Missed::Entries;
         self.round.begin();
         let waits = self.start_waits();
         self.starting.begin(&self.status, waits);
@@ -598,10 +635,7 @@ impl Loader {
             .then_some(self.start_timeout)
             .flatten();
         self.reads.pass_began(start);
-        self.reached.clear();
-        self.unconfirmed.clear();
         self.unread.begin();
-        self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
@@ -664,7 +698,7 @@ impl Loader {
         let sets = served.len();
         let failed = self.failed(failures, unlisted);
         // a refused file was asked for and answered: the pass that only refusals failed has read the block
-        self.read_once |= failed <= self.refusal_failures;
+        self.read_once |= failed <= self.pass.refusal_failures;
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,

@@ -134,7 +134,7 @@ impl Loader {
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let first = held.first().filter(|_| entry.key.is_some());
         if self.key_reads(connection, first, false).await {
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         } else {
             let prefix_of = entry.prefix.as_ref().map(|_| err);
             self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
@@ -191,8 +191,8 @@ impl Loader {
         else {
             return false;
         };
-        self.listing = Listing::Failed;
-        (self.pass.incomplete, self.missed) = (true, Missed::Place);
+        self.pass.listing = Listing::Failed;
+        (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
         self.pass.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -276,7 +276,7 @@ impl Loader {
         prefix: &str,
         exact: bool,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
-        if exact && self.unconfirmed.contains(connection) {
+        if exact && self.pass.unconfirmed.contains(connection) {
             let found = vec![unseen(prefix)];
             self.round.keep(connection, prefix, exact, &found);
             return Ok(found);
@@ -296,7 +296,7 @@ impl Loader {
             .get(connection)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
-        let reached = self.reached.contains(connection);
+        let reached = self.pass.reached.contains(connection);
         let request = async {
             if exact && reached {
                 source.head_in_reached(prefix).await
@@ -344,13 +344,13 @@ impl Loader {
         let outcome = match outcome {
             Err(SourceError::Unseen { down }) => {
                 if down {
-                    self.unconfirmed.insert(connection.to_owned());
+                    self.pass.unconfirmed.insert(connection.to_owned());
                 }
                 Ok(vec![unseen(prefix)])
             }
             answered => {
                 if answered.is_ok() {
-                    self.reached.insert(connection.to_owned());
+                    self.pass.reached.insert(connection.to_owned());
                 }
                 answered
             }
@@ -475,7 +475,7 @@ impl Loader {
     /// The flag set files a listing of the place found.
     pub(super) fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
         self.forget_set_files(place, connection, listed);
-        self.found_set_files = Some(
+        self.pass.found_set_files = Some(
             listed
                 .iter()
                 .map(|info| (connection.to_owned(), info.key.clone()))

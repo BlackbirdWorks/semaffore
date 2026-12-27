@@ -600,10 +600,10 @@ impl Loader {
             !self.pass.incomplete && self.round.refused() == 0 && self.pass.problems.is_empty();
         let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
-            listed: std::mem::take(&mut self.listed_entry),
+            listed: std::mem::take(&mut self.pass.listed_entry),
             coverage,
             report,
-            set_files: self.found_set_files.take(),
+            set_files: self.pass.found_set_files.take(),
             skipped,
             twice,
             entries: entries.into_iter().map(Arc::new).collect(),
@@ -614,9 +614,9 @@ impl Loader {
             missed: if self.pass.unlisted_entries.is_empty() {
                 Missed::Place
             } else {
-                self.missed
+                self.pass.missed
             },
-            listing: match self.listing {
+            listing: match self.pass.listing {
                 Listing::Read if self.round.refused() > 0 => Listing::Cut,
                 listed @ (Listing::Read | Listing::Cut | Listing::Failed) => listed,
             },
@@ -631,7 +631,7 @@ impl Loader {
     /// files (semaphore `polling`: the pass failed, the previous state stays). None when the pass goes on: the listing
     /// worked, or there is nothing to keep yet.
     pub(super) async fn keep_published(&mut self, failures: usize) -> Option<PassReport> {
-        if self.listing != Listing::Failed {
+        if self.pass.listing != Listing::Failed {
             return None;
         }
         let mut out = self.published.as_ref()?.out.clone();

@@ -45,12 +45,11 @@ mod slow;
 
 use crate::{
     BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed,
-    lanes::Listing, lanes::Missed, poll::TimerWaiter, poll::Waiter, refresh::PlaceMap,
-    report::UnknownSummary, report::UnreadFiles, round::Round, segments::SegmentSetup,
-    source::Object, source::ObjectInfo, source::Source, source::SourceError, source::Version,
-    state::FlagMap, state::FlagSetState, state::Registry, state::SegmentsHandle, state::Status,
-    trace::SharedTracer, trace::SpanLink,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, poll::TimerWaiter,
+    poll::Waiter, refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
+    segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
+    source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
+    state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
@@ -775,8 +774,6 @@ pub struct Loader {
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
     spec_read: Vec<bool>,
-    /// An entry of a flag set was listed since the last answer of the lane ([`LaneOut::listed`]).
-    listed_entry: Listed,
     announced: HashMap<String, String>,
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
@@ -804,41 +801,34 @@ pub struct Loader {
     problem_events: usize,
     telling: Box<Telling>,
     pass: PassState,
-    // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
-    touched: BTreeSet<ObjectId>,
     // what a pass that the request limit cut keeps for the next one
+    // not in `pass`: what a cut pass keeps is for the next one
     round: Round,
     folders: prefetch::Folders,
     /// What the public flag sets of the running pass name.
+    // not in `pass`: replaced whole once discovery has named the flag sets
     public_names: PublicNames,
     // the reads that have a time bound of their own
+    // not in `pass`: a read may outlast its pass
     reads: slow::Reads,
     // what a `check` waits on when the request limit of a connection refuses it
     check_waiter: Arc<dyn Waiter>,
-    // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
-    reached: BTreeSet<String>,
-    // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
-    unconfirmed: BTreeSet<String>,
     /// What this pass could not read of a connection, for the line of the pass.
+    // not in `pass`: what was told of a connection is remembered until it answers
     unread: Box<UnreadConnections>,
     // the start bound over the first pass
+    // not in `pass`: it knows whether the first pass of the start has begun
     starting: cut::Starting,
     /// `startTimeout`, when the start is bounded by it.
     start_timeout: Option<Duration>,
     /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
     read_once: bool,
-    /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
-    missed: Missed,
     // when the pass that runs started, none without a clock
     started: Option<jiff::Timestamp>,
     /// What the span of the next pass links to: the checks that asked for it.
     causes: Vec<SpanLink>,
     /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
     changed_sets: usize,
-    // the flag set files the last pass of a lane listed
-    found_set_files: Option<BTreeSet<(String, String)>>,
-    // whether the last pass listed the flag set files of the place
-    listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
     /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
@@ -869,9 +859,6 @@ pub struct Loader {
     last_token: u64,
     // the files of the served provider whose commands the stores were told, by flag set
     declared: HashMap<String, String>,
-    /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
-    /// `degraded`), or a key that could not be listed and was read.
-    refusal_failures: usize,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
     // what the in-process providers are refused, for the line of an applied change
@@ -881,8 +868,6 @@ pub struct Loader {
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
     reload: Option<watch::Receiver<ReloadedPlaces>>,
-    /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
-    collapsed: BTreeMap<String, Vec<(String, Problem)>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -959,7 +944,6 @@ impl Loader {
             objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
-            listed_entry: Listed::Nothing,
             announced: HashMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
@@ -977,15 +961,12 @@ impl Loader {
             restored_records: HashMap::new(),
             gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
-            listing: Listing::Read,
-            found_set_files: None,
             warned_undefined: BTreeMap::new(),
             told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
             problem_events: 0,
             telling: Box::default(),
             pass: PassState::default(),
-            touched: BTreeSet::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
             public_names: PublicNames::default(),
@@ -994,10 +975,7 @@ impl Loader {
             starting: cut::Starting::default(),
             start_timeout: None,
             read_once: false,
-            reached: BTreeSet::new(),
-            unconfirmed: BTreeSet::new(),
             unread: Box::default(),
-            missed: Missed::Entries,
             started: None,
             causes: Vec::new(),
             changed_sets: 0,
@@ -1014,13 +992,11 @@ impl Loader {
             live: BTreeSet::new(),
             last_token: 0,
             declared: HashMap::new(),
-            refusal_failures: 0,
             place_map: None,
             in_process: None,
             lane: None,
             outbox: None,
             reload: None,
-            collapsed: BTreeMap::new(),
         }
     }
 

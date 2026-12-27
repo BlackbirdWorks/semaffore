@@ -29,7 +29,7 @@ impl Loader {
         (failures, build): (&mut usize, &mut BuildState),
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let late = self.reads.take_late(&id, owner.keyed);
         if let Some(read) = self.read_segments(&id)
             && !late
@@ -72,7 +72,7 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 if matches!(err, SourceError::TooLarge | SourceError::Denied) {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::segments(&id), problem, kept);
@@ -106,7 +106,7 @@ impl Loader {
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
-                self.refusal_failures = self.refusal_failures.saturating_add(1);
+                self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 self.objects
                     .refuse_segments(&id, object.version, reason.clone());
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
@@ -168,7 +168,7 @@ impl Loader {
         lacks: &mut Lacks,
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), key.to_owned());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let previous = self.good_segments(owner, &id);
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, Child::segments(&id), problem, previous.is_some());
@@ -255,7 +255,7 @@ impl Loader {
         let mine = self.sets.of(&def.name, def.file.as_ref());
         let listed = mine.and_then(|e| e.segment_ids.as_ref());
         if let Some(ids) = ids.or(listed) {
-            self.touched.extend(ids.iter().cloned());
+            self.pass.touched.extend(ids.iter().cloned());
         }
         let served = mine.and_then(|e| e.last.state()).filter(|_| own.is_none());
         let served = served.filter(|s| def.may_take(!s.api_keys.is_empty()));
@@ -382,7 +382,7 @@ impl Loader {
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
                     let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
                     if self.key_reads(&connection, read.as_ref(), true).await {
-                        self.refusal_failures = self.refusal_failures.saturating_add(1);
+                        self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                     } else {
                         let kept = self.held_of(def).is_some();
                         let prefix_of = entry.prefix.as_ref().map(|_| &err);

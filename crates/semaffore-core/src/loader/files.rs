@@ -299,7 +299,7 @@ impl Loader {
                 *failures = failures.saturating_add(1);
                 // semaphore: a refused file is not counted as store trouble; `/readyz` says `degraded` for its problem
                 if err == SourceError::Denied {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
@@ -416,7 +416,7 @@ impl Loader {
             .is_none_or(|c| c.refused_read() != Some(&read));
         if first {
             *failures = failures.saturating_add(1);
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         }
         self.objects.refuse(&id, reason.clone());
         let bad_keys = claims_only.is_some();
@@ -511,7 +511,7 @@ impl Loader {
         failures: &mut usize,
     ) -> Option<(CachedFlags, bool)> {
         let id = (connection.to_owned(), info.key.clone());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let previous = self.good_flags(owner, &id);
         let kept = previous.is_some();
         let stand_in = previous.map(|cached| (cached, false));
@@ -546,7 +546,7 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 if matches!(err, SourceError::TooLarge | SourceError::Denied) {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::flags(&id), problem, kept);
@@ -580,7 +580,7 @@ impl Loader {
                     != Some(&object.version);
                 if first {
                     *failures = failures.saturating_add(1);
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 self.objects.refuse(&id, reason.clone());
                 self.note_child(owner, Child::flags(&id), invalid(reason), kept);
