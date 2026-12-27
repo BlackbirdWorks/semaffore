@@ -12,6 +12,19 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 /// A call is counted and announced on `began` when it is made. It then waits on `gate` while `open` is off, and answers
 /// by the switches: `panics`, `fails` (a timeout), `down` (unavailable). `ended` tells that the future of a call is
 /// gone, answered or dropped. With `hang` no method ever answers.
+///
+/// ```
+/// use std::sync::atomic::Ordering;
+/// use semaffore_core::{Store, StoreError};
+/// use semaffore_testhelpers::SwitchStore;
+///
+/// let store = SwitchStore::answering();
+/// store.down.store(true, Ordering::SeqCst);
+/// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// let answer = runtime.block_on(store.round_trip(&[]));
+/// assert!(matches!(answer, Err(StoreError::Unavailable)));
+/// assert_eq!(store.calls(), 1);
+/// ```
 pub struct SwitchStore {
     /// Whether an id is in a set.
     pub member: fn(&str) -> bool,

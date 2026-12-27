@@ -51,7 +51,7 @@ const DAY_EXPIRES: &str = "4105036800";
 
 /// A Valkey container, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
@@ -61,13 +61,13 @@ impl Server {
         install_logs();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = |_| format!("semaffore-us-{}-{n}-{tag}", std::process::id());
-        let (id, port) = valkey_docker::start(name, replica_of).await;
+        let (container, port) = valkey_docker::start(name, replica_of).await;
 
-        Self { id, port }
+        Self { container, port }
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        valkey_docker::cli(&self.id, self.port, args)
+        valkey_docker::cli(self.container.id(), self.port, args)
     }
 
     /// Calls the server has counted for a command (`INFO commandstats`).
@@ -108,12 +108,6 @@ impl Server {
         .iter()
         .map(|c| self.calls(c))
         .sum()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 

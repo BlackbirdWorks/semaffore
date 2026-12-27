@@ -47,6 +47,16 @@ impl LogCapture {
 }
 
 /// One shared buffer for a row that installs a subscriber of its own: a writer of its events, read back as text.
+///
+/// ```
+/// use std::io::Write;
+///
+/// let mut logs = semaffore_testhelpers::LogBuffer::default();
+/// logs.write_all(b"line").unwrap();
+/// assert_eq!(logs.text(), "line");
+/// logs.clear();
+/// assert!(logs.text().is_empty());
+/// ```
 #[derive(Clone, Default)]
 pub struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 

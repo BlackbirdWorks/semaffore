@@ -25,15 +25,15 @@ use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
 /// A Valkey container whose default user may do everything but `MULTI`, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
 impl Server {
     async fn start() -> Self {
         let name = |port| format!("semaffore-nomulti-{}-{port}", std::process::id());
-        let (id, port) = valkey_docker::start(name, None).await;
-        let server = Self { id, port };
+        let (container, port) = valkey_docker::start(name, None).await;
+        let server = Self { container, port };
         // the default user, so the connection needs no credentials
         server
             .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
@@ -44,7 +44,7 @@ impl Server {
     /// Off the runtime: the relay of a row runs on the same one thread, and a blocking `docker exec` there stops it, so
     /// its dials and checks miss their bounds on a loaded machine.
     async fn cli(&self, args: &[&str]) -> String {
-        let (id, port) = (self.id.clone(), self.port);
+        let (id, port) = (self.container.id().to_owned(), self.port);
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         tokio::task::spawn_blocking(move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -64,12 +64,6 @@ impl Server {
             .filter_map(|line| line.split("rejected_calls=").nth(1))
             .filter_map(|rest| rest.split(',').next()?.parse::<u64>().ok())
             .sum()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 

@@ -22,7 +22,7 @@ mod switch_store;
 mod wait;
 
 pub use body::read_json;
-pub use corpus::{corpus_sample, same_json};
+pub use corpus::{corpus_sample, corpus_sample_from, same_json};
 pub use delay_proxy::DelayProxy;
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;

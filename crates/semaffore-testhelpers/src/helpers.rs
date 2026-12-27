@@ -12,6 +12,13 @@ use semaffore_core::{
 use crate::{ManualTicker, MemoryStore, segments_document, segments_file};
 
 /// The metadata of a set at `version`, as the SDK announces it: one member, nothing pending.
+///
+/// ```
+/// use semaffore_core::MetaRead;
+///
+/// let read = semaffore_testhelpers::announced(3);
+/// assert!(matches!(read, MetaRead::Found(meta) if meta.version == Some(3)));
+/// ```
 #[must_use]
 pub fn announced(version: i64) -> MetaRead {
     MetaRead::Found(SdkMeta {
@@ -28,6 +35,15 @@ pub fn announced(version: i64) -> MetaRead {
 /// # Panics
 ///
 /// When `yaml` is not a segments document.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_testhelpers::{MemoryStore, segments_on};
+///
+/// let yaml = "segments:\n  - {name: s, connection: v, mode: snapshot}\n";
+/// let (_segments, ticker) = segments_on(yaml, &Arc::new(MemoryStore::new()));
+/// ticker.advance(std::time::Duration::from_secs(1));
+/// ```
 #[must_use]
 #[expect(clippy::unwrap_used, reason = "a test with a bad document fails here")]
 pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
@@ -48,6 +64,14 @@ pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<Manua
 }
 
 /// One answer of one flag, counted as a published flag set counts it.
+///
+/// ```
+/// use semaffore_core::UsageLedger;
+///
+/// let ledger = UsageLedger::new();
+/// semaffore_testhelpers::count(&ledger, "default", "a", 1_700_000_000);
+/// assert_eq!(ledger.drain().len(), 1);
+/// ```
 pub fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
     ledger
         .retain(flag_set, std::iter::once(flag))
@@ -55,6 +79,13 @@ pub fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
 }
 
 /// A span that records nothing.
+///
+/// ```
+/// use semaffore_core::{Span, SpanEnd};
+/// use semaffore_testhelpers::NoSpan;
+///
+/// NoSpan.finish(SpanEnd::default());
+/// ```
 pub struct NoSpan;
 
 impl Span for NoSpan {
@@ -76,6 +107,13 @@ impl Span for NoSpan {
 /// # Panics
 ///
 /// When the folder or the file cannot be written.
+///
+/// ```
+/// let root = std::env::temp_dir().join(format!("semaffore-write-{}", std::process::id()));
+/// semaffore_testhelpers::write_file(&root, "a/b.txt", "text");
+/// assert_eq!(std::fs::read_to_string(root.join("a/b.txt")).unwrap(), "text");
+/// std::fs::remove_dir_all(root).unwrap();
+/// ```
 #[expect(clippy::unwrap_used, reason = "a test without its file fails here")]
 pub fn write_file(root: &Path, name: &str, text: &str) {
     let path = root.join(name);

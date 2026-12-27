@@ -1,5 +1,5 @@
-//! A Valkey container of one row, run with the `docker` command. The `Server` of a test file holds its id and port
-//! and removes it on drop.
+//! A Valkey container of one row, run with the `docker` command. The `Server` of a test file holds its [`Container`]
+//! and port; the container is removed when the `Container` is dropped.
 
 use std::process::Command;
 use std::time::Duration;
@@ -20,6 +20,24 @@ pub fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// A running container. It is removed on drop, also when the wait for it panics.
+pub struct Container(String);
+
+impl Container {
+    /// The id of the container.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // no `docker` here: a panic in a drop that runs during a panic would abort the test process
+        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
+    }
+}
+
 /// `valkey-cli` in the container.
 #[must_use]
 pub fn cli(id: &str, port: u16, args: &[&str]) -> String {
@@ -30,12 +48,12 @@ pub fn cli(id: &str, port: u16, args: &[&str]) -> String {
 }
 
 /// Run a server on a free port, a replica of the server on `replica_of` when given, and wait until it answers: its
-/// container id and port. `name` makes the container name from the port.
+/// container and port. `name` makes the container name from the port.
 ///
 /// # Panics
 ///
 /// When no container starts or the server does not answer in time.
-pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) -> (String, u16) {
+pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) -> (Container, u16) {
     let port = free_port();
     let name = name(port);
     let port_text = port.to_string();
@@ -63,12 +81,14 @@ pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) ->
     }
     let id = docker(&args);
     assert!(!id.is_empty(), "docker run gave no container id");
+    // owns the container from here: a panic below removes it
+    let container = Container(id);
     let ready = wait_until(
         Duration::from_millis(100),
         Duration::from_secs(60),
         async || {
             // off the runtime, which a blocking `docker exec` would stop
-            let id = id.clone();
+            let id = container.id().to_owned();
             tokio::task::spawn_blocking(move || cli(&id, port, &["PING"]))
                 .await
                 .unwrap()
@@ -77,5 +97,5 @@ pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) ->
     )
     .await;
     assert!(ready, "valkey not ready in 60 s");
-    (id, port)
+    (container, port)
 }

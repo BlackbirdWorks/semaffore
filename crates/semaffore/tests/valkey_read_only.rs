@@ -24,26 +24,20 @@ use tokio::net::TcpListener;
 
 /// A Valkey container, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
 impl Server {
     async fn start(tag: &str, replica_of: Option<u16>) -> Self {
         let name = |_| format!("semaffore-ro-{}-{tag}", std::process::id());
-        let (id, port) = valkey_docker::start(name, replica_of).await;
+        let (container, port) = valkey_docker::start(name, replica_of).await;
 
-        Self { id, port }
+        Self { container, port }
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        valkey_docker::cli(&self.id, self.port, args)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
+        valkey_docker::cli(self.container.id(), self.port, args)
     }
 }
 

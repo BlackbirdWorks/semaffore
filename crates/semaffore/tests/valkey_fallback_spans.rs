@@ -19,7 +19,7 @@ use semaffore_valkey::{DialTracer, GlideOptions, RetryWaiter, ValkeyStore};
 
 /// A Valkey container whose default user may not run `MULTI` or `EXEC`, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
@@ -31,8 +31,8 @@ impl Server {
     /// With `refuse` the default user may not run `MULTI` or `EXEC`.
     async fn start_as(refuse: bool) -> Self {
         let name = |port| format!("semaffore-fbspan-{}-{port}", std::process::id());
-        let (id, port) = valkey_docker::start(name, None).await;
-        let server = Self { id, port };
+        let (container, port) = valkey_docker::start(name, None).await;
+        let server = Self { container, port };
         if refuse {
             server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
         }
@@ -40,13 +40,7 @@ impl Server {
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        valkey_docker::cli(&self.id, self.port, args)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = valkey_docker::docker(&["rm", "-f", &self.id]);
+        valkey_docker::cli(self.container.id(), self.port, args)
     }
 }
 
