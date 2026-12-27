@@ -195,6 +195,12 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
     }
 }
 
+/// Runs `run` with the hook of [`log_panics`] installed first: the whole of the program runs under it, `check` too.
+pub fn under_panic_hook<T>(run: impl FnOnce() -> T) -> T {
+    log_panics();
+    run()
+}
+
 /// Makes a panic one log line with its location and its thread or task, never its message.
 ///
 /// A message can quote what a client sent. This holds also before a logger is set, so the hook that was there before is
