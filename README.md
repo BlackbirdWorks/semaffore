@@ -15,7 +15,9 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 ## Scope
 
-- YAML configuration only; the same files that semaphore loads load unchanged.
+- YAML configuration only; the same files that semaphore loads load unchanged, except that the stream settings are
+  objects, `server.ofrepEventStream` is removed, and the change streams, the data collector and the flag change route
+  are off by default: see [Known differences](#known-differences).
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes). The GO Feature Flag routes are
   behind the switches under Modes below.
@@ -466,14 +468,16 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
   answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay
-  serves OFREP only. A GO Feature Flag provider that reports events or polls for changes needs the setting.
+  serves OFREP only (BlackbirdWorks/semaphore#862). A GO Feature Flag provider that reports events or polls for changes
+  needs the setting.
 - Both change streams are off unless `server.streams.sse.enabled` or `server.streams.websocket.enabled` is `true`;
-  semaphore has them on unless turned off. Accepted by the maintainer on 2026-12-26.
+  semaphore has them on unless turned off. Accepted by the maintainer on 2026-12-26 (BlackbirdWorks/semaphore#862,
+  BlackbirdWorks/semaphore#864).
 - Each stream is an object: `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and
   `server.streams.websocket: {enabled}`. semaphore keeps the boolean switches `server.streams.sse` and
   `server.streams.websocket`, and `server.ofrepEventStream.baseUrl` with its delay; this relay refuses them with what to
-  write instead. A `publicUrl` with the stream off is refused too. Accepted by the maintainer on 2026-12-26; an issue for
-  the same shape is filed on semaphore.
+  write instead. A `publicUrl` with the stream off is refused too. Accepted by the maintainer on 2026-12-26;
+  BlackbirdWorks/semaphore#864 is the same shape on semaphore's side.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
 - A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line

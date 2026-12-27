@@ -69,6 +69,22 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
+    // the cases under `default/` run with the settings left out: `both_relays_differ_in_their_defaults_as_accepted`
+    (
+        &["default/collector", "default/flag-change"],
+        &["status"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; semaphore serves both always",
+    ),
+    (
+        &["default/stream"],
+        &["status"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; semaphore serves them unless turned off",
+    ),
+    (
+        &["default/removed-settings"],
+        &["start"],
+        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; semaphore takes them",
+    ),
 ];
 
 fn decode(b64: &str) -> String {
@@ -1905,7 +1921,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         }
     }
     for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
-        if !seen[i] {
+        if !seen[i] && !prefixes.iter().all(|p| p.starts_with("default/")) {
             let _ = writeln!(
                 unexpected,
                 "known difference {prefixes:?} matched no differing case"
@@ -1948,6 +1964,135 @@ async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
         .send()
         .await
         .unwrap();
+}
+
+/// The categories that [`KNOWN_DIFFERENCES`] lists for a case.
+fn listed(name: &str) -> &'static [&'static str] {
+    KNOWN_DIFFERENCES
+        .iter()
+        .find(|(prefixes, _, _)| prefixes.iter().any(|p| name.starts_with(p)))
+        .map_or(&[], |(_, categories, _)| categories)
+}
+
+/// With the settings of the routes and streams left out, both relays run over the same file and differ only as
+/// [`KNOWN_DIFFERENCES`] lists. The setting forms that semaphore has and this relay removed start the Go relay alone.
+#[tokio::test]
+async fn both_relays_differ_in_their_defaults_as_accepted() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("\n*** DIFFERENTIAL TEST SKIPPED: docker pull {GO_RELAY_IMAGE} ***\n");
+        return;
+    }
+    let key = decode(TENANT_B64);
+    let ports = [free_port(), free_port()];
+    let dir = default_files(ports, "");
+    let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
+    // (case, method, path, the status of the Go relay, which serves the route)
+    for (name, method, path, served) in [
+        (
+            "default/collector",
+            reqwest::Method::POST,
+            "/v1/data/collector",
+            200,
+        ),
+        (
+            "default/flag-change",
+            reqwest::Method::GET,
+            "/v1/flag/change",
+            200,
+        ),
+        (
+            "default/stream-sse",
+            reqwest::Method::GET,
+            "/stream/v1/sse/flag/change",
+            200,
+        ),
+        (
+            "default/stream-websocket",
+            reqwest::Method::GET,
+            "/stream/v1/ws/flag/change",
+            400,
+        ),
+    ] {
+        let mut statuses = Vec::new();
+        for base in &bases {
+            let request = http
+                .request(method.clone(), format!("{base}{path}"))
+                .header("X-API-Key", &key)
+                .header("content-type", "application/json")
+                .body(if method == reqwest::Method::POST {
+                    r#"{"events":[]}"#
+                } else {
+                    ""
+                });
+            // the status alone: a stream has no end
+            statuses.push(request.send().await.unwrap().status().as_u16());
+        }
+        assert_eq!(statuses, [served, 404], "{name}");
+        assert_eq!(listed(name), ["status"], "{name}");
+    }
+
+    // the Go relay is ready on the removed forms; this relay refuses the same file
+    let ports = [free_port(), free_port()];
+    let old = default_files(
+        ports,
+        "  streams: {sse: true, websocket: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+    );
+    let _pair = stream_pair(old.path(), ports).await;
+    let taken = std::fs::read_to_string(old.path().join("go.yaml")).unwrap();
+    let refused = semaffore_testhelpers::bootstrap(&taken).expect_err("the removed forms");
+    assert_eq!(
+        refused.to_string(),
+        "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true\n\
+         server.streams.sse: the boolean form is removed: write server.streams.sse.enabled: true\n\
+         server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: true",
+        "default/removed-settings"
+    );
+    assert_eq!(listed("default/removed-settings"), ["start"]);
+}
+
+/// A directory with one flag set and a `go.yaml` and `semaffore.yaml` that leave the routes and streams out, at
+/// `ports`; `go_extra` ends the `server` block of the Go relay alone.
+fn default_files(ports: [u16; 2], go_extra: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    // the Go image runs as a non-root user
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    for folder in ["flagsets", "flags"] {
+        std::fs::create_dir(dir.path().join(folder)).unwrap();
+        std::fs::set_permissions(
+            dir.path().join(folder),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    replace_file(
+        &dir.path().join("flagsets/diff.yaml"),
+        &format!(
+            "name: diff\napiKeys: [{}]\nflags:\n  - key: flags/main.yaml\n",
+            decode(TENANT_B64)
+        ),
+    );
+    replace_file(&dir.path().join("flags/main.yaml"), FLAGS);
+    let host = dir.path().display().to_string();
+    for (name, root, port, extra) in [
+        ("go.yaml", "/cfg", ports[0], go_extra),
+        ("semaffore.yaml", host.as_str(), ports[1], ""),
+    ] {
+        replace_file(
+            &dir.path().join(name),
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}"
+            ),
+        );
+    }
+    dir
 }
 
 /// `server.ofrepEventStream.baseUrl` values that the two relays judge differently: (the URL, whether the Go relay is the
