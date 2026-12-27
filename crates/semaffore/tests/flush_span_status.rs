@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::NoWait;
+use semaffore_testhelpers::count;
 use std::sync::Arc;
 
 use opentelemetry::trace::Status;
@@ -12,13 +13,6 @@ use semaffore_core::{
     UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_otel::{OtelTracer, Settings};
-
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
-}
 
 #[derive(Clone, Copy)]
 enum Sink {

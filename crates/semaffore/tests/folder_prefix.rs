@@ -6,6 +6,7 @@
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use semaffore_testhelpers::write_file;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,12 +15,6 @@ use semaffore_core::{Loader, Registry, Status};
 
 fn flag(key: &str) -> String {
     format!("{key}:\n  variations: {{a: 1, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
-}
-
-fn write(root: &Path, key: &str, text: &str) {
-    let path = root.join(key);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
 }
 
 /// The served flag sets with their flag keys after one pass, and how many files are told as not usable.
@@ -65,13 +60,13 @@ async fn the_prefix_of_a_flag_set_source_is_a_folder() {
     let dir = tempfile::tempdir().unwrap();
     for folder in ["team", "team-secret"] {
         let name = folder.replace('-', "");
-        write(
+        write_file(
             dir.path(),
             &format!("{folder}/{name}.yaml"),
             "public: true\nflags:\n  - key: f.yaml\n",
         );
     }
-    write(dir.path(), "f.yaml", &flag("f"));
+    write_file(dir.path(), "f.yaml", &flag("f"));
     for prefix in ["team", "team/"] {
         let sources = format!("flagSets:\n  sources:\n    - {{connection: c, prefix: {prefix}}}\n");
         let (sets, _) = served(dir.path(), &sources).await;
@@ -87,21 +82,21 @@ async fn the_prefix_of_a_flag_set_source_is_a_folder() {
 /// parse.
 fn folders() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "team/own.yaml", &flag("own"));
-    write(dir.path(), "team-secret/other.yaml", &flag("other"));
-    write(
+    write_file(dir.path(), "team/own.yaml", &flag("own"));
+    write_file(dir.path(), "team-secret/other.yaml", &flag("other"));
+    write_file(
         dir.path(),
         "seg/own.yaml",
         "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n",
     );
-    write(dir.path(), "seg-secret/other.yaml", "not: [segments");
+    write_file(dir.path(), "seg-secret/other.yaml", "not: [segments");
     dir
 }
 
 #[tokio::test]
 async fn the_prefix_entries_of_a_flag_set_file_are_folders() {
     let dir = folders();
-    write(
+    write_file(
         dir.path(),
         "sets/x.yaml",
         "public: true\nflags:\n  - prefix: team\nsegments:\n  - prefix: seg\n",

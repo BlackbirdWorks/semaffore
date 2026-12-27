@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::NoSpan;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -14,9 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::{
-    Attr, Component, Registry, ServerStart, Snapshot, Span, SpanEnd, Status, Trace, Tracer,
-};
+use semaffore_core::{Component, Registry, ServerStart, Snapshot, Span, Status, Tracer};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, Traced, ops_router, ops_service, router};
 use semaffore_testhelpers::FixedClock;
@@ -168,18 +167,6 @@ async fn path_cleaning_keeps_the_query_and_leaves_a_connect_alone() {
 /// The route each server span was started with.
 #[derive(Clone, Default)]
 struct Routes(Arc<Mutex<Vec<Option<&'static str>>>>);
-
-struct NoSpan;
-
-impl Span for NoSpan {
-    fn finish(&mut self, _: SpanEnd) {}
-    fn ok(&mut self) {}
-    fn fail(&mut self, _: &str) {}
-    fn trace(&self) -> Trace {
-        Trace::off()
-    }
-    fn set(&mut self, _: &'static str, _: Attr) {}
-}
 
 impl Tracer for Routes {
     fn trusted_caller(&self) -> bool {

@@ -2,6 +2,7 @@
 //! `setVersionLocked` starts a new generation, and a late answer of the old one writes nothing): the evaluation that
 //! asked gets its answer, nobody after it gets that answer from the cache or from a held set.
 
+use semaffore_testhelpers::announced;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
@@ -10,8 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    Bindings, BoxFuture, Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
-    StoreError, Trace,
+    Bindings, BoxFuture, Command, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, Trace,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -79,16 +79,6 @@ impl Store for Gated {
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         self.inner.version(key)
     }
-}
-
-fn announced(version: i64) -> MetaRead {
-    MetaRead::Found(SdkMeta {
-        version: Some(version),
-        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
-        members: Some(1),
-        pending: false,
-        writer: semaffore_core::WriterHints::default(),
-    })
 }
 
 #[cfg(test)]

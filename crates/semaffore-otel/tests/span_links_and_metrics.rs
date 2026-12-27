@@ -1,9 +1,9 @@
 //! Tests for instrumentation scopes, background span links, exception events, and HTTP duration metrics.
 #![cfg(test)]
 
+use semaffore_testhelpers::ManualTicker;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opentelemetry::trace::{SpanId, SpanKind, Status};
@@ -11,28 +11,10 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_config::Sampler;
-use semaffore_core::{
-    Component, Elapsed, ServerStart, SpanEnd, SpanKind as CoreKind, SpanLink, Tracer,
-};
+use semaffore_core::{Component, ServerStart, SpanEnd, SpanKind as CoreKind, SpanLink, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
 const SERVER_SCOPE: &str = "github.com/blackbirdworks/huma-middleware/middleware/tracing";
-
-#[derive(Default)]
-struct ManualClock(AtomicU64);
-
-impl ManualClock {
-    fn advance(&self, by: Duration) {
-        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl Elapsed for ManualClock {
-    fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.0.load(Ordering::SeqCst))
-    }
-}
 
 fn settings(sampler: Option<Sampler>) -> Settings {
     Settings {
@@ -341,10 +323,10 @@ fn http_server_request_duration_metric_records_route_and_status() {
         let metric_exporter = InMemoryMetricExporter::default();
         let reader = PeriodicReader::builder(metric_exporter.clone()).build();
         let meter_provider = SdkMeterProvider::builder().with_reader(reader).build();
-        let clock = Arc::new(ManualClock::default());
+        let clock = Arc::new(ManualTicker::default());
         let tracer = OtelTracer::with_simple_exporter(&settings(None), span_exporter)
             .with_meter_provider(&meter_provider)
-            .with_clock(Arc::<ManualClock>::clone(&clock));
+            .with_clock(Arc::<ManualTicker>::clone(&clock));
 
         let mut span = tracer.server(&start_request(case.method, case.route, case.path));
         clock.advance(case.elapsed);

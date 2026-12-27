@@ -8,6 +8,7 @@ pub mod refused_exporters;
 #[path = "common/refused_s3.rs"]
 pub mod refused_s3;
 
+use semaffore_testhelpers::write_file;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -49,12 +50,6 @@ fn decoded(key: &str) -> String {
 
 fn marker() -> String {
     decoded(MARKER_B64)
-}
-
-fn write(dir: &Path, name: &str, text: &str) {
-    let path = dir.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
 }
 
 struct Ran {
@@ -599,9 +594,9 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
     {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &case.files {
-            write(dir.path(), name, text);
+            write_file(dir.path(), name, text);
         }
-        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
         assert_eq!(ran.code, Some(case.code), "{}: {}", case.name, ran.err);
@@ -804,9 +799,9 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
     for row in every_fault_rows().into_iter().chain(refused_set_rows()) {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &row.files {
-            write(dir.path(), name, text);
+            write_file(dir.path(), name, text);
         }
-        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
         let mut told: Vec<&str> = ran
@@ -830,9 +825,9 @@ fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
     );
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in one(&flags) {
-        write(dir.path(), name, &text);
+        write_file(dir.path(), name, &text);
     }
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
@@ -863,9 +858,9 @@ fn check_counts_the_broken_rules_it_does_not_keep() {
     }
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in one(&flags) {
-        write(dir.path(), name, &text);
+        write_file(dir.path(), name, &text);
     }
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let told: Vec<&str> = ran
@@ -934,7 +929,7 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
     ];
     for row in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", &row.bootstrap);
+        write_file(dir.path(), "bootstrap.yaml", &row.bootstrap);
         let ran = run(&[dir.path().join("bootstrap.yaml").to_str().unwrap()]);
         assert_eq!(ran.code, Some(row.code), "{}: {}", row.name, ran.err);
         assert!(ran.err.contains(row.err), "{}: {}", row.name, ran.err);
@@ -942,7 +937,7 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
     }
     assert_eq!(run(&[]).code, Some(2), "no bootstrap file named");
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let file = dir.path().join("bootstrap.yaml");
     let missing = dir.path().join("none");
     let ran = run(&[file.to_str().unwrap(), missing.to_str().unwrap()]);
@@ -1093,7 +1088,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
         .chain(refused());
     for (name, bootstrap) in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", &bootstrap);
+        write_file(dir.path(), "bootstrap.yaml", &bootstrap);
         let file = dir.path().join("bootstrap.yaml");
         let ran = run(&[file.to_str().unwrap()]);
         let want = Box::pin(start_refusal(&file)).await;
@@ -1119,7 +1114,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
 fn check_warns_of_the_opentelemetry_settings_the_start_only_warns_of() {
     let marker = marker();
     let dir = tempfile::tempdir().unwrap();
-    write(
+    write_file(
         dir.path(),
         "bootstrap.yaml",
         &format!("{BOOTSTRAP}observability:\n  tracing: {{otlpEndpoint: \"{marker}:4317\"}}\n"),
@@ -1154,7 +1149,7 @@ async fn check_tells_what_it_cannot_check() {
     let bootstrap = format!(
         "version: 2\nconnections:\n  control: {{type: file, path: \"{missing}\"}}\n  s: {{type: s3, region: r, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnv: KEY_ID}}, secretAccessKey: {{fromEnv: KEY_SECRET}}}}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], password: {{fromEnv: PASSWORD}}, startup: wait, tls: {{enable: true, caBundleFile: /ca.pem}}}}\n{PLACES}server:\n  listeners:\n    - {{name: api, address: \":1\", tls: {{certFile: /c.pem, keyFile: /k.pem}}}}\nauth:\n  adminKeys: [{{fromEnv: ADMIN}}]\n"
     );
-    write(dir.path(), "bootstrap.yaml", &bootstrap);
+    write_file(dir.path(), "bootstrap.yaml", &bootstrap);
     let file = dir.path().join("bootstrap.yaml");
     let ran = run_with_variables(
         &[file.to_str().unwrap()],
@@ -1257,7 +1252,7 @@ async fn the_start_logs_the_fingerprint_of_the_served_certificate_once() {
     assert_eq!(logs.lines_with("fingerprint_sha256"), 1, "{}", logs.text());
 
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "bootstrap.yaml", &text);
     let ran = run(&[dir.path().join("bootstrap.yaml").to_str().unwrap()]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert!(!format!("{}{}", ran.out, ran.err).contains("fingerprint"));
@@ -1283,14 +1278,14 @@ async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter
         ),
     ];
     for (name, text) in &files {
-        write(dir.path(), name, text);
+        write_file(dir.path(), name, text);
     }
     let root = dir.path().display().to_string();
     let bootstrap = BOOTSTRAP.replace(
         "flagSets:",
         "  dyn: {type: dynamodb, table: t, region: r}\nflagSets:",
     );
-    write(dir.path(), "bootstrap.yaml", &bootstrap);
+    write_file(dir.path(), "bootstrap.yaml", &bootstrap);
     let ran = run(&[dir.path().join("bootstrap.yaml").to_str().unwrap(), &root]);
     let at_root = bootstrap.replace("path: .", &format!("path: {root}"));
     let (accepts, invalid, _) = Box::pin(relay_accepts(&at_root, 1)).await;
@@ -1307,11 +1302,11 @@ async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter
 fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     let dir = tempfile::tempdir().unwrap();
     let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: flagsets/}\n";
-    write(dir.path(), "boot.yaml", boot);
+    write_file(dir.path(), "boot.yaml", boot);
     for folder in ["a", "b"] {
         for (name, text) in one(FLAG) {
             let flag = text.replace("key: f", &format!("key: {folder}"));
-            write(&dir.path().join(folder), name, &flag);
+            write_file(&dir.path().join(folder), name, &flag);
         }
     }
     let boot = dir.path().join("boot.yaml").display().to_string();
@@ -1373,14 +1368,14 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
 fn a_folder_is_not_read_as_a_second_declared_connection() {
     let dir = tempfile::tempdir().unwrap();
     let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n";
-    write(dir.path(), "boot.yaml", boot);
+    write_file(dir.path(), "boot.yaml", boot);
     let set = format!("{PUBLIC}flags:\n  - {{connection: b, key: flags/x.yaml}}\n");
-    write(&dir.path().join("a"), "flagsets/a.yaml", &set);
+    write_file(&dir.path().join("a"), "flagsets/a.yaml", &set);
     let boot = dir.path().join("boot.yaml").display().to_string();
     let a = dir.path().join("a").display().to_string();
     for present in [false, true] {
         if present {
-            write(&dir.path().join("a"), "flags/x.yaml", FLAG);
+            write_file(&dir.path().join("a"), "flags/x.yaml", FLAG);
         }
         let ran = run(&[&boot, &a]);
         assert_eq!(ran.code, Some(0), "{}", ran.err);
@@ -1400,7 +1395,7 @@ fn a_folder_is_not_read_as_a_second_declared_connection() {
 fn a_finding_of_a_file_names_its_connection() {
     let dir = tempfile::tempdir().unwrap();
     let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: flagsets/}\n";
-    write(dir.path(), "boot.yaml", boot);
+    write_file(dir.path(), "boot.yaml", boot);
     let folder = |name: &str| dir.path().join(name);
     let set = |key: &str| {
         format!(
@@ -1408,12 +1403,12 @@ fn a_finding_of_a_file_names_its_connection() {
         )
     };
     // the same files in both: a refused flag file in the one, a readable one with ignored keys in the other
-    write(&folder("a"), "flagsets/a.yaml", &set(&decoded(KEY_A_B64)));
-    write(&folder("a"), "flags/x.yaml", "f:\n  variations: {a: 1}\n");
-    write(&folder("b"), "flagsets/b.yaml", &set(&decoded(KEY_B_B64)));
-    write(&folder("b"), "flags/x.yaml", &format!("{FLAG}  zzz: 1\n"));
+    write_file(&folder("a"), "flagsets/a.yaml", &set(&decoded(KEY_A_B64)));
+    write_file(&folder("a"), "flags/x.yaml", "f:\n  variations: {a: 1}\n");
+    write_file(&folder("b"), "flagsets/b.yaml", &set(&decoded(KEY_B_B64)));
+    write_file(&folder("b"), "flags/x.yaml", &format!("{FLAG}  zzz: 1\n"));
     for name in ["a", "b"] {
-        write(
+        write_file(
             &folder(name),
             "segments/s.yaml",
             "apiVersion: semaphore/v1\nkind: Segments\nzzz: 1\nsegments:\n  - {name: beta, members: [u]}\n",
@@ -1441,7 +1436,7 @@ fn a_finding_of_a_file_names_its_connection() {
 fn a_token_file_of_web_identity_is_named_as_not_checked() {
     let dir = tempfile::tempdir().unwrap();
     let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a, credentials: {type: webIdentity, roleArn: 'arn:aws:iam::1:role/r', tokenFile: /none}}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n";
-    write(dir.path(), "boot.yaml", boot);
+    write_file(dir.path(), "boot.yaml", boot);
     let ran = run(&[&dir.path().join("boot.yaml").display().to_string()]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert!(
@@ -1458,10 +1453,10 @@ fn a_token_file_of_web_identity_is_named_as_not_checked() {
 fn a_key_that_only_a_folder_resolves_is_not_found_for_a_bucket() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("a");
-    write(&root, "flags/a.yaml", FLAG);
+    write_file(&root, "flags/a.yaml", FLAG);
     let boot = dir.path().join("boot.yaml").display().to_string();
     for key in ["flags//a.yaml", "flags/./a.yaml", "./flags/a.yaml"] {
-        write(
+        write_file(
             dir.path(),
             "boot.yaml",
             &format!(
@@ -1476,7 +1471,7 @@ fn a_key_that_only_a_folder_resolves_is_not_found_for_a_bucket() {
             ran.err
         );
     }
-    write(
+    write_file(
         dir.path(),
         "boot.yaml",
         "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\nflagSets:\n  sources:\n    - {connection: a, prefix: ./flagsets/}\n",
@@ -1517,17 +1512,17 @@ fn a_flag_set_key_that_is_also_an_admin_key_is_a_problem() {
     ];
     for row in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(
+        write_file(
             dir.path(),
             "boot.yaml",
             &format!("{BOOTSTRAP}auth:\n  adminKeys: [{}]\n", row.admin),
         );
-        write(
+        write_file(
             dir.path(),
             "flagsets/a.yaml",
             &set(&format!("apiKeys: [{marker}]\n"), "flags/a.yaml"),
         );
-        write(dir.path(), "flags/a.yaml", FLAG);
+        write_file(dir.path(), "flags/a.yaml", FLAG);
         let ran = run_with_variables(
             &[
                 &dir.path().join("boot.yaml").display().to_string(),
@@ -1563,14 +1558,14 @@ fn a_key_of_the_flags_block_that_is_also_an_admin_key_is_told_once() {
     let marker = marker();
     for row in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(
+        write_file(
             dir.path(),
             "boot.yaml",
             &format!(
                 "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflags:\n  sources:\n    - {{connection: control, key: flags/a.yaml}}\n  apiKeys: [{marker}]\nauth:\n  adminKeys: [{marker}]\n"
             ),
         );
-        write(dir.path(), "flags/a.yaml", FLAG);
+        write_file(dir.path(), "flags/a.yaml", FLAG);
         let boot = dir.path().join("boot.yaml").display().to_string();
         let folder = dir.path().display().to_string();
         let mut args = vec![boot.as_str()];
@@ -1610,8 +1605,8 @@ fn a_refused_argument_cannot_forge_a_line() {
 #[test]
 fn an_empty_set_file_is_not_told_as_no_set_file() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
-    write(dir.path(), "flagsets/a.yaml", "");
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "flagsets/a.yaml", "");
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     assert_eq!(ran.code, Some(1), "{}", ran.err);
@@ -1624,10 +1619,10 @@ fn an_empty_set_file_is_not_told_as_no_set_file() {
 #[test]
 fn a_flag_file_named_as_the_bootstrap_file_cannot_forge_a_line() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let bucket = dir.path().join("bucket");
-    write(&bucket, "flagsets/a.yaml", &set(PUBLIC, "bootstrap.yaml"));
-    write(
+    write_file(&bucket, "flagsets/a.yaml", &set(PUBLIC, "bootstrap.yaml"));
+    write_file(
         &bucket,
         "bootstrap.yaml",
         "\"a\\nwarning: forged\":\n  variations: {a: 1}\n",
@@ -1651,7 +1646,7 @@ fn a_flag_file_named_as_the_bootstrap_file_cannot_forge_a_line() {
 fn check_tells_that_no_store_is_dialled() {
     let dir = tempfile::tempdir().unwrap();
     for startup in ["", ", startup: skip"] {
-        write(
+        write_file(
             dir.path(),
             "boot.yaml",
             &with_connection(&format!(
@@ -1675,7 +1670,7 @@ fn check_tells_that_no_store_is_dialled() {
 async fn a_source_with_only_a_connection_is_the_whole_connection() {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in one(FLAG) {
-        write(dir.path(), name, &text);
+        write_file(dir.path(), name, &text);
     }
     let whole = BOOTSTRAP.replace(", prefix: flagsets/", "");
     assert_ne!(whole, BOOTSTRAP);
@@ -1683,7 +1678,7 @@ async fn a_source_with_only_a_connection_is_the_whole_connection() {
     let at_root = whole.replace("path: .", &format!("path: {root}"));
     // outside the connection, or it would be a set file too
     let beside = tempfile::tempdir().unwrap();
-    write(beside.path(), "bootstrap.yaml", &at_root);
+    write_file(beside.path(), "bootstrap.yaml", &at_root);
     let file = beside.path().join("bootstrap.yaml");
     let ran = run(&[file.to_str().unwrap(), root]);
     assert!(
@@ -1703,15 +1698,15 @@ async fn a_source_with_only_a_connection_is_the_whole_connection() {
 #[test]
 fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound() {
     let dir = tempfile::tempdir().unwrap();
-    write(
+    write_file(
         dir.path(),
         "flagsets/a.yaml",
         "apiKeys: []\ncolour: red\nflags:\n  - prefix: more\n",
     );
     for at in 0..=1000 {
-        write(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");
+        write_file(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");
     }
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let of_prefix: Vec<&str> = ran
@@ -1964,10 +1959,10 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
 #[test]
 fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let entries = "  - {}\n".repeat(25);
     let set = format!("public: true\nflags:\n{entries}");
-    write(dir.path(), "flagsets/a.yaml", &set);
+    write_file(dir.path(), "flagsets/a.yaml", &set);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     assert_eq!(ran.code, Some(1), "{}", ran.err);
@@ -2000,9 +1995,9 @@ fn check_tells_every_fault_class_of_every_file_kind() {
     let mut wrong = Vec::new();
     for row in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         for (name, text) in &row.files {
-            write(dir.path(), name, text);
+            write_file(dir.path(), name, text);
         }
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
@@ -2172,9 +2167,9 @@ fn check_tells_every_fault_at_once() {
         .chain(together_file_cases(&marker));
     for row in rows {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         for (name, text) in &row.files {
-            write(dir.path(), name, text);
+            write_file(dir.path(), name, text);
         }
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
@@ -2229,9 +2224,9 @@ fn check_tells_every_fault_beside_every_other() {
 /// The output of a row that is not the one it wants.
 fn wrong_of(row: &Whole, marker: &str) -> Option<String> {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     for (name, text) in row.files {
-        write(dir.path(), name, &text.replace("MARKER", marker));
+        write_file(dir.path(), name, &text.replace("MARKER", marker));
     }
     let root = dir.path().to_string_lossy();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), &root]);
@@ -2286,9 +2281,9 @@ fn check_tells_the_fault_the_start_stops_at() {
         .map(|row| (row.name, row.files));
     for (name, files) in whole.chain(matrix).chain(together) {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         for (file, text) in &files {
-            write(dir.path(), file, text);
+            write_file(dir.path(), file, text);
         }
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
@@ -3393,7 +3388,7 @@ fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
     ];
     for (name, text, want) in many {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "bootstrap.yaml", &text);
+        write_file(dir.path(), "bootstrap.yaml", &text);
         let root = dir.path().to_str().unwrap();
         let ran = run(&[&format!("{root}/bootstrap.yaml")]);
         let missing: Vec<&str> = want
@@ -3415,7 +3410,7 @@ fn check_tells_no_key_below_a_secret_setting() {
     let text = format!(
         "{BOOTSTRAP}auth:\n  adminKeys:\n    - {{{marker}: null}}\n    - {{{marker}: 1, {marker}: 2}}\n"
     );
-    write(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "bootstrap.yaml", &text);
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     assert_eq!(ran.code, Some(1), "{}", ran.err);
     assert!(!ran.err.contains(&marker), "{}", ran.err);
@@ -3438,9 +3433,9 @@ fn check_tells_a_scheduled_percentage_rule_only_where_no_refused_share_makes_it(
     );
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in one(&flags) {
-        write(dir.path(), name, &text);
+        write_file(dir.path(), name, &text);
     }
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
@@ -3492,7 +3487,7 @@ fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
         } else {
             format!("{connections}{}flagSets:{sets}", case.added)
         };
-        write(dir.path(), "bootstrap.yaml", &text);
+        write_file(dir.path(), "bootstrap.yaml", &text);
         let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
         assert_eq!(
             (
@@ -3511,13 +3506,13 @@ fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
 #[test]
 fn check_tells_a_set_file_without_keys_once() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
-    write(
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(
         dir.path(),
         "flagsets/a.yaml",
         "flags:\n  - key: flags/a.yaml\n",
     );
-    write(dir.path(), "flags/a.yaml", FLAG);
+    write_file(dir.path(), "flags/a.yaml", FLAG);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let told = ran
@@ -3533,8 +3528,8 @@ fn check_tells_a_set_file_without_keys_once() {
 fn check_names_the_folders_it_does_not_read_beside_a_missing_one() {
     let dir = tempfile::tempdir().unwrap();
     let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n    - {connection: two, prefix: src/}\n";
-    write(dir.path(), "bootstrap.yaml", text);
-    write(dir.path(), "there/src/a.yaml", PUBLIC);
+    write_file(dir.path(), "bootstrap.yaml", text);
+    write_file(dir.path(), "there/src/a.yaml", PUBLIC);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[
         &format!("{root}/bootstrap.yaml"),
@@ -3560,7 +3555,7 @@ fn check_warns_of_what_the_start_warns_of() {
     let text = format!(
         "{connections}  cache: {{type: valkey, addresses: [\"a:1\"], password: {{fromEnv: PW}}}}\nflagSets:{sets}server:\n  listeners:\n    - {{name: api, address: \":1031\", maxConnections: 5}}\n"
     );
-    write(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "bootstrap.yaml", &text);
     let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
     let told = [
         "connections.cache: valkey password is sent without TLS",
@@ -3578,9 +3573,9 @@ fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
     let text = format!(
         "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{{\"}}\n"
     );
-    write(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "bootstrap.yaml", &text);
     let file = "public: true\nflags:\n  - key: /flags/a.yaml\n";
-    write(dir.path(), "flagsets/a.yaml", file);
+    write_file(dir.path(), "flagsets/a.yaml", file);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
@@ -3615,7 +3610,7 @@ fn check_tells_each_fault_of_an_exporter_of_a_loaded_file_once() {
         let text = format!(
             "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, {settings}}}\n"
         );
-        write(dir.path(), "bootstrap.yaml", &text);
+        write_file(dir.path(), "bootstrap.yaml", &text);
         let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
         let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
         let got = [
@@ -3675,7 +3670,7 @@ fn check_warns_of_nothing_that_a_refused_value_decides() {
         let text = format!(
             "{connections}  {connection}\nflagSets:{sets}server:\n  listeners:\n    - {listeners}\n"
         );
-        write(dir.path(), "bootstrap.yaml", &text);
+        write_file(dir.path(), "bootstrap.yaml", &text);
         let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
         let told = [
             "valkey password is sent without TLS",
@@ -3694,7 +3689,7 @@ fn check_names_the_place_the_file_has() {
     let text = format!(
         "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {{Dialer: {{Timeout: 5s}}}}}}\nflagSets:{sets}server:\n  listeners:\n    - ops\n    - {{name: api, address: \":1031\"}}\n"
     );
-    write(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "bootstrap.yaml", &text);
     let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
     let got = [
         "server.listeners[1].address: the address is not bound",
@@ -3731,7 +3726,7 @@ fn check_tells_no_refused_key_as_ignored() {
         let text = format!(
             "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {client}}}\nflagSets:{sets}"
         );
-        write(dir.path(), "bootstrap.yaml", &text);
+        write_file(dir.path(), "bootstrap.yaml", &text);
         let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
         for key in keys {
             let key = format!("connections.v.client.{key}");
@@ -3748,10 +3743,10 @@ fn check_tells_no_refused_key_as_ignored() {
 #[test]
 fn check_keeps_the_fault_of_a_flag_named_like_a_place() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     let flags = "'line 2[0]: foo': {variations: {a: 1}}\nfoo: {variations: {a: 1}}\n";
-    write(dir.path(), "flags/a.yaml", flags);
-    write(
+    write_file(dir.path(), "flags/a.yaml", flags);
+    write_file(
         dir.path(),
         "flagsets/a.yaml",
         "public: true\nflags:\n  - key: flags/a.yaml\n",
@@ -3776,12 +3771,12 @@ fn check_says_what_it_neither_binds_nor_reads() {
     }
     let dir = tempfile::tempdir().unwrap();
     let listener = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n";
-    write(
+    write_file(
         dir.path(),
         "bootstrap.yaml",
         &format!("{BOOTSTRAP}{listener}"),
     );
-    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
     let bootstrap = format!("{}/bootstrap.yaml", dir.path().display());
     let folder = dir.path().display().to_string();
     let lines = [
@@ -3811,10 +3806,10 @@ fn check_says_what_it_neither_binds_nor_reads() {
 #[test]
 fn check_names_no_key_below_a_value_of_a_json_flag_file() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
-    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
     let file = r#"{"a":{"variations":{"on1":{"member-zz":1,"member-zz":2}},"defaultRule":{"variation":"on1"}}}"#;
-    write(dir.path(), "flags/a.yaml", file);
+    write_file(dir.path(), "flags/a.yaml", file);
     let folder = dir.path().display().to_string();
     let ran = run(&[&format!("{folder}/bootstrap.yaml"), &folder]);
     let told =
@@ -3835,9 +3830,9 @@ fn check_names_no_key_below_a_value_of_a_json_flag_file() {
 fn check_reports_a_broken_segment_query_of_a_scheduled_step() {
     let dir = tempfile::tempdir().unwrap();
     let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      targeting:\n        - {name: vip, query: 'plan eqq \"pro\" and targetingKey in segment(\"beta\")', variation: b}\n";
-    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
-    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
-    write(dir.path(), "flags/a.yaml", flag);
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write_file(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    write_file(dir.path(), "flags/a.yaml", flag);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
     assert_eq!(ran.code, Some(1), "{}", ran.err);

@@ -2,9 +2,10 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::ManualTicker;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -16,22 +17,6 @@ use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use semaffore_core::{Component, Elapsed, Tracer};
 use semaffore_otel::export_state::{Observed, StateMetricExporter, StateSpanExporter};
 use semaffore_otel::{OtelTracer, Settings, Variables};
-
-#[derive(Default)]
-struct ManualClock(AtomicU64);
-
-impl ManualClock {
-    fn advance(&self, by: Duration) {
-        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl Elapsed for ManualClock {
-    fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.0.load(Ordering::SeqCst))
-    }
-}
 
 #[derive(Debug)]
 struct FlakyExporter {
@@ -165,8 +150,8 @@ async fn run_state_case(
 ) {
     let name = case.name;
     let down = Arc::new(AtomicBool::new(false));
-    let clock = Arc::new(ManualClock::default());
-    let clock_port: Arc<dyn Elapsed> = Arc::<ManualClock>::clone(&clock);
+    let clock = Arc::new(ManualTicker::default());
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let spans = StateSpanExporter::with_clock(
         FlakyExporter {
             down: Arc::clone(&down),
