@@ -49,7 +49,7 @@ These Semaphore keys are accepted so shared bootstrap files keep loading; Semaff
 - `segments.resolver.shutdownGrace`
 - `connections.<name>.pipelining` and `connections.<name>.blockingPipeline` on Valkey (the client pipelines by itself)
 - Any unused connection of an unimplemented type (`redis`, `mongodb`, `postgresql`, `dynamodb`, `http`, `github`, `gitlab`, `bitbucket`, `googleStorage`, `azureBlobStorage`, `kubernetesConfigMap`, `kinesis`, `sqs`, `redshift`)
-- Any exporter kind other than `valkey`, any exporter after the first `valkey` exporter, and the `valkey` exporter keys `readConnection`, `maxBytes`, `blockTimeout`, and non-`dropNewest` `overflowPolicy`
+- Any exporter kind other than `valkey`, and the `valkey` exporter keys `readConnection`, `maxBytes`, `blockTimeout`, and non-`dropNewest` `overflowPolicy`
 - Unsupported keys inside connection `client` blocks (only `retryMode` is applied for S3)
 
 ## Keys refused at startup

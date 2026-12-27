@@ -8,7 +8,7 @@ To read Valkey flag usage counters from your control plane or reporting service,
 
 ## Valkey usage exporter
 
-Configure one `kind: valkey` exporter in `exporters:`. Semaffore serves the first Valkey exporter by name; other exporter kinds (such as `s3`, `webhook`, `kafka`, `file`) and any additional exporters are ignored with a startup warning.
+Configure a `kind: valkey` exporter in `exporters:`. Every `valkey` exporter runs: two exporters that write to the same store with the same `keyPrefix` count every use twice. Exporters of the other kinds of semaphore (such as `s3`, `webhook`, `kafka`, `file`) are ignored with a startup warning.
 
 ```yaml
 exporters:

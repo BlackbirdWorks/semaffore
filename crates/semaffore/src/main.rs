@@ -77,7 +77,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // kept until the runtime is gone: its drop writes the lines that are still queued
+    // kept until the runtime is gone, then asked to write the lines that are still queued
     let mut program = app::Program {
         allocator: Some(ALLOCATOR_NAME),
         log: None,
@@ -107,7 +107,9 @@ fn main() -> ExitCode {
         .map(|err| format!("semaffore: {}\n", err.report()));
     let log = program.log.take();
     let written = last_lines(hard_stop, move || {
-        drop(log);
+        if let Some(log) = log {
+            log.write_out();
+        }
         if let Some(reason) = reason {
             let _ = std::io::stderr().write_all(reason.as_bytes());
         }

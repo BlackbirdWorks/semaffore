@@ -141,7 +141,7 @@ impl Write for Gate {
     }
 }
 
-/// The queue is full when the drop begins: it asks the queue again until there is room, and every line that the queue
+/// The queue is full when the wait begins: it asks the queue again until there is room, and every line that the queue
 /// took is written when it returns.
 #[tokio::test]
 async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
@@ -165,7 +165,7 @@ async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     let status = Status::new();
     status.set_line_drops(output.drops());
     assert_eq!(status.dropped_log_lines(), Some(1));
-    let dropping = std::thread::spawn(move || drop(output));
+    let dropping = std::thread::spawn(move || output.write_out());
     // the drop counts each time it finds the queue full
     let asked = wait_until(Duration::from_millis(1), async || {
         status.dropped_log_lines() > Some(1)
@@ -301,7 +301,7 @@ async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
     writer.write_all(b"").unwrap();
     writer.write_all(b"one\n").unwrap();
     in_write.recv_timeout(test_timeout()).unwrap();
-    let dropping = std::thread::spawn(move || drop(output));
+    let dropping = std::thread::spawn(move || output.write_out());
     // a window for a wrong return, not a wait for something to happen
     let returned = tokio::time::timeout(
         Duration::from_secs(3),
@@ -313,6 +313,22 @@ async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
     dropping.join().unwrap();
     assert!(!returned, "the drop returned with a line unwritten");
     assert_eq!(*written.lock().unwrap(), b"one\n");
+}
+
+/// A drop, as of a future that is cancelled, returns although the writer takes nothing: it never holds a runtime thread
+/// for good.
+#[tokio::test]
+async fn a_drop_does_not_wait_for_a_writer_that_takes_nothing() {
+    let (gate, in_write, release, _written) = gate();
+    let output = Output::new(gate, 16);
+    let release = release;
+    output.writer().write_all(b"one\n").unwrap();
+    in_write.recv_timeout(test_timeout()).unwrap();
+    let dropping = std::thread::spawn(move || drop(output));
+    let returned = wait_until(Duration::from_millis(20), async || dropping.is_finished()).await;
+    drop(release);
+    dropping.join().unwrap();
+    assert!(returned, "the drop waited for the writer");
 }
 
 /// The close of an output leaves the runtime thread to other tasks while it waits for the writer.

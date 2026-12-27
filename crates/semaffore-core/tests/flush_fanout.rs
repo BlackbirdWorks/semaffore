@@ -4,13 +4,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use semaffore_core::{
     BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, UsageError, UsageLedger,
     UsageRecord, UsageSink,
 };
-use semaffore_testhelpers::NoWait;
-use tokio::sync::{Notify, Semaphore};
+use semaffore_testhelpers::{ManualWaiter, NoWait, wait_until};
+use tokio::sync::{Notify, Semaphore, watch};
 
 /// A store that takes a batch, fails, or holds the call until it is let go; `entered` tells that a call is held.
 struct Store {
@@ -250,4 +251,98 @@ async fn a_dropped_flusher_leaves_no_queue() {
     let stats = second.stats();
     drop(second);
     assert_eq!(Arc::strong_count(&stats), 1);
+}
+
+/// An exporter with a long interval beside a fast one sends early when `maxEventInMemory` records wait, so its bound
+/// is not passed however many hours go by.
+#[tokio::test]
+async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", ["x", "y"].into_iter());
+    let stores = [Arc::new(Store::default()), Arc::new(Store::default())];
+    let [at, bt] = &stores;
+    let fast = Flusher::new(
+        "fast",
+        Arc::clone(&ledger),
+        Arc::<Store>::clone(at),
+        settings(None),
+    );
+    let slow = Arc::new(fast.another(
+        "slow",
+        Arc::<Store>::clone(bt),
+        FlushSettings {
+            interval: Duration::from_hours(24),
+            max_in_memory: 4,
+            ..settings(Some(8))
+        },
+    ));
+    // never ticked: every write of the slow one is an early one
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn({
+        let (slow, waiter) = (Arc::clone(&slow), Arc::clone(&waiter));
+        async move { slow.run(&*waiter, stopped).await }
+    });
+    let total = |store: &Store| store.applied().iter().map(|(_, n)| n).sum::<i64>();
+    for hour in 1..=50 {
+        counters.count("x", hour * 3600);
+        counters.count("y", hour * 3600);
+        fast.flush(&NoWait).await;
+        // two hours are four records
+        let sent = hour % 2 != 0
+            || wait_until(Duration::from_millis(1), async || total(bt) == 2 * hour).await;
+        if !sent {
+            break;
+        }
+    }
+    let early = (total(at), total(bt), slow.stats().dropped(), waiter.waits());
+    stop.send(true).unwrap();
+    running.await.unwrap();
+    assert_eq!(early, (100, 100, 0, 1));
+}
+
+/// Let the task of a flusher run until it waits again, without moving the paused clock.
+async fn let_run() {
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A store that fails is not asked again by every drain: the early flush pauses one second, then two.
+#[tokio::test(start_paused = true)]
+async fn a_failed_early_flush_pauses_the_next_one() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", std::iter::once("x"));
+    let down = Arc::new(Store::default());
+    down.down.store(true, Ordering::SeqCst);
+    let fast = Flusher::new(
+        "fast",
+        Arc::clone(&ledger),
+        Arc::new(Store::default()),
+        settings(None),
+    );
+    let slow = Arc::new(fast.another(
+        "slow",
+        down,
+        FlushSettings {
+            max_in_memory: 1,
+            ..settings(None)
+        },
+    ));
+    let (_stop, stopped) = watch::channel(false);
+    let running = tokio::spawn({
+        let slow = Arc::clone(&slow);
+        async move { slow.run(&ManualWaiter::new(), stopped).await }
+    });
+    let mut tries = Vec::new();
+    // the time that passes before each drain of the other exporter
+    for (at, millis) in [0, 0, 999, 1, 1_999, 1].into_iter().enumerate() {
+        tokio::time::advance(Duration::from_millis(millis)).await;
+        counters.count("x", i64::try_from(at).unwrap());
+        fast.flush(&NoWait).await;
+        let_run().await;
+        tries.push(slow.stats().flushes());
+    }
+    running.abort();
+    assert_eq!(tries, [1, 1, 1, 2, 2, 3]);
 }

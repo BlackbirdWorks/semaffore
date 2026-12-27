@@ -314,8 +314,8 @@ pub async fn run_announcing(
 pub struct Program {
     /// The global allocator, for the start log; none when the caller did not say.
     pub allocator: Option<&'static str>,
-    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more: dropping it writes the
-    /// lines that are still queued.
+    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more, then call
+    /// [`logs::Output::write_out`]: a plain drop waits about a second at most for the queued lines.
     pub log: Option<logs::Output>,
 }
 

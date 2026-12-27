@@ -50,9 +50,10 @@ pub const QUEUED_LINES: usize = 16_384;
 
 /// The thread that writes the log and its queue: a thread that logs hands its line over and never waits for the writer.
 ///
-/// Dropping it waits until every line that the queue took is written, however long the writer takes, so that the last
-/// lines of the process are not lost: semaphore writes each line before it goes on. A reader of the log that stays open
-/// and takes nothing holds the drop, as it holds semaphore. Keep it until nothing logs any more.
+/// [`Output::write_out`] and [`Output::close`] wait until every line that the queue took is written, however long the
+/// writer takes, so that the last lines of the process are not lost: semaphore writes each line before it goes on. A
+/// reader of the log that stays open and takes nothing holds them, as it holds semaphore. A plain drop waits about a
+/// second at most, so that a future that is cancelled never holds a runtime thread. Keep it until nothing logs any more.
 ///
 /// ```
 /// use std::io::Write as _;
@@ -69,10 +70,10 @@ pub struct Output {
     reached: Mutex<Receiver<()>>,
 }
 
-/// How long the drop of an [`Output`] waits before it asks a full queue again.
+/// How long [`Output::write_out`] waits before it asks a full queue again.
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
 
-/// The mark that the drop of an [`Output`] queues behind the lines. A formatted line ends with a line feed, so no
+/// The mark that [`Output::write_out`] queues behind the lines. A formatted line ends with a line feed, so no
 /// formatter writes this; an empty write of a caller of [`Output::writer`] is not taken for it.
 const MARK: &[u8] = b"\0semaffore-log-mark\0";
 
@@ -102,8 +103,34 @@ impl<W: Write> Write for Marked<W> {
     }
 }
 
-impl Drop for Output {
-    fn drop(&mut self) {
+impl Output {
+    /// A thread that writes to `writer`, with a queue of `lines`.
+    #[must_use]
+    pub fn new<W: Write + Send + 'static>(writer: W, lines: usize) -> Self {
+        let (sender, reached) = std::sync::mpsc::channel();
+        let (writer, flush) = NonBlockingBuilder::default()
+            .lossy(true)
+            .buffered_lines_limit(lines)
+            .thread_name("semaffore-log")
+            .finish(Marked {
+                writer,
+                reached: sender,
+            });
+        Self {
+            drops: writer.error_counter(),
+            writer,
+            _flush: flush,
+            reached: Mutex::new(reached),
+        }
+    }
+
+    /// Wait, on this thread, until every line that the queue took is written, however long the writer takes, then end
+    /// the output. Not for async code: see [`Self::close`].
+    ///
+    /// ```
+    /// semaffore::logs::Output::new(std::io::sink(), 16).write_out();
+    /// ```
+    pub fn write_out(mut self) {
         // the guard of the library gives up after about a second: the wait for the queued lines is here, before it
         let reached = self
             .reached
@@ -126,31 +153,9 @@ impl Drop for Output {
             }
         }
     }
-}
 
-impl Output {
-    /// A thread that writes to `writer`, with a queue of `lines`.
-    #[must_use]
-    pub fn new<W: Write + Send + 'static>(writer: W, lines: usize) -> Self {
-        let (sender, reached) = std::sync::mpsc::channel();
-        let (writer, flush) = NonBlockingBuilder::default()
-            .lossy(true)
-            .buffered_lines_limit(lines)
-            .thread_name("semaffore-log")
-            .finish(Marked {
-                writer,
-                reached: sender,
-            });
-        Self {
-            drops: writer.error_counter(),
-            writer,
-            _flush: flush,
-            reached: Mutex::new(reached),
-        }
-    }
-
-    /// [`drop`] on a blocking thread, for async code: it returns when the queued lines are written, and the runtime
-    /// thread does other work meanwhile.
+    /// [`Self::write_out`] on a blocking thread, for async code: it returns when the queued lines are written, and the
+    /// runtime thread does other work meanwhile.
     ///
     /// ```
     /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -159,8 +164,8 @@ impl Output {
     /// # });
     /// ```
     pub async fn close(self) {
-        // a task that is cancelled by a runtime that ends drops the closure, and with it the output, right there
-        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
+        // a runtime that ends before the task starts drops the output right there, with the bounded wait of a drop
+        let _ = tokio::task::spawn_blocking(move || self.write_out()).await;
     }
 
     /// The writer for [`layer`].

@@ -242,7 +242,7 @@ twice.
 | `exporters.<name>.keyPrefix` | text without braces | `semaphore:usage` | Start of the usage keys. |
 | `exporters.<name>.meta` | mapping of texts | none | Accepted; a Valkey exporter does nothing with it. |
 | `exporters.<name>.flushInterval` | duration, 100ms or more | `60s` | Time between two writes. |
-| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. |
+| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`. |
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |
@@ -384,7 +384,7 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `connections.<name>.flagFiles`, `connections.<name>.flagFiles[].key`, `connections.<name>.flagFiles[].prefix` | No flag files are read through Valkey. |
 
 `maxRequestsPerSecond` of a `valkey` connection is ignored too. An exporter of a kind other than `valkey` is ignored
-whole. Every `valkey` exporter runs.
+whole. Every `valkey` exporter runs; two that write to the same store with the same `keyPrefix` count every use twice.
 
 ## Refused keys
 
