@@ -847,11 +847,9 @@ impl ValkeyStore {
             match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
-                    if asking && !self.still_away(key, source.as_deref()).await {
-                        self.endpoint.shards.doubt();
-                        return Err(ScanEnd::Moved(StoreError::Unavailable));
-                    }
-                    if unpinned && self.primary_changed(before.as_ref(), slot).await {
+                    if (asking && !self.still_away(key, source.as_deref()).await)
+                        || (unpinned && self.primary_changed(before.as_ref(), slot).await)
+                    {
                         self.endpoint.shards.doubt();
                         return Err(ScanEnd::Moved(StoreError::Unavailable));
                     }

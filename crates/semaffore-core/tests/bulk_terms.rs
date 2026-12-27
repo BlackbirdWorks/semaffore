@@ -197,7 +197,7 @@ later: {disable: true, variations: {on: true, off: false}, targeting: [{query: '
         let answers =
             evaluate_many_in(&set, &wanted, &context, &Fixed, &mut Child::default()).await;
         for (flag, outcome) in &answers {
-            let (variation, reason) = match flag.as_ref() {
+            let (variation, reason) = match *flag {
                 "retired" => ("SdkDefault", Reason::Disabled),
                 _ => ("on", Reason::TargetingMatch),
             };

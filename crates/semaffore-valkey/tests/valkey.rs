@@ -2093,39 +2093,7 @@ async fn the_start_check_probes_the_commands_the_declared_segments_need() {
     }
     let lookup = seg("lookup", "k:lookup", false, None);
     let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
-    let held = ProbeSegment {
-        hold: true,
-        ..lookup.clone()
-    };
     let rows = [
-        Row {
-            name: "no SCARD with a held lookup set",
-            denied: &["-scard"],
-            extra: "",
-            segments: vec![held.clone()],
-            want: Check::Failed(Class::Permission, "SCARD"),
-        },
-        Row {
-            name: "no SSCAN with a held lookup set",
-            denied: &["-sscan"],
-            extra: "",
-            segments: vec![held],
-            want: Check::Failed(Class::Permission, "SSCAN"),
-        },
-        Row {
-            name: "no SCARD with a lookup set that is not held",
-            denied: &["-scard"],
-            extra: "",
-            segments: vec![lookup.clone()],
-            want: Check::Passed,
-        },
-        Row {
-            name: "no SCARD and no SMISMEMBER with a snapshot",
-            denied: &["-scard", "-smismember"],
-            extra: "",
-            segments: vec![snapshot.clone()],
-            want: Check::Passed,
-        },
         Row {
             name: "all allowed",
             denied: &[],
@@ -2195,6 +2163,53 @@ async fn the_start_check_probes_the_commands_the_declared_segments_need() {
     ];
     for row in rows {
         let (got, _) = probe_with("probe-table", row.denied, row.extra, &row.segments).await;
+        assert_eq!(got, row.want, "{}", row.name);
+    }
+}
+
+/// `SCARD` and `SSCAN` are asked for a lookup set that is held, and no lookup command for a snapshot.
+#[tokio::test]
+async fn the_start_check_asks_a_held_set_and_a_snapshot_for_what_they_send() {
+    struct Row {
+        name: &'static str,
+        denied: &'static [&'static str],
+        segment: ProbeSegment,
+        want: Check,
+    }
+    let lookup = seg("lookup", "k:lookup", false, None);
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let held = ProbeSegment {
+        hold: true,
+        ..lookup.clone()
+    };
+    let rows = [
+        Row {
+            name: "no SCARD with a held lookup set",
+            denied: &["-scard"],
+            segment: held.clone(),
+            want: Check::Failed(Class::Permission, "SCARD"),
+        },
+        Row {
+            name: "no SSCAN with a held lookup set",
+            denied: &["-sscan"],
+            segment: held,
+            want: Check::Failed(Class::Permission, "SSCAN"),
+        },
+        Row {
+            name: "no SCARD with a lookup set that is not held",
+            denied: &["-scard"],
+            segment: lookup,
+            want: Check::Passed,
+        },
+        Row {
+            name: "no SCARD and no SMISMEMBER with a snapshot",
+            denied: &["-scard", "-smismember"],
+            segment: snapshot,
+            want: Check::Passed,
+        },
+    ];
+    for row in rows {
+        let (got, _) = probe_with("probe-held", row.denied, "", &[row.segment]).await;
         assert_eq!(got, row.want, "{}", row.name);
     }
 }
@@ -5449,7 +5464,7 @@ async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
         .flat_map(|n| [(n.as_str(), "alice"), (n.as_str(), "bob")])
         .collect();
     let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
-    let mut failed = 0;
+    let mut failed = 0_usize;
     for (name, id) in wanted {
         let subject = Value::String(id.to_owned());
         let answer = (
@@ -5462,7 +5477,7 @@ async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
             SegmentState::NotMember
         };
         if answer == (SegmentState::Unknown, true) {
-            failed += 1;
+            failed = failed.saturating_add(1);
         } else {
             assert_eq!(answer, (stored, false), "{at}: {name}: {id}");
         }

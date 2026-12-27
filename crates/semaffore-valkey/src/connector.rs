@@ -359,8 +359,9 @@ impl Dial {
             match Box::pin(AssertUnwindSafe(self.step()).catch_unwind()).await {
                 Ok(true) => return,
                 Ok(false) => {}
-                Err(_) => {
-                    tracing::error!(connection = %self.name, "the valkey dial panicked: the connection is dialled again");
+                Err(payload) => {
+                    let panic = semaffore_core::panic_message(&*payload);
+                    tracing::error!(connection = %self.name, panic, "the valkey dial panicked: the connection is dialled again");
                     self.phases
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));
                     self.phases.classed(None);

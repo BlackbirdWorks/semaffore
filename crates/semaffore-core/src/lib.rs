@@ -57,7 +57,7 @@ pub use events::{
 pub use flush::{
     ExporterState, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings,
 };
-pub use guard::{guarded, guarded_call, pause};
+pub use guard::{guarded, guarded_call, panic_message, pause};
 pub use inprocess::{
     Builds, Configuration, EncodeError, FlagChange, InProcess, InlineLimits, ShownEnrichment,
 };

@@ -194,7 +194,7 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
     }
 }
 
-/// Makes a panic one log line with its location and without its text, which may hold request or file content.
+/// Makes a panic one log line with its location and its message (Go logs it too).
 ///
 /// Until a logger is set, the hook that was there before tells the panic.
 pub fn log_panics() {
@@ -207,7 +207,8 @@ pub fn log_panics() {
         let location = panic
             .location()
             .map_or_else(String::new, ToString::to_string);
-        tracing::error!(location = %location, "panic");
+        let panic = semaffore_core::panic_message(panic.payload());
+        tracing::error!(location = %location, panic, "panic");
     }));
 }
 

@@ -6,11 +6,11 @@ use semaffore::app::log_panics;
 use semaffore_core::guarded_call;
 use semaffore_testhelpers::capture_logs;
 
-/// `marker-in-the-panic-text`: stands for request or file content that a panic text could hold.
+/// `marker-in-the-panic-text`
 const MARKER_B64: &str = "bWFya2VyLWluLXRoZS1wYW5pYy10ZXh0";
 
 #[test]
-fn a_panic_in_a_task_is_logged_with_its_location_and_name_and_without_its_text() {
+fn a_panic_in_a_task_is_logged_with_its_location_name_and_message() {
     let log = capture_logs();
     log_panics();
     let marker = base64::engine::general_purpose::STANDARD
@@ -25,8 +25,9 @@ fn a_panic_in_a_task_is_logged_with_its_location_and_name_and_without_its_text()
             log.lines_with("panic_log.rs:"),
             log.lines_with("a background task panicked; it goes on"),
             log.lines_with("the task of the row"),
+            // the line of the hook and the line of the task
             log.lines_with(&marker)
         ),
-        (2, 1, 1, 1, 0)
+        (2, 1, 1, 1, 2)
     );
 }
