@@ -21,7 +21,7 @@ env:
 jobs:
   # Miri on the pure crates: the golden and corpus tests read a spread sample (about SEMAFFORE_SAMPLE rows). The config
   # crate takes the longest, so its test targets are split by first letter; the last pattern takes every other name, so a
-  # new target is always in one of the four.
+  # new target is always in one of them.
   miri:
     name: miri (${{ matrix.crate }} ${{ matrix.tests }})
     runs-on: ubuntu-24.04
@@ -35,7 +35,9 @@ jobs:
           - { crate: semaffore-config, tests: "[a-e]*" }
           - { crate: semaffore-config, tests: "f*" }
           - { crate: semaffore-config, tests: "[g-r]*" }
-          - { crate: semaffore-config, tests: "[!a-r]*" }
+          - { crate: semaffore-config, tests: "sc*" }
+          - { crate: semaffore-config, tests: "s[!c]*" }
+          - { crate: semaffore-config, tests: "[!a-s]*" }
           - { crate: semaffore-rules, tests: "*" }
           - { crate: semaffore-eval, tests: "*" }
     permissions:

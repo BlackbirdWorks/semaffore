@@ -870,13 +870,17 @@ fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
 
 #[test]
 fn a_large_plain_list_weighs_about_its_size() {
-    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
-    let weight = compiled_weight(&text);
-    assert!((100_000..100_010).contains(&weight), "{weight}");
+    // at the full size this one row is most of the crate's time under Miri; the crate has no `unsafe` code
+    let elements = if cfg!(miri) { 10_000 } else { 100_000 };
+    let about = elements..elements + 10;
 
-    let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", 100_000));
+    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", elements));
     let weight = compiled_weight(&text);
-    assert!((100_000..100_010).contains(&weight), "{weight}");
+    assert!(about.contains(&weight), "{weight}");
+
+    let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", elements));
+    let weight = compiled_weight(&text);
+    assert!(about.contains(&weight), "{weight}");
 
     // a name that is a number is kept written out, longer than the text: still a rule
     assert!(JsonLogic::compile(r#"{"var":1e300}"#).is_ok());
