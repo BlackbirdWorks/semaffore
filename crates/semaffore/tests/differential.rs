@@ -1419,17 +1419,24 @@ async fn fresh_tag(http: &reqwest::Client, base: &str, c: &Case) -> String {
 /// The answer to a bodiless request that carries `line`, read off the socket until the relay closes it.
 async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
     let address = base.strip_prefix("http://").unwrap();
-    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    // as `send`: a request with no answer names the case and the relay
+    let lost = |error: std::io::Error| -> ! { panic!("{} at {base}: {error:?}", c.name) };
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .unwrap_or_else(|error| lost(error));
     let mut request =
         format!("{} {} HTTP/1.1\r\nHost: {address}\r\n", c.method, c.path).into_bytes();
     request.extend_from_slice(line);
     request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
-    stream.write_all(&request).await.unwrap();
+    stream
+        .write_all(&request)
+        .await
+        .unwrap_or_else(|error| lost(error));
     let mut answer = vec![];
     tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap_or_else(|_| panic!("{} at {base}: no answer", c.name))
+        .unwrap_or_else(|error| lost(error));
     parse_answer(&answer)
 }
 
