@@ -327,3 +327,45 @@ fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
     assert_eq!(log.lines_with("connections checked"), 1);
     assert_eq!(log.lines_with("passed=1 failed=1 skipped=1"), 1);
 }
+
+/// A store whose first check panics; the next ones pass.
+#[derive(Default)]
+struct PanicsOnce(AtomicUsize);
+
+impl Awaited for PanicsOnce {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        let at = self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            assert!(at > 0, "asked to panic");
+            Check::Passed
+        })
+    }
+
+    fn target(&self) -> semaffore_core::Target {
+        Scripted::new(Vec::new()).target()
+    }
+}
+
+/// The start wait runs in the poller task: a panic that left it would stop flag loading.
+#[tokio::test]
+async fn a_check_that_panics_is_told_and_tried_again() {
+    let log = capture_logs();
+    let timer = Virtual::default();
+    let verdict = run_bounded(
+        &PanicsOnce::default(),
+        Duration::from_secs(30),
+        true,
+        &timer,
+    )
+    .await;
+    assert_eq!(
+        verdict,
+        Verdict {
+            check: Check::Passed,
+            attempts: 2,
+            skipped: false,
+        }
+    );
+    assert_eq!(log.lines_with("a background task panicked; it goes on"), 1);
+    assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY);
+}
