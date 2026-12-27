@@ -13,7 +13,7 @@ use semaffore_otel::{
     OtelTracer, RuntimeMetrics, Settings, ShutdownError, ShutdownOutcome, Variables,
     shutdown_bounded, shutdown_pair,
 };
-use semaffore_testhelpers::{ManualWaiter, scaled};
+use semaffore_testhelpers::{ManualWaiter, test_timeout};
 
 struct PanickingClock;
 
@@ -29,7 +29,7 @@ const NEVER: Duration = Duration::from_hours(1);
 
 /// How long a test waits for an event before it says the event never comes.
 fn ceiling() -> Duration {
-    scaled(Duration::from_secs(60))
+    test_timeout()
 }
 
 fn settings(endpoint: Option<String>) -> Settings {

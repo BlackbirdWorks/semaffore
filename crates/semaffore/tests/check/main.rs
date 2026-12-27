@@ -38,10 +38,9 @@ use semaffore_core::TimerWaiter;
 use semaffore_core::Waiter;
 use semaffore_core::run_lanes;
 use semaffore_testhelpers::clear_environment;
-use semaffore_testhelpers::scaled;
+use semaffore_testhelpers::test_timeout;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::watch;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
@@ -59,7 +58,6 @@ const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
 /// A flag whose rule names the segment `beta`.
 const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {variation: a}\n";
-const GUARD: Duration = Duration::from_secs(20);
 
 fn decoded(key: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -122,7 +120,7 @@ async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>,
     };
     let running = tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
     let mut passes = status.subscribe();
-    tokio::time::timeout(scaled(GUARD), passes.wait_for(|passes| *passes >= 1))
+    tokio::time::timeout(test_timeout(), passes.wait_for(|passes| *passes >= 1))
         .await
         .unwrap()
         .unwrap();

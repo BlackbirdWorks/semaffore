@@ -118,15 +118,11 @@ impl Relay {
             base: format!("http://127.0.0.1:{port}"),
         };
         let ready = format!("{}/readyz", relay.base);
-        let became = wait_until(
-            Duration::from_millis(20),
-            Duration::from_secs(60),
-            async || {
-                reqwest::get(&ready)
-                    .await
-                    .is_ok_and(|answer| answer.status() == 200)
-            },
-        )
+        let became = wait_until(Duration::from_millis(20), async || {
+            reqwest::get(&ready)
+                .await
+                .is_ok_and(|answer| answer.status() == 200)
+        })
         .await;
         assert!(became, "the relay did not get ready: {}", relay.log());
         relay

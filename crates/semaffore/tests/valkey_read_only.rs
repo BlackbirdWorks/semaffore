@@ -50,11 +50,9 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let key = default_key("", "beta", semaffore_config::Layout::Set);
     primary.cli(&["SADD", &key, "alice"]);
     primary.cli(&["SET", "marker", "1"]);
-    let synced = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || replica.cli(&["GET", "marker"]) == "1",
-    )
+    let synced = wait_until(Duration::from_millis(100), async || {
+        replica.cli(&["GET", "marker"]) == "1"
+    })
     .await;
     assert!(synced, "replica did not sync");
     let dir = tempfile::tempdir().unwrap();
@@ -111,14 +109,10 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }));
     let http = reqwest::Client::new();
     // not ready until the first dial of the segment store has an outcome, which a task of its own tells
-    let ready = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || {
-            let answer = http.get(format!("{base}/readyz")).send().await.unwrap();
-            answer.status() == 200
-        },
-    )
+    let ready = wait_until(Duration::from_millis(100), async || {
+        let answer = http.get(format!("{base}/readyz")).send().await.unwrap();
+        answer.status() == 200
+    })
     .await;
     assert!(ready, "not ready");
     for (user, want) in [("alice", "A"), ("bob", "B")] {
@@ -136,12 +130,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }
     // the look for a primary goes on beside the start, so the relay learns that the endpoint is read-only after the
     // wiring (`parts.read_only` is the state at that point): the store says so once the look has ended
-    let learned = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(30),
-        async || store.read_only(),
-    )
-    .await;
+    let learned = wait_until(Duration::from_millis(50), async || store.read_only()).await;
     assert!(
         learned,
         "the relay never learned that the endpoint is read-only"

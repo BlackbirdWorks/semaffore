@@ -56,7 +56,7 @@ impl Running {
     /// Let passes go by until `done` holds; false when it never did.
     async fn passes_until(&self, done: impl Fn(u64) -> bool + Send + Sync) -> bool {
         let seen = self.status.subscribe();
-        semaffore_testhelpers::wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        semaffore_testhelpers::wait_until(Duration::from_millis(1), async || {
             self.waiter.tick();
             done(*seen.borrow())
         })
@@ -65,7 +65,7 @@ impl Running {
 
     async fn stopped(self) {
         self.stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
+        let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     }
 }
@@ -243,20 +243,17 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone() {
         let want = Some(vec![second.clone()]);
         if !stopped_during_save {
             let seen = status.subscribe();
-            let followed = semaffore_testhelpers::wait_until(
-                Duration::from_millis(1),
-                scaled(GUARD),
-                async || {
+            let followed =
+                semaffore_testhelpers::wait_until(Duration::from_millis(1), async || {
                     waiter.tick();
                     let passed = *seen.borrow();
                     passed > 0 && copy() == want
-                },
-            )
-            .await;
+                })
+                .await;
             assert!(followed, "{name}: the removed key stays in the copy");
             stop.send_replace(true);
         }
-        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        let joined = tokio::time::timeout(test_timeout(), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{name}: the writer ends");
         assert_eq!(copy(), want, "{name}: the last copy");
     }
@@ -338,20 +335,16 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes() {
             None,
         ));
         let seen = status.subscribe();
-        let passed = semaffore_testhelpers::wait_until(
-            Duration::from_millis(1),
-            scaled(GUARD),
-            async || {
-                waiter.tick();
-                *seen.borrow() >= PASSES
-            },
-        )
+        let passed = semaffore_testhelpers::wait_until(Duration::from_millis(1), async || {
+            waiter.tick();
+            *seen.borrow() >= PASSES
+        })
         .await;
         assert!(passed, "{name}: {} passes", *seen.borrow());
         let tried = saves.load(Ordering::SeqCst);
         assert!((1..=most).contains(&tried), "{name}: {tried} saves");
         stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        let joined = tokio::time::timeout(test_timeout(), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{name}: joined");
         assert!(
             saves.load(Ordering::SeqCst) > tried,
@@ -442,7 +435,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
         let task = tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
         let seen = status.subscribe();
         let until = async |done: &dyn Fn() -> bool| {
-            semaffore_testhelpers::wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            semaffore_testhelpers::wait_until(Duration::from_millis(1), async || {
                 waiter.tick();
                 done()
             })
@@ -469,7 +462,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
         let more = u64::try_from(saves.load(Ordering::SeqCst) - tried).unwrap();
         assert!((least..=most).contains(&more), "{name}: {more} saves");
         stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        let joined = tokio::time::timeout(test_timeout(), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{name}: joined");
     }
 }

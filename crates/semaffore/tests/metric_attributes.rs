@@ -16,10 +16,9 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::Uri;
 use base64::Engine as _;
-use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
+use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
-const BOUND: Duration = Duration::from_secs(20);
 /// The API key of the flag set, and one that no flag set has, base64.
 const KEY_B64: &str = "bWV0cmljLXJvdy1rZXk=";
 const WRONG_KEY_B64: &str = "bWV0cmljLXdyb25nLWtleQ==";
@@ -131,7 +130,7 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
     let asked = reqwest::Method::POST;
     let verb = reqwest::Method::from_bytes(METHOD.as_bytes()).unwrap();
     // the flag set is served; `/readyz` alone does not say that
-    let served = wait_until(Duration::from_millis(20), BOUND, async || {
+    let served = wait_until(Duration::from_millis(20), async || {
         client
             .post(format!("{base}{evaluate}/{FLAG}"))
             .header("x-api-key", &key)
@@ -170,7 +169,7 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
         .await
         .unwrap();
     assert!(killed.success());
-    let status = tokio::time::timeout(scaled(BOUND), child.wait())
+    let status = tokio::time::timeout(test_timeout(), child.wait())
         .await
         .expect("the relay ends")
         .unwrap();

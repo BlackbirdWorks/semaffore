@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
-use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
+use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -29,10 +29,7 @@ const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
 /// What the relay logs when a listener cannot bind because the port is in use.
 const PORT_TAKEN: &str = "Address already in use";
 const START_ATTEMPTS: u32 = 3;
-const BOUND: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(50);
-/// Ends a request a stalled relay never answers: a guard against a hang, not an expectation.
-const REQUEST_BOUND: Duration = Duration::from_secs(30);
 
 const SCENARIOS: usize = 36;
 const SEQUENCES: usize = 14;
@@ -49,10 +46,10 @@ const NOT_SERVED: [&str; 4] = [
     "a keyless flag set follows the same loop",
 ];
 
-/// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
+/// A client whose every request, the body read included, ends at the guard [`test_timeout`].
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(scaled(REQUEST_BOUND))
+        .timeout(test_timeout())
         .build()
         .unwrap()
 }
@@ -200,7 +197,7 @@ impl Relay {
         };
 
         let client = http_client();
-        let ready = wait_until(TICK, BOUND, async || {
+        let ready = wait_until(TICK, async || {
             if relay.child.try_wait().unwrap().is_some() {
                 return true;
             }
@@ -231,10 +228,7 @@ impl Relay {
             .status()
             .unwrap();
         assert!(sent.success(), "kill");
-        let ended = wait_until(TICK, BOUND, async || {
-            self.child.try_wait().unwrap().is_some()
-        })
-        .await;
+        let ended = wait_until(TICK, async || self.child.try_wait().unwrap().is_some()).await;
         assert!(ended, "the relay did not end on SIGTERM and was killed");
     }
 }
@@ -1139,7 +1133,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
                 };
                 if step.eventually {
                     // what it still lacks at the bound is reported by the request below
-                    let _ = wait_until(TICK, BOUND, async || {
+                    let _ = wait_until(TICK, async || {
                         let answer = call.send(&client).await;
                         step_failures(&answer, step, streams, &vars).is_empty()
                     })
