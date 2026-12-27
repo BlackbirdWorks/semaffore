@@ -8,6 +8,7 @@
 //! `ConnWriteTimeout` and dials again.
 
 use futures::FutureExt;
+use glide::pipe;
 use semaffore_core::Class;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -16,11 +17,11 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::{
-    Client, DialTracer, Endpoint, GlideNode, Link, Owned,
+    Client, DialTracer, Endpoint, GlideNode, Link, Owned, ValkeyStore,
     connect::PASSWORD_UNREAD,
     connector::{dial_span, end_span},
     dial::Dial,
-    errors::{classify_check, is_no_primary},
+    errors::{classify_check, is_no_primary, reply_code},
     shards::connect_now,
 };
 
@@ -32,6 +33,9 @@ const FORGET: Duration = Duration::from_mins(10);
 /// A call that was not answered for this long counts for [`CALLS`]: far past what a serving node takes, and the usage
 /// flush then needs one bound of its own, not three.
 const LONG: Duration = Duration::from_secs(5);
+/// The counted calls must lie this far apart: calls of one short pause are dropped together and say nothing more
+/// than one.
+const SPAN: Duration = Duration::from_secs(1);
 /// The least time between two new clients: a new one needs the connect timeout and the cluster may not have promoted
 /// a replica yet.
 const PAUSE: Duration = Duration::from_secs(10);
@@ -50,6 +54,8 @@ pub(super) struct Stall {
     made: AtomicU64,
     /// When the last unanswered call was counted, in the same form.
     last: AtomicU64,
+    /// When the first call of the count was counted, in the same form.
+    first: AtomicU64,
     epoch: OnceLock<Instant>,
 }
 
@@ -78,11 +84,15 @@ impl Stall {
             self.count.store(0, Ordering::Relaxed);
         }
         let add = if waited >= LONG { CALLS } else { 1 };
-        let count = self
-            .count
-            .fetch_add(add, Ordering::Relaxed)
-            .saturating_add(add);
-        if count < CALLS || self.running.swap(true, Ordering::AcqRel) {
+        let before = self.count.fetch_add(add, Ordering::Relaxed);
+        if before == 0 {
+            self.first.store(at, Ordering::Relaxed);
+        }
+        let spread = u128::from(at.saturating_sub(self.first.load(Ordering::Relaxed)));
+        if before.saturating_add(add) < CALLS
+            || (waited < LONG && spread < SPAN.as_millis())
+            || self.running.swap(true, Ordering::AcqRel)
+        {
             return false;
         }
         let made = self.made.load(Ordering::Relaxed);
@@ -106,6 +116,39 @@ struct Claim(Arc<Stall>);
 impl Drop for Claim {
     fn drop(&mut self) {
         self.0.done();
+    }
+}
+
+/// Does the server still answer on this client? A slow server and a silent one look the same to calls that are
+/// dropped at their bound, so before a client is replaced it is asked once: an answer, a refusal of `PING` too, says
+/// it is slow. The client's own request timeout bounds it, and [`LONG`].
+async fn answers(client: &Client, tracer: Option<&DialTracer>) -> bool {
+    let mut ping = pipe();
+    ping.cmd("PING");
+    let span = tracer.and_then(|tracer| tracer.0.dial("valkey.ping"));
+    let answered = match tokio::time::timeout(LONG, ValkeyStore::run_on(client, &ping, false)).await
+    {
+        Ok(Ok(_)) => true,
+        Ok(Err(err)) => reply_code(&err).is_some(),
+        Err(_) => false,
+    };
+    end_span(span, (!answered).then_some(Class::Timeout));
+    answered
+}
+
+/// One node client being made again, counted until its task ends however it ends.
+struct Running(Arc<Endpoint>);
+
+impl Running {
+    fn start(endpoint: &Arc<Endpoint>) -> Self {
+        endpoint.node_remakes.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(endpoint))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.node_remakes.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -162,6 +205,10 @@ impl Remaker {
         self.task.keep(runtime.spawn(async move {
             let connection = name.clone();
             guarded(&connection, async move {
+                if waited < LONG && answers(&old, tracer.as_ref()).await {
+                    endpoint.stall.answered();
+                    return;
+                }
                 let span = dial_span(tracer.as_ref(), link.addresses.first());
                 let class = Self::make(&endpoint, &link, &name, &old).await;
                 end_span(span, class);
@@ -180,7 +227,10 @@ impl Remaker {
         waited: Duration,
         bound: Duration,
     ) {
-        if !Stall::counts(waited, bound) || !Arc::ptr_eq(client, &node.client.load_full()) {
+        if !Stall::counts(waited, bound)
+            || node.gone.load(Ordering::Acquire)
+            || !Arc::ptr_eq(client, &node.client.load_full())
+        {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -194,9 +244,16 @@ impl Remaker {
         let tracer = self.tracer.clone();
         let link = self.link.clone();
         let name = self.name.clone();
+        let old = Arc::clone(client);
+        let running = Running::start(&self.endpoint);
         node.remake.keep(runtime.spawn(async move {
+            let _running = running;
             let connection = name.clone();
             guarded(&connection, async move {
+                if waited < LONG && answers(&old, tracer.as_ref()).await {
+                    made.stall.answered();
+                    return;
+                }
                 let span = dial_span(tracer.as_ref(), Some(&made.address));
                 let class = Self::make_node(&made, &link, &name).await;
                 end_span(span, class);
@@ -204,6 +261,10 @@ impl Remaker {
             .await;
             drop(claim);
         }));
+        // the node left the slot table while the task was started
+        if node.gone.load(Ordering::Acquire) {
+            node.remake.abort();
+        }
     }
 
     /// The class of the failure, `None` when the client of the node was made.
@@ -309,7 +370,7 @@ mod tests {
         let cases = [
             Case {
                 name: "three calls",
-                calls: &[(0, 100, false), (0, 100, false), (0, 100, false)],
+                calls: &[(0, 100, false), (0, 100, false), (1, 100, false)],
                 want: &[false, false, true],
             },
             Case {
@@ -318,8 +379,23 @@ mod tests {
                 want: &[true],
             },
             Case {
+                name: "calls of one short pause are not a stall",
+                calls: &[(0, 100, false), (0, 100, false), (0, 100, false)],
+                want: &[false, false, false],
+            },
+            Case {
+                name: "many calls within a second are not one either",
+                calls: &[
+                    (0, 100, false),
+                    (0, 100, false),
+                    (0, 100, false),
+                    (0, 100, false),
+                ],
+                want: &[false, false, false, false],
+            },
+            Case {
                 name: "a call dropped just under its deadline counts",
-                calls: &[(0, 99, false), (0, 99, false), (0, 99, false)],
+                calls: &[(0, 99, false), (0, 99, false), (1, 99, false)],
                 want: &[false, false, true],
             },
             Case {
@@ -333,7 +409,7 @@ mod tests {
                     (0, 100, false),
                     (0, 100, false),
                     (0, 0, true),
-                    (0, 100, false),
+                    (1, 100, false),
                 ],
                 want: &[false, false, false, false],
             },

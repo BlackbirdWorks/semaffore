@@ -519,6 +519,7 @@ impl ValkeyStore {
             rebuild: tokio::sync::Mutex::new(()),
             shards: Shards::new(options.waiter()),
             stall: Arc::default(),
+            node_remakes: std::sync::atomic::AtomicUsize::new(0),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
         // with several seeds the client tries each of them: a look at the first address alone would call a live

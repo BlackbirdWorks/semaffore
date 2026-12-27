@@ -244,6 +244,16 @@ impl Failure {
         )
     }
 
+    /// Does the error refuse what names the server in a scan page (`MULTI`, `EXEC` or `INFO`)? A refusal of the
+    /// scan itself, or of its key, says nothing of them.
+    pub(super) fn is_check_denied(err: &GlideError) -> bool {
+        Self::is_denied(err)
+            && named_command(err.message()).map_or_else(
+                || Fault::of(err).says(Said::NoTransactions),
+                |name| matches!(name.as_str(), "multi" | "exec" | "info"),
+            )
+    }
+
     pub(super) fn of(err: &GlideError) -> Self {
         if is_malformed(err) {
             Self::Malformed

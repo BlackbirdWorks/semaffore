@@ -247,24 +247,14 @@ impl Shard<GlideNode> {
     }
 }
 
-/// The primary of the slot as `CLUSTER SLOTS` says it, whole (host, port, node id), also when it has no host to
-/// make a client for. `None` when it cannot be read.
+/// The primary of the slot in the replies of `CLUSTER SLOTS`, whole (host, port, node id), also when it has no host to
+/// make a client for. `None` when they do not say it.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
 )]
-pub(super) async fn primary_of(client: &Client, slot: u16, bound: Duration) -> Option<ValkeyValue> {
-    let mut pipeline = pipe();
-    pipeline.cmd("CLUSTER").arg("SLOTS");
-    let replies: Result<Vec<ValkeyValue>, GlideError> = tokio::time::timeout(bound, async {
-        match client {
-            Client::Standalone(client) => pipeline.query_async(client).await,
-            Client::Cluster(client) => pipeline.query_async(client).await,
-        }
-    })
-    .await
-    .ok()?;
-    let ValkeyValue::Array(ranges) = replies.ok()?.into_iter().next()? else {
+pub(super) fn primary_in(replies: Vec<ValkeyValue>, slot: u16) -> Option<ValkeyValue> {
+    let ValkeyValue::Array(ranges) = replies.into_iter().next()? else {
         return None;
     };
     ranges.into_iter().find_map(|range| match range {
@@ -367,8 +357,18 @@ impl Shards {
         let previous = self.table.load_full();
         if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
             let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+            let gone: Vec<_> = previous
+                .iter()
+                .flat_map(|table| &table.shards)
+                .filter(|(address, _)| !shards.contains_key(*address))
+                .map(|(_, shard)| Arc::clone(shard))
+                .collect();
             self.table.store(Some(Arc::new(Table { ranges, shards })));
             self.stale.store(false, Ordering::Relaxed);
+            for shard in gone {
+                shard.node.gone.store(true, Ordering::Release);
+                shard.node.remake.end().await;
+            }
         }
         *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
@@ -449,6 +449,7 @@ impl Shards {
                     dial,
                     stall: Arc::default(),
                     remake: Owned::default(),
+                    gone: AtomicBool::new(false),
                 };
                 let shard = Shard::new(node, Arc::clone(&self.waiter));
                 Some((address, Arc::new(shard)))

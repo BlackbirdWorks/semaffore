@@ -4093,6 +4093,31 @@ struct Wire {
     scans: std::sync::atomic::AtomicUsize,
     /// Run once, before the `SSCAN` with this number is passed on.
     hand_over: std::sync::Mutex<Option<HandOver>>,
+    /// Every chunk is held this long, in milliseconds: a slow server, not a silent one.
+    delay_ms: std::sync::atomic::AtomicU64,
+    /// Every integer reply is changed: an endpoint that gives another connection id each time.
+    varying_ids: std::sync::atomic::AtomicBool,
+    ids: std::sync::atomic::AtomicUsize,
+}
+
+impl Wire {
+    /// Changes the last digit of each integer reply to the next of a turn of ten.
+    fn vary(&self, bytes: &mut [u8]) {
+        let mut reply = false;
+        let mut line_start = true;
+        let mut bytes = bytes.iter_mut().peekable();
+        while let Some(byte) = bytes.next() {
+            if line_start {
+                reply = *byte == b':';
+            }
+            line_start = *byte == b'\n';
+            if reply && byte.is_ascii_digit() && bytes.peek().is_some_and(|next| **next == b'\r') {
+                let turn = self.ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 10;
+                *byte = char::from_digit(u32::try_from(turn).unwrap(), 10)
+                    .map_or(b'0', |digit| u8::try_from(digit).unwrap());
+            }
+        }
+    }
 }
 
 type HandOver = (usize, Box<dyn FnOnce() + Send>);
@@ -4139,7 +4164,15 @@ async fn pump(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut chunk = vec![0_u8; 65536];
     while let Ok(n @ 1..) = from.read(&mut chunk).await {
-        let bytes = chunk.get(..n).unwrap_or_default();
+        let bytes = chunk.get_mut(..n).unwrap_or_default();
+        if wire.varying_ids.load(SeqCst) {
+            wire.vary(bytes);
+        }
+        let held = wire.delay_ms.load(SeqCst);
+        if held > 0 {
+            // the latency of the stood-for server: an input of the test, not a wait of the test
+            tokio::time::sleep(Duration::from_millis(held)).await;
+        }
         if wire.silenced.load(SeqCst) != born {
             continue;
         }
@@ -4904,4 +4937,264 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
         "7"
     );
     assert!(!log.text().contains(&old) && !log.text().contains(&new));
+}
+
+/// Every unanswered call of a slow server is dropped long before its answer: the client is asked once before it is
+/// replaced, and it answers (#370 review, Low 1).
+#[tokio::test]
+async fn a_slow_server_keeps_its_client() {
+    let log = capture_logs();
+    let server = Server::start("slow").await;
+    let wire = Arc::new(Wire::default());
+    let proxy = Proxy::start(server.port, Arc::clone(&wire)).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let store = Arc::new(
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .with_call_timeout(Duration::from_millis(10)),
+    );
+    let set = default_key("", "s", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &set, "alice"]);
+    let segments = segments_bounded(
+        Arc::<ValkeyStore>::clone(&store),
+        ROTATED,
+        semaffore_core::CallBound::new(Some(Duration::from_millis(10)), Arc::new(TimerWaiter)),
+    );
+    wire.delay_ms.store(25, std::sync::atomic::Ordering::SeqCst);
+    // lookups for longer than the span of the rule, every one of them dropped at its bound
+    let began = Instant::now();
+    let mut every = tokio::time::interval(Duration::from_millis(50));
+    while began.elapsed() < Duration::from_secs(3) {
+        every.tick().await;
+        state(&segments, "s", "alice").await;
+    }
+    assert_eq!(log.lines_with("was made again"), 0, "{}", log.text());
+}
+
+/// An endpoint that gives another connection id from page to page is one server while its run id stays (#370 review,
+/// Low 2).
+#[tokio::test]
+async fn a_scan_of_one_run_id_goes_on_over_another_connection_id() {
+    let server = Server::start("ids").await;
+    let wire = Arc::new(Wire::default());
+    let proxy = Proxy::start(server.port, Arc::clone(&wire)).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    server.cli(&[
+        "EVAL",
+        "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+        "1",
+        &key,
+    ]);
+    wire.varying_ids
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let read = store.members(&key).await.unwrap().unwrap();
+    assert_eq!(read.len(), 5000);
+    assert!(wire.ids.load(std::sync::atomic::Ordering::SeqCst) > 1);
+}
+
+/// A cluster whose `CLUSTER SLOTS` names no host: there is no node client, and the cluster client scans.
+async fn hostless(tag: &str) -> (Vec<Server>, Arc<ValkeyStore>) {
+    let (servers, nodes) = cluster(tag).await;
+    for server in &servers {
+        server.cli(&[
+            "CONFIG",
+            "SET",
+            "cluster-preferred-endpoint-type",
+            "unknown-endpoint",
+        ]);
+    }
+    let store = connect(&nodes, "", &GlideOptions::default()).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    (servers, store)
+}
+
+/// A refused scan says nothing of `INFO` and `MULTI`: they are asked again once the ACL is fixed (#370 review, Low 3).
+/// A primary that cannot be read is not the same primary (Low 4).
+#[tokio::test]
+async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
+    let log = capture_logs();
+    let (servers, store) = hostless("unpinned").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    for server in &servers {
+        server.cli(&["-c", "SADD", &key, "alice"]);
+    }
+    let acl = |rule: &str| {
+        for server in &servers {
+            server.cli(&["ACL", "SETUSER", "default", rule]);
+        }
+    };
+    let all = Some(HashSet::from(["alice".to_owned()]));
+    assert_eq!(store.members(&key).await, Ok(all.clone()));
+
+    acl("-sscan");
+    assert!(store.members(&key).await.is_err());
+    assert_eq!(
+        log.lines_with("is not allowed to this user"),
+        0,
+        "{}",
+        log.text()
+    );
+    acl("+sscan");
+
+    acl("-cluster|slots");
+    assert!(
+        store.members(&key).await.is_err(),
+        "a scan with no primary to compare was taken"
+    );
+    acl("+cluster|slots");
+    assert_eq!(store.members(&key).await, Ok(all));
+}
+
+/// The task that makes a node's client again ends when the node leaves the slot table (#370 review, Low 5). Its
+/// connect has the long connect timeout here, so only that ends it within the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
+    let (servers, nodes) = cluster("gone").await;
+    let store = connect(
+        &nodes,
+        ", timeouts: {connect: 120s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let key = default_key("", "held", semaffore_config::Layout::Set);
+    let slot: u32 = servers[0]
+        .cli(&["CLUSTER", "KEYSLOT", &key])
+        .parse()
+        .unwrap();
+    // `--cluster create` deals the slots in order
+    let (owner, low, high) = match slot {
+        0..=5460 => (0, "0", "5460"),
+        5461..=10922 => (1, "5461", "10922"),
+        _ => (2, "10923", "16383"),
+    };
+    servers[owner].cli(&["-c", "SADD", &key, "alice"]);
+    assert!(store.members(&key).await.unwrap().is_some());
+
+    servers[owner].signal("pause");
+    let started = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let _unanswered = store.members(&key).await;
+            store.node_remakes_running() == 1
+        },
+    )
+    .await;
+    assert!(
+        started,
+        "the client of the silent node was never made again"
+    );
+
+    let others: Vec<&Server> = servers
+        .iter()
+        .enumerate()
+        .filter_map(|(at, server)| (at != owner).then_some(server))
+        .collect();
+    for server in &others {
+        assert_eq!(server.cli(&["CLUSTER", "DELSLOTSRANGE", low, high]), "OK");
+    }
+    assert_eq!(
+        others[0].cli(&["CLUSTER", "ADDSLOTSRANGE", low, high]),
+        "OK"
+    );
+    others[0].cli(&["CLUSTER", "BUMPEPOCH"]);
+    let ended = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            let _moved = store.members(&key).await;
+            store.node_remakes_running() == 0
+        },
+    )
+    .await;
+    assert!(ended, "the task of a node that left the table goes on");
+    servers[owner].signal("unpause");
+}
+
+/// A connect that never returns (a cluster whose node is silent: the client waits for the slots with no bound) is given
+/// up, and a later one is made once the node answers (#370 review, Low 6).
+#[tokio::test]
+async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
+    let log = capture_logs();
+    let server = {
+        let (port, bus) = (free_port(), free_port().to_string());
+        let args = [
+            "--cluster-enabled",
+            "yes",
+            "--cluster-announce-ip",
+            "127.0.0.1",
+            "--cluster-port",
+            &bus,
+            "--cluster-config-file",
+            "/tmp/nodes.conf",
+        ];
+        Server::start_with("hang", port, &args, &[]).await
+    };
+    server.cli(&["CLUSTER", "ADDSLOTSRANGE", "0", "16383"]);
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(30),
+            async || server
+                .cli(&["CLUSTER", "INFO"])
+                .contains("cluster_state:ok"),
+        )
+        .await
+    );
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let store = connect(&[server.address()], ", timeouts: {connect: 1s}", &options).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    // a call counts after half its bound: well under the client's own request timeout, which ends it
+    let store = Arc::new(
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .with_call_timeout(Duration::from_millis(100)),
+    );
+
+    server.signal("pause");
+    let given_up = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            store.ping().await;
+            log.lines_with("the valkey client could not be made again") > 0
+        },
+    )
+    .await;
+    assert!(
+        given_up,
+        "the connect was waited for without end: {}",
+        log.text()
+    );
+
+    server.signal("unpause");
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || { store.ping().await }
+        )
+        .await,
+        "{}",
+        log.text()
+    );
 }
