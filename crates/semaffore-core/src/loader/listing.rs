@@ -522,8 +522,7 @@ impl Loader {
                 cached: false,
             });
         }
-        self.unread_files = None;
-        self.served_from = self.sets.served_from();
+        self.pass.served_from = self.sets.served_from();
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
@@ -577,7 +576,7 @@ impl Loader {
                     }
                     self.forget_renamed(&names_read);
                     if any && !any_read {
-                        self.unread_files = self.set_failure.take();
+                        self.pass.unread_files = self.set_failure.take();
                     }
                     // as semaphore: a place whose flag set files the store could give none of is not read yet
                     if (!any || any_read)

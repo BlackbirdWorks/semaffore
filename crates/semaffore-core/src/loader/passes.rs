@@ -20,6 +20,7 @@ use crate::lanes::Listing;
 use crate::lanes::Missed;
 use crate::report::IncompleteSource;
 use crate::report::InvalidFile;
+use crate::report::UnreadFiles;
 use crate::source::SourceError;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
@@ -217,6 +218,12 @@ pub(super) struct PassState {
     pub(super) unconfirmed: BTreeSet<String>,
     /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
     pub(super) collapsed: BTreeMap<String, Vec<(String, Problem)>>,
+    /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
+    pub(super) changed_sets: usize,
+    /// The flag set files that a flag set was served from when this discovery began.
+    pub(super) served_from: BTreeSet<ObjectId>,
+    /// What tells a place whose flag set files the source could give none of.
+    pub(super) unread_files: Option<UnreadFiles>,
 }
 
 impl Default for PassState {
@@ -239,6 +246,9 @@ impl Default for PassState {
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             collapsed: BTreeMap::new(),
+            changed_sets: 0,
+            served_from: BTreeSet::new(),
+            unread_files: None,
         }
     }
 }
@@ -513,7 +523,6 @@ impl Loader {
             &causes,
             "incomplete",
         );
-        self.changed_sets = 0;
         if span.is_recording() {
             self.describe_places(&mut span);
         }
@@ -556,7 +565,10 @@ impl Loader {
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
         let count = |n: usize| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
         span.set("semaphore.flagsource.listed", count(self.pass.listed_keys));
-        span.set("semaphore.flagsource.changed", count(self.changed_sets));
+        span.set(
+            "semaphore.flagsource.changed",
+            count(self.pass.changed_sets),
+        );
     }
 
     /// The names of the flag set files of a pass; the ones held whole are remembered.
@@ -685,7 +697,7 @@ impl Loader {
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
-        self.changed_sets = self.announce(&states);
+        self.pass.changed_sets = self.announce(&states);
         self.forget_sets(&names);
         self.drop_unlisted_builds();
         self.forget_files(&defs);

@@ -260,7 +260,8 @@ impl Loader {
     /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing, and a file that lost a claim
     /// serves nothing.
     pub(super) fn serves_from(&self, id: &ObjectId) -> bool {
-        self.served_from.contains(id) && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
+        self.pass.served_from.contains(id)
+            && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
     }
 
     pub(super) async fn set_file(
@@ -444,7 +445,7 @@ impl Loader {
     pub(super) fn revoke(&mut self, id: &ObjectId) {
         let of = set_id(Some((&id.0, &id.1)));
         // nothing is served from the file from here on
-        self.served_from.remove(id);
+        self.pass.served_from.remove(id);
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
         let restored = &self.restored_records;

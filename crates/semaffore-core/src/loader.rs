@@ -822,8 +822,6 @@ pub struct Loader {
     started: Option<jiff::Timestamp>,
     /// What the span of the next pass links to: the checks that asked for it.
     causes: Vec<SpanLink>,
-    /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
-    changed_sets: usize,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
     /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
@@ -840,12 +838,8 @@ pub struct Loader {
     set_read: SetRead,
     /// The first flag set file of the last discovery that the source could not give.
     set_failure: Option<UnreadFiles>,
-    /// The flag set files that a flag set was served from when this discovery began.
-    served_from: BTreeSet<ObjectId>,
     /// The flag set files that lost a claim at the last merge, from any place: nothing is served from them.
     lost_files: Arc<BTreeSet<String>>,
-    /// `set_failure` of a place whose flag set files the source could give none of.
-    unread_files: Option<UnreadFiles>,
     // the entry of each flag set file: what was served of it and what stays known
     sets: Sets,
     // the builds that are not served yet, by token, and the tokens of the last pass
@@ -971,15 +965,12 @@ impl Loader {
             unread: Box::default(),
             started: None,
             causes: Vec::new(),
-            changed_sets: 0,
             clock: None,
             told_listing: Vec::new(),
             told_unread: Vec::new(),
             set_read: SetRead::Fine,
             set_failure: None,
-            served_from: BTreeSet::new(),
             lost_files: Arc::default(),
-            unread_files: None,
             sets: Sets::default(),
             pending: Builds::default(),
             live: BTreeSet::new(),

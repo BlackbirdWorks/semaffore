@@ -762,7 +762,7 @@ impl Loader {
             .zip(&self.spec_read)
             .filter(|(_, read)| !**read)
             .filter_map(|(spec, _)| {
-                let files = self.unread_files.as_ref()?;
+                let files = self.pass.unread_files.as_ref()?;
                 let source = format!("{}/{}", spec.connection, spec.prefix);
                 Some((source, files.code, files.reason.clone()))
             })
@@ -1115,7 +1115,7 @@ impl Loader {
             invalid: invalid.into_values().collect(),
             incomplete: self.pass.unlisted.clone(),
             incomplete_entries: self.pass.unlisted_entries.clone(),
-            unread_files: self.unread_files.clone(),
+            unread_files: self.pass.unread_files.clone(),
             unread_connections: self.unread.trouble().collect(),
             // the merge of the places says these
             ..PlaceReport::default()
