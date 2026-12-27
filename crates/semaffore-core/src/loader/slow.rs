@@ -388,7 +388,7 @@ impl Reads {
 
     /// How long a pass of the start waits for one read before it goes on without it. A flag set file may hang for
     /// half of the start and a file it names for a quarter after that, so that the pass still ends before the start.
-    fn start_bound(&self, set_file: bool) -> Option<Duration> {
+    pub(super) fn start_bound(&self, set_file: bool) -> Option<Duration> {
         let part = if set_file { 2 } else { 4 };
         self.start_timeout
             .and_then(|timeout| timeout.checked_div(part))

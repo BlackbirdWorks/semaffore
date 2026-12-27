@@ -460,11 +460,14 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   gives that request its store timeout of 60 s.
 - A flag source that was never read is tried again soon: after 1 s, doubling up to an eighth of `startTimeout` (10 s
   at most), each with jitter. semaphore waits twice the polling interval or more, so with the defaults one failed first
-  read ends its process (semaphore issue 859).
+  read ends its process (semaphore issue 859). A source whose flag sets were restored from `cacheDir` counts as read:
+  its copy is served and the next pass comes at the usual wait.
 - During the start, a read that hangs while other files of its kind answer is left running after half of
   `startTimeout` (a flag set file) or a quarter (a flag file or segments file), or after its read bound when that is
   shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time left for
-  the files that come after it.
+  the files that come after it. In a flag set source, the `HeadObject` of a named key is given up after that quarter too
+  (or the read bound), and the key is then read; the `flags` block waits for it to the deadline. Until a hung flag set file answers, its keys and name are not known: another file that
+  declares the same API key or name answers for it until then (a configuration error, told once both are read).
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes

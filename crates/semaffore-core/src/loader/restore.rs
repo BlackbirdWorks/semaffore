@@ -221,8 +221,7 @@ impl Loader {
             }
             held.objects = Some(entry.objects);
             // content that was never committed under its keys stays so in the place that takes it over
-            held.renamed = entry.content == Content::Carried;
-            held.committed = if held.renamed {
+            held.committed = if entry.content == Content::Carried {
                 Vec::new()
             } else {
                 state.api_keys.clone()

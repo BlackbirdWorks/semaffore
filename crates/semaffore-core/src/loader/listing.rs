@@ -304,19 +304,30 @@ impl Loader {
                 source.list_bounded(prefix, bound).await
             }
         };
+        // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded and
+        // counted in `slowReads`; during the start the bound is the one of the start, as for that read. The `flags`
+        // block has no other flag set to go on with, so during the start it waits to the deadline
+        let block_at_start = self.starting.on && self.cfg.set_sources.is_empty();
+        let probe = self.reads.bound().filter(|_| exact && !block_at_start);
+        let probe = probe.map(|(waiter, wait)| {
+            let start = self.reads.start_bound(false).filter(|_| self.starting.on);
+            (waiter, start.map_or(wait, |start| wait.min(start)))
+        });
+        let request = async {
+            let Some((waiter, wait)) = probe else {
+                return request.await;
+            };
+            tokio::select! {
+                biased;
+                answer = request => answer,
+                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+            }
+        };
         let (outcome, paged) = if self.starting.on {
             let request = async { Ok(request.await) };
             match cut::until_bound(&self.status, request).await {
                 Ok(answer) => answer,
                 Err(cut) => (Err(cut), false),
-            }
-        } else if exact && let Some((waiter, wait)) = self.reads.bound() {
-            // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded
-            // and counted in `slowReads`
-            tokio::select! {
-                biased;
-                answer = request => answer,
-                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
             }
         } else {
             request.await

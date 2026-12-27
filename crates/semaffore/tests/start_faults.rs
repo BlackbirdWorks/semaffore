@@ -32,6 +32,8 @@ struct Store {
     down_until: Mutex<Option<Instant>>,
     /// Keys whose read never ends.
     hung: Mutex<BTreeSet<String>>,
+    /// Keys whose `HeadObject` never ends.
+    hung_heads: Mutex<BTreeSet<String>>,
     /// Keys whose read takes this long.
     slow: Mutex<BTreeMap<String, Duration>>,
     /// The listings of the flag set files, with their instants.
@@ -121,6 +123,10 @@ impl Source for Store {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
+            let hung = locked(&self.hung_heads).contains(key);
+            if hung {
+                std::future::pending::<()>().await;
+            }
             let found = self.list(key).await.map(|mut found| {
                 found.retain(|object| object.key == key);
                 found
@@ -453,6 +459,27 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             "{}: {read:?}",
             case.name
         );
+    }
+}
+
+/// A named key whose `HeadObject` hangs during the start is read after a quarter of `startTimeout`, as any other.
+#[tokio::test(start_paused = true)]
+async fn a_head_object_that_hangs_leaves_the_flag_sets_served() {
+    for (name, read_hangs_too, served) in
+        [("the read answers", false, 100), ("nor the read", true, 99)]
+    {
+        let store = Store::with_sets(100);
+        locked(&store.hung_heads).insert("f/000.yaml".to_owned());
+        if read_hangs_too {
+            store.hang("f/000.yaml");
+        }
+        let mut relay = Relay::start(Arc::<Store>::clone(&store), START);
+        let read = relay.read_after().await;
+        assert!(
+            read.is_some_and(|after| after <= Duration::from_secs(31)),
+            "{name}: {read:?}"
+        );
+        assert_eq!((relay.served(), relay.ready()), (served, true), "{name}");
     }
 }
 

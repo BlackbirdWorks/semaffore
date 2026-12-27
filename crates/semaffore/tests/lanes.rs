@@ -2621,6 +2621,39 @@ async fn content_of_the_old_key_is_dropped_by_a_key_change_that_loses() {
     }
 }
 
+/// The same across sources with the winner removed before the loser's next pass: what the loser holds was never
+/// committed under the key it now names, so the key is refused (semaphore `dropChangedUnserved`).
+#[tokio::test]
+async fn content_of_the_old_key_never_answers_a_winner_that_left_before_the_next_pass() {
+    for (name, renamed_to) in [
+        ("the same name", "z"),
+        ("renamed in the same write", "z-new"),
+    ] {
+        let winner = Double::new(&with_key("a", OTHER_KEY, "f.yaml"), ONE);
+        let loser = Double::new(&with_key("z", SERVED_KEY, "g.yaml"), ONE);
+        loser.put("g.yaml", ONE);
+        let mut hand = Hand::new(&[Arc::clone(&winner), Arc::clone(&loser)]);
+        hand.read(0).await;
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), Some(1), "{name}: served");
+        loser.put("g.yaml", "one: [");
+        // the comment makes the file another size, which is the version of this double
+        let moved = with_key(renamed_to, OTHER_KEY, "g.yaml");
+        loser.put("sets/x.yaml", &format!("{moved}#\n"));
+        hand.read(1).await;
+        winner.files().remove("sets/x.yaml");
+        hand.read(0).await;
+        let under_the_key = |hand: &Hand| {
+            let snapshot = hand.registry.load();
+            let set = snapshot.resolve(&decoded(OTHER_KEY));
+            set.map(|set| set.name.clone())
+        };
+        assert_eq!(under_the_key(&hand), None, "{name}: before a pass");
+        hand.read(1).await;
+        assert_eq!(under_the_key(&hand), None, "{name}: after a pass");
+    }
+}
+
 /// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and
 /// the date check of the config sync read it from the snapshot (semaphore `stage.dateOf`).
 #[tokio::test(flavor = "multi_thread")]
@@ -3425,43 +3458,64 @@ async fn a_fixed_file_has_its_own_segments_until_it_serves_again() {
 }
 
 /// The build of a flag set that loses a claim is not handed to the place that replaces its own, as nobody was served it.
-/// What was served before the loss is handed over (semaphore `lastGood` stays with the file).
+/// What was served before the loss is handed over (semaphore `lastGood` stays with the file), unless the loss came with
+/// a change of the keys: then nothing is (semaphore `dropChangedUnserved`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_losing_build_is_not_taken_over_by_a_new_place() {
-    let z = format!(
-        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
-        decoded(OTHER_KEY)
-    );
-    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
-    let rig = Rig::start(&doubles);
-    rig.passes(2).await;
-    doubles[1].put("f.yaml", TWO);
-    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
-    rig.tick_until("the later place loses", || rig.serves("z").is_none())
-        .await;
-    doubles[1].put("f.yaml", "{");
-    let before = rig.status.passes();
-    rig.sources.send_replace(vec![
-        SetSource {
-            connection: "c0".to_owned(),
-            prefix: "sets/".to_owned(),
+    struct Case {
+        name: &'static str,
+        /// The later place takes the key of the earlier one, else the earlier one takes the name of the later.
+        keys_change: bool,
+        want: Option<usize>,
+    }
+    for case in [
+        Case {
+            name: "a lost name: what was served before the loss, never the losing build",
+            keys_change: false,
+            want: Some(1),
         },
-        SetSource {
-            connection: "c1".to_owned(),
-            prefix: "sets".to_owned(),
+        Case {
+            name: "a lost key after a key change: nothing",
+            keys_change: true,
+            want: None,
         },
-    ]);
-    rig.passes(before.saturating_add(2)).await;
-    doubles[0].files().remove("sets/x.yaml");
-    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+    ] {
+        let z = with_key("z", OTHER_KEY, "f.yaml");
+        let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+        let rig = Rig::start(&doubles);
+        rig.passes(2).await;
+        // the comment makes a file another size, which is the version of this double
+        if case.keys_change {
+            doubles[1].put("f.yaml", TWO);
+            doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+        } else {
+            doubles[0].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+        }
+        rig.tick_until("the later place loses", || {
+            read_by(&rig, OTHER_KEY).is_none()
+        })
         .await;
-    rig.all_read(&doubles).await;
-    assert_eq!(
-        rig.serves("z"),
-        Some(1),
-        "what was served before the loss, never the losing build"
-    );
-    rig.stopped().await;
+        doubles[1].put("f.yaml", TWO);
+        rig.all_read(&doubles).await;
+        doubles[1].put("f.yaml", "{");
+        let before = rig.status.passes();
+        rig.sources.send_replace(vec![
+            SetSource {
+                connection: "c0".to_owned(),
+                prefix: "sets/".to_owned(),
+            },
+            SetSource {
+                connection: "c1".to_owned(),
+                prefix: "sets".to_owned(),
+            },
+        ]);
+        rig.passes(before.saturating_add(2)).await;
+        doubles[0].files().remove("sets/x.yaml");
+        rig.all_read(&doubles).await;
+        rig.all_read(&doubles).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
 }
 
 /// A flag set that only ever lost a claim was never served, so a broken flag file leaves nothing for it to serve once

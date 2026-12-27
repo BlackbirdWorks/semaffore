@@ -719,7 +719,7 @@ impl Loader {
         self.sets.stand(&def.name, def.file.as_ref());
         let mut carried = false;
         if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-            carried = entry.carries(&def.api_keys);
+            carried = !entry.committed_under(&def.api_keys);
             entry.state = Some(held.clone());
         }
         serve_state(def, held, entries);

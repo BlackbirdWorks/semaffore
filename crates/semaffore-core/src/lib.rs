@@ -122,7 +122,7 @@ enum Content {
     /// Its own: built under them, or served under them before.
     #[default]
     Own,
-    /// The held content of a renamed file under a key it was never committed under.
+    /// Held content under keys that are not the ones it was committed under.
     Carried,
 }
 

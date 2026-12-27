@@ -50,8 +50,6 @@ pub(super) struct Served {
     pub(super) place: Option<usize>,
     /// The last state that was served from files that read.
     pub(super) state: Option<FlagSetState>,
-    /// Came here with a flag set file that was renamed.
-    pub(super) renamed: bool,
     /// The API keys that the content was served under when it was last committed, never those of a held version
     /// that only follows a changed definition.
     pub(super) committed: Vec<ApiKey>,
@@ -75,11 +73,6 @@ pub(super) struct Served {
 }
 
 impl Served {
-    /// Would `keys` give a renamed file a key that its content was never committed under?
-    pub(super) fn carries(&self, keys: &[ApiKey]) -> bool {
-        self.renamed && keys.iter().any(|key| !self.committed.contains(key))
-    }
-
     /// Are `keys` the ones that the content was last committed under, in whatever order?
     pub(super) fn committed_under(&self, keys: &[ApiKey]) -> bool {
         keys.iter().all(|key| self.committed.contains(key))
@@ -209,7 +202,6 @@ impl Sets {
             })
             .collect();
         for (now, key, mut entry) in taken {
-            entry.renamed = true;
             if let Some(state) = &mut entry.state {
                 now.clone_into(&mut state.name);
                 if let Some(record) = &mut state.record {
