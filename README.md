@@ -512,12 +512,24 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   start (every reader busy) or was cut at the start deadline (its `HeadObject` too), until a read of the file has ended.
   A read that ends without content ends the wait: an answer that the object is missing or
   empty, or any failure (denied, too large, throttled, a store error), after which the file is as one whose first read
-  failed. A complete listing of its prefix that no longer names it ends the wait too. A flag file that was read before serves its last good content while it is slow.
+  failed. A complete listing of its prefix that no longer names it ends the wait too. A read that the relay itself
+  drops at its time limit is the exception: it does not end the wait in practice, because the next pass starts a new
+  read that has again not ended. So one object that hangs for good keeps a never served flag set, the `flags` block
+  included, unserved for as long as it hangs, while the relay reports ready (`/readyz` answers 200, `degraded`): none
+  of the block's flags is served. The log has one `warn` line `flag source: the read of an object reached its time
+  bound, the last good version stays`, which names the object, and `flag data: a flag set file is not usable`, which
+  names the flag set file (`the flags section of the bootstrap file` for the block); `/info` lists the latter under
+  `config.flagSources.invalid`, with the object in the reason, and counts it in `invalidCount`. A flag file that was
+  read before serves its last good content while it is slow.
   A flag file whose first read fails outright is left out of its flag set, as in semaphore; a flag set that holds no
   copy of a segments file it names is held back. The `HeadObject` of a named key is given up after that
   quarter too (or the read bound), and the key is then read. The `flags` block leaves no read early and waits for each
   to the deadline. Until a hung flag set file answers, its keys and name are not known: another file that
   declares the same API key or name answers for it until then (a configuration error, told once both are read).
+- A served flag set with API keys that is changed to `public: true` while the read of one of its files is slow is not
+  served until that read ends; semaphore serves it without the slow file. Accepted difference: content read while a set
+  had keys is never served without a key, so after the change the set counts as never served, its files are read again
+  and it is served whole.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes
