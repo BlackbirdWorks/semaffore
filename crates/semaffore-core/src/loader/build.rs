@@ -123,7 +123,7 @@ impl Loader {
         key: &str,
         cached: &CachedFlags,
     ) -> String {
-        let content = cached.content.as_str();
+        let content = cached.version().as_str();
         if def.file.is_none() {
             format!("{connection}/{key}:{content}")
         } else {
@@ -142,7 +142,7 @@ impl Loader {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
         self.sets
             .of(&def.name, def.file.as_ref())
-            .and_then(|entry| entry.state.as_ref())
+            .and_then(|entry| entry.last.state())
             .into_iter()
             .chain(unkept)
             .find(|held| {
@@ -191,14 +191,14 @@ impl Loader {
         (missed, lacks): (Option<ProblemKind>, &mut Lacks),
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
-        self.touched.insert(file_id.clone());
+        self.pass.touched.insert(file_id.clone());
         let previous = self.good_flags(owner, &file_id);
         if previous.is_none() {
             if missed.is_none() {
                 // the listing answered: there is no such object
-                self.reads.gone(&file_id);
+                self.reads.history.forget(&file_id);
             }
-            lacks.unread |= self.reads.never_read(&file_id);
+            lacks.unread |= self.reads.history.unfinished(&file_id);
         }
         let problem = missed.map_or_else(
             || (ProblemKind::Missing, "the object does not exist".to_owned()),
@@ -239,7 +239,7 @@ impl Loader {
         }
         // nor is it handed on to a place that takes the flag set over, when the set goes on with what it served
         if held {
-            entry.files.retain(|id| files.contains(id));
+            entry.last.retain_files(|id| files.contains(id));
         }
     }
 
@@ -285,7 +285,7 @@ impl Loader {
             // whose key settings were revoked, which has no definition
             let of_pass = files.get(def.name.as_str()).into_iter().flatten().copied();
             let others: BTreeSet<ObjectId> = of_pass
-                .chain(self.revoked_names.keys())
+                .chain(self.set_files.revocation_ids())
                 .filter(|id| def.file.as_ref() != Some(*id))
                 .cloned()
                 .collect();
@@ -309,21 +309,17 @@ impl Loader {
             .get(name)
             .filter(|(file, _)| !foreign(file.object()));
         let held = held.map(|(_, entry)| entry);
-        let served = held.and_then(|entry| entry.state.as_ref());
+        let served = held.and_then(|entry| entry.last.state());
         let taken = held.and_then(|entry| entry.taken.as_ref());
-        let revoked = self
-            .revoked_names
-            .iter()
-            .filter(|(id, _)| !others.contains(id))
-            .filter_map(|(_, sets)| sets.get(name)?.as_ref());
+        let mut revoked = self.set_files.kept_of(name, others);
         served.is_some_and(|state| !state.api_keys.is_empty())
             || held.is_some_and(|entry| entry.good.as_ref().is_some_and(Good::keyed))
             || held.is_some_and(|entry| entry.segments.as_ref().is_some_and(|p| p.keyed))
             || taken.is_some_and(|copies| copies.iter().any(|copy| copy.content.keyed()))
-            || self.pending.of(name).any(|pending| {
+            || self.publishing.builds().of(name).any(|pending| {
                 !foreign(pending.file.as_ref()) && !pending.state.api_keys.is_empty()
             })
-            || revoked.into_iter().any(|kept| kept.provider.keyed)
+            || revoked.any(|kept| kept.provider.keyed)
     }
 
     /// Forget what the file of `def` holds, and with `of_name` also what stands for the name and is not of one of the
@@ -340,22 +336,16 @@ impl Loader {
         if let Some(entry) = self.sets.of_mut(name, def.file.as_ref())
             && entry.keyed()
         {
-            Self::empty(entry, &mut ids);
+            ids.extend(entry.forget());
         }
         if !of_name {
             // the segments kept of this file at a revocation were read under its keys too
-            if let Some(file) = &def.file
-                && let Some(kept) = self
-                    .revoked_names
-                    .get_mut(file)
-                    .and_then(|sets| sets.get_mut(name))
-                && kept.as_ref().is_some_and(|kept| kept.provider.keyed)
-            {
-                *kept = None;
+            if let Some(file) = &def.file {
+                self.set_files.forget_keyed_kept(file, name);
             }
             // the file that has the name keeps what it holds, saved copy and waiting build included
-            self.pending
-                .retain(|_, pending| pending.name != *name || pending.file != def.file);
+            self.publishing
+                .retain_builds(|_, pending| pending.name != *name || pending.file != def.file);
             for id in &ids {
                 self.objects.forget(id);
             }
@@ -367,10 +357,10 @@ impl Loader {
             .is_some_and(|(file, _)| !foreign(file.object()))
             && let Some(entry) = self.sets.held_mut(name)
         {
-            Self::empty(entry, &mut ids);
+            ids.extend(entry.forget());
         }
         // a build that waits for the gather was made from the same content
-        self.pending.retain(|_, pending| {
+        self.publishing.retain_builds(|_, pending| {
             let made = &pending.made.content;
             if pending.name != *name || foreign(pending.file.as_ref()) {
                 return true;
@@ -392,26 +382,7 @@ impl Loader {
         if let Some((connection, key)) = &def.file {
             self.restored.remove(&set_id(Some((connection, key))));
         }
-        for (id, sets) in &mut self.revoked_names {
-            if !others.contains(id)
-                && let Some(kept) = sets.get_mut(name)
-            {
-                *kept = None;
-            }
-        }
-    }
-
-    /// Empty an entry, and say which objects it held content of.
-    fn empty(entry: &mut Served, ids: &mut BTreeSet<ObjectId>) {
-        let entry_now = std::mem::take(entry);
-        // the date stays: it is `/info`'s of the name, not content
-        entry.modified = entry_now.modified;
-        ids.extend(entry_now.files);
-        ids.extend(entry_now.segment_ids.into_iter().flatten());
-        if let Some(good) = entry_now.good {
-            ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
-        }
-        ids.extend(entry_now.taken.into_iter().flatten().map(|copy| copy.id));
+        self.set_files.forget_kept_of(name, others);
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
@@ -430,7 +401,7 @@ impl Loader {
             let good = good.get_or_insert_default();
             match content {
                 Copied::Flags(cached) => {
-                    if let Some(unknown) = cached.unknown.clone() {
+                    if let Some(unknown) = cached.unknown().cloned() {
                         self.objects.offer_unknown(&id, unknown);
                     }
                     good.flags
@@ -488,7 +459,7 @@ impl Loader {
             let found = self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await;
-            self.listed_entry.note(&found);
+            self.pass.listed_entry.note(&found);
             let (objects, missed) = match found {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
@@ -517,7 +488,7 @@ impl Loader {
                     self.missing_flag_file(&owner, &connection, key, (missed, lacks))
                 {
                     versions.push(Self::version_line(def, &connection, key, &cached));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
                     self.record_flags((connection.clone(), key.to_owned()), cached, &mut build);
                 }
             }
@@ -530,14 +501,14 @@ impl Loader {
                         build.fresh = build.fresh.saturating_add(1);
                     }
                     if info.modified.is_none() {
-                        build.modified = build.modified.max(cached.modified);
+                        build.modified = build.modified.max(cached.modified());
                     }
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
                     self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
                 } else {
                     let id = (connection.clone(), info.key.clone());
-                    build.lacks.unread |= self.reads.never_read(&id);
+                    build.lacks.unread |= self.reads.history.unfinished(&id);
                 }
             }
         }
@@ -600,14 +571,14 @@ impl Loader {
     }
 
     pub(super) fn record_flags(&self, id: ObjectId, cached: CachedFlags, build: &mut BuildState) {
-        build.rejected = build.rejected.saturating_add(cached.rejected);
+        build.rejected = build.rejected.saturating_add(cached.rejected());
         if self.recording {
             build.records.push(ObjectRecord {
                 segments: false,
                 connection: id.0.clone(),
                 key: id.1.clone(),
-                body: Arc::clone(&cached.body),
-                modified: cached.modified,
+                body: Arc::clone(cached.body()),
+                modified: cached.modified(),
             });
         }
         build.made.content.flags.insert(id, cached);
@@ -660,15 +631,10 @@ impl Loader {
     pub(super) fn tell_served(&mut self, set: &str, made: &mut Made) {
         let found: BTreeSet<(String, String)> =
             std::mem::take(&mut made.undefined).into_iter().collect();
-        // only what this build found is kept, so a problem that was fixed is told again when it comes back
-        let before = self.warned_undefined.remove(set).unwrap_or_default();
-        for (flag, segment) in found.difference(&before) {
+        for (flag, segment) in self.told.found_undefined(set, found) {
             tracing::warn!(flag_set = %set, flag = %flag, segment = %segment, "{UNDEFINED_SEGMENT}");
         }
-        if !found.is_empty() {
-            self.warned_undefined.insert(set.to_owned(), found);
-        }
-        self.told_unusable.retain(|(of, _)| of != set);
+        self.told.usable(set);
         let Some((Provider { files, handle, .. }, rejected)) = made.provider.take() else {
             return;
         };
@@ -678,10 +644,8 @@ impl Loader {
         if rejected > 0 {
             // no segment name: it is user data
             tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
-            self.told_rejected.insert(set.to_owned(), rejected);
-        } else {
-            self.told_rejected.remove(set);
         }
+        self.told.rejected(set, rejected);
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
     }
@@ -708,8 +672,9 @@ impl Loader {
     pub(super) fn touch_held(&mut self, set: &str) {
         for entry in self.sets.named(set) {
             let listed = entry.segment_ids.iter().flatten();
-            self.touched
-                .extend(entry.files.iter().chain(listed).cloned());
+            self.pass
+                .touched
+                .extend(entry.last.files().chain(listed).cloned());
         }
     }
 
@@ -732,8 +697,8 @@ impl Loader {
         self.sets.stand(&def.name, def.file.as_ref());
         let mut carried = false;
         if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-            carried = !entry.committed_under(&def.api_keys);
-            entry.state = Some(held.clone());
+            carried = !entry.last.committed_under(&def.api_keys);
+            entry.last.restate(held.clone());
         }
         serve_state(def, held, entries);
         if let Some(entry) = entries.last_mut().filter(|_| carried) {
@@ -753,7 +718,7 @@ impl Loader {
         ) {
             return None;
         }
-        let published = self.published.as_ref()?;
+        let published = self.publishing.published()?;
         let mut entry = published
             .unkept
             .get(&def.name)?
@@ -761,7 +726,7 @@ impl Loader {
             .filter_map(|at| published.out.entries.get(*at))
             .find(|entry| entry.file == def.file)
             .map(|entry| LaneEntry::clone(entry))?;
-        let pending = self.pending.get(entry.unkept.as_ref()?.token)?;
+        let pending = self.publishing.builds().get(entry.unkept.as_ref()?.token)?;
         if pending.place != def.place {
             return None;
         }
@@ -775,7 +740,7 @@ impl Loader {
             kept.0.rekey(&def.api_keys);
         }
         entry.yields = false;
-        self.touched.extend(pending.touched.iter().cloned());
+        self.pass.touched.extend(pending.touched.iter().cloned());
         Some(entry)
     }
 
@@ -797,9 +762,9 @@ impl Loader {
         let events = self.problem_events;
         let failed_before = *failures;
         let cut_before = self.round.refused();
-        let seen_before = std::mem::take(&mut self.touched);
+        let seen_before = std::mem::take(&mut self.pass.touched);
         let (mut state, build) = Box::pin(self.build(def, failures)).await;
-        let files = self.touched.clone();
+        let files = self.pass.touched.clone();
         let unknown = self.note_touched(seen_before);
         let cut = self.round.refused() != cut_before;
         let had_problem = self.problem_events != events;

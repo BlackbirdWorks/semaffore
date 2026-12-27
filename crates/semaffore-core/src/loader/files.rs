@@ -1,28 +1,32 @@
 //! Reading the objects of a pass: the flag set files and the flag files, and what stays of the ones refused.
 
 use super::CachedFlags;
-use super::CachedSetFile;
 use super::Child;
 use super::DatedBody;
-use super::HeldSet;
+use super::FlagsEntry;
 use super::KeptSegments;
 use super::Loader;
 use super::ObjectId;
 use super::Owner;
+use super::ReadFile;
 use super::Refusal;
 use super::RefusedSet;
+use super::SetAnswer;
 use super::SetDef;
 use super::SetRead;
 use super::SetSource;
 use super::UnknownFields;
 use super::cut;
 use super::date_of;
+use super::history::ReadEnd;
 use super::label;
 use super::parse_of;
 use super::parsing::parse_flags;
 use super::parsing::parse_set;
 use super::problems::ProblemKind;
 use super::problems::invalid;
+use super::set_file::CachedSetFile;
+use super::set_file::Refused;
 use super::slow;
 use crate::ContentDigest;
 use crate::Parse;
@@ -36,11 +40,9 @@ use crate::source::Object;
 use crate::source::ObjectInfo;
 use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Version;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
-use semaffore_eval::Queries;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -100,7 +102,7 @@ impl Loader {
             // asked for before in this round: what failed then is not read now either
             self.unread.note(connection, Some(&known));
             // another pass may have asked for it, with other reads
-            self.reads.note_read(&ask_id, Some(&known));
+            self.reads.history.read(&ask_id, ReadEnd::of(Some(&known)));
             return Some((Err(known), under_keys));
         }
         let ask = slow::Ask {
@@ -128,7 +130,9 @@ impl Loader {
         } else {
             self.reads.read(ask, source, &self.status).await
         };
-        self.reads.note_read(&ask_id, outcome.as_ref().err());
+        self.reads
+            .history
+            .read(&ask_id, ReadEnd::of(outcome.as_ref().err()));
         // the source refused: nothing more is asked of it ahead of the pass
         if matches!(outcome, Err(SourceError::Throttled)) {
             self.reads.refused();
@@ -198,25 +202,19 @@ impl Loader {
         id: &ObjectId,
         (kind, reason): (ProblemKind, &str),
         previous: Option<Arc<SetFile>>,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         self.give_up_claims(id);
         let kept = previous.is_some();
         let shown = self.serves_from(id);
         self.note_set(id, kind, reason.to_owned(), shown);
-        if kept {
-            self.set_read = SetRead::Held;
-        }
-        previous
+        let read = if kept { SetRead::Held } else { SetRead::Fine };
+        SetAnswer::new(previous, read)
     }
 
     /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
     /// a later read with no answer does not bring them back. The refused version is read again if it is listed again.
     pub(super) fn give_up_claims(&mut self, id: &ObjectId) {
-        if let Some(cached) = self.set_files.get_mut(id)
-            && cached.claims_only.take().is_some()
-        {
-            cached.version = None;
-        }
+        self.set_files.give_up_claims(id);
     }
 
     /// The claims that stand through a read that failed: none, and given up, when the failure drops them.
@@ -233,8 +231,8 @@ impl Loader {
         claimed
     }
 
-    /// semaphore `unreadOf`: what the first flag set file that could not be read tells.
-    pub(super) fn note_unread_file(&mut self, err: &SourceError) {
+    /// semaphore `unreadOf`: what a flag set file that could not be read tells.
+    pub(super) fn unread_reason(err: &SourceError) -> UnreadFiles {
         let code = match err {
             SourceError::Denied => "refused",
             SourceError::BadKey => "unresolved",
@@ -250,14 +248,15 @@ impl Loader {
             | SourceError::Unseen { .. } => "unavailable",
         };
         let reason = err.to_string();
-        self.set_failure.get_or_insert(UnreadFiles { code, reason });
+        UnreadFiles { code, reason }
     }
 
     /// Whether a flag set is served from the file `id`: what a problem of the file says is kept (semaphore
     /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing, and a file that lost a claim
     /// serves nothing.
     pub(super) fn serves_from(&self, id: &ObjectId) -> bool {
-        self.served_from.contains(id) && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
+        self.pass.served_from.contains(id)
+            && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
     }
 
     pub(super) async fn set_file(
@@ -265,17 +264,22 @@ impl Loader {
         spec: &SetSource,
         info: &ObjectInfo,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
-        self.set_read = SetRead::Fine;
         if let Some(held) = self.unchanged_set(&id, info) {
-            return held.0;
+            return held;
         }
-        let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
-        let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
+        let previous = self.set_files.get(&id).and_then(|c| c.file().cloned());
+        let claimed = self
+            .set_files
+            .get(&id)
+            .and_then(|c| c.claims_only().cloned());
         let kept = previous.is_some();
-        let object = match self.fetch_set(connection, info).await? {
+        let Some(fetched) = self.fetch_set(connection, info).await else {
+            return SetAnswer::new(None, SetRead::Fine);
+        };
+        let object = match fetched {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
@@ -293,20 +297,21 @@ impl Loader {
                 *failures = failures.saturating_add(1);
                 // semaphore: a refused file is not counted as store trouble; `/readyz` says `degraded` for its problem
                 if err == SourceError::Denied {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
                 let refusal_drops = err == SourceError::Denied;
                 if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
-                    self.set_read = SetRead::BadKeys;
                     self.note_set(&id, kind, reason, false);
-                    return Some(claimed);
+                    return SetAnswer::new(Some(claimed), SetRead::BadKeys);
                 }
                 self.note_set(&id, kind, reason, self.serves_from(&id));
-                self.set_read = SetRead::store_failed(kept, &err);
-                self.note_unread_file(&err);
-                return previous;
+                return SetAnswer {
+                    file: previous,
+                    read: SetRead::store_failed(kept, &err),
+                    unread: Some(Self::unread_reason(&err)),
+                };
             }
         };
         let modified = date_of(info, &object);
@@ -317,25 +322,15 @@ impl Loader {
             .run(parse_of, move || parse_set(object, &key))
             .await;
         // only now: a pass dropped while the parse runs keeps the reason
-        self.objects.accept(&id);
+        self.objects.accept_set(&id);
         match parsed {
             Ok(file) => {
                 // never of the bytes, which hold the API keys
                 let digest = ContentDigest::of(file.without_keys().as_bytes());
                 let file = Arc::new(file);
-                self.set_files.insert(
-                    id,
-                    CachedSetFile {
-                        version: Some(object.version),
-                        file: Some(Arc::clone(&file)),
-                        claims_only: None,
-                        revoked: false,
-                        refused: None,
-                        digest: Some(digest),
-                        modified,
-                    },
-                );
-                Some(file)
+                self.set_files
+                    .read_well(id, object.version, Arc::clone(&file), (digest, modified));
+                SetAnswer::new(Some(file), SetRead::Fine)
             }
             Err(reason) => self.refuse_set_file(
                 RefusedSet {
@@ -354,38 +349,34 @@ impl Loader {
 
     /// What a flag set file that is not read again says: the listing names the content that is held, and no slow read
     /// of it has answered since. None when it is to be read.
-    pub(super) fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<HeldSet> {
+    pub(super) fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<SetAnswer> {
         let late = self.reads.take_late(id, false);
         if let Some(cached) = self
             .set_files
             .get(id)
             // without a version nothing says that the file is unchanged
             .filter(|c| {
-                !late
-                    && !info.version.as_str().is_empty()
-                    && c.version.as_ref() == Some(&info.version)
+                !late && !info.version.as_str().is_empty() && c.listed() == Some(&info.version)
             })
         {
-            if let Some(claimed) = cached.claims_only.clone() {
-                self.set_read = SetRead::BadKeys;
-                if let Some(reason) = self.objects.refusal(id).cloned() {
+            if let Some(claimed) = cached.claims_only().cloned() {
+                if let Some(reason) = self.objects.set_refusal(id).cloned() {
                     self.note_set(id, ProblemKind::Invalid, reason, false);
                 }
-                return Some(HeldSet(Some(claimed)));
+                return Some(SetAnswer::new(Some(claimed), SetRead::BadKeys));
             }
-            let (file, revoked) = (cached.file.clone(), cached.revoked);
+            let (file, revoked) = (cached.file().cloned(), cached.revoked());
             let shown = self.serves_from(id);
-            if self.renote_refusal(id, revoked, shown) && file.is_some() {
-                self.set_read = SetRead::Held;
-            }
-            return Some(HeldSet(file));
+            let held = self.renote_refusal(id, revoked, shown) && file.is_some();
+            let read = if held { SetRead::Held } else { SetRead::Fine };
+            return Some(SetAnswer::new(file, read));
         }
         None
     }
 
     /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
     pub(super) fn renote_refusal(&mut self, id: &ObjectId, revoked: bool, kept: bool) -> bool {
-        let Some(reason) = self.objects.refusal(id).cloned() else {
+        let Some(reason) = self.objects.set_refusal(id).cloned() else {
             return false;
         };
         self.note_set(id, ProblemKind::of_set_file(revoked), reason, kept);
@@ -397,7 +388,7 @@ impl Loader {
         &mut self,
         refused: RefusedSet<'_>,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let RefusedSet {
             id,
             listed,
@@ -417,24 +408,31 @@ impl Loader {
         let first = self
             .set_files
             .get(&id)
-            .is_none_or(|c| c.refused.as_ref() != Some(&read));
+            .is_none_or(|c| c.refused_read() != Some(&read));
         if first {
             *failures = failures.saturating_add(1);
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         }
-        self.objects.refuse(&id, reason.clone());
+        self.objects.refuse_set(&id, reason.clone());
         let bad_keys = claims_only.is_some();
         let kind = ProblemKind::of_set_file(revoked);
         let shown = !bad_keys && self.serves_from(&id);
         self.note_set(&id, kind, reason, shown);
-        if bad_keys {
-            self.set_read = SetRead::BadKeys;
+        let how = if bad_keys {
+            SetRead::BadKeys
         } else if kept {
-            self.set_read = SetRead::Held;
-        }
-        let now = (read, claims_only.clone(), revoked);
-        self.keep_refused(id, listed, previous.clone(), now);
-        claims_only.or(previous)
+            SetRead::Held
+        } else {
+            SetRead::Fine
+        };
+        let now = Refused {
+            read,
+            last_good: previous.clone(),
+            claims_only: claims_only.clone(),
+            revoked,
+        };
+        self.set_files.read_refused(id, listed.clone(), now);
+        SetAnswer::new(claims_only.or(previous), how)
     }
 
     /// semaphore `assignPhaseTwo`: invalid key settings never fall back to previously served keys or public access, so
@@ -443,7 +441,7 @@ impl Loader {
     pub(super) fn revoke(&mut self, id: &ObjectId) {
         let of = set_id(Some((&id.0, &id.1)));
         // nothing is served from the file from here on
-        self.served_from.remove(id);
+        self.pass.served_from.remove(id);
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
         let restored = &self.restored_records;
@@ -463,7 +461,7 @@ impl Loader {
         restored.retain(|_, record| record.id != of);
         // a file that lost its name has an entry too
         for (name, file, entry) in self.sets.each_mut() {
-            if entry.place.is_some() && file.object() == Some(id) {
+            if entry.last.place().is_some() && file.object() == Some(id) {
                 names.push(name.to_owned());
             }
         }
@@ -472,10 +470,10 @@ impl Loader {
         let key = Some(id.clone());
         for name in &names {
             if let Some(entry) = self.sets.of_mut(name, key.as_ref()) {
-                entry.state = None;
+                entry.last.withhold();
             }
         }
-        let revoked = self.revoked_names.entry(id.clone()).or_default();
+        self.set_files.revoke(id);
         for name in names {
             let kept = self.sets.of(&name, key.as_ref()).and_then(|entry| {
                 let files = entry
@@ -490,11 +488,7 @@ impl Loader {
                     files,
                 })
             });
-            // what an earlier revocation kept stays: nothing of this file was served since
-            let slot = revoked.entry(name).or_default();
-            if slot.is_none() {
-                *slot = kept;
-            }
+            self.set_files.keep_revoked(id, name, kept);
         }
     }
 
@@ -510,7 +504,7 @@ impl Loader {
         failures: &mut usize,
     ) -> Option<(CachedFlags, bool)> {
         let id = (connection.to_owned(), info.key.clone());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let previous = self.good_flags(owner, &id);
         let kept = previous.is_some();
         let stand_in = previous.map(|cached| (cached, false));
@@ -518,10 +512,15 @@ impl Loader {
         if let Some(cached) = self
             .objects
             .flags(&id)
-            .filter(|c| !late && c.version == info.version && owner.may_take(c.keyed))
+            .filter(|c| !late && *c.version() == info.version && owner.may_take(c.keyed()))
         {
-            let Some(reason) = self.objects.refusal(&id).cloned() else {
-                return cached.good.then(|| (cached.clone(), true));
+            let Some(reason) = self
+                .objects
+                .flags(&id)
+                .and_then(FlagsEntry::reason)
+                .cloned()
+            else {
+                return cached.content().map(|content| (content.clone(), true));
             };
             // a refused object is not read again until it changes
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
@@ -545,7 +544,7 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 if matches!(err, SourceError::TooLarge | SourceError::Denied) {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::flags(&id), problem, kept);
@@ -560,39 +559,30 @@ impl Loader {
                 let unknown = UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone());
                 self.objects.put_unknown(&id, unknown.clone());
                 let body = self.kept_body(&object.body);
-                self.objects.accept(&id);
-                let cached = CachedFlags {
+                let read = ReadFile {
                     keyed: read_under_keys,
-                    version: object.version.clone(),
-                    content: object.version,
-                    good: true,
-                    flags: Arc::clone(&parsed.flags),
-                    rejected: parsed.rejected,
-                    queries: Arc::clone(&parsed.queries),
-                    refused: None,
+                    version: object.version,
                     body,
                     modified,
-                    digest: Some(digest),
-                    parse: Some(parse),
-                    refusal: None,
+                    digest,
                     unknown: Some(unknown),
                 };
+                let cached = CachedFlags::new(read, parsed, Arc::clone(&parse));
                 self.objects.put_flags(&id, cached.clone());
                 Some((cached, true))
             }
             Err(reason) => {
                 let reason = reason.to_string();
-                let first = self
-                    .objects
-                    .flags(&id)
-                    .is_none_or(|c| c.refused.as_ref() != Some(&object.version));
+                let first = self.objects.flags(&id).and_then(FlagsEntry::refused_read)
+                    != Some(&object.version);
                 if first {
                     *failures = failures.saturating_add(1);
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
-                self.objects.refuse(&id, reason.clone());
-                self.note_child(owner, Child::flags(&id), invalid(reason), kept);
-                self.remember_refused_flags(&id, &object.version.clone(), object.version, parse);
+                self.note_child(owner, Child::flags(&id), invalid(reason.clone()), kept);
+                let listed = object.version.clone();
+                let refused = FlagsEntry::refused(listed, object.version, parse, reason);
+                self.objects.put_refused_flags(&id, refused);
                 stand_in
             }
         }
@@ -618,7 +608,8 @@ impl Loader {
         let before = self
             .objects
             .flags(id)
-            .map_or_else(Arc::default, |held| Arc::clone(&held.flags));
+            .and_then(FlagsEntry::content)
+            .map_or_else(Arc::default, |held| Arc::clone(held.flags()));
         let (object, parse) = self
             .flags_parsing
             .run(parse_of, move || {
@@ -637,36 +628,6 @@ impl Loader {
         (object, parse)
     }
 
-    /// Remember that the object of `listed` was read and refused, so that it is not read again until it changes.
-    pub(super) fn remember_refused_flags(
-        &mut self,
-        id: &ObjectId,
-        listed: &Version,
-        read: Version,
-        refusal: Arc<Parse>,
-    ) {
-        self.objects.put_flags(
-            id,
-            CachedFlags {
-                // nothing is held of refused content
-                keyed: false,
-                version: listed.clone(),
-                content: listed.clone(),
-                good: false,
-                flags: Arc::new(BTreeMap::new()),
-                rejected: 0,
-                queries: Arc::new(Queries::default()),
-                refused: Some(read),
-                body: Arc::default(),
-                modified: None,
-                digest: None,
-                parse: None,
-                refusal: Some(refusal),
-                unknown: None,
-            },
-        );
-    }
-
     /// The restored definition that stands in for a flag set file the place cannot give. The problem of such a file
     /// says that its flag set is served, also when what stands in is what was taken over for it.
     pub(super) fn stand_in(
@@ -682,8 +643,11 @@ impl Loader {
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
         // the pass collected what was taken over before it read this file: a revocation since dropped it
-        let taken =
-            taken_over.contains(&file) && !self.set_files.get(&file).is_some_and(|c| c.revoked);
+        let taken = taken_over.contains(&file)
+            && !self
+                .set_files
+                .get(&file)
+                .is_some_and(CachedSetFile::revoked);
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {

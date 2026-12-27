@@ -91,7 +91,7 @@ impl Loader {
         for info in listed {
             let id = (connection.to_owned(), info.key.clone());
             let held = self.set_files.get(&id).is_some_and(|c| {
-                !info.version.as_str().is_empty() && c.version.as_ref() == Some(&info.version)
+                !info.version.as_str().is_empty() && c.listed() == Some(&info.version)
             });
             if held || semaffore_config::require_yaml(&info.key).is_err() {
                 continue;
@@ -125,7 +125,7 @@ impl Loader {
                     let version = if segments {
                         self.objects.segments(&id).map(|read| read.0.clone())
                     } else {
-                        self.objects.flags(&id).map(|held| held.version.clone())
+                        self.objects.flags(&id).map(|held| held.version().clone())
                     };
                     let refused =
                         segments && self.objects.segments_refused(&id) == Some(&info.version);

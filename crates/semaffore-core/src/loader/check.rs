@@ -237,7 +237,11 @@ impl Loader {
     /// The flags and segments files whose faults the pass of this lane told.
     fn told_files(&self) -> impl Iterator<Item = (FileKind, ObjectId)> {
         let explained = |(name, problem): (&String, &Problem)| {
-            let files = self.collapsed.get(name).filter(|files| !files.is_empty());
+            let files = self
+                .pass
+                .collapsed
+                .get(name)
+                .filter(|files| !files.is_empty());
             files.map_or_else(
                 || vec![problem.object.clone()],
                 |files| {
@@ -258,7 +262,7 @@ impl Loader {
 
     /// Where a flag set file of this lane writes the claim it lost.
     async fn claim_line(&self, file: &str, reason: &str) -> Option<Finding> {
-        let id = self.set_files.keys().find(|id| label(id) == file)?;
+        let id = self.set_files.ids().find(|id| label(id) == file)?;
         let text = self.text_of(FileKind::Set, id).await?;
         // the words of `lanes::lost_file`
         let path = if reason.starts_with("the flag set name") {
@@ -284,7 +288,7 @@ impl Loader {
             ));
         }
         // what the pass warned of the segments, in the same words
-        for (set, undefined) in &self.warned_undefined {
+        for (set, undefined) in self.told.all_undefined() {
             found.extend(undefined.iter().map(|(flag, segment)| {
                 Finding::warning(
                     set,
@@ -293,7 +297,7 @@ impl Loader {
             }));
         }
         let served = self.sets.holders();
-        for (set, state) in served.filter_map(|(set, _, e)| Some((set, e.state.as_ref()?))) {
+        for (set, state) in served.filter_map(|(set, _, e)| Some((set, e.last.state()?))) {
             let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
             found.extend(conflicts.map(|c| {
                 Finding::warning(
@@ -305,7 +309,7 @@ impl Loader {
                 )
             }));
         }
-        for (set, rejected) in &self.told_rejected {
+        for (set, rejected) in self.told.all_rejected() {
             // the start serves the rest, but a segment is silently missing: a problem to a check
             found.insert(Finding::problem(
                 set,
@@ -313,7 +317,12 @@ impl Loader {
             ));
         }
         for (name, problem) in &self.pass.problems {
-            match self.collapsed.get(name).filter(|files| !files.is_empty()) {
+            match self
+                .pass
+                .collapsed
+                .get(name)
+                .filter(|files| !files.is_empty())
+            {
                 Some(files) => {
                     for (name, problem) in files {
                         found.extend(self.explain(name, problem).await);
@@ -435,7 +444,8 @@ impl Loader {
             .problems
             .values()
             .chain(
-                self.collapsed
+                self.pass
+                    .collapsed
                     .values()
                     .flatten()
                     .map(|(_, problem)| problem),
@@ -443,7 +453,7 @@ impl Loader {
             .filter_map(|problem| problem.object.as_ref())
             .filter(|(of, _)| *of == FileKind::Set)
             .map(|(_, id)| id);
-        let sets: BTreeSet<&ObjectId> = self.set_files.keys().chain(refused).collect();
+        let sets: BTreeSet<&ObjectId> = self.set_files.ids().chain(refused).collect();
         for set in sets {
             found.extend(self.audit_set(set, told).await);
         }

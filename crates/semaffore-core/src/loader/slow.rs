@@ -2,6 +2,7 @@
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
 use super::ahead::Ahead;
+use super::history::History;
 use crate::{PassTrace, PollSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
@@ -35,9 +36,14 @@ const MAX_AHEAD_BYTES: u64 = 1 << 30;
 /// How many passes keep an answer that no pass asked for (semaphore `latePasses`).
 const LATE_PASSES: u8 = 4;
 
+// the states of a read, in one value, so that no two of them hold at once
 const RUNNING: u8 = 0;
 const ABANDONED: u8 = 1;
-const DONE: u8 = 2;
+// the states from here on are ended ones
+const ANSWERED: u8 = 2;
+const FAILED: u8 = 3;
+/// Refused by the request limit: no end of a read, since the store was not asked.
+const REFUSED: u8 = 4;
 
 type Outcome = Result<Object, SourceError>;
 type Joined = Result<Outcome, JoinError>;
@@ -48,20 +54,21 @@ struct Ending {
     status: Arc<Status>,
     woken: Arc<Notify>,
     freed: Arc<Notify>,
-    // the read answered with content, and of how many bytes
-    good: Arc<AtomicBool>,
+    // how the read ended: a read that is dropped before it says failed
+    end: u8,
+    // of an answer with content
     bytes: Arc<AtomicU64>,
     starved: Arc<AtomicBool>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let before = self.state.swap(DONE, Ordering::AcqRel);
+        let before = self.state.swap(self.end, Ordering::AcqRel);
         self.freed.notify_one();
         if before == ABANDONED {
             self.status.slow_read_ended();
             // semaphore `settle`: a failure wakes no pass, unless the last one left a read unstarted
-            if self.good.load(Ordering::Acquire) || self.starved.load(Ordering::Acquire) {
+            if self.end == ANSWERED || self.starved.load(Ordering::Acquire) {
                 self.woken.notify_one();
             }
         }
@@ -77,10 +84,7 @@ struct Flight {
     expired: Arc<Semaphore>,
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
-    good: Arc<AtomicBool>,
     bytes: Arc<AtomicU64>,
-    // the request limit refused the read
-    unasked_store: Arc<AtomicBool>,
     // no public flag set named the object when the read started: its bytes are not given to one
     keyed: bool,
     unasked: u8,
@@ -90,14 +94,17 @@ impl Flight {
     /// Whether the read has ended. Not `task.is_finished()`: the read wakes a pass as it ends, and that pass may run
     /// before the task has returned.
     fn ended(&self) -> bool {
-        self.state.load(Ordering::Acquire) == DONE
+        self.state.load(Ordering::Acquire) >= ANSWERED
     }
 
-    /// Ended without content. A refusal of the request limit is no end of a read: the store was not asked.
+    /// Ended with content.
+    fn answered(&self) -> bool {
+        self.state.load(Ordering::Acquire) == ANSWERED
+    }
+
+    /// Ended without content, and not by a refusal of the request limit.
     fn failed(&self) -> bool {
-        self.ended()
-            && !self.good.load(Ordering::Acquire)
-            && !self.unasked_store.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == FAILED
     }
 
     /// The pass does not wait for this read any more. False when it has ended.
@@ -165,12 +172,8 @@ pub(super) struct Reads {
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
-    // a read of them ended a pass without an answer, and the store has given none since: it matters where no copy is
-    // held
-    never_read: BTreeSet<ObjectId>,
-    // the ones of them whose read has since ended without content (a failure, or the time limit of a read): they are
-    // not marked again until a read gives content. Only objects that the last full pass looked at, or newer ones
-    gave_none: BTreeSet<ObjectId>,
+    /// Which of the objects' reads have not given content (see [`History`]).
+    pub(super) history: History,
 }
 
 /// What one read is asked with.
@@ -243,7 +246,7 @@ impl Reads {
     pub(super) fn answered(&self, id: &ObjectId) -> bool {
         self.flights
             .get(id)
-            .is_some_and(|f| !f.ahead && f.ended() && f.good.load(Ordering::Acquire))
+            .is_some_and(|f| !f.ahead && f.answered())
     }
 
     /// Asked by a pass for an object that it would answer from what it holds: whether a slow read of it has answered,
@@ -256,84 +259,14 @@ impl Reads {
         if flight.ahead || !flight.ended() {
             return false;
         }
-        if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
+        if flight.answered() && (keyed || !flight.keyed) {
             return true;
         }
         if flight.failed() {
-            self.ended_without_content(id);
+            self.history.left_read_ended_empty(id);
         }
         self.flights.remove(id);
         false
-    }
-
-    /// Whether a read of `id` that a pass went on without, or could not make, has not ended yet. A flag set that names
-    /// such a file, and holds no copy of it, is not whole.
-    pub(super) fn never_read(&self, id: &ObjectId) -> bool {
-        self.never_read.contains(id)
-    }
-
-    /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
-    /// read. A read that has not finished (still running, cut at the start deadline, not started, or refused by the
-    /// request limit before the store was asked) begins the mark. A read that ended, in content or in any failure, ends
-    /// it: a file that failed, a missing one included, is then as one whose first read failed. That holds for the reads
-    /// after it too: once an object ended without content, marked or not, a later read of it that has not finished does
-    /// not mark it, so that a file that never answers delays its flag set by one time limit only. A cut at the start
-    /// deadline is no end of a read.
-    pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
-        match failed {
-            Some(
-                SourceError::StillRunning(_)
-                | SourceError::StartCut
-                | SourceError::NotStarted
-                | SourceError::Throttled,
-            ) => {
-                if !self.gave_none.contains(id) {
-                    self.never_read.insert(id.clone());
-                }
-            }
-            // it has content: nothing of the reads before is remembered
-            None => self.gone(id),
-            Some(_) => {
-                self.never_read.remove(id);
-                self.gave_none.insert(id.clone());
-            }
-        }
-    }
-
-    /// The listing answered and does not give the object: nothing of the reads before is remembered.
-    pub(super) fn gone(&mut self, id: &ObjectId) {
-        self.never_read.remove(id);
-        self.gave_none.remove(id);
-    }
-
-    fn ended_without_content(&mut self, id: &ObjectId) {
-        if self.never_read.remove(id) {
-            self.gave_none.insert(id.clone());
-        }
-    }
-
-    /// The end of a full pass: what it did not look at is named by no flag set any more.
-    pub(super) fn retain_named(&mut self, named: &BTreeSet<ObjectId>) {
-        self.gave_none.retain(|id| named.contains(id));
-    }
-
-    /// A complete listing of `prefix` no longer names them: they are not asked for again, so nothing else ends their
-    /// mark.
-    pub(super) fn forget_unlisted(
-        &mut self,
-        connection: &str,
-        prefix: &str,
-        listed: &[ObjectInfo],
-    ) {
-        if self.never_read.is_empty() && self.gave_none.is_empty() {
-            return;
-        }
-        let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
-        let stays = |(of, key): &ObjectId| {
-            of != connection || !key.starts_with(prefix) || listed.contains(key.as_str())
-        };
-        self.never_read.retain(stays);
-        self.gave_none.retain(stays);
     }
 
     fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
@@ -356,7 +289,7 @@ impl Reads {
         let failed = self.flights.iter().filter(|(_, flight)| flight.failed());
         let failed: Vec<ObjectId> = failed.map(|(id, _)| id.clone()).collect();
         for id in &failed {
-            self.ended_without_content(id);
+            self.history.left_read_ended_empty(id);
         }
         // an answer that was read ahead and never asked for is of the pass that started it
         self.flights
@@ -409,12 +342,9 @@ impl Reads {
     /// Run one read on a task of its own.
     fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
-        let good = Arc::new(AtomicBool::new(false));
-        let unasked_store = Arc::new(AtomicBool::new(false));
-        let limited = Arc::clone(&unasked_store);
         let bytes = Arc::new(AtomicU64::new(0));
         let ending = Ending {
-            good: Arc::clone(&good),
+            end: FAILED,
             bytes: Arc::clone(&bytes),
             starved: Arc::clone(&self.starved),
             state: Arc::clone(&state),
@@ -433,6 +363,8 @@ impl Reads {
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
+                // bound here, so that how the read ended is told by the drop
+                let mut ending = ending;
                 // caught here: a read that no pass waits for would else end with nothing told
                 let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
                 // the request is dropped at the limit, so that the object is read again
@@ -461,15 +393,15 @@ impl Reads {
                     answer = answer => answer,
                     never = over_bound => never,
                 };
-                limited.store(
-                    matches!(answer, Err(SourceError::Throttled)),
-                    Ordering::Release,
-                );
-                ending.good.store(answer.is_ok(), Ordering::Release);
-                if let Ok(object) = &answer {
-                    let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
-                    ending.bytes.store(length, Ordering::Release);
-                }
+                ending.end = match &answer {
+                    Ok(object) => {
+                        let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
+                        ending.bytes.store(length, Ordering::Release);
+                        ANSWERED
+                    }
+                    Err(SourceError::Throttled) => REFUSED,
+                    Err(_) => FAILED,
+                };
                 answer
             })
             .in_current_span()
@@ -482,9 +414,7 @@ impl Reads {
             expired,
             task,
             state,
-            good,
             bytes,
-            unasked_store,
             keyed: ask.under_keys,
             unasked: 0,
         };
@@ -570,10 +500,7 @@ impl Reads {
                 && expired.is_closed()
                 && (*self.answered_at_start.of(set_file)
                     || self.flights.iter().any(|(other, flight)| {
-                        other != id
-                            && flight.set_file == set_file
-                            && flight.ended()
-                            && flight.good.load(Ordering::Acquire)
+                        other != id && flight.set_file == set_file && flight.answered()
                     }));
             let flight = self.flights.get_mut(id)?;
             if others && flight.abandon(status) {
@@ -658,7 +585,7 @@ impl Reads {
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             if flight.failed() {
-                self.ended_without_content(&ask.id);
+                self.history.left_read_ended_empty(&ask.id);
             }
             if let Some(mut flight) = self.flights.remove(&ask.id) {
                 let answer = (&mut flight.task).await;

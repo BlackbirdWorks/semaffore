@@ -1,5 +1,6 @@
 //! The builds that are not served yet, and what becomes served: commit, lane answer and `/info` objects.
 
+use super::Commit;
 use super::{
     Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
     build::segment_objects_of, build::serve_state,
@@ -94,6 +95,53 @@ impl Published {
     }
 }
 
+/// What a lane has given out and what waits for the merge to serve it: the answer of the last pass, the builds that are
+/// not served yet and their tokens, and which lane this is. Only this module writes it, through [`Publishing`].
+#[derive(Default)]
+pub(super) struct Publishing {
+    // what a lane published after its last good listing
+    published: Option<Published>,
+    // the builds that are not served yet, by token, and the tokens of the last pass
+    pending: Builds,
+    live: BTreeSet<u64>,
+    last_token: u64,
+    // set on the loader of a lane: it hands what it serves to the gather instead of storing it
+    lane: Option<LaneLink>,
+    // what the last pass of a lane ended with, until the lane takes it to deliver it
+    outbox: Option<LaneOut>,
+}
+
+impl Publishing {
+    /// The lane that this loader is, none for a loader that is not one.
+    pub(super) const fn lane(&self) -> Option<&LaneLink> {
+        self.lane.as_ref()
+    }
+
+    /// This loader is the lane `link` from here on.
+    pub(super) fn follow(&mut self, link: LaneLink) {
+        self.lane = Some(link);
+    }
+
+    pub(super) const fn published(&self) -> Option<&Published> {
+        self.published.as_ref()
+    }
+
+    /// The last answer is not one of the definition of now.
+    pub(super) fn forget_published(&mut self) {
+        self.published = None;
+    }
+
+    /// The builds that are not served yet.
+    pub(super) const fn builds(&self) -> &Builds {
+        &self.pending
+    }
+
+    /// Drop the builds that `keep` says no to.
+    pub(super) fn retain_builds(&mut self, keep: impl FnMut(u64, &Pending) -> bool) {
+        self.pending.retain(keep);
+    }
+}
+
 /// A build that was made and is not kept yet: a flag set is what it built only once a merge serves it.
 pub(super) struct Pending {
     pub(super) name: String,
@@ -118,7 +166,7 @@ pub(super) fn tokens_of(entries: &[LaneEntry]) -> BTreeSet<u64> {
 impl Loader {
     /// What the last pass of a lane ended with, to be delivered to the [`Gather`] (once).
     pub const fn take_out(&mut self) -> Option<LaneOut> {
-        self.outbox.take()
+        self.publishing.outbox.take()
     }
 
     /// What the merge took in place of the last answer: it stands for what this lane published. Call it with what
@@ -157,7 +205,7 @@ impl Loader {
     /// }
     /// ```
     pub fn answered(&mut self, merged: &LaneOut) {
-        self.published = Some(Published::new(merged.clone()));
+        self.publishing.published = Some(Published::new(merged.clone()));
     }
 
     /// The places that have no lane: the flag set `default` when the bootstrap file defines none.
@@ -172,7 +220,7 @@ impl Loader {
     /// The place a lane loader looks at, none for a loader that is not a lane.
     #[must_use]
     pub fn lane_place(&self) -> Option<usize> {
-        self.lane.as_ref().map(LaneLink::place)
+        self.publishing.lane().map(LaneLink::place)
     }
 
     /// The segments files that the flag set serves, as `/info` lists them.
@@ -182,16 +230,12 @@ impl Loader {
 
     /// The files of a build of `def`: its flag files, its flag set file and its segments files.
     pub(super) fn built_objects(&self, def: &SetDef, content: &Good) -> Vec<ServedObject> {
-        let flags = content.flags.iter().filter_map(|(id, cached)| {
-            Some(ServedObject::flags(
-                &id.0,
-                &id.1,
-                cached.digest.as_ref()?,
-                (cached.flags.len(), cached.rejected),
-            ))
+        let flags = content.flags.iter().map(|(id, cached)| {
+            let counts = (cached.flags().len(), cached.rejected());
+            ServedObject::flags(&id.0, &id.1, cached.digest(), counts)
         });
         let set = def.file.as_ref().and_then(|id| {
-            let digest = self.set_files.get(id)?.digest.as_ref()?;
+            let digest = self.set_files.get(id)?.digest()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
         flags
@@ -291,10 +335,10 @@ impl Loader {
     fn forfeit(&mut self, refused: &[(String, Option<ObjectId>)]) {
         for (name, file) in refused {
             if let Some(entry) = self.sets.of_mut(name, file.as_ref()) {
-                entry.state = None;
+                entry.last.withhold();
             }
         }
-        let Some(mut published) = self.published.take() else {
+        let Some(mut published) = self.publishing.published.take() else {
             return;
         };
         for entry in &mut published.out.entries {
@@ -305,21 +349,23 @@ impl Loader {
                 Arc::make_mut(entry).forfeit();
             }
         }
-        self.published = Some(Published::new(published.out));
+        self.publishing.published = Some(Published::new(published.out));
     }
 
     pub(super) fn commit_stood(&mut self, mut stood: Vec<u64>) {
         stood.sort_unstable();
         for token in stood {
-            if let Some(pending) = self.pending.remove(token) {
+            if let Some(pending) = self.publishing.pending.remove(token) {
                 self.commit(pending);
             }
         }
-        let live = &self.live;
-        self.pending.retain(|token, _| live.contains(&token));
-        if let Some(mut published) = self.published.take() {
+        let live = &self.publishing.live;
+        self.publishing
+            .pending
+            .retain(|token, _| live.contains(&token));
+        if let Some(mut published) = self.publishing.published.take() {
             self.forget_committed(&mut published.out);
-            self.published = Some(Published::new(published.out));
+            self.publishing.published = Some(Published::new(published.out));
         }
     }
 
@@ -335,7 +381,7 @@ impl Loader {
     /// calls this: what a stopped pass listed says nothing (semaphore `carry`).
     pub(super) fn drop_unlisted_builds(&mut self) {
         let listed = &self.listed;
-        self.pending.retain(|_, pending| {
+        self.publishing.pending.retain(|_, pending| {
             let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
             pending.file.is_none()
                 || listed
@@ -347,7 +393,7 @@ impl Loader {
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
     pub(crate) fn forget_committed(&self, out: &mut LaneOut) {
         for entry in &mut out.entries {
-            let kept = |unkept: &Unkept| !self.pending.contains(unkept.token);
+            let kept = |unkept: &Unkept| !self.publishing.pending.contains(unkept.token);
             if entry.unkept.as_ref().is_some_and(kept) {
                 Arc::make_mut(entry).unkept = None;
             }
@@ -370,11 +416,14 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
-        let committed = state.api_keys.clone();
         let entry = self.sets.hold(&name, FileKey::of(file.as_ref()));
-        let was_served = entry.state.replace(state).is_some();
-        entry.committed = committed;
-        entry.place = Some(place);
+        let was_served = entry.last.commit(Commit {
+            place,
+            committed: state.api_keys.clone(),
+            state,
+            files: touched,
+            objects,
+        });
         entry.modified = date;
         // built from what the store holds now: the saved copy of the set stands in for nothing any more
         if clean {
@@ -392,10 +441,6 @@ impl Loader {
         // while it is held the next pass would forget what the public one has read
         let unusable = public && self.sets.segments(&name).is_some_and(|p| p.keyed);
         self.release_left((&name, entries), without_segments && (!stays || unusable));
-        if let Some(entry) = self.sets.held_mut(&name) {
-            entry.objects = Some(objects);
-            entry.files = touched;
-        }
     }
 
     /// The entry of a fresh build of `def`, which is kept only when it is served.
@@ -415,7 +460,7 @@ impl Loader {
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             let own = self.sets.of(&def.name, def.file.as_ref());
-            let carried = own.is_some_and(|held| !held.committed_under(&def.api_keys));
+            let carried = own.is_some_and(|held| !held.last.committed_under(&def.api_keys));
             if let Some(entry) = before.last_mut().filter(|_| carried) {
                 entry.content = Content::Carried;
             }
@@ -449,8 +494,8 @@ impl Loader {
             good.segments
                 .retain(|id, _| made.content.segments.contains_key(id));
         }
-        self.last_token = self.last_token.saturating_add(1);
-        let token = self.last_token;
+        self.publishing.last_token = self.publishing.last_token.saturating_add(1);
+        let token = self.publishing.last_token;
         serve_state(def, state.clone(), entries);
         let objects = self.built_objects(def, &made.content);
         if let Some(entry) = entries.last_mut() {
@@ -476,7 +521,7 @@ impl Loader {
             clean,
             partial,
         };
-        self.pending.insert(token, pending);
+        self.publishing.pending.insert(token, pending);
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
@@ -490,7 +535,7 @@ impl Loader {
             build,
         } = built;
         let own = self.sets.of(&def.name, def.file.as_ref());
-        if own.is_none_or(|entry| entry.state.is_none()) {
+        if own.is_none_or(|entry| entry.last.state().is_none()) {
             self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
@@ -552,14 +597,9 @@ impl Loader {
     }
 
     pub(super) fn copies(good: &Good) -> Vec<FileCopy> {
-        let flags = good.flags.iter().map(|(id, cached)| {
-            let mut cached = cached.clone();
-            cached.version = cached.content.clone();
-            cached.refused = None;
-            FileCopy {
-                id: id.clone(),
-                content: Copied::Flags(cached),
-            }
+        let flags = good.flags.iter().map(|(id, cached)| FileCopy {
+            id: id.clone(),
+            content: Copied::Flags(cached.clone()),
         });
         let segments = good.segments.iter().map(|(id, copy)| FileCopy {
             id: id.clone(),
@@ -574,7 +614,7 @@ impl Loader {
             .iter_mut()
             .filter(|entry| entry.state.is_some() && entry.unkept.is_none());
         for entry in kept {
-            if let Some(objects) = self.sets.held(&entry.name).and_then(|e| e.objects.as_ref()) {
+            if let Some(objects) = self.sets.held(&entry.name).and_then(|e| e.last.objects()) {
                 entry.objects.clone_from(objects);
             }
             entry.files = self.copies_of(&entry.name);
@@ -592,14 +632,19 @@ impl Loader {
         let report = self.place_report();
         self.tell_problems(live_sets);
         let (unread, degraded) = self.health(failures);
-        self.live = tokens_of(&entries);
+        self.publishing.live = tokens_of(&entries);
         // a build that is not kept yet is dated by itself, should the merge serve it
         let mut modified = self.dates();
         for entry in &entries {
             let Some(unkept) = &entry.unkept else {
                 continue;
             };
-            match self.pending.get(unkept.token).and_then(|p| p.date) {
+            match self
+                .publishing
+                .pending
+                .get(unkept.token)
+                .and_then(|p| p.date)
+            {
                 Some(date) => modified.insert(entry.name.clone(), date),
                 None => modified.remove(&entry.name),
             };
@@ -609,10 +654,10 @@ impl Loader {
             !self.pass.incomplete && self.round.refused() == 0 && self.pass.problems.is_empty();
         let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
-            listed: std::mem::take(&mut self.listed_entry),
+            listed: std::mem::take(&mut self.pass.listed_entry),
             coverage,
             report,
-            set_files: self.found_set_files.take(),
+            set_files: self.pass.found_set_files.take(),
             skipped,
             twice,
             entries: entries.into_iter().map(Arc::new).collect(),
@@ -623,27 +668,27 @@ impl Loader {
             missed: if self.pass.unlisted_entries.is_empty() {
                 Missed::Place
             } else {
-                self.missed
+                self.pass.missed
             },
-            listing: match self.listing {
+            listing: match self.pass.listing {
                 Listing::Read if self.round.refused() > 0 => Listing::Cut,
                 listed @ (Listing::Read | Listing::Cut | Listing::Failed) => listed,
             },
         };
         if out.listing != Listing::Failed {
-            self.published = Some(Published::new(out.clone()));
+            self.publishing.published = Some(Published::new(out.clone()));
         }
-        self.outbox = Some(out);
+        self.publishing.outbox = Some(out);
     }
 
     /// A lane whose source cannot be listed keeps what it published after the last listing, and reads none of its
     /// files (semaphore `polling`: the pass failed, the previous state stays). None when the pass goes on: the listing
     /// worked, or there is nothing to keep yet.
     pub(super) async fn keep_published(&mut self, failures: usize) -> Option<PassReport> {
-        if self.listing != Listing::Failed {
+        if self.pass.listing != Listing::Failed {
             return None;
         }
-        let mut out = self.published.as_ref()?.out.clone();
+        let mut out = self.publishing.published.as_ref()?.out.clone();
         self.tell_listing_failures();
         self.tell_pass(self.nothing_listed());
         let (unread, degraded) = self.health(failures);
@@ -674,7 +719,7 @@ impl Loader {
             failures: self.failed(failures, self.nothing_listed()),
         };
         self.end_round();
-        self.outbox = Some(out);
+        self.publishing.outbox = Some(out);
         Some(report)
     }
 }
