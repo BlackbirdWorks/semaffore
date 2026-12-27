@@ -15,6 +15,7 @@ pub(super) struct RefusedFlags {
         reason = "held so that a refused content is not parsed again for another object"
     )]
     refusal: Arc<Parse>,
+    reason: String,
 }
 
 /// What the object cache holds of an object as a flag file.
@@ -25,12 +26,26 @@ pub(super) enum FlagsEntry {
 }
 
 impl FlagsEntry {
-    pub(super) const fn refused(listed: Version, read: Version, refusal: Arc<Parse>) -> Self {
+    pub(super) const fn refused(
+        listed: Version,
+        read: Version,
+        refusal: Arc<Parse>,
+        reason: String,
+    ) -> Self {
         Self::Refused(RefusedFlags {
             listed,
             read,
             refusal,
+            reason,
         })
+    }
+
+    /// Why the content was refused.
+    pub(super) const fn reason(&self) -> Option<&String> {
+        match self {
+            Self::Content(_) => None,
+            Self::Refused(refused) => Some(&refused.reason),
+        }
     }
 
     /// The stamp of the object the entry stands for.

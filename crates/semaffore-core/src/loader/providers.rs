@@ -46,7 +46,7 @@ impl Loader {
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
         if !late
             && self.objects.segments_refused(&id) == Some(&info.version)
-            && let Some(reason) = self.objects.refusal(&id).cloned()
+            && let Some(reason) = self.objects.segments_refusal(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             build.lacks.segments |= !kept;

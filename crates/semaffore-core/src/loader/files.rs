@@ -40,7 +40,6 @@ use crate::source::Object;
 use crate::source::ObjectInfo;
 use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Version;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
@@ -325,7 +324,7 @@ impl Loader {
             .run(parse_of, move || parse_set(object, &key))
             .await;
         // only now: a pass dropped while the parse runs keeps the reason
-        self.objects.accept(&id);
+        self.objects.accept_set(&id);
         match parsed {
             Ok(file) => {
                 // never of the bytes, which hold the API keys
@@ -365,7 +364,7 @@ impl Loader {
             })
         {
             if let Some(claimed) = cached.claims_only().cloned() {
-                if let Some(reason) = self.objects.refusal(id).cloned() {
+                if let Some(reason) = self.objects.set_refusal(id).cloned() {
                     self.note_set(id, ProblemKind::Invalid, reason, false);
                 }
                 return Some(SetAnswer::new(Some(claimed), SetRead::BadKeys));
@@ -381,7 +380,7 @@ impl Loader {
 
     /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
     pub(super) fn renote_refusal(&mut self, id: &ObjectId, revoked: bool, kept: bool) -> bool {
-        let Some(reason) = self.objects.refusal(id).cloned() else {
+        let Some(reason) = self.objects.set_refusal(id).cloned() else {
             return false;
         };
         self.note_set(id, ProblemKind::of_set_file(revoked), reason, kept);
@@ -418,7 +417,7 @@ impl Loader {
             *failures = failures.saturating_add(1);
             self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         }
-        self.objects.refuse(&id, reason.clone());
+        self.objects.refuse_set(&id, reason.clone());
         let bad_keys = claims_only.is_some();
         let kind = ProblemKind::of_set_file(revoked);
         let shown = !bad_keys && self.serves_from(&id);
@@ -523,7 +522,12 @@ impl Loader {
             .flags(&id)
             .filter(|c| !late && *c.version() == info.version && owner.may_take(c.keyed()))
         {
-            let Some(reason) = self.objects.refusal(&id).cloned() else {
+            let Some(reason) = self
+                .objects
+                .flags(&id)
+                .and_then(FlagsEntry::reason)
+                .cloned()
+            else {
                 return cached.content().map(|content| (content.clone(), true));
             };
             // a refused object is not read again until it changes
@@ -563,7 +567,6 @@ impl Loader {
                 let unknown = UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone());
                 self.objects.put_unknown(&id, unknown.clone());
                 let body = self.kept_body(&object.body);
-                self.objects.accept(&id);
                 let read = ReadFile {
                     keyed: read_under_keys,
                     version: object.version,
@@ -584,9 +587,10 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
-                self.objects.refuse(&id, reason.clone());
-                self.note_child(owner, Child::flags(&id), invalid(reason), kept);
-                self.remember_refused_flags(&id, &object.version.clone(), object.version, parse);
+                self.note_child(owner, Child::flags(&id), invalid(reason.clone()), kept);
+                let listed = object.version.clone();
+                let refused = FlagsEntry::refused(listed, object.version, parse, reason);
+                self.objects.put_refused_flags(&id, refused);
                 stand_in
             }
         }
@@ -630,18 +634,6 @@ impl Loader {
             Arc::new(parse)
         };
         (object, parse)
-    }
-
-    /// Remember that the object of `listed` was read and refused, so that it is not read again until it changes.
-    pub(super) fn remember_refused_flags(
-        &mut self,
-        id: &ObjectId,
-        listed: &Version,
-        read: Version,
-        refusal: Arc<Parse>,
-    ) {
-        let refused = FlagsEntry::refused(listed.clone(), read, refusal);
-        self.objects.put_refused_flags(id, refused);
     }
 
     /// The restored definition that stands in for a flag set file the place cannot give. The problem of such a file

@@ -15,17 +15,23 @@ struct ObjectEntry {
     segments: SegmentsEntry,
     /// The unknown fields of the content the object was last read valid with.
     unknown: Option<UnknownFields>,
-    /// Why the object was refused: a refused object is not read again while the listing shows the same one. Also held
-    /// for a flag set file.
-    refusal: Option<String>,
+    /// Why the object was refused as a flag set file. Each use of an object has a reason of its own, so that taking it
+    /// for one use never ends what is refused of it for another.
+    set_refusal: Option<String>,
 }
 
 /// The object as a segments file.
 #[derive(Debug, Default)]
 struct SegmentsEntry {
     content: Option<SegmentsContent>,
-    /// The version whose content was refused (its reason is the refusal of the object).
-    refused: Option<Version>,
+    refused: Option<RefusedSegments>,
+}
+
+/// The version whose content was refused as a segments file, and why: it is not read again while the listing shows it.
+#[derive(Debug)]
+struct RefusedSegments {
+    read: Version,
+    reason: String,
 }
 
 /// A segments file that was read valid: its bytes and checksum are not held without it.
@@ -147,38 +153,43 @@ impl ObjectCache {
         self.entry(id).unknown.get_or_insert(unknown);
     }
 
-    pub(super) fn refusal(&self, id: &ObjectId) -> Option<&String> {
-        self.0.get(id)?.refusal.as_ref()
+    pub(super) fn set_refusal(&self, id: &ObjectId) -> Option<&String> {
+        self.0.get(id)?.set_refusal.as_ref()
     }
 
-    pub(super) fn refuse(&mut self, id: &ObjectId, reason: String) {
-        self.entry(id).refusal = Some(reason);
+    pub(super) fn refuse_set(&mut self, id: &ObjectId, reason: String) {
+        self.entry(id).set_refusal = Some(reason);
     }
 
-    pub(super) fn accept(&mut self, id: &ObjectId) {
+    pub(super) fn accept_set(&mut self, id: &ObjectId) {
         if let Some(entry) = self.0.get_mut(id) {
-            entry.refusal = None;
+            entry.set_refusal = None;
         }
     }
 
-    pub(super) fn segments_refused(&self, id: &ObjectId) -> Option<&Version> {
+    fn refused_segments(&self, id: &ObjectId) -> Option<&RefusedSegments> {
         self.0.get(id)?.segments.refused.as_ref()
     }
 
+    pub(super) fn segments_refused(&self, id: &ObjectId) -> Option<&Version> {
+        Some(&self.refused_segments(id)?.read)
+    }
+
+    pub(super) fn segments_refusal(&self, id: &ObjectId) -> Option<&String> {
+        Some(&self.refused_segments(id)?.reason)
+    }
+
     pub(super) fn refuse_segments(&mut self, id: &ObjectId, read: Version, reason: String) {
-        let entry = self.entry(id);
-        entry.refusal = Some(reason);
-        entry.segments.refused = Some(read);
+        self.entry(id).segments.refused = Some(RefusedSegments { read, reason });
     }
 
     pub(super) fn accept_segments(&mut self, id: &ObjectId) {
         if let Some(entry) = self.0.get_mut(id) {
-            entry.refusal = None;
             entry.segments.refused = None;
         }
     }
 
-    /// Forget the content, so that the object is read again; why it was refused stays.
+    /// Forget the content, so that the object is read again; why it was refused as a segments or flag set file stays.
     pub(super) fn forget_content(&mut self, id: &ObjectId) {
         if let Some(entry) = self.0.get_mut(id) {
             entry.flags = None;
@@ -194,11 +205,11 @@ impl ObjectCache {
         if let Some(entry) = self.0.get_mut(id) {
             entry.flags = None;
             entry.segments = SegmentsEntry::default();
-            entry.refusal = None;
+            entry.set_refusal = None;
         }
     }
 
-    /// Keep what a pass named. A refusal also stays for an object that `held` knows (a flag set file).
+    /// Keep what a pass named. The refusal of a flag set file also stays for an object that `held` knows (a flag set file).
     pub(super) fn retain_touched(
         &mut self,
         touched: &BTreeSet<ObjectId>,
@@ -208,12 +219,12 @@ impl ObjectCache {
             if touched.contains(id) {
                 return true;
             }
-            let refusal = entry.refusal.take().filter(|_| held(id));
+            let set_refusal = entry.set_refusal.take().filter(|_| held(id));
             *entry = ObjectEntry {
-                refusal,
+                set_refusal,
                 ..ObjectEntry::default()
             };
-            entry.refusal.is_some()
+            entry.set_refusal.is_some()
         });
     }
 }
