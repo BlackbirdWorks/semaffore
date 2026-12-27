@@ -30,6 +30,13 @@ report() {
 gated() {
   local file name crate
   local -A targets=()
+  # a file that names the feature in any other form would be left out of the coverage without a word
+  for file in crates/*/tests/*.rs; do
+    if grep -q 'feature = "emulator"' "$file" && ! grep -qx '#!\[cfg(feature = "emulator")\]' "$file"; then
+      echo "$file names the emulator feature but is not gated by the line this script selects" >&2
+      exit 1
+    fi
+  done
   while IFS= read -r file; do
     name=$(basename "$file" .rs)
     if grep -qE "$@" <<<"$name"; then

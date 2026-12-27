@@ -10,11 +10,16 @@ use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
     source::ObjectInfo, source::SourceError, source::Version,
 };
+use futures_util::StreamExt as _;
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
+
+/// The answer of one listing request: what was found, whether a page was answered, and whether the bound of the probe
+/// ended it and not the store.
+type Described = (Result<Vec<ObjectInfo>, SourceError>, bool, bool);
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
 /// every flag set file that names it in that way, as a flag file or as a segments file, has them. A flag set file with a
@@ -292,49 +297,124 @@ impl Loader {
             self.round.keep(connection, prefix, exact, &found);
             return Ok(found);
         }
+        let request = self.request_of(connection, prefix, exact)?;
+        let (outcome, paged, _) = request.await;
+        self.take_listing(connection, prefix, exact, (outcome, paged))
+    }
+
+    /// The request of one listing, apart from the loader so that several can be held at once.
+    fn request_of<'a>(
+        &self,
+        connection: &str,
+        prefix: &'a str,
+        exact: bool,
+    ) -> Result<impl Future<Output = Described> + 'a, SourceError> {
         let source = self
             .sources
             .get(connection)
+            .map(Arc::clone)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
         let reached = self.pass.reached.contains(connection);
-        let request = async {
-            if exact && reached {
-                source.head_in_reached(prefix).await
-            } else if exact {
-                source.head(prefix).await
-            } else {
-                source.list_bounded(prefix, bound).await
-            }
-        };
         // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded and
         // counted in `slowReads`; during the start the bound is the one of the start, as for that read. The `flags`
         // block has no other flag set to go on with, so during the start it waits to the deadline
-        let block_at_start = self.starting.on && self.cfg.set_sources.is_empty();
+        let starting = self.starting.on;
+        let block_at_start = starting && self.cfg.set_sources.is_empty();
         let probe = self.reads.bound().filter(|_| exact && !block_at_start);
         let probe = probe.map(|(waiter, wait)| {
-            let start = self.reads.start_bound(false).filter(|_| self.starting.on);
+            let start = self.reads.start_bound(false).filter(|_| starting);
             (waiter, start.map_or(wait, |start| wait.min(start)))
         });
-        let request = async {
-            let Some((waiter, wait)) = probe else {
-                return request.await;
+        let status = Arc::clone(&self.status);
+        Ok(async move {
+            let request = async {
+                if exact && reached {
+                    source.head_in_reached(prefix).await
+                } else if exact {
+                    source.head(prefix).await
+                } else {
+                    source.list_bounded(prefix, bound).await
+                }
             };
-            tokio::select! {
-                biased;
-                answer = request => answer,
-                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+            let mut ran_out = false;
+            let request = async {
+                let Some((waiter, wait)) = probe else {
+                    return request.await;
+                };
+                tokio::select! {
+                    biased;
+                    answer = request => answer,
+                    () = waiter.wait(wait) => {
+                        ran_out = true;
+                        (Err(SourceError::Unseen { down: false }), false)
+                    }
+                }
+            };
+            let (outcome, paged) = if starting {
+                let request = async { Ok(request.await) };
+                match cut::until_bound(&status, request).await {
+                    Ok(answer) => answer,
+                    Err(cut) => (Err(cut), false),
+                }
+            } else {
+                request.await
+            };
+            (outcome, paged, ran_out)
+        })
+    }
+
+    /// The keys that the pass asks for alone. A connection that has not answered is asked one key at a time, so that
+    /// the next know what it showed (a refused listing stops them, semaphore `confirmAbsent`), also after keys it
+    /// refused. Once it answers, or a key runs out its bound, the requests of the others are sent together, as many at
+    /// once as reads run: ones that hang take one bound and not one each. The answers are taken in the order of the
+    /// keys.
+    pub(super) async fn ask_keys(&mut self, keys: &[(String, String)]) {
+        let mut requests = Vec::with_capacity(keys.len());
+        let mut hanging = BTreeSet::new();
+        for (connection, key) in keys {
+            // neither sends a request
+            let silent = self.pass.unconfirmed.contains(connection)
+                || self.reads.running(&(connection.clone(), key.clone()));
+            let together = self.pass.reached.contains(connection) || hanging.contains(connection);
+            if self.known(connection, key, true) {
+            } else if silent {
+                self.probe(connection, key, true).await;
+            } else if !together && let Ok(request) = self.request_of(connection, key, true) {
+                let (outcome, paged, ran_out) = request.await;
+                let outcome = self.take_listing(connection, key, true, (outcome, paged));
+                self.note_probe(connection, key, &outcome);
+                if ran_out {
+                    hanging.insert(connection);
+                }
+            } else if let Ok(request) = self.request_of(connection, key, true) {
+                let at = requests.len();
+                requests.push(async move {
+                    let (outcome, paged, _) = request.await;
+                    (at, connection, key, (outcome, paged))
+                });
             }
-        };
-        let (outcome, paged) = if self.starting.on {
-            let request = async { Ok(request.await) };
-            match cut::until_bound(&self.status, request).await {
-                Ok(answer) => answer,
-                Err(cut) => (Err(cut), false),
-            }
-        } else {
-            request.await
-        };
+        }
+        let mut answers: Vec<_> = futures_util::stream::iter(requests)
+            .buffer_unordered(super::slow::MAX_RUNNING)
+            .collect()
+            .await;
+        answers.sort_unstable_by_key(|(at, ..)| *at);
+        for (_, connection, key, answer) in answers {
+            let outcome = self.take_listing(connection, key, true, answer);
+            self.note_probe(connection, key, &outcome);
+        }
+    }
+
+    /// What one listing answered, kept in the round.
+    fn take_listing(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        exact: bool,
+        (outcome, paged): (Result<Vec<ObjectInfo>, SourceError>, bool),
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
+        let bound = self.bound_of(connection, prefix);
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
             let id = (connection.to_owned(), prefix.to_owned());
             self.reads.history.read(&id, ReadEnd::Unfinished);
@@ -481,7 +561,8 @@ impl Loader {
                 .collect(),
         );
         for (_, file, entry) in self.sets.each_mut() {
-            if let Some((of, key)) = file.object()
+            if entry.taken.is_some()
+                && let Some((of, key)) = file.object()
                 && !(of == connection && listed.iter().any(|info| info.key == *key))
             {
                 entry.taken = None;

@@ -446,6 +446,14 @@ async fn flag_sets_load_independently_and_the_first_wins() {
                 decode(TENANT)
             ),
         ),
+        // the same name again, naming a flag file that is not there: it takes nothing from the first
+        (
+            "flagsets/e-twin-missing.yaml",
+            format!(
+                "name: tenant\napiKeys: [{}]\nflags:\n  - key: nowhere-either.yaml\n",
+                decode(TENANT)
+            ),
+        ),
         ("flags-a.yaml", FLAGS_A.to_owned()),
         (
             "flags-b.yaml",

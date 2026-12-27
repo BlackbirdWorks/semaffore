@@ -412,6 +412,25 @@ mod rows {
         server.task.await.expect("ends");
     }
 
+    /// `net/http` waits 2 seconds for the whole first SETTINGS frame: its header alone does not end the wait.
+    #[tokio::test(start_paused = true)]
+    async fn an_h2c_first_settings_frame_without_its_payload_is_closed() {
+        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .expect("write");
+        // a SETTINGS frame of 6 bytes, of which none comes
+        client
+            .write_all(&[0, 0, 6, 4, 0, 0, 0, 0, 0])
+            .await
+            .expect("write");
+        assert!(!open_after(&mut client, Duration::from_secs(5)).await);
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;

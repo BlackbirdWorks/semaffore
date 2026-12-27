@@ -175,9 +175,12 @@ impl Loader {
                 .get(&group.0)
                 .is_some_and(|source| source.lists_folders());
             if alone || !lists || self.folders.per_key.contains_key(&group) {
-                for key in &members {
-                    self.probe(&group.0, key, true).await;
-                    alone_keys.push((group.0.clone(), key.clone()));
+                for key in members {
+                    // the start has one deadline for all of them: they are asked together, after the folders
+                    if !self.starting.on {
+                        self.probe(&group.0, &key, true).await;
+                    }
+                    alone_keys.push((group.0.clone(), key));
                 }
             } else {
                 let fell_back = self.list_folder(&group, &members).await;
@@ -186,6 +189,9 @@ impl Loader {
                     self.folders.per_key.insert(group, pass);
                 }
             }
+        }
+        if self.starting.on {
+            self.ask_keys(&alone_keys).await;
         }
         self.note_misses(&known, &keys, &alone_keys);
     }
@@ -220,16 +226,30 @@ impl Loader {
     }
 
     /// One listing ahead of the builds: a refusal is left for the build to count.
-    async fn probe(&mut self, connection: &str, prefix: &str, exact: bool) {
-        if self.round.listing(connection, prefix, exact).is_some()
-            || self.round.failure(connection, prefix, exact).is_some()
-            || self.over_bound(connection, prefix, exact).is_some()
-        {
+    pub(super) async fn probe(&mut self, connection: &str, prefix: &str, exact: bool) {
+        if self.known(connection, prefix, exact) {
             return;
         }
         let outcome = self.ask(connection, prefix, exact).await;
+        self.note_probe(connection, prefix, &outcome);
+    }
+
+    /// Whether the round already has the answer of a listing.
+    pub(super) fn known(&self, connection: &str, prefix: &str, exact: bool) -> bool {
+        self.round.listing(connection, prefix, exact).is_some()
+            || self.round.failure(connection, prefix, exact).is_some()
+            || self.over_bound(connection, prefix, exact).is_some()
+    }
+
+    /// What a listing made ahead of the builds tells the round.
+    pub(super) fn note_probe(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        outcome: &Result<Vec<ObjectInfo>, SourceError>,
+    ) {
         if !outcome.as_ref().is_err_and(refused) {
-            self.round.note(connection, prefix, &outcome);
+            self.round.note(connection, prefix, outcome);
         }
     }
 
