@@ -3,9 +3,11 @@
 mod body;
 pub mod conformance;
 pub mod containers;
+mod corpus;
 mod delay_proxy;
 mod environment;
 pub mod gofuzz;
+mod helpers;
 mod logs;
 mod port;
 mod proptest_cases;
@@ -16,14 +18,17 @@ mod slow;
 mod spread;
 mod steps;
 mod store_proxy;
+mod switch_store;
 mod wait;
 
 pub use body::read_json;
+pub use corpus::{corpus_sample, corpus_sample_from, same_json};
 pub use delay_proxy::DelayProxy;
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;
 pub use environment::{expected_allocator, expected_allocator_from};
-pub use logs::{LogCapture, capture_all_logs, capture_logs, install_logs};
+pub use helpers::{NoSpan, announced, count, segments_on, write_file};
+pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
 pub use signal::signal_target;
@@ -31,6 +36,7 @@ pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use steps::Steps;
 pub use store_proxy::{Fault, StoreProxy};
+pub use switch_store::SwitchStore;
 pub use wait::wait_until;
 
 /// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
@@ -467,6 +473,15 @@ impl FixedClock {
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         self.0
+    }
+}
+
+/// A waiter whose every wait is over at once.
+pub struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 

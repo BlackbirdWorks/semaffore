@@ -1,19 +1,12 @@
 //! The enrichment is a layer over the attributes of the request: every reader of an attribute sees it, and it wins.
 
+use semaffore_testhelpers::FixedClock;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
+use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 use semaffore_rules::{SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus};
 use serde_json::Value;
-
-struct Fixed;
-
-impl Clock for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
 
 fn context(request: &str, enrichment: &str) -> Context {
     Context {
@@ -80,7 +73,12 @@ fn every_reader_of_an_attribute_sees_the_enrichment_over_the_request() {
         let flag = PreparedFlag::new(flags[name].clone(), &queries);
         for (layer, want) in [("{}", plain), (enrichment, enriched)] {
             let ctx = context(request, layer);
-            let outcome = evaluate(&flag, name, &ctx, EvalInputs::new(&Fixed, &Bob));
+            let outcome = evaluate(
+                &flag,
+                name,
+                &ctx,
+                EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
+            );
             assert_eq!(outcome.variation, want, "{name} {layer}");
         }
     }
@@ -121,7 +119,12 @@ split:
     // the request's key is empty, which a flag that splits users cannot use
     for (enrichment, want) in [("{}", "SdkDefault"), (r#"{"team":"a"}"#, "on")] {
         let ctx = context(r#"{"team":""}"#, enrichment);
-        let outcome = evaluate(&flag, "split", &ctx, EvalInputs::new(&Fixed, &Bob));
+        let outcome = evaluate(
+            &flag,
+            "split",
+            &ctx,
+            EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
+        );
         assert_eq!(outcome.variation, want, "{enrichment}");
     }
 }

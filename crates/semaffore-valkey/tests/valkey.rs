@@ -3,6 +3,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use semaffore_testhelpers::NoWait;
+use semaffore_testhelpers::count;
 use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -38,13 +40,6 @@ fn docker(args: &[&str]) -> String {
 }
 
 use semaffore_testhelpers::{free_port, scaled, wait_until};
-
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
-}
 
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {
@@ -1497,14 +1492,6 @@ impl UsageSink for Gate {
 
     fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
         self.inner.settle(attempt)
-    }
-}
-
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
     }
 }
 

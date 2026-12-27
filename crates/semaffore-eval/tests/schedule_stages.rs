@@ -3,22 +3,18 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
 use semaffore_config::Flag;
 use semaffore_eval::schedule::with_due_steps;
-use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
+use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 
-struct Fixed;
-
-impl Clock for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-}
-
-const STEPS: usize = 2000;
+// Miri takes hours over 2000 steps; the crate forbids unsafe code, and 20 steps still reach a ready stage, a date
+// past the ready stages and the steps applied for one request
+const STEPS: usize = if cfg!(miri) { 20 } else { 2000 };
+const HALF: usize = STEPS / 2;
 const FIRST: i64 = 1_900_000_000;
 
 fn second(of: i64) -> i128 {
@@ -71,7 +67,10 @@ fn answer(flag: &PreparedFlag, at: i128, role: &str) -> String {
         flag,
         "f",
         &ctx,
-        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
     );
     format!(
         "{} {:?} {} {:?} {:?} {:?}",
@@ -103,7 +102,7 @@ fn stages_are_bounded_and_each_step_is_applied_once() {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);
     let from_start = PreparedFlag::new(flag.clone(), &queries);
-    let halfway = second(date_of(1000));
+    let halfway = second(date_of(HALF));
     let advanced = from_start.advanced(halfway).unwrap();
     let cases = [
         Case {
@@ -114,12 +113,12 @@ fn stages_are_bounded_and_each_step_is_applied_once() {
         Case {
             name: "loaded halfway: the current date and the next three",
             flag: PreparedFlag::new_at(flag.clone(), &queries, halfway),
-            want: (4, 1004),
+            want: (4, HALF + 4),
         },
         Case {
             name: "advanced halfway: the steps already applied are not applied again",
             flag: advanced,
-            want: (4, 1004),
+            want: (4, HALF + 4),
         },
         Case {
             name: "loaded after the last date: the current one",
@@ -146,10 +145,11 @@ fn every_date_answers_as_its_steps_applied_alone() {
         ("advanced", &advanced),
     ];
     let last = STEPS - 1;
-    for step in [0, 1, 2, 3, 4, 1000, last - 1, last] {
+    let last_role = format!("r{last}");
+    for step in [0, 1, 2, 3, 4, HALF, last - 1, last] {
         for offset in [-1, 0, 1] {
             let at = second(date_of(step).saturating_add(offset));
-            for role in ["guest", "r0", "r1999"] {
+            for role in ["guest", "r0", last_role.as_str()] {
                 let want = per_date(&flag, at, role);
                 for (name, flag) in prepared {
                     let got = answer(flag, at, role);
@@ -160,7 +160,7 @@ fn every_date_answers_as_its_steps_applied_alone() {
     }
     // both paths were taken: a ready stage, and the steps applied for the request
     assert!(from_start.is_prepared(second(date_of(0))));
-    assert!(!from_start.is_prepared(second(date_of(1000))));
+    assert!(!from_start.is_prepared(second(date_of(HALF))));
     assert!(late.is_prepared(second(date_of(last))));
     assert!(!late.is_prepared(second(date_of(1))));
 }

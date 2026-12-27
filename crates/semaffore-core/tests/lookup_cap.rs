@@ -3,104 +3,27 @@
 
 #![cfg(test)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
-    Attr, BoxFuture, BreakerTuning, CallBound, Command, ConnStates, ConnectionCounts, Parent,
-    Prefetched, Reply, SegmentSetup, Segments, Span, SpanEnd, SpanKind, Store, StoreError, Ticker,
-    TimerWaiter, Trace, connection_counts,
+    Attr, BreakerTuning, CallBound, ConnStates, ConnectionCounts, Parent, Prefetched, SegmentSetup,
+    Segments, Span, SpanEnd, SpanKind, Store, Ticker, TimerWaiter, Trace, connection_counts,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::{SegmentLookup, SegmentStatus};
-use semaffore_testhelpers::ManualTicker;
-use tokio::sync::Semaphore;
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 /// `s` and `t` share the connection `c`; `u` has `d`. A refused lookup is a member by `onError`.
 const DOCUMENT: &str = "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n  - {name: t, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n  - {name: u, connection: d, mode: lookup, onError: member, lru: {hold: false}}\n";
 
-/// A set that holds `alice`; a call answers only when the test lets it.
-struct Gated {
-    gate: Semaphore,
-    open: AtomicBool,
-    panics: AtomicBool,
-    fails: AtomicBool,
-    calls: AtomicUsize,
-    began: Semaphore,
-}
-
-impl Gated {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            gate: Semaphore::new(0),
-            open: AtomicBool::new(false),
-            panics: AtomicBool::new(false),
-            fails: AtomicBool::new(false),
-            calls: AtomicUsize::new(0),
-            began: Semaphore::new(0),
-        })
-    }
-
-    async fn began(&self, calls: u32) {
-        self.began.acquire_many(calls).await.unwrap().forget();
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl Store for Gated {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.began.add_permits(1);
-        Box::pin(async move {
-            if !self.open.load(Ordering::SeqCst) {
-                self.gate.acquire().await.unwrap().forget();
-            }
-            assert!(
-                !self.panics.load(Ordering::SeqCst),
-                "the store client fails"
-            );
-            if self.fails.load(Ordering::SeqCst) {
-                return Err(StoreError::Timeout);
-            }
-            Ok(commands
-                .iter()
-                .map(|command| {
-                    Ok(match command {
-                        Command::Members { ids, .. } => {
-                            Reply::Flags(ids.iter().map(|id| id == "alice").collect())
-                        }
-                        Command::Exists { .. } => Reply::Exists(true),
-                    })
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
 struct Rig {
-    store: Arc<Gated>,
+    store: Arc<SwitchStore>,
     states: ConnStates,
     setup: SegmentSetup,
     segments: Arc<Segments>,
@@ -125,8 +48,8 @@ impl Rig {
 }
 
 fn rig_with(limit: usize, breaker: Option<BreakerTuning>) -> Rig {
-    let store = Gated::new();
-    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
+    let store = Arc::new(SwitchStore::gated());
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let states = ConnStates::default();
     let call = CallBound::new(None, Arc::new(TimerWaiter))
         .with_concurrency(NonZeroUsize::new(limit))

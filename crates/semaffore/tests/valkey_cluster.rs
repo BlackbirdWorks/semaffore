@@ -10,6 +10,7 @@ pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use semaffore_testhelpers::NoWait;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use base64::Engine;
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{BoxFuture, Flusher, Loader, Registry, Status, Waiter};
+use semaffore_core::{Flusher, Loader, Registry, Status};
 use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
@@ -57,15 +58,6 @@ fn api_key() -> String {
 async fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().await.unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// A waiter that never waits: the retry waits of the flusher are not what a row is about.
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
 }
 
 /// A Valkey container, removed on drop.

@@ -1,16 +1,10 @@
 //! Rows of the usage ledger (semaphore `internal/relay/service/usage/ledger_test.go`: counts, last use, drain).
 
+use semaffore_testhelpers::count;
 use std::sync::Arc;
 
 use semaffore_core::{UsageLedger, UsageRecord};
 use std::collections::BTreeSet;
-
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
-}
 
 fn record(set: &str, flag: &str, count: i64, last: i64) -> UsageRecord {
     UsageRecord {

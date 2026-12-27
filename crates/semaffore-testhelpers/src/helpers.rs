@@ -1,0 +1,124 @@
+//! Small helpers that the rows of several crates share.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use semaffore_core::{
+    Attr, CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Span,
+    SpanEnd, Store, Trace, UsageLedger, WriterHints,
+};
+
+use crate::{ManualTicker, MemoryStore, segments_document, segments_file};
+
+/// The metadata of a set at `version`, as the SDK announces it: one member, nothing pending.
+///
+/// ```
+/// use semaffore_core::MetaRead;
+///
+/// let read = semaffore_testhelpers::announced(3);
+/// assert!(matches!(read, MetaRead::Found(meta) if meta.version == Some(3)));
+/// ```
+#[must_use]
+pub fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(1),
+        pending: false,
+        writer: WriterHints::default(),
+    })
+}
+
+/// The segments of the document `yaml` over `store` as connection `v`, and the ticker they read.
+///
+/// # Panics
+///
+/// When `yaml` is not a segments document.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_testhelpers::{MemoryStore, segments_on};
+///
+/// let yaml = "segments:\n  - {name: s, connection: v, mode: snapshot}\n";
+/// let (_segments, ticker) = segments_on(yaml, &Arc::new(MemoryStore::new()));
+/// ticker.advance(std::time::Duration::from_secs(1));
+/// ```
+#[must_use]
+#[expect(clippy::unwrap_used, reason = "a test with a bad document fails here")]
+pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
+    let clock = Arc::new(ManualTicker::default());
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::<ManualTicker>::clone(&clock),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let doc = segments_document(&segments_file(yaml)).unwrap();
+    (setup.build(&doc.segments), clock)
+}
+
+/// One answer of one flag, counted as a published flag set counts it.
+///
+/// ```
+/// use semaffore_core::UsageLedger;
+///
+/// let ledger = UsageLedger::new();
+/// semaffore_testhelpers::count(&ledger, "default", "a", 1_700_000_000);
+/// assert_eq!(ledger.drain().len(), 1);
+/// ```
+pub fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
+/// A span that records nothing.
+///
+/// ```
+/// use semaffore_core::{Span, SpanEnd};
+/// use semaffore_testhelpers::NoSpan;
+///
+/// NoSpan.finish(SpanEnd::default());
+/// ```
+pub struct NoSpan;
+
+impl Span for NoSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, _: &'static str, _: Attr) {}
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
+/// Write `text` to the file `name` under `root`, making its folders.
+///
+/// # Panics
+///
+/// When the folder or the file cannot be written.
+///
+/// ```
+/// let root = std::env::temp_dir().join(format!("semaffore-write-{}", std::process::id()));
+/// semaffore_testhelpers::write_file(&root, "a/b.txt", "text");
+/// assert_eq!(std::fs::read_to_string(root.join("a/b.txt")).unwrap(), "text");
+/// std::fs::remove_dir_all(root).unwrap();
+/// ```
+#[expect(clippy::unwrap_used, reason = "a test without its file fails here")]
+pub fn write_file(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(path, text).unwrap();
+}

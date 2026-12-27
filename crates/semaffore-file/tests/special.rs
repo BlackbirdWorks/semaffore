@@ -3,26 +3,18 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use semaffore_core::{Clock, SnapshotCache as _, Source as _, SourceError};
+use semaffore_core::{SnapshotCache as _, Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
 
-/// A clock that stands still.
-struct At(jiff::Timestamp);
-
-impl Clock for At {
-    fn now(&self) -> jiff::Timestamp {
-        self.0
-    }
-}
-
 fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
-    StateDir::new(dir, Arc::new(At(jiff::Timestamp::UNIX_EPOCH)))
+    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
 /// The longest a row waits for something that has to happen: a guard against a hang, never a pause.

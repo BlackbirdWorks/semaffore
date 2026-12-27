@@ -12,41 +12,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::ManualTicker;
-
-/// A store that never answers.
-struct Silent;
-
-impl Store for Silent {
-    fn round_trip<'a>(
-        &'a self,
-        _commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn size<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        _keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(pending())
-    }
-}
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 /// A timer whose every wait is over at once; it records the delays asked of it.
 #[derive(Default)]
@@ -90,7 +56,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
     ];
     for case in cases {
         let timer = Arc::new(Over::default());
-        let store: Arc<dyn Store> = Arc::new(Silent);
+        let store: Arc<dyn Store> = Arc::new(SwitchStore::silent());
         let setup = SegmentSetup {
             states: ConnStates::default(),
             call: CallBound::new(case.configured, Arc::<Over>::clone(&timer)),

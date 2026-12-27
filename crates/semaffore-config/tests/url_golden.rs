@@ -2,7 +2,7 @@
 //! `server.ofrepEventStream.baseUrl` (here `server.streams.sse.publicUrl`) and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
 //! same text, unless `KNOWN_DIFFERENCES` lists it. A listed row that changes side fails, as does an unlisted one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use base64::Engine;
@@ -188,22 +188,43 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
                 || url.to_owned(),
                 |b64| String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap(),
             );
-            let twice = known.insert(url, [base_url, origin]);
+            let twice = known.insert(url, (*why, [base_url, origin]));
             assert!(twice.is_none(), "{why}: a row is listed twice");
         }
     }
     // the first line names the semaphore version
-    let rows: Vec<Row> = ROWS
+    let rows: Vec<(String, [String; 2])> = ROWS
         .lines()
         .skip(1)
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| {
+            let row: Row = serde_json::from_str(line).unwrap();
+            let url = row.url.unwrap_or_else(|| {
+                String::from_utf8(STANDARD.decode(row.b64.unwrap()).unwrap()).unwrap()
+            });
+            (url, [row.base_url, row.origin])
+        })
         .collect();
     assert!(rows.len() > 150, "{} rows", rows.len());
+    let recorded: BTreeSet<&str> = rows.iter().map(|(url, _)| url.as_str()).collect();
+    let unrecorded: Vec<&String> = known
+        .keys()
+        .filter(|url| !recorded.contains(url.as_str()))
+        .collect();
+    assert!(
+        unrecorded.is_empty(),
+        "listed and not recorded: {unrecorded:?}"
+    );
+    // one reading takes seconds under Miri and this crate has no `unsafe` code: there one row of each reason of a
+    // difference, one of each pair of verdicts, and a spread sample of the others
+    let mut seen = BTreeSet::new();
+    let (mut walked, others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(url, semaphore)| {
+        let listed = known.get(url).map(|(why, _)| *why);
+        let verdicts = semaphore.each_ref().map(|said| kind(said));
+        !cfg!(miri) || seen.insert((listed, listed.is_none().then_some(verdicts)))
+    });
+    walked.extend(semaffore_testhelpers::sample(others, 12));
     let mut unexpected = Vec::new();
-    for row in rows {
-        let url = row.url.unwrap_or_else(|| {
-            String::from_utf8(STANDARD.decode(row.b64.unwrap()).unwrap()).unwrap()
-        });
+    for (url, semaphore) in walked {
         let value = quoted(&url).unwrap();
         let ours = [
             reason(
@@ -217,10 +238,9 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
             )
             .unwrap(),
         ];
-        let semaphore = [row.base_url, row.origin];
-        let as_listed = known.remove(&url).map_or_else(
+        let as_listed = known.get(&url).map_or_else(
             || ours == semaphore,
-            |listed| {
+            |&(_, listed)| {
                 let kinds = ours.each_ref().map(|said| kind(said));
                 kinds == listed && kinds != semaphore.each_ref().map(|said| kind(said))
             },
@@ -234,10 +254,5 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
         "{} rows changed side:\n{}",
         unexpected.len(),
         unexpected.join("\n")
-    );
-    assert!(
-        known.is_empty(),
-        "listed and not recorded: {:?}",
-        known.keys()
     );
 }
