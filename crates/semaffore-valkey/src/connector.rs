@@ -14,7 +14,9 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::{
-    Client, Endpoint, GlideError, Link, ReadFrom, is_no_primary,
+    Client, Endpoint, GlideError, Link, ReadFrom,
+    connect::PASSWORD_UNREAD,
+    is_no_primary,
     topology::{self, Topology},
 };
 
@@ -336,6 +338,10 @@ impl Dial {
             end_span(span, None);
             self.phases.set(Phase::Up);
             return true;
+        }
+        // only the relay's own text, which names the setting; told again only after another failure
+        if err.message() == PASSWORD_UNREAD && self.phases.why().message() != PASSWORD_UNREAD {
+            tracing::warn!(connection = %self.name, cause = PASSWORD_UNREAD, "the valkey client could not be made");
         }
         self.phases.fail(err.clone());
         if !told {

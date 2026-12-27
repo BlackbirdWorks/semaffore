@@ -5,7 +5,7 @@ use glide::{
     BackoffStrategy, GlideClient, GlideClientConfiguration, GlideClusterClient,
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
-use semaffore_config::ValkeyConnection;
+use semaffore_config::{Secret, ValkeyConnection};
 use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
@@ -53,8 +53,12 @@ pub enum ValkeyBuildError {
     #[error("connection {0:?}: the address is not host:port")]
     Address(String),
     /// A secret that cannot be read.
-    #[error("connection {0:?}: a secret could not be read")]
+    #[error("connection {0:?}: password: a secret could not be read")]
     Secret(String),
+    /// A secret that reads as nothing or only white space: it must never become a login without a password
+    /// (semaphore `ResolveCredentials`).
+    #[error("connection {0:?}: password: secret cannot be resolved: the value is empty")]
+    EmptySecret(String),
     /// The CA bundle file cannot be read.
     #[error("connection {0:?}: the CA bundle file could not be read")]
     CaBundle(String),
@@ -178,21 +182,82 @@ fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions
     )
 }
 
+/// How the clients of a connection log in.
+///
+/// GLIDE holds the password a client is made with and dials again with it, so a password in a file is read again for
+/// every client that is made (semaphore `ResolveCredentials`, which reads it for every connection). Only the path is
+/// held. A password from the environment cannot change in a running process.
+#[derive(Clone)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) enum Login {
+    /// No password.
+    Without,
+    /// From the environment.
+    Fixed(ServerCredentials),
+    /// From a file.
+    File {
+        user: Option<String>,
+        secret: Secret,
+    },
+}
+
+fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials {
+    match user {
+        Some(user) => ServerCredentials::username_password(user, password),
+        None => ServerCredentials::password(password),
+    }
+}
+
+/// Why a client was not made: the setting, and nothing of the value.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or is empty";
+
+impl Login {
+    /// The credentials of a client that is made now. A file that cannot be read, or holds nothing, makes no client:
+    /// never a login without the password.
+    pub(super) async fn read(&self) -> Result<Option<ServerCredentials>, GlideError> {
+        match self {
+            Self::Without => Ok(None),
+            Self::Fixed(credentials) => Ok(Some(credentials.clone())),
+            Self::File { user, secret } => {
+                semaffore_core::resolve_secret_with(Some(secret), |_| None)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|password| !password.trim().is_empty())
+                    .map(|password| Some(server_credentials(user.as_deref(), password)))
+                    .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned()))
+            }
+        }
+    }
+}
+
 impl Link {
     /// The reconnect wait of the client the link makes.
     fn reconnect(&self, cluster: bool) -> Result<Option<BackoffStrategy>, GlideError> {
         Ok(if cluster {
-            self.cluster_config(true)?.reconnect_strategy
+            self.cluster_config(true, None)?.reconnect_strategy
         } else {
-            self.standalone_config(true)?.reconnect_strategy
+            self.standalone_config(true, None)?.reconnect_strategy
         })
     }
 
     pub(super) async fn cluster(self, lazy: bool) -> Result<GlideClusterClient, GlideError> {
-        GlideClusterClient::connect(self.cluster_config(lazy)?).await
+        let credentials = self.login.read().await?;
+        GlideClusterClient::connect(self.cluster_config(lazy, credentials)?).await
     }
 
-    fn cluster_config(&self, lazy: bool) -> Result<GlideClusterClientConfiguration, GlideError> {
+    fn cluster_config(
+        &self,
+        lazy: bool,
+        credentials: Option<ServerCredentials>,
+    ) -> Result<GlideClusterClientConfiguration, GlideError> {
         let Some(((host, port), rest)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
@@ -212,14 +277,15 @@ impl Link {
                 cfg = cfg.tls_ca_cert(pem.clone());
             }
         }
-        if let Some(creds) = &self.credentials {
-            cfg = cfg.credentials(creds.clone());
+        if let Some(creds) = credentials {
+            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
 
     pub(super) async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
-        match GlideClient::connect(self.standalone_config(lazy)?).await {
+        let credentials = self.login.read().await?;
+        match GlideClient::connect(self.standalone_config(lazy, credentials.clone())?).await {
             // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
             // nothing of the kind, so the one address is trusted as given
             Err(err)
@@ -231,13 +297,17 @@ impl Link {
                     read_only_endpoint: true,
                     ..self
                 };
-                GlideClient::connect(trusted.standalone_config(lazy)?).await
+                GlideClient::connect(trusted.standalone_config(lazy, credentials)?).await
             }
             other => other,
         }
     }
 
-    fn standalone_config(&self, lazy: bool) -> Result<GlideClientConfiguration, GlideError> {
+    fn standalone_config(
+        &self,
+        lazy: bool,
+        credentials: Option<ServerCredentials>,
+    ) -> Result<GlideClientConfiguration, GlideError> {
         let Some(((host, port), _)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
@@ -257,8 +327,8 @@ impl Link {
                 cfg = cfg.tls_ca_cert(pem.clone());
             }
         }
-        if let Some(creds) = &self.credentials {
-            cfg = cfg.credentials(creds.clone());
+        if let Some(creds) = credentials {
+            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
@@ -329,7 +399,7 @@ impl ValkeyStore {
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
-        let credentials = Self::credentials(name, conn, var).await?;
+        let login = Self::login(name, conn, var).await?;
         let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
@@ -337,7 +407,7 @@ impl ValkeyStore {
             io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
             connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
-            credentials,
+            login,
             db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,
         };
@@ -449,6 +519,7 @@ impl ValkeyStore {
             rebuild: tokio::sync::Mutex::new(()),
             shards: Shards::new(options.waiter()),
             stall: Arc::default(),
+            node_remakes: std::sync::atomic::AtomicUsize::new(0),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
         // with several seeds the client tries each of them: a look at the first address alone would call a live
@@ -544,25 +615,33 @@ impl ValkeyStore {
         Ok((Client::Standalone(client), read_only, again))
     }
 
-    /// The credentials of the connection: none without a password.
-    async fn credentials(
+    /// How the clients of the connection log in: the secret is read here once, so that one that cannot be used fails
+    /// the start.
+    async fn login(
         name: &str,
         conn: &ValkeyConnection,
         var: &Lookup,
-    ) -> Result<Option<ServerCredentials>, ValkeyBuildError> {
-        if conn.password.is_none() {
-            return Ok(None);
-        }
-        let password = semaffore_core::resolve_secret_with(conn.password.as_ref(), var)
+    ) -> Result<Login, ValkeyBuildError> {
+        let Some(secret) = conn.password.as_ref() else {
+            return Ok(Login::Without);
+        };
+        let password = semaffore_core::resolve_secret_with(Some(secret), var)
             .await
             .ok()
             .flatten()
             .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
-        Ok(Some(
-            match conn.username.as_deref().filter(|u| !u.is_empty()) {
-                Some(user) => ServerCredentials::username_password(user, password),
-                None => ServerCredentials::password(password),
-            },
-        ))
+        if password.trim().is_empty() {
+            return Err(ValkeyBuildError::EmptySecret(name.to_owned()));
+        }
+        let user = conn.username.clone().filter(|u| !u.is_empty());
+        let set = |source: &Option<String>| source.as_deref().is_some_and(|s| !s.is_empty());
+        // the order of `resolve_secret_with`: the environment first, the file only without it
+        if set(&secret.from_env) || set(&secret.from_env_b64) {
+            return Ok(Login::Fixed(server_credentials(user.as_deref(), password)));
+        }
+        Ok(Login::File {
+            user,
+            secret: secret.clone(),
+        })
     }
 }
