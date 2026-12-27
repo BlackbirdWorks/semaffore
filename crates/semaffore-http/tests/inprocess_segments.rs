@@ -820,16 +820,6 @@ async fn nothing_is_written_while_in_process_evaluation_is_off() {
 }
 
 #[tokio::test]
-async fn the_change_follows_the_definition_alone_while_it_is_off() {
-    let relay = Relay::new(&Case::of(SNAPSHOT), None);
-    let [_, before] = relay.answers(false).await;
-    relay.put("s", &["alice"]);
-    relay.load().await;
-    let [_, after] = relay.answers(false).await;
-    assert_eq!(after, before);
-}
-
-#[tokio::test]
 async fn the_readiness_waits_for_the_snapshots_and_never_goes_back() {
     let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
     relay.put("s", &["alice"]);

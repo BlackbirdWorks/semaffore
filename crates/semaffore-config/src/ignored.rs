@@ -8,6 +8,7 @@ use yaml_serde::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
 use crate::shown_key;
+use crate::streaming::Collector;
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +26,8 @@ impl<'de> Deserialize<'de> for Unread {
 pub enum IgnoredKey {
     /// A key of a fixed place.
     Setting(&'static str),
+    /// The `server.collector` block while `server.inProcessEvaluation` is off: there is no data collector then.
+    CollectorOff,
     /// A key of a connection.
     Connection {
         /// Connection name.
@@ -81,6 +84,7 @@ impl fmt::Display for IgnoredKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setting(path) => f.write_str(path),
+            Self::CollectorOff => f.write_str("server.collector"),
             Self::Connection { name, key } => write!(f, "connections.{name}.{key}"),
             Self::Client { name, key } => write!(f, "connections.{name}.client.{key}"),
             Self::Exporter { name, key: None } => write!(f, "exporters.{name}"),
@@ -189,6 +193,10 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 }
 
 fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
+    if !file.server.in_process_evaluation.enabled() && file.server.collector != Collector::default()
+    {
+        out.push(IgnoredKey::CollectorOff);
+    }
     let mut note = |set: bool, path: &'static str| {
         if set {
             out.push(IgnoredKey::Setting(path));

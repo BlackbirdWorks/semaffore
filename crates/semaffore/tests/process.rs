@@ -362,8 +362,25 @@ fn with_segment_store(bootstrap: &str) -> String {
     bootstrap.replace("connections:\n", &format!("connections:\n{store}"))
 }
 
+/// The bootstrap file with in-process evaluation turned on, when `on`.
+fn with_in_process(bootstrap: &str, on: bool) -> String {
+    let server = if on {
+        "server:\n  inProcessEvaluation: true\n"
+    } else {
+        "server:\n"
+    };
+    bootstrap.replacen("server:\n", server, 1)
+}
+
+/// The counts of the data collector are in an export exactly when the collector is served.
+fn assert_collector_counts(metrics: &[u8], served: bool, case: &str) {
+    let exported = holds(metrics, b"semaffore.collector.events");
+    assert_eq!(exported, served, "{case}: the counts of the data collector");
+}
+
 /// The running relay joins its tracer and its meter provider: a request is in the exported
-/// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay.
+/// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay. The counts of the data
+/// collector are exported only with in-process evaluation, which the TLS row turns on.
 #[test]
 fn a_request_is_in_the_exported_request_duration_metric() {
     for tls in [false, true] {
@@ -408,7 +425,7 @@ fn request_duration_over(tls: bool) {
             "address: \"127.0.0.1:{port}\"{api}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
         ),
     );
-    site.write(&(with_segment_store(&listeners) + &tracing));
+    site.write(&(with_in_process(&with_segment_store(&listeners), tls) + &tracing));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
@@ -442,6 +459,7 @@ fn request_duration_over(tls: bool) {
     for name in ["http.server.request.duration", REFUSED_LOOKUPS] {
         assert!(holds(&metrics, name.as_bytes()), "{case}: no {name}");
     }
+    assert_collector_counts(&metrics, tls, case);
     let want: [(&str, &str); 5] = [
         ("http.request.method", "POST"),
         ("url.scheme", if tls { "https" } else { "http" }),

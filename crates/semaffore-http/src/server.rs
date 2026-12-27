@@ -219,8 +219,8 @@ pub struct Settings {
     /// (`server.listeners[].maxConnections`).
     pub connections: ListenerConnections,
     /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment), and the bounds of
-    /// the segments it holds; none: the route of the in-process providers is not there (`server.inProcessEvaluation`,
-    /// default off).
+    /// the segments it holds; none: the routes of the in-process providers, the data collector among them, are not
+    /// there (`server.inProcessEvaluation`, default off).
     pub in_process: Option<Arc<InProcess>>,
     /// The owner of the builds of the flag change and flag configuration answers, which run beside the requests: the
     /// stop of the relay waits for them.
@@ -333,8 +333,8 @@ struct Shared {
     registry: Arc<Registry>,
     /// Set by [`MainService::with_streams`].
     streams: Option<StreamGate>,
-    /// The flag configuration route is there.
-    configuration: bool,
+    /// The routes of the in-process providers are there (`server.inProcessEvaluation`).
+    in_process: bool,
     /// The routes of the change streams are there, over SSE and over a WebSocket.
     sse: bool,
     websocket: bool,
@@ -382,9 +382,10 @@ impl Shared {
     fn is_keyed(&self, method: &Method, path: &str) -> bool {
         match *method {
             Method::POST => {
-                is_keyed_path(path) || (self.configuration && path == FLAG_CONFIGURATION)
+                is_keyed_path(path)
+                    || (self.in_process && (path == COLLECT || path == FLAG_CONFIGURATION))
             }
-            Method::GET | Method::HEAD => path == FLAG_CHANGE,
+            Method::GET | Method::HEAD => self.in_process && path == FLAG_CHANGE,
             _ => false,
         }
     }
@@ -454,7 +455,7 @@ impl Shared {
         Self {
             registry: Arc::clone(&state.registry),
             streams: None,
-            configuration: settings.in_process.is_some(),
+            in_process: settings.in_process.is_some(),
             // as `router` installs them: a stream without the limiter has no route
             sse: settings.streams.is_some() && settings.sse.is_some(),
             websocket: settings.streams.is_some() && settings.ws.is_some(),
@@ -632,7 +633,7 @@ where
         let trace_link = request.extensions().get::<Trace>().and_then(Trace::link);
         let mut traced = None;
         let port = Port::Main {
-            configuration: shared.configuration,
+            configuration: shared.in_process,
             sse: shared.sse,
             websocket: shared.websocket,
         };
@@ -868,17 +869,19 @@ pub const FLAG_CONFIGURATION: &str = "/v1/flag/configuration";
 /// Whether `path` is one of [`EVALUATE_BULK`], [`EVALUATE_ONE`] and [`COLLECT`], as the router matches them. Every
 /// evaluation pays this check, so it does not walk the templates as [`route_template`] does.
 fn is_keyed_path(path: &str) -> bool {
-    path == COLLECT
-        || path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
-            rest.is_empty()
-                || rest
-                    .strip_prefix('/')
-                    .is_some_and(|key| !key.is_empty() && !key.contains('/'))
-        })
+    path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('/')
+                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+    })
 }
 
-/// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other;
-/// [`MainRoute::FlagConfiguration`] only when [`Settings::in_process`] is set.
+/// A route of the main port.
+///
+/// [`router`] serves the routes of [`MainRoute::ALL`] and no other; those of the in-process providers
+/// ([`MainRoute::Collect`], [`MainRoute::FlagChange`], [`MainRoute::FlagConfiguration`]) only when
+/// [`Settings::in_process`] is set.
 ///
 /// ```
 /// use semaffore_http::{EVALUATE_BULK, MainRoute};
@@ -936,6 +939,14 @@ impl MainRoute {
             Self::Readyz => "/readyz",
             Self::Startupz => "/startupz",
         }
+    }
+
+    /// Is it a GO Feature Flag route of the providers that evaluate in process, not one of OFREP or a probe?
+    const fn is_in_process(self) -> bool {
+        matches!(
+            self,
+            Self::Collect | Self::FlagChange | Self::FlagConfiguration
+        )
     }
 
     /// [`route_template`] of a path as it arrived, for a layer that runs ahead of the rewrite.
@@ -1003,7 +1014,7 @@ pub fn router(state: AppState) -> MainService<Router> {
     let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
-        .filter(|route| in_process || *route != MainRoute::FlagConfiguration)
+        .filter(|route| in_process || !route.is_in_process())
         .fold(Router::new(), |routes, route| {
             routes.route(route.path(), route.handler().fallback(fallback))
         });
@@ -1094,7 +1105,7 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
-/// `listeners`; and, of this relay alone, the counts of the change streams and `connections`.
+/// `listeners`; and, of this relay alone, the counts of the change streams, `connections` and `modes`.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
@@ -1114,8 +1125,21 @@ struct Info<'a> {
     /// Not in semaphore: the rules that failed or were costly. Left out while there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<RulesInfo>,
+    /// Not in semaphore: which optional groups of routes of the main port are served.
+    modes: ModesInfo,
     /// Not in semaphore: what was published, so an operator sees that a pass with nothing changed publishes nothing.
     publications: PublicationsInfo,
+}
+
+/// The modes that are on; OFREP, the health and the probes are served whatever these say.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModesInfo {
+    in_process_evaluation: bool,
+    /// The change stream over SSE.
+    sse: bool,
+    /// The change stream over WebSocket.
+    websocket: bool,
 }
 
 #[derive(Serialize)]
@@ -1174,6 +1198,11 @@ async fn info(State(state): State<AppState>) -> Response {
         }),
         connections: state.settings.connections.limited(),
         rules: rules_info(state.registry.rule_failure_log().stats()),
+        modes: ModesInfo {
+            in_process_evaluation: state.settings.in_process.is_some(),
+            sse: state.settings.streams.is_some() && state.settings.sse.is_some(),
+            websocket: state.settings.streams.is_some() && state.settings.ws.is_some(),
+        },
         publications: PublicationsInfo {
             snapshots: publications.snapshots,
             sets_rebuilt: publications.sets_rebuilt,
@@ -1242,12 +1271,12 @@ impl AppState {
     /// for one that is off.
     pub(crate) fn is_installed(
         template: &str,
-        configuration: bool,
+        in_process: bool,
         sse: bool,
         websocket: bool,
     ) -> bool {
         match template {
-            FLAG_CONFIGURATION => configuration,
+            COLLECT | FLAG_CHANGE | FLAG_CONFIGURATION => in_process,
             sse::SSE_PATH => sse,
             ws::WS_PATH => websocket,
             _ => true,

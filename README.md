@@ -17,10 +17,12 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
-- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
+- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes). The GO Feature Flag routes are
+  behind the switches under Modes below.
 - Change streams over SSE and WebSocket, both on by default (`server.streams.sse: false` and
   `server.streams.websocket: false` switch them off): see [change streams](docs/streams.md).
-- `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
+- With `server.inProcessEvaluation: true`, `POST /v1/data/collector` takes the evaluations and tracking events that
+  GO Feature Flag providers send, with the
   limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
   only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
@@ -35,8 +37,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   names it as ignored): `maxBodySize` is what bounds the collector's memory here, so lower that one to use less. Where
   semaphore answers 503 to a body that does not fit its `maxInFlightSize`, this relay makes it wait for its turn to be
   decoded, and answers 503 only when the read buffers are full.
-- The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
-  with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
+- The routes that in-process GO Feature Flag providers poll, `GET /v1/flag/change` and `POST /v1/flag/configuration`,
+  are served with `server.inProcessEvaluation: true` (off by default: they answer 404). The members of a static segment and of a
   loaded snapshot segment are written into the rules of the flag, for a flag set with an API key and within the
   `maxInlined...` bounds; `/readyz` waits for the first load of those snapshot segments, at the latest until
   `startTimeout`. A flag whose segments cannot be written (a lookup segment, a public flag set, over a bound), or that
@@ -56,6 +58,19 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   in `segmentStores` of `/info` (left out at zero) and, with OpenTelemetry metrics on,
   `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data. It holds the API keys; keep it private.
+
+### Modes
+
+| Setting | Default | Routes of the main port |
+|---|---|---|
+| always | | OFREP (`POST /ofrep/v1/evaluate/flags` and `/{flagKey}`), `/health`, `/livez`, `/readyz`, `/startupz` |
+| `server.inProcessEvaluation: true` | off | `POST /v1/data/collector`, `GET /v1/flag/change`, `POST /v1/flag/configuration` |
+| `server.streams.sse` | on | `GET /stream/v1/sse/flag/change` (OFREP event stream) |
+| `server.streams.websocket` | on | `GET /stream/v1/ws/flag/change` (GO Feature Flag change stream) |
+
+A route that is off answers 404 as an unknown path does: no key is checked and no body is read. `/info` on the ops port
+shows what is on under `modes`. A `server.collector` block given while in-process evaluation is off is not applied, and
+the start log says so.
 
 ## Segments
 
@@ -390,7 +405,7 @@ do not add up exactly):
 | Change streams: bookkeeping of the listener | +0.41 to +0.49 µs | no switch: measured with the streams off |
 | Access log, and the metrics of the relay's state (one change) | +0.9 µs | no switch |
 | Paths answered as semaphore answers them | +0.34 to +0.40 µs | no switch |
-| The data collector route | +0.15 to +0.21 µs | no switch |
+| The data collector route | +0.15 to +0.21 µs | off unless `server.inProcessEvaluation: true`; the saving of leaving it off was not measured |
 | Smaller changes right after v0.2.0 (bounds and refusals as semaphore), none measurable alone | +0.4 to +0.8 µs together | no switch |
 
 About the second row, with the default configuration: a line of the [access log](#access-log) is written for a 5xx
@@ -442,6 +457,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.
+- `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
+  answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay
+  serves OFREP only. A GO Feature Flag provider that reports events or polls for changes needs the setting.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
 - A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line

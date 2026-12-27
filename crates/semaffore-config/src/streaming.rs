@@ -1,7 +1,7 @@
 //! `server.streams`, `server.ofrepEventStream`, `server.inProcessEvaluation` and `server.collector` (semaphore
 //! `streams.go`, `inprocess.go`, `server_settings.go`, `defaults.go`). The settings are read and checked.
-//! `server.collector` sets the limits of the data collector and `server.inProcessEvaluation` turns the flag
-//! configuration route on; the start log names the other keys as not applied.
+//! `server.collector` sets the limits of the data collector and `server.inProcessEvaluation` turns the routes
+//! of the in-process providers, the data collector among them, on; the start log names the other keys as not applied.
 
 use std::fmt;
 use std::time;

@@ -16,8 +16,8 @@ mod rows {
     use http_body_util::BodyExt;
     use proptest::prelude::*;
     use semaffore_config::ApiKey;
-    use semaffore_core::UsageLedger;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
+    use semaffore_core::{InProcess, UsageLedger};
     use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::COLLECT;
@@ -118,6 +118,7 @@ mod rows {
             clock: Arc::new(FixedClock::epoch()),
             settings: Arc::new(Settings {
                 usage: Some(Arc::clone(&ledger)),
+                in_process: Some(Arc::new(InProcess::default())),
                 ..Settings::default()
             }),
         };
@@ -415,7 +416,10 @@ mod rows {
             registry: Arc::clone(&registry),
             status,
             clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings::default()),
+            settings: Arc::new(Settings {
+                in_process: Some(Arc::new(InProcess::default())),
+                ..Settings::default()
+            }),
         });
         (app, registry)
     }
