@@ -9000,8 +9000,12 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
         a.unseen_heads.store(true, Ordering::SeqCst);
         *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(|| SourceError::failed("down"));
-        rig.ticks_until(name, || rig.status.report().tally.failures > 0)
-            .await;
+        // the counters of a pass are published before its readiness is told
+        rig.ticks_until(name, || {
+            rig.status.report().tally.failures > 0
+                && rig.status.readiness() == Readiness::Ready("degraded")
+        })
+        .await;
         let unread = rig.status.report().place.unread_connections.clone();
         assert_eq!(
             unread,
@@ -9009,11 +9013,6 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
             "{name}: the error of /info"
         );
         assert_eq!(rig.serves(set), Some(1), "{name}: during");
-        assert_eq!(
-            rig.status.readiness(),
-            Readiness::Ready("degraded"),
-            "{name}: during"
-        );
         rig.stopped().await;
     }
 }

@@ -99,6 +99,8 @@ impl Loader {
         if let Some(known) = self.round.answer(connection, &info.key) {
             // asked for before in this round: what failed then is not read now either
             self.unread.note(connection, Some(&known));
+            // another pass may have asked for it, with other reads
+            self.reads.note_read(&ask_id, Some(&known));
             return Some((Err(known), under_keys));
         }
         let ask = slow::Ask {
@@ -121,12 +123,12 @@ impl Loader {
                     fetch(source.as_ref(), info, limit).await
                 };
                 let outcome = cut::until_bound(&self.status, request).await;
-                self.reads.note_read(&ask_id, &outcome);
                 (outcome, under_keys)
             }
         } else {
             self.reads.read(ask, source, &self.status).await
         };
+        self.reads.note_read(&ask_id, outcome.as_ref().err());
         // the source refused: nothing more is asked of it ahead of the pass
         if matches!(outcome, Err(SourceError::Throttled)) {
             self.reads.refused();

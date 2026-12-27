@@ -334,7 +334,7 @@ impl Loader {
         };
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
             let id = (connection.to_owned(), prefix.to_owned());
-            self.reads.note_read(&id, &Err(SourceError::StartCut));
+            self.reads.note_read(&id, Some(&SourceError::StartCut));
             self.starting.was_cut(id);
         }
         // a key the store did not describe is read next, and that read says why; it is no success of the connection
@@ -442,6 +442,9 @@ impl Loader {
         let keys = found.len();
         if key.is_none() {
             found.retain(|o| is_listed(&o.key));
+        }
+        if let (None, Some(prefix)) = (key, prefix) {
+            self.reads.forget_unlisted(connection, prefix, &found);
         }
         Ok((found, keys))
     }

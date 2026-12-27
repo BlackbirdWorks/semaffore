@@ -2590,7 +2590,7 @@ async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Opti
 }
 
 /// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
-/// with the same bytes and close code on both.
+/// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
 #[tokio::test]
 async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     if !image_present(GO_RELAY_IMAGE) {
@@ -2675,8 +2675,17 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
                 rest_of_socket(socket, what).await,
             ));
         }
-        assert_eq!(told[1], told[0], "{what}");
-        assert_eq!(told[0].1.1, Some(1001), "{what}: the close code");
+        let [(go_events, (go_texts, go_code)), (events, (texts, code))] = &told[..] else {
+            panic!("{what}: two relays");
+        };
+        assert_eq!((events, texts), (go_events, go_texts), "{what}");
+        assert_eq!(*code, Some(1001), "{what}: the close code");
+        // semaphore `threadSafeConn.Close`: the close frame is sent only when no write is in progress, and a ping is
+        // written every second; a Go socket that meets one ends with no code
+        assert!(
+            matches!(go_code, None | Some(1001)),
+            "{what}: the close code of the Go relay: {go_code:?}"
+        );
     }
 }
 

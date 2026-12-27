@@ -156,7 +156,8 @@ pub(super) struct Reads {
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
-    // left behind or cut at the deadline by a pass of the start, and the store has given no answer about them since
+    // a read of them ended a pass without an answer, and the store has given none since: it matters where no copy is
+    // held
     never_read: BTreeSet<ObjectId>,
 }
 
@@ -250,24 +251,44 @@ impl Reads {
         false
     }
 
-    /// Whether the start went on without `id` and nothing was read of it since. A flag set that names such a file is
-    /// not whole.
+    /// Whether a pass went on without `id` and nothing was read of it since. A flag set that names such a file, and
+    /// holds no copy of it, is not whole.
     pub(super) fn never_read(&self, id: &ObjectId) -> bool {
         self.never_read.contains(id)
     }
 
-    /// What one request told of `id`. Content, or that there is none, ends the wait for it; a request that the start
-    /// deadline cut begins one. A failed read says nothing.
-    pub(super) fn note_read(&mut self, id: &ObjectId, answer: &Outcome) {
-        match answer {
-            Ok(_) | Err(SourceError::NotFound | SourceError::Empty) => {
+    /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
+    /// read. Content, or that there is none, is an answer and ends the mark. A read that has not finished (still
+    /// running, cut at the start deadline, or not started) begins one. A failed read says nothing.
+    pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
+        match failed {
+            None | Some(SourceError::NotFound | SourceError::Empty) => {
                 self.never_read.remove(id);
             }
-            Err(SourceError::StartCut) => {
+            Some(
+                SourceError::StillRunning(_) | SourceError::StartCut | SourceError::NotStarted,
+            ) => {
                 self.never_read.insert(id.clone());
             }
-            Err(_) => {}
+            Some(_) => {}
         }
+    }
+
+    /// A complete listing of `prefix` no longer names them: they are not asked for again, so nothing else ends their
+    /// mark.
+    pub(super) fn forget_unlisted(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        listed: &[ObjectInfo],
+    ) {
+        if self.never_read.is_empty() {
+            return;
+        }
+        let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
+        self.never_read.retain(|(of, key)| {
+            of != connection || !key.starts_with(prefix) || listed.contains(key.as_str())
+        });
     }
 
     fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
@@ -537,7 +558,6 @@ impl Reads {
                     let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
                     let start = self.start_bound(ask.set_file);
                     let bound = start.map_or(bound, |start| bound.min(start));
-                    self.never_read.insert(ask.id.clone());
                     self.tell_slow(&ask.id, bound);
                     return Some((Err(SourceError::StillRunning(bound)), under_keys));
                 }
@@ -549,9 +569,6 @@ impl Reads {
         }
         if let Some(flight) = self.flights.remove(&ask.id) {
             flight.task.abort();
-        }
-        if let Some(answer) = &answer {
-            self.note_read(&ask.id, answer);
         }
         answer.map(|answer| (answer, under_keys))
     }
@@ -594,7 +611,6 @@ impl Reads {
                         self.woken.notify_one();
                     }
                     self.tell_back(&ask.id);
-                    self.never_read.remove(&ask.id);
                     // marked by what it was read under, not by who names the object now
                     return (Ok(object), flight.keyed);
                 }
@@ -630,9 +646,7 @@ impl Reads {
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
-        let answer = answer_of(answer);
-        self.note_read(&ask.id, &answer);
-        (answer, read_under_keys)
+        (answer_of(answer), read_under_keys)
     }
 
     fn tell_back(&mut self, id: &ObjectId) {
