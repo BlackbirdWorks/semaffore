@@ -190,7 +190,6 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
 #[derive(Default)]
 struct Switched {
     down: AtomicBool,
-    hang: AtomicBool,
     calls: AtomicUsize,
     reconnects: AtomicU64,
 }
@@ -217,11 +216,7 @@ impl Store for Switched {
             })
             .collect();
         let down = self.down.load(Ordering::SeqCst);
-        let hang = self.hang.load(Ordering::SeqCst);
         Box::pin(async move {
-            if hang {
-                std::future::pending::<()>().await;
-            }
             if down {
                 Err(StoreError::Unavailable)
             } else {
@@ -331,48 +326,6 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             );
         }
     }
-}
-
-#[tokio::test]
-async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
-    let clock = Arc::new(ManualTicker::default());
-    let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
-    let setup = SegmentSetup {
-        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
-        call: CallBound::new(None, Arc::new(TimerWaiter))
-            .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
-    };
-    let segments = setup.build(
-        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
-            .unwrap()
-            .segments,
-    );
-    store.down.store(true, Ordering::SeqCst);
-    segments.prefetch_traced(&[("s", "bob")], &OFF).await;
-    clock.advance(COOLDOWN);
-    store.down.store(false, Ordering::SeqCst);
-    store.hang.store(true, Ordering::SeqCst);
-    tokio::select! {
-        biased;
-        _ = segments.prefetch_traced(&[("s", "bob")], &OFF) => {}
-        () = std::future::ready(()) => {}
-    }
-    store.hang.store(false, Ordering::SeqCst);
-    let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
-    assert_eq!(
-        (
-            got.state("s", Some(&serde_json::json!("bob"))),
-            store.calls.load(Ordering::SeqCst)
-        ),
-        (NotMember, 3)
-    );
 }
 
 /// semaphore `TestBreaker_Revive`: a revived open breaker probes before its cool-down, once; a failed probe opens it

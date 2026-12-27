@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Reply, SegmentSetup,
-    Segments, Settlement, Store, StoreError, SystemTicker, Trace, UsageError, UsageLedger,
-    UsageRecord, UsageSink,
+    Attr, Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Parent, Reply,
+    SegmentSetup, Segments, Settlement, Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker,
+    Trace, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -721,6 +721,37 @@ async fn a_silent_group_does_not_keep_the_later_groups_from_being_sent() {
     assert!(matches!(got.last(), Some(Ok(Reply::Flags(_)))), "{got:?}");
 }
 
+/// The `error.type` of each client span of the calls traced under it.
+#[derive(Clone, Default)]
+struct Classes(Arc<Mutex<Vec<String>>>);
+
+impl Parent for Classes {
+    fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+        Box::new(self.clone())
+    }
+}
+
+impl Span for Classes {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::on(Arc::new(self.clone()))
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        if let (true, Attr::Str(class)) = (key == "error.type", value) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(class);
+        }
+    }
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
 /// The plain lookups of a node that never answers end with the lookup timeout; those of the other node are answered
 /// (semaphore `DoMulti`: a reply or an error for each command), whatever `atomic` says.
 #[tokio::test]
@@ -750,9 +781,13 @@ async fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered() {
         });
         let store =
             connected(store_in_cluster_with(answering.port, SILENT_TIMEOUTS, atomic).await).await;
-        let got = store.round_trip(&commands).await.unwrap();
+        let classes = Classes::default();
+        let trace = Trace::on(Arc::new(classes.clone()));
+        let got = store.round_trip_traced(&commands, &trace).await.unwrap();
         let unanswered: Vec<bool> = got.iter().map(Result::is_err).collect();
         assert_eq!(unanswered, on_silent, "{atomic}: {got:?}");
+        let classes = classes.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(*classes, ["timeout"], "{atomic}: a batch at its deadline");
     }
 }
 

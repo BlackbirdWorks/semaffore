@@ -13,7 +13,7 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
-use crate::{Admitted, BodyRead, ReadError, json_body, request::BodyError};
+use crate::{Admitted, BodyRead, CloseUnread, ReadError, json_body, request::BodyError};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -267,7 +267,11 @@ impl IntoResponse for CollectError {
         let say = |status, message: &str| json_body(status, &Message { message });
         match self {
             Self::Refused(refusal) => Refusal::response(refusal),
-            Self::TooLarge => say(StatusCode::PAYLOAD_TOO_LARGE, "Request Entity Too Large"),
+            Self::TooLarge => {
+                let mut answer = say(StatusCode::PAYLOAD_TOO_LARGE, "Request Entity Too Large");
+                answer.extensions_mut().insert(CloseUnread);
+                answer
+            }
             Self::Busy => say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
             Self::Late => say(StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
             Self::Unread => say(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
