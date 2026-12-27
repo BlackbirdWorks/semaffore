@@ -90,9 +90,7 @@ impl Recorder {
             .await
             .unwrap();
         assert!(
-            store
-                .wait_up(semaffore_testhelpers::scaled(Duration::from_secs(60)))
-                .await,
+            store.wait_up(semaffore_testhelpers::test_timeout()).await,
             "the recording server never answered"
         );
         Arc::new(store)

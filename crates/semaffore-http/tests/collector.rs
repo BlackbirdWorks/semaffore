@@ -927,11 +927,10 @@ async fn a_client_that_leaves_stops_the_hand_over() {
         sink.reached.notified().await;
         drop(client);
         let every = Duration::from_millis(5);
-        let bound = Duration::from_secs(10);
-        let closed = wait_until(every, bound, async || connections.open() == 0).await;
+        let closed = wait_until(every, async || connections.open() == 0).await;
         sink.release();
         assert!(closed, "{name}: the connection stays open");
-        let ended = wait_until(every, bound, async || budget.free(whole) == free).await;
+        let ended = wait_until(every, async || budget.free(whole) == free).await;
         assert!(ended, "{name}: the task holds its bytes");
         assert_eq!(sink.seen.load(Ordering::SeqCst), at, "{name}");
         let want = EventCounts {
@@ -1246,10 +1245,10 @@ async fn a_body_waits_for_the_one_being_decoded() {
     let first = send(&keys[0]);
     // also on a failed assertion, so that the runtime can end
     let _open = OpenOnDrop(Arc::clone(&sink));
-    let (every, bound) = (Duration::from_millis(1), Duration::from_secs(20));
-    assert!(wait_until(every, bound, async || sink.entered() == 1).await);
+    let every = Duration::from_millis(1);
+    assert!(wait_until(every, async || sink.entered() == 1).await);
     let second = send(&keys[1]);
-    assert!(wait_until(every, bound, async || relay.budget.waited() == 1).await);
+    assert!(wait_until(every, async || relay.budget.waited() == 1).await);
     assert_eq!(sink.entered(), 1);
     sink.open();
     assert_eq!(
@@ -1948,8 +1947,7 @@ async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
         .expect("the reset request is not dropped");
     sink.release();
     let every = Duration::from_millis(5);
-    let bound = Duration::from_secs(10);
-    let ended = wait_until(every, bound, async || relay.budget.free(whole) == free).await;
+    let ended = wait_until(every, async || relay.budget.free(whole) == free).await;
     assert!(ended, "the task holds its bytes");
     assert_eq!(sink.seen.load(Ordering::SeqCst), 20);
     let want = EventCounts {
@@ -2013,8 +2011,7 @@ async fn a_client_that_leaves_stops_the_hand_over_of_a_small_body() {
     client.write_all(request.as_bytes()).unwrap();
     *sink.client.lock().unwrap() = Some(client);
     let every = Duration::from_millis(5);
-    let bound = Duration::from_secs(10);
-    let closed = wait_until(every, bound, async || {
+    let closed = wait_until(every, async || {
         sink.seen.load(Ordering::SeqCst) >= 20 && connections.open() == 0
     })
     .await;

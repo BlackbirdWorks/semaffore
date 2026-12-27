@@ -15,11 +15,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use semaffore_testhelpers::{free_port, scaled, wait_until};
+use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
-/// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
-const BOUND: Duration = Duration::from_secs(60);
 /// The start of the API key of every flag set, base64.
 const KEY_B64: &str = "czMtcG9sbC1rZXk=";
 const FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -259,7 +257,7 @@ impl Relay {
     }
 
     async fn until(&self, what: &str, done: impl AsyncFnMut() -> bool) {
-        let happened = wait_until(Duration::from_millis(20), BOUND, done).await;
+        let happened = wait_until(Duration::from_millis(20), done).await;
         assert!(happened, "{what}: {}", self.output());
     }
 
@@ -300,7 +298,7 @@ impl Relay {
             .header("x-api-key", key_of(0))
             .header("content-type", "application/json")
             .body(r#"{"context":{"targetingKey":"u"}}"#)
-            .timeout(scaled(BOUND))
+            .timeout(test_timeout())
             .send()
             .await
             .unwrap();
@@ -311,7 +309,7 @@ impl Relay {
 async fn get(port: u16, path: &str) -> (Option<StatusCode>, String) {
     let answer = reqwest::Client::new()
         .get(format!("http://127.0.0.1:{port}{path}"))
-        .timeout(scaled(BOUND))
+        .timeout(test_timeout())
         .send()
         .await;
     let Ok(answer) = answer else {

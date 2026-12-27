@@ -107,28 +107,22 @@ struct Refused {
 
 /// Waits until the relay said it checked its connections and the check of the flag set asked the store.
 async fn started(server: &Server, new: &(impl Fn() -> String + Sync)) -> bool {
-    wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(20),
-        async || {
-            new().contains("connections checked")
-                && server
-                    .cli(&["INFO", "commandstats"])
-                    .await
-                    .contains("cmdstat_smismember:")
-        },
-    )
+    wait_until(Duration::from_millis(20), async || {
+        new().contains("connections checked")
+            && server
+                .cli(&["INFO", "commandstats"])
+                .await
+                .contains("cmdstat_smismember:")
+    })
     .await
 }
 
 /// Waits for three more refused sends.
 async fn asked_again(server: &Server) -> bool {
     let asked = server.refused().await.saturating_add(3);
-    wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(20),
-        async || server.refused().await >= asked,
-    )
+    wait_until(Duration::from_millis(100), async || {
+        server.refused().await >= asked
+    })
     .await
 }
 
@@ -159,11 +153,9 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         if case.want.is_none() {
             return started(&server, &new).await;
         }
-        let told = wait_until(
-            Duration::from_millis(20),
-            Duration::from_secs(20),
-            async || new().contains("a segment could not be refreshed"),
-        )
+        let told = wait_until(Duration::from_millis(20), async || {
+            new().contains("a segment could not be refreshed")
+        })
         .await;
         // the check is asked again each second: three more refused sends tell nothing more
         told && asked_again(&server).await
@@ -283,11 +275,9 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let file = dir.path().join("relay.yaml");
     std::fs::write(&file, &yaml).unwrap();
     let told = async {
-        let told = wait_until(
-            Duration::from_millis(20),
-            Duration::from_secs(20),
-            async || log.lines_with("connection check failed") > 0,
-        )
+        let told = wait_until(Duration::from_millis(20), async || {
+            log.lines_with("connection check failed") > 0
+        })
         .await;
         // later refusals add no line
         told && asked_again(&server).await

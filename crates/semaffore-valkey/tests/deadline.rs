@@ -317,13 +317,13 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         key: "k".to_owned(),
         ids: vec!["alice".to_owned()],
     }];
-    let (every, bound) = (Duration::from_millis(10), Duration::from_secs(20));
-    let waits = wait_until(every, bound, async || waiter.waits() >= 1).await;
+    let every = Duration::from_millis(10);
+    let waits = wait_until(every, async || waiter.waits() >= 1).await;
     assert!(waits, "the first dial did not fail");
     let first = store.round_trip(&commands).await;
     silent.store(true, Ordering::SeqCst);
     waiter.tick();
-    let retrying = wait_until(every, bound, async || hung.load(Ordering::SeqCst) >= 1).await;
+    let retrying = wait_until(every, async || hung.load(Ordering::SeqCst) >= 1).await;
     assert!(retrying, "no retry reached the store");
     let during = store.round_trip(&commands).await;
     server.abort();

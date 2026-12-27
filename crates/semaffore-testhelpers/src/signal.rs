@@ -2,31 +2,25 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{scaled, slow_factor};
+use crate::test_timeout;
 
-/// How long a thread of the process may take to park in `epoll_wait`, before [`scaled`].
-const BOUND: Duration = Duration::from_secs(60);
-
-/// The id `kill` is given for the process `pid`: the process, except in a sanitized build (`SEMAFFORE_TEST_SLOW`).
-/// `None` when no thread of a sanitized process waits in `epoll_wait` within the bound.
+/// The id `kill` is given for the process `pid`: a thread of it that waits in `epoll_wait`. `None` when no thread does
+/// within the guard [`test_timeout`].
 ///
 /// `ThreadSanitizer` holds a signal back until the thread that got it next calls into libc. A thread parked on a futex,
 /// as the main thread of the relay is, does not until something else wakes it, so the handler runs late or never. Linux
-/// offers a signal sent to a thread id to that thread first, and a thread in `epoll_wait` handles it at once.
+/// offers a signal sent to a thread id to that thread first, and a thread in `epoll_wait` handles it at once. A build
+/// without the sanitizer takes the signal the same way.
 ///
-/// ```
-/// let own = std::process::id();
-/// if semaffore_testhelpers::slow_factor() == 1 {
-///     assert_eq!(semaffore_testhelpers::signal_target(own), Some(own));
-/// }
+/// ```no_run
+/// let relay = std::process::Command::new("semaffore").spawn()?;
+/// let id = semaffore_testhelpers::signal_target(relay.id());
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[must_use]
 pub fn signal_target(pid: u32) -> Option<u32> {
-    if slow_factor() == 1 {
-        return Some(pid);
-    }
-    let began = Instant::now();
-    while began.elapsed() < scaled(BOUND) {
+    let (began, guard) = (Instant::now(), test_timeout());
+    while began.elapsed() < guard {
         let polling = std::fs::read_dir(format!("/proc/{pid}/task"))
             .ok()?
             .filter_map(Result::ok)

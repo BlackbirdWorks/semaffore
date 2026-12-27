@@ -61,7 +61,7 @@ async fn relay(dir: &Path, name: &str) -> Relay {
         .expect("started");
     let relay = Relay { child, port };
     let ready = format!("http://127.0.0.1:{port}/readyz");
-    let up = wait_until(Duration::from_millis(50), BOUND, async || {
+    let up = wait_until(Duration::from_millis(50), async || {
         let answer = reqwest::get(&ready).await;
         answer.is_ok_and(|answer| answer.status().is_success())
     });

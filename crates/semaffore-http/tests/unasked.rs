@@ -18,7 +18,7 @@ mod rows {
         CertSource, Connections, Counted, Identity, ListenLimits, TlsListener, TlsSettings,
         serve_any,
     };
-    use semaffore_testhelpers::{ManualWaiter, scaled, wait_until};
+    use semaffore_testhelpers::{ManualWaiter, wait_until, within_test_timeout};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
@@ -31,8 +31,6 @@ mod rows {
     /// Far past every limit of the listener: the paused clock would reach it only if the listener held on.
     const NEVER: Duration = Duration::from_secs(3600);
     const SECOND: Duration = Duration::from_secs(1);
-    /// The bound of a wait for the relay against a hang, on the real clock.
-    const GUARD: Duration = Duration::from_secs(60);
 
     trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
     impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -142,26 +140,17 @@ mod rows {
         hold
     }
 
-    /// Reads until the relay closes, however it closes. The guard against a hang is a thread and no timer of tokio: a
-    /// paused clock moves on to the next timer whenever the runtime is idle, so also to that one, before the relay has
-    /// armed its own or before its close has arrived.
+    /// Reads until the relay closes, however it closes. The guard against a hang is no timer of tokio: a paused clock
+    /// moves on to the next timer whenever the runtime is idle, so also to that one, before the relay has armed its own
+    /// or before its close has arrived.
     async fn closed(client: &mut Box<dyn Io>) {
-        let (ended, running) = std::sync::mpsc::channel::<()>();
-        let (late, overdue) = oneshot::channel::<()>();
-        std::thread::spawn(move || {
-            if running.recv_timeout(scaled(GUARD))
-                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            {
-                let _ = late.send(());
-            }
-        });
         let mut rest = Vec::new();
-        tokio::select! {
-            // a reset, or an end of TLS without its notice, is a close too
-            read = client.read_to_end(&mut rest) => drop(read),
-            Ok(()) = overdue => panic!("the relay does not close the connection"),
-        }
-        drop(ended);
+        // a reset, or an end of TLS without its notice, is a close too
+        let read = within_test_timeout(
+            "the relay closes the connection",
+            client.read_to_end(&mut rest),
+        );
+        drop(read.await);
     }
 
     #[tokio::test]
@@ -248,7 +237,7 @@ mod rows {
         let relay = start(false).await;
         let begun = Instant::now();
         let mut client = relay.connect().await;
-        let accepted = wait_until(Duration::from_millis(5), NEVER, async || {
+        let accepted = wait_until(Duration::from_millis(5), async || {
             relay.connections.open() == 1
         })
         .await;

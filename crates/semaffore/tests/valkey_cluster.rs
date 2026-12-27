@@ -104,7 +104,7 @@ impl Server {
                 id,
                 port: port.parse().unwrap(),
             };
-            let settled = wait_until(POLL, Duration::from_secs(60), async || {
+            let settled = wait_until(POLL, async || {
                 server.cli(&["PING"]).await == "PONG" || !server.running().await
             })
             .await;
@@ -188,7 +188,7 @@ async fn cluster() -> Vec<Server> {
     let out = nodes.first().unwrap().cli(&create).await;
     assert!(out.contains("All 16384 slots covered"), "{out}");
     for node in &nodes {
-        let formed = wait_until(POLL, Duration::from_secs(30), async || {
+        let formed = wait_until(POLL, async || {
             node.cli(&["CLUSTER", "INFO"])
                 .await
                 .contains("cluster_state:ok")
@@ -610,7 +610,7 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     }
     docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
-        let down = wait_until(POLL, Duration::from_secs(60), async || {
+        let down = wait_until(POLL, async || {
             node.cli(&["CLUSTER", "INFO"])
                 .await
                 .contains("cluster_state:fail")

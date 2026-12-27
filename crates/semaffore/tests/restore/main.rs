@@ -37,7 +37,7 @@ use semaffore_eval::Context;
 use semaffore_file::StateDir;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
 use semaffore_testhelpers::{
-    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled,
+    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout,
 };
 use tokio::sync::watch;
 
@@ -315,7 +315,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         // a place whose only file cannot be read, with no copy of its own, is not read either
         || !lock(&files.fails).is_empty();
     let looked = tokio::time::timeout(
-        scaled(GUARD),
+        test_timeout(),
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
     )
     .await
@@ -323,7 +323,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     assert!(looked, "not every place was looked at");
     // a save that is to fail has failed before the stop, so that only a later one can write
     let mut failing = cache.1.subscribe();
-    let failed = tokio::time::timeout(scaled(GUARD), failing.wait_for(|left| *left == 0))
+    let failed = tokio::time::timeout(test_timeout(), failing.wait_for(|left| *left == 0))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(failed, "nothing was saved");
@@ -334,7 +334,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         .collect();
     served.sort();
     stop.send_replace(true);
-    let joined = tokio::time::timeout(scaled(GUARD), task).await;
+    let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
@@ -464,7 +464,7 @@ impl Restarted {
 
     async fn passes(&self, want: u64) {
         let mut seen = self.status.subscribe();
-        let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|passes| *passes >= want))
+        let looked = tokio::time::timeout(test_timeout(), seen.wait_for(|passes| *passes >= want))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(looked, "no further pass");
@@ -481,7 +481,7 @@ impl Restarted {
 
     async fn stopped(self) {
         self.stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
+        let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     }
 }

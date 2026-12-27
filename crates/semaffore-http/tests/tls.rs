@@ -31,12 +31,11 @@ mod rows {
         Connections, Counted, CutWrite, DEFAULT_DRAIN, ListenLimits, Streamed, TlsListener,
         serve_any, serve_tls,
     };
-    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use semaffore_testhelpers::{ManualWaiter, test_timeout, wait_until, within_test_timeout};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{Notify, oneshot};
 
-    const BOUND: Duration = Duration::from_secs(20);
     /// The start of the PEM label of a key: an error text must not carry it.
     const MARKER: &str = "PRIVATE";
 
@@ -138,9 +137,8 @@ mod rows {
             if let Some(stop) = self.stop.take() {
                 let _ = stop.send(());
             }
-            tokio::time::timeout(BOUND, self.task)
+            within_test_timeout("the listener ends", self.task)
                 .await
-                .expect("the listener ends")
                 .expect("task");
         }
     }
@@ -291,13 +289,12 @@ mod rows {
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
-        tokio::time::timeout(BOUND, async {
+        within_test_timeout(what, async {
             while !done() {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .unwrap_or_else(|_| panic!("timed out: {what}"));
+        .await;
     }
 
     /// What the client offers.
@@ -414,7 +411,7 @@ mod rows {
             let files = Files::new(&cert, &key);
             let running = start(
                 settings(files.source(), case.http2, case.min_tls13),
-                Duration::from_secs(10),
+                test_timeout(),
                 clock(),
                 None,
             )
@@ -538,9 +535,8 @@ mod rows {
             assert_eq!(answers, vec![first; 3], "{}: one connection", case.name);
             drop(client);
             let _ = stop.send(());
-            tokio::time::timeout(BOUND, task)
+            within_test_timeout("the listener ends", task)
                 .await
-                .expect("the listener ends")
                 .expect("task")
                 .expect("served");
         }
@@ -553,7 +549,7 @@ mod rows {
         let files = Files::new(&cert, &key);
         let running = start(
             settings(files.source(), false, false),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             None,
         )
@@ -564,9 +560,8 @@ mod rows {
             .await
             .expect("write");
         let mut answer = Vec::new();
-        tokio::time::timeout(BOUND, stream.read_to_end(&mut answer))
+        within_test_timeout("closed", stream.read_to_end(&mut answer))
             .await
-            .expect("closed")
             .expect("read");
         assert_eq!(
             String::from_utf8_lossy(&answer),
@@ -586,16 +581,26 @@ mod rows {
         let files = Files::new(&cert, &key);
         let running = start(
             settings(files.source(), true, false),
-            Duration::from_millis(100),
+            Duration::from_secs(1),
             clock(),
             None,
         )
         .await;
+        // the limit falls on a clock that only this row moves, so it cuts no handshake of a slow machine
+        let held = hold_clock();
         let mut stalled = TcpStream::connect(running.address).await.expect("connect");
+        within_test_timeout("the silent client is cut", async {
+            while running.failures.load(Ordering::Relaxed) == 0 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+        })
+        .await;
         let mut rest = Vec::new();
-        let read = tokio::time::timeout(BOUND, stalled.read_to_end(&mut rest))
-            .await
-            .expect("the server closes the connection");
+        let read = within_test_timeout(
+            "the server closes the connection",
+            stalled.read_to_end(&mut rest),
+        )
+        .await;
         assert!(matches!(read, Ok(0)), "{read:?}");
         assert_eq!(running.failures.load(Ordering::Relaxed), 1);
         // the accept loop is still up
@@ -606,16 +611,17 @@ mod rows {
             .await
             .expect("answer");
         assert_eq!(answer.status(), 200);
+        drop(held);
         running.stop().await;
     }
 
     /// Stops the paused clock from moving on its own: only `tokio::time::advance` moves it until the value is dropped.
-    /// Should a row hang, the clock is let go after [`BOUND`] of real time, so its timeouts fire and it fails.
+    /// Should a row hang, the clock is let go after [`test_timeout`], so its timeouts fire and it fails.
     fn hold_clock() -> std::sync::mpsc::Sender<()> {
         tokio::time::pause();
         let (held, released) = std::sync::mpsc::channel::<()>();
         tokio::task::spawn_blocking(move || {
-            let _ = released.recv_timeout(BOUND);
+            let _ = released.recv_timeout(test_timeout());
         });
         held
     }
@@ -642,7 +648,7 @@ mod rows {
         let files = Files::new(&cert, &key);
         let running = start_bounded(
             settings(files.source(), false, false),
-            (BOUND * 10, 2),
+            (test_timeout(), 2),
             clock(),
             None,
         )
@@ -698,9 +704,8 @@ mod rows {
         // the client takes the place of the oldest; the listener is full again, so the other silent one goes too
         for silent in [&mut oldest, &mut newer] {
             let mut rest = Vec::new();
-            let read = tokio::time::timeout(BOUND, silent.read_to_end(&mut rest))
-                .await
-                .expect("the server closes it");
+            let read =
+                within_test_timeout("the server closes it", silent.read_to_end(&mut rest)).await;
             assert!(matches!(read, Ok(0)), "{read:?}");
         }
         let answer = request.await.expect("task").expect("answer");
@@ -863,7 +868,7 @@ mod rows {
                 true,
                 false,
             ),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             None,
         )
@@ -894,7 +899,7 @@ mod rows {
         let files = Files::new(&cert_a, &key_a);
         let running = start(
             settings(files.source(), true, false),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             None,
         )
@@ -949,7 +954,7 @@ mod rows {
         let files = Files::new(&cert_a, &key_a);
         let running = start(
             settings(files.source(), false, false),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             None,
         )
@@ -1086,7 +1091,7 @@ mod rows {
         });
         let running = start(
             settings(files.source(), true, false),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             Some(Arc::clone(&gate)),
         )
@@ -1094,9 +1099,7 @@ mod rows {
         let client = client(&authority.pem, running.address, false);
         let url = format!("https://localhost:{}/slow", running.address.port());
         let request = tokio::spawn(async move { client.get(url).send().await?.text().await });
-        tokio::time::timeout(BOUND, gate.entered.notified())
-            .await
-            .expect("the handler is entered");
+        within_test_timeout("the handler is entered", gate.entered.notified()).await;
         let Running {
             stop,
             task,
@@ -1106,7 +1109,7 @@ mod rows {
         let _ = stop.expect("stop").send(());
         // a refused connect tells that the listener has seen the stop: it closes its socket and, in the same step, goes
         // on to wait for the open request, or ends
-        let refused = wait_until(Duration::from_millis(5), BOUND, async || {
+        let refused = wait_until(Duration::from_millis(5), async || {
             TcpStream::connect(address)
                 .await
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
@@ -1119,15 +1122,13 @@ mod rows {
             "the listener ended with a request open"
         );
         gate.release.notify_one();
-        let body = tokio::time::timeout(BOUND, request)
+        let body = within_test_timeout("the request ends", request)
             .await
-            .expect("the request ends")
             .expect("task")
             .expect("answer");
         assert_eq!(body, "slow");
-        tokio::time::timeout(BOUND, task)
+        within_test_timeout("the listener ends", task)
             .await
-            .expect("the listener ends")
             .expect("task");
     }
 
@@ -1173,10 +1174,8 @@ mod rows {
                 },
             ));
             let tcp = TcpStream::connect(address).await.expect("connect");
-            let accepted = wait_until(Duration::from_millis(5), BOUND, async || {
-                connections.open() == 1
-            })
-            .await;
+            let accepted =
+                wait_until(Duration::from_millis(5), async || connections.open() == 1).await;
             assert!(accepted, "{row:?}");
             let connector = connector(&authority.pem);
             let name = ServerName::try_from("localhost").expect("name");
@@ -1185,11 +1184,8 @@ mod rows {
                 Client::SilentAfterHandshake => {
                     let mut client = connector.connect(name, tcp).await.expect("handshake");
                     stop.send(()).expect("stop");
-                    let ended = tokio::time::timeout(BOUND, task).await;
-                    ended
-                        .expect("the listener ends")
-                        .expect("task")
-                        .expect("served");
+                    let ended = within_test_timeout("the listener ends", task).await;
+                    ended.expect("task").expect("served");
                     let mut rest = Vec::new();
                     let _ = client.read_to_end(&mut rest).await;
                     continue;
@@ -1197,7 +1193,7 @@ mod rows {
                 Client::Late => {
                     stop.send(()).expect("stop");
                     // a refused connect tells that the listener has seen the stop
-                    let refused = wait_until(Duration::from_millis(5), BOUND, async || {
+                    let refused = wait_until(Duration::from_millis(5), async || {
                         TcpStream::connect(address).await.is_err()
                     })
                     .await;
@@ -1208,26 +1204,19 @@ mod rows {
                         .await
                         .expect("request");
                     let mut answer = Vec::new();
-                    tokio::time::timeout(BOUND, client.read_to_end(&mut answer))
+                    within_test_timeout("the connection ends", client.read_to_end(&mut answer))
                         .await
-                        .expect("the connection ends")
                         .expect("answer");
                     let answer = String::from_utf8_lossy(&answer);
                     assert!(answer.ends_with("pong"), "{row:?}: {answer}");
-                    let ended = tokio::time::timeout(BOUND, task).await;
-                    ended
-                        .expect("the listener ends")
-                        .expect("task")
-                        .expect("served");
+                    let ended = within_test_timeout("the listener ends", task).await;
+                    ended.expect("task").expect("served");
                     continue;
                 }
             };
             stop.send(()).expect("stop");
-            let ended = tokio::time::timeout(BOUND, task).await;
-            ended
-                .expect("the listener ends")
-                .expect("task")
-                .expect("served");
+            let ended = within_test_timeout("the listener ends", task).await;
+            ended.expect("task").expect("served");
             drop(held);
         }
     }
@@ -1239,7 +1228,7 @@ mod rows {
         let files = Files::new(&cert, &key);
         let running = start(
             settings(files.source(), false, false),
-            Duration::from_secs(10),
+            test_timeout(),
             clock(),
             None,
         )
@@ -1369,19 +1358,19 @@ mod rows {
         // more than the sockets hold, less than they and the buffer of TLS hold
         let first = axum::body::Bytes::from(vec![b'x'; 1 << 16]);
         stream.parts.send(first).await.expect("open");
-        let mut cut = false;
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if stream.cut.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-                cut = true;
-                break;
+        within_test_timeout("the stream is cut", async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if stream.cut.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                    break;
+                }
+                let _ = stream
+                    .parts
+                    .send(axum::body::Bytes::from_static(b"one more"))
+                    .await;
             }
-            let _ = stream
-                .parts
-                .send(axum::body::Bytes::from_static(b"one more"))
-                .await;
-        }
-        assert!(cut, "not cut after {:?}", began.elapsed());
+        })
+        .await;
         assert!(
             began.elapsed() >= semaffore_http::STREAM_WRITE_TIMEOUT,
             "{:?}",
@@ -1408,8 +1397,9 @@ mod rows {
             tokio::time::advance(Duration::from_secs(4)).await;
             let mut taken = 0_usize;
             while taken < 1 << 16 {
+                // the held clock fires no limit of the relay: only the guard ends a stream that stops sending
                 let part = tokio::select! {
-                    part = stream.body.data() => part.expect("open").expect("read"),
+                    part = within_test_timeout("the next part of the stream", stream.body.data()) => part.expect("open").expect("read"),
                     ended = &mut stream.client => panic!("ended: {ended:?} after {:?}", began.elapsed()),
                 };
                 taken = taken.saturating_add(part.len());
@@ -1476,9 +1466,7 @@ mod rows {
             if read.contains(&b'!') {
                 break;
             }
-            let Ok(n @ 1..) = tokio::time::timeout(BOUND, tcp.read(&mut chunk))
-                .await
-                .expect("more or an end")
+            let Ok(n @ 1..) = within_test_timeout("more or an end", tcp.read(&mut chunk)).await
             else {
                 break;
             };
@@ -1550,9 +1538,7 @@ mod rows {
             .await
             .expect("request");
         client.flush().await.expect("flush");
-        tokio::time::timeout(BOUND, waiting.notified())
-            .await
-            .expect("a write that waits");
+        within_test_timeout("a write that waits", waiting.notified()).await;
         revoked.store(true, Ordering::SeqCst);
 
         let (arrived, read) = drain(client).await;
@@ -1633,7 +1619,13 @@ mod rows {
         let authority = authority();
         let (cert, key) = leaf(&authority);
         let files = Files::new(&cert, &key);
-        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        let running = start(
+            settings(files.source(), false, false),
+            test_timeout(),
+            clock(),
+            None,
+        )
+        .await;
         let mut wrong = Vec::new();
         for case in cases {
             let client = offering(&authority.pem, version, case.suites, case.groups);
@@ -1754,7 +1746,13 @@ mod rows {
         let authority = authority();
         let (cert, key) = leaf(&authority);
         let files = Files::new(&cert, &key);
-        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        let running = start(
+            settings(files.source(), false, false),
+            test_timeout(),
+            clock(),
+            None,
+        )
+        .await;
         for version in [&TLS13, &TLS12] {
             let client = offering(
                 &authority.pem,
@@ -1804,7 +1802,13 @@ mod rows {
         let authority = authority();
         let (cert, key) = leaf(&authority);
         let files = Files::new(&cert, &key);
-        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        let running = start(
+            settings(files.source(), false, false),
+            test_timeout(),
+            clock(),
+            None,
+        )
+        .await;
         for (version, tickets) in [(&TLS13, 1), (&TLS12, 0)] {
             let offer = offering(
                 &authority.pem,
@@ -1834,13 +1838,12 @@ mod rows {
             running.waiter.tick();
             let renewed = der_of(&cert);
             assert_ne!(before, renewed);
-            tokio::time::timeout(BOUND, async {
+            within_test_timeout("the new certificate is served", async {
                 while peer_certificate(running.address, &authority.pem).await != renewed {
                     tokio::task::yield_now().await;
                 }
             })
-            .await
-            .expect("the new certificate is served");
+            .await;
 
             let order: Vec<_> = (0..CLIENTS)
                 .map(|turn| &clients[turn * STRIDE % CLIENTS])

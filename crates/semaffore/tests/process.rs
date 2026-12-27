@@ -14,17 +14,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::{clear_environment, free_port, scaled, signal_target};
+use semaffore_testhelpers::{clear_environment, free_port, signal_target, test_timeout};
 
-/// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
-const BOUND: Duration = Duration::from_secs(20);
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
 
 /// The `shutdown` block with the drain delay `drain` and a timeout that grows with the factor of a sanitized build.
 fn shutdown(drain: &str) -> String {
     format!(
         "  shutdown: {{drainDelay: {drain}, timeout: {}s}}\n",
-        scaled(Duration::from_secs(5)).as_secs()
+        test_timeout().as_secs()
     )
 }
 
@@ -150,7 +148,7 @@ impl Drop for Relay {
 /// Poll `done` until it holds or [`BOUND`] is over.
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    let bound = scaled(BOUND);
+    let bound = test_timeout();
     while began.elapsed() < bound {
         if done() {
             return true;
@@ -172,7 +170,7 @@ fn status(port: u16, path: &str) -> Option<u16> {
 /// [`status`] of `host`.
 fn status_at(host: &str, port: u16, path: &str) -> Option<u16> {
     let mut stream = TcpStream::connect((host, port)).ok()?;
-    stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
+    stream.set_read_timeout(Some(test_timeout())).ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
@@ -344,7 +342,7 @@ fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
         .map(|key| [key.as_bytes(), b"\x12\x0b\x0a\x09127.0.0.1"].concat())
         .collect();
     while !missing.is_empty() {
-        let Ok(request) = exported.recv_timeout(scaled(BOUND)) else {
+        let Ok(request) = exported.recv_timeout(test_timeout()) else {
             break;
         };
         missing.retain(|want| !request.windows(want.len()).any(|w| w == want));
@@ -431,7 +429,7 @@ fn request_duration_over(tls: bool) {
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert!(ready(&mut relay, ops), "{case}: {}", relay.output());
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    stream.set_read_timeout(Some(test_timeout())).unwrap();
     let request = "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
          Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
     let answer = if tls {
@@ -448,7 +446,7 @@ fn request_duration_over(tls: bool) {
     assert_eq!(relay.code(), Some(0), "{case}: {}", relay.output());
 
     let mut metrics = Vec::new();
-    while let Ok(request) = exported.recv_timeout(scaled(BOUND)) {
+    while let Ok(request) = exported.recv_timeout(test_timeout()) {
         if request.starts_with(b"POST /v1/metrics") {
             metrics = request;
             if holds(&metrics, b"http.server.request.duration") {
@@ -609,7 +607,7 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
 /// A request whose body never ends. The `100 Continue` answer proves that the relay is reading it.
 fn in_flight_request(port: u16) -> TcpStream {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    stream.set_read_timeout(Some(test_timeout())).unwrap();
     write!(
         stream,
         "POST /ofrep/v1/evaluate/flags/f HTTP/1.1\r\nHost: x\r\nX-API-Key: k1\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"
@@ -805,7 +803,7 @@ fn evaluate_keyless(port: u16) -> Option<u16> {
 fn evaluate_with(port: u16, header: &str) -> Option<u16> {
     let body = r#"{"context":{"targetingKey":"u"}}"#;
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
+    stream.set_read_timeout(Some(test_timeout())).ok()?;
     write!(
         stream,
         "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1209,7 +1207,7 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
 fn body(port: u16, path: &str) -> String {
     let answer = || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-        stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
+        stream.set_read_timeout(Some(test_timeout())).ok()?;
         write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
         let mut text = String::new();
         stream.read_to_string(&mut text).ok()?;
@@ -1903,7 +1901,7 @@ impl Hung {
             .wait_timeout_while(
                 lock.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                scaled(BOUND),
+                test_timeout(),
                 |count| *count == 0,
             )
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2002,9 +2000,7 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
 /// The body of `GET /info` on `port`, none when nothing answers with 200.
 fn info(port: u16) -> Option<serde_json::Value> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
-        .ok()?;
+    stream.set_read_timeout(Some(test_timeout())).ok()?;
     write!(stream, "GET /info HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
@@ -3007,7 +3003,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     ];
     let relay = Relay::start(dir.path(), &[], &env);
     // one bound for the whole wait: other exports keep coming while the metric is missing
-    let deadline = Instant::now() + scaled(BOUND);
+    let deadline = Instant::now() + test_timeout();
     loop {
         let request = exported.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let request = request.unwrap_or_else(|_| panic!("no export: {}", relay.output()));
@@ -3062,7 +3058,7 @@ fn a_silent_tls_connection_does_not_fail_the_stop() {
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
     let session = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
     let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    tcp.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    tcp.set_read_timeout(Some(test_timeout())).unwrap();
     let mut asking = rustls::StreamOwned::new(session, tcp);
     write!(asking, "GET /livez HTTP/1.0\r\nHost: x\r\n\r\n").unwrap();
     let mut answer = [0_u8; 12];

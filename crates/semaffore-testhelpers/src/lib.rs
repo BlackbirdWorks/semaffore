@@ -14,12 +14,11 @@ mod proptest_cases;
 pub mod rulecase;
 mod sample;
 mod signal;
-mod slow;
 mod spread;
 mod steps;
 mod store_proxy;
 mod switch_store;
-mod wait;
+mod timeout;
 
 pub use body::read_json;
 pub use corpus::{corpus_sample, corpus_sample_from, same_json};
@@ -32,12 +31,11 @@ pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_lo
 pub use port::free_port;
 pub use sample::sample;
 pub use signal::signal_target;
-pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use steps::Steps;
 pub use store_proxy::{Fault, StoreProxy};
 pub use switch_store::SwitchStore;
-pub use wait::wait_until;
+pub use timeout::{test_timeout, test_timeout_from, wait_until, within_test_timeout};
 
 /// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
 ///

@@ -1106,7 +1106,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
             .find(|span| span.name == "flagsource poll")
     };
     let finished = async || ended().is_some();
-    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), finished).await);
+    assert!(wait_until(Duration::from_millis(1), finished).await);
     let poll = ended().unwrap();
     assert_eq!(poll.status, Status::error("failed"));
     assert_eq!(seg_attrs(&poll)["semaphore.flagsource.result"], "failed");
@@ -1149,7 +1149,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
     });
     // the pass is asked after the span of the check started
     let asked = async || semaffore_testhelpers::asked_places(&places).contains(&0);
-    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), asked).await);
+    assert!(wait_until(Duration::from_millis(1), asked).await);
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
 
@@ -1166,7 +1166,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
     begin_place(&places, 0);
     end_place(&places, 0, &[0]);
     let ended = async || !checks().is_empty();
-    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ended).await);
+    assert!(wait_until(Duration::from_millis(1), ended).await);
     assert_eq!(checks(), [Status::Unset]);
 }
 
@@ -1248,7 +1248,7 @@ async fn a_check_that_is_cut_is_one_failed_span() {
     let names = ["a".to_owned()];
     let until = async |ready: &dyn Fn() -> bool| {
         let ready = async || ready();
-        assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ready).await);
+        assert!(wait_until(Duration::from_millis(1), ready).await);
     };
     let checks = || -> Vec<_> {
         exporter
@@ -1318,13 +1318,12 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
         all.into_iter().filter(|span| span.name == name).collect()
     };
     let every = Duration::from_millis(10);
-    let bound = Duration::from_secs(30);
     // the first pass ran and its lane waits for the next one
     let first = async || waiter.waits() >= 1 && !spans("flagsource poll").is_empty();
-    assert!(wait_until(every, bound, first).await);
+    assert!(wait_until(every, first).await);
     let check = BoundedCheck::new(
         Arc::clone(&places),
-        bound,
+        semaffore_testhelpers::test_timeout(),
         (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
         clock,
         Duration::ZERO,
@@ -1334,7 +1333,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
     let before = spans("flagsource poll").len();
     assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
     let asked = async || spans("flagsource poll").len() > before;
-    assert!(wait_until(every, bound, asked).await);
+    assert!(wait_until(every, asked).await);
     let _ = stop.send(true);
     assert!(matches!(task.await, Ok(())));
 
@@ -1410,18 +1409,14 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
         all.into_iter().filter(|span| span.name == name).collect()
     };
     let every = Duration::from_millis(10);
-    let bound = Duration::from_secs(30);
     let polled = async |count: usize| {
-        wait_until(every, bound, async || {
-            spans("flagsource poll").len() >= count
-        })
-        .await
+        wait_until(every, async || spans("flagsource poll").len() >= count).await
     };
     assert!(polled(1).await);
     let check = Arc::new(
         BoundedCheck::new(
             Arc::clone(&places),
-            bound,
+            semaffore_testhelpers::test_timeout(),
             (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
             clock,
             Duration::ZERO,
@@ -1436,7 +1431,7 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
         let check = Arc::clone(&check);
         async move { check.check_for("a", &["a".to_owned()], Some(request)).await }
     });
-    assert!(wait_until(every, bound, async || turns.waits() >= 1).await);
+    assert!(wait_until(every, async || turns.waits() >= 1).await);
     waiter.tick();
     assert!(polled(3).await);
     turns.tick();

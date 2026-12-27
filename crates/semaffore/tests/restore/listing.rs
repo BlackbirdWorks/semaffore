@@ -311,7 +311,7 @@ async fn info_lists_the_files_of_what_is_served() {
                 waiter.tick();
                 waiter.tick();
             }
-            let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= passes))
+            let looked = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= passes))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(looked, "{}: no pass", case.name);
@@ -327,7 +327,7 @@ async fn info_lists_the_files_of_what_is_served() {
         assert_eq!(listed.first(), listed.get(1), "{}", case.name);
         assert_eq!(listed.first().map(Vec::len), Some(2), "{}", case.name);
         stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        let joined = tokio::time::timeout(test_timeout(), task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
             "{}: the loop is joined",
@@ -412,7 +412,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
             None,
             None,
         ));
-        let stuck = tokio::time::timeout(scaled(GUARD), async {
+        let stuck = tokio::time::timeout(test_timeout(), async {
             while files.store.set_reads() == reads {
                 tokio::task::yield_now().await;
             }
@@ -421,7 +421,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
         assert!(stuck.is_ok(), "{}: the restore reads the store", case.name);
         if !case.stop_first {
             bound.tick();
-            let served = tokio::time::timeout(scaled(GUARD), async {
+            let served = tokio::time::timeout(test_timeout(), async {
                 while registry.load().sets().count() == 0 {
                     tokio::task::yield_now().await;
                 }
@@ -430,7 +430,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
             assert!(served.is_ok(), "{}: the restored set is served", case.name);
         }
         stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        let joined = tokio::time::timeout(test_timeout(), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
         let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
         assert_eq!(saved, ["a"], "{}: the copy is kept", case.name);

@@ -23,7 +23,7 @@ use semaffore_core::{
     Status, Store, Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
-    ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled, wait_until,
+    ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
 };
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -132,7 +132,7 @@ impl Drop for HeldDrop<'_> {
             .let_go
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(scaled(GUARD));
+            .recv_timeout(test_timeout());
     }
 }
 
@@ -209,7 +209,7 @@ impl Double {
 
     async fn listed(&self, count: u64) {
         let mut seen = self.lists.subscribe();
-        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -223,12 +223,12 @@ impl Double {
         assert!(!panics, "the store panicked");
         if self.block.load(Ordering::SeqCst) {
             self.parked.send_modify(|n| *n = n.saturating_add(1));
-            // a thread that is blocked, bounded: the test lets it go
+            // a thread that is blocked until the test lets it go: such a row declares workers to spare
             let _ = self
                 .let_go
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(scaled(GUARD));
+                .recv_timeout(test_timeout());
             // told to panic while it was held: the pass it is in fails once it is let go
             let panics = self.panics.load(Ordering::SeqCst);
             assert!(!panics, "the store panicked");
@@ -256,7 +256,7 @@ impl Double {
 
     async fn dropping(&self) {
         let mut seen = self.dropping.subscribe();
-        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the hung listing was never dropped");
@@ -269,7 +269,7 @@ impl Double {
     /// Waits until `count` requests have parked.
     async fn parked_at(&self, count: u64) {
         let mut seen = self.parked.subscribe();
-        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the listing never blocked its thread");
@@ -704,7 +704,7 @@ impl Rig {
 
     async fn passes(&self, count: u64) {
         let mut seen = self.status.subscribe();
-        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -737,7 +737,7 @@ impl Rig {
     async fn tick_until(&self, what: &str, done: impl Fn() -> bool + Send + Sync) {
         // bounded by the guard against a hang and not by a count of ticks: the passes of one lane can take any number of
         // them while the thread of the other does not run
-        let reached = tokio::time::timeout(scaled(GUARD), async {
+        let reached = tokio::time::timeout(test_timeout(), async {
             while !done() {
                 let before = self.status.passes();
                 self.schedule.tick();
@@ -751,7 +751,7 @@ impl Rig {
     /// Tick the schedule until `done` holds, without a wait for a counted pass per tick. For a row that ticked the bound
     /// in a loop: a tick it left over abandons a later pass, and a pass that fails again publishes nothing.
     async fn ticks_until(&self, what: &str, done: impl Fn() -> bool + Send + Sync) {
-        let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let reached = wait_until(Duration::from_millis(1), async || {
             self.schedule.tick();
             done()
         })
@@ -769,7 +769,7 @@ impl Rig {
 
     async fn stopped(self) {
         self.stop.send_replace(true);
-        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
+        let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
             "every lane is joined at the stop"
@@ -845,9 +845,7 @@ async fn a_panic_in_a_place_is_a_failed_pass_and_the_lane_goes_on() {
     b.listed(1).await;
     // a tick releases whichever lane waits: one released while the panic still unwinds goes to the healthy lane, so
     // both lanes must be in their wait before the first
-    let both_wait = wait_until(Duration::from_millis(1), GUARD, async || {
-        rig.schedule.waits() >= 2
-    });
+    let both_wait = wait_until(Duration::from_millis(1), async || rig.schedule.waits() >= 2);
     assert!(both_wait.await, "both lanes wait for their next tick");
     a.panics.store(false, Ordering::SeqCst);
     let registry = Arc::clone(&rig.registry);
@@ -1089,7 +1087,7 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     rig.passes(2).await;
     let gate = rig.places.get(0).unwrap().clone();
     for asked in 1..=3 {
-        tokio::time::timeout(scaled(GUARD), gate.refresh_for(None))
+        tokio::time::timeout(test_timeout(), gate.refresh_for(None))
             .await
             .unwrap()
             .unwrap();
@@ -1119,7 +1117,7 @@ async fn an_asked_pass_looks_again_for_a_missing_file() {
     assert_eq!(asked(), 1, "inside the wait");
     let gate = rig.places.get(0).unwrap().clone();
     // the pass has a failure or not: only that it ran counts here
-    let ran = tokio::time::timeout(scaled(GUARD), gate.refresh_for(None)).await;
+    let ran = tokio::time::timeout(test_timeout(), gate.refresh_for(None)).await;
     assert!(ran.is_ok(), "the asked pass ended");
     assert_eq!(asked(), 2, "asked for, so looked for again");
     rig.stopped().await;
@@ -1169,7 +1167,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     // ticks are not lost: the waits of the stop (the bound, then the second bound) take them whenever they ask
-    let returned = tokio::time::timeout(scaled(GUARD), async {
+    let returned = tokio::time::timeout(test_timeout(), async {
         while !rig.task.is_finished() {
             rig.bound.tick();
             tokio::task::yield_now().await;
@@ -1194,7 +1192,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     a.let_go();
-    let joined = tokio::time::timeout(scaled(GUARD), rig.task).await;
+    let joined = tokio::time::timeout(test_timeout(), rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
 }
 
@@ -1274,7 +1272,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             })
             .collect();
         rig.sources.send_replace(next);
-        let reached = tokio::time::timeout(scaled(GUARD), async {
+        let reached = tokio::time::timeout(test_timeout(), async {
             while (rig.serves("x"), rig.serves("y")) != case.want
                 || (rig.count.started(), rig.count.live()) != case.lanes
             {
@@ -2018,7 +2016,7 @@ async fn a_source_list_followed_around_the_stop() {
         let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
         rig.passes(3).await;
         let saved =
-            tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n.len() == 3))
+            tokio::time::timeout(test_timeout(), names.subscribe().wait_for(|n| n.len() == 3))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
         assert!(saved, "{}: the first save", case.name);
@@ -2036,7 +2034,7 @@ async fn a_source_list_followed_around_the_stop() {
 
         rig.sources.send_replace(vec![source_of(0)]);
         c.dropping().await;
-        let answer = tokio::time::timeout(scaled(GUARD), check).await;
+        let answer = tokio::time::timeout(test_timeout(), check).await;
         assert!(
             matches!(answer, Ok(Ok(Ok(())))),
             "{}: {answer:?}",
@@ -2053,7 +2051,7 @@ async fn a_source_list_followed_around_the_stop() {
                 let sets = sets.map(|set| FlagSetState::clone(set)).collect();
                 rig.registry.store(Snapshot::new(sets));
                 let saved = tokio::time::timeout(
-                    scaled(GUARD),
+                    test_timeout(),
                     names.subscribe().wait_for(|n| n == &[left]),
                 )
                 .await
@@ -2065,7 +2063,7 @@ async fn a_source_list_followed_around_the_stop() {
         } else {
             c.let_go();
             let followed =
-                tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n == &["a"]))
+                tokio::time::timeout(test_timeout(), names.subscribe().wait_for(|n| n == &["a"]))
                     .await
                     .is_ok_and(|waited| waited.is_ok());
             assert!(followed, "{}: the removal is saved", case.name);
@@ -2134,7 +2132,7 @@ async fn a_taken_over_flag_set_is_saved_under_the_prefix_of_its_new_place() {
             let found = saved.wait_for(|records| {
                 matches!(&records[..], [record] if record.source.as_deref() == Some(prefix))
             });
-            tokio::time::timeout(scaled(GUARD), found)
+            tokio::time::timeout(test_timeout(), found)
                 .await
                 .is_ok_and(|waited| waited.is_ok())
         }
@@ -2679,7 +2677,7 @@ async fn content_of_the_old_key_never_answers_a_winner_that_left_before_the_next
 
 /// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and
 /// the date check of the config sync read it from the snapshot (semaphore `stage.dateOf`).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_losing_build_is_served_with_its_own_date() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
@@ -3571,7 +3569,7 @@ async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
 
 /// A claim that is released while the losing lane is in a pass, with a flag file that it cannot use, serves the build
 /// that had lost, and the pass does not take it back: what was served is what stays.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
@@ -3610,7 +3608,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
 
 /// A build released while its lane is in a pass that no longer lists its flag set file is not kept: the file coming back
 /// with nothing usable does not serve the content from before it was removed.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
     let z = format!("{}#\n", keyed("z"));
     let doubles = [Double::new(&keyed("x"), ONE), Double::new(&keyed("w"), ONE)];
@@ -3778,7 +3776,7 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
 
 /// A lane that finishes before an earlier place has published its claim is served until it does, so what it served then
 /// is what it keeps.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_served_before_an_earlier_place_claims_is_kept() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
@@ -3864,7 +3862,7 @@ fn overlaps() -> Vec<Overlap> {
 
 /// A pass that was running when the claim was released does not know what the release served: none of what it holds
 /// from before the loss replaces that, whether it is a flag file, a flag file listing or a segment provider.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
     for case in overlaps() {
         let z = format!(
@@ -3926,7 +3924,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
 
 /// A pass that the request limit cuts keeps the last full read of a losing flag set: once the winner goes, that read
 /// is served, as semaphore serves the last version it read in full.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
     struct Case {
         name: &'static str,
@@ -4092,7 +4090,7 @@ async fn a_refused_file_of_a_losing_set_serves_nothing_read_while_losing() {
 
 /// A failed pass says again what its lane delivered last. A build that was served and committed since is not told as
 /// one that no merge has served: a new place takes over that build, not what was served before it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
@@ -4134,7 +4132,7 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
         },
     ]);
     let mut parked = doubles[1].parked.subscribe();
-    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n > held))
+    let taken_over = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n > held))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(taken_over, "the new place reads");
@@ -4262,7 +4260,7 @@ async fn a_child_file_never_stands_in_for_another_flag_set_file() {
 
 /// A build that loses a claim keeps its own segment provider: once it is served, a later listing that fails keeps that
 /// one, not one that an overlapping pass made and never served.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_released_build_keeps_its_own_segment_provider() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\nsegments:\n  - prefix: seg/\n",
@@ -4309,7 +4307,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
 
 /// A release during a pass gives the losing set its content back, not its turn: a flag set file that the pass found
 /// invalid still yields its API key to a readable one.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
     let doubles = [
         Double::new(&keyed("x"), ONE),
@@ -4335,7 +4333,7 @@ async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
 }
 
 /// A release during a pass that ends with only a fallback, or with nothing to serve, keeps the released build served.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build() {
     struct Case {
         name: &'static str,
@@ -4399,7 +4397,7 @@ async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build()
 }
 
 /// A new build under other API keys that overlaps a release hands on the released build, not what was served before it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_build_hands_on_what_the_release_served() {
     let doubles = [
         Double::new(&keyed("x"), ONE),
@@ -4434,7 +4432,7 @@ async fn a_held_build_hands_on_what_the_release_served() {
         },
     ]);
     let mut parked = doubles[1].parked.subscribe();
-    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 2))
+    let taken_over = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n >= 2))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(taken_over, "the new place reads");
@@ -4447,7 +4445,7 @@ async fn a_held_build_hands_on_what_the_release_served() {
 
 /// A build that a cut pass says again has the API keys of the definition on what a new place takes over too: a key that
 /// was rotated out serves nothing there.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_last_read_hands_on_the_current_api_keys() {
     let z = format!(
         "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
@@ -4770,7 +4768,7 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store() {
             )
         };
         let reaches = async |step: &str, want: Held| {
-            let reached = tokio::time::timeout(scaled(GUARD), async {
+            let reached = tokio::time::timeout(test_timeout(), async {
                 while held() != want {
                     tokio::task::yield_now().await;
                 }
@@ -4788,7 +4786,7 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store() {
         let parked = |count: u64| {
             let mut seen = double.parked.subscribe();
             async move {
-                let waited = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count));
+                let waited = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= count));
                 assert!(waited.await.is_ok_and(|seen| seen.is_ok()), "no new pass");
             }
         };
@@ -4907,7 +4905,7 @@ async fn a_key_added_with_a_new_flag_file_waits_for_that_file() {
             )
         };
         let reaches = async |step: &str, want: Reach| {
-            let reached = tokio::time::timeout(scaled(GUARD), async {
+            let reached = tokio::time::timeout(test_timeout(), async {
                 while reach() != want {
                     tokio::task::yield_now().await;
                 }
@@ -4940,7 +4938,7 @@ async fn a_key_added_with_a_new_flag_file_waits_for_that_file() {
             rig.bound.tick();
         }
         let mut seen = double.parked.subscribe();
-        let waited = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 2));
+        let waited = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= 2));
         assert!(
             waited.await.is_ok_and(|seen| seen.is_ok()),
             "{}: no new pass",
@@ -5299,7 +5297,7 @@ async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back()
         .0
         .send_replace(default_places(Some(&[SERVED_KEY])));
     // the first pass of the lane needs no tick; a tick too many would let a later pass run by itself
-    let started = tokio::time::timeout(scaled(GUARD), async {
+    let started = tokio::time::timeout(test_timeout(), async {
         while flags(SERVED_KEY) != Some(1) {
             tokio::task::yield_now().await;
         }
@@ -5315,7 +5313,7 @@ async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back()
         .0
         .send_replace(default_places(Some(&[OTHER_KEY])));
     // the keys apply at once, which shows that the reload was followed
-    let rekeyed = tokio::time::timeout(scaled(GUARD), async {
+    let rekeyed = tokio::time::timeout(test_timeout(), async {
         while flags(OTHER_KEY).is_none() {
             tokio::task::yield_now().await;
         }
@@ -5467,7 +5465,7 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them() {
         rig.sources
             .0
             .send_replace(one_place(&[], case.key, case.prefix));
-        let looked = tokio::time::timeout(scaled(GUARD), async {
+        let looked = tokio::time::timeout(test_timeout(), async {
             loop {
                 let report = rig.status.report();
                 let told = !report.place.invalid.is_empty() || !report.place.incomplete.is_empty();
@@ -5549,7 +5547,7 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
     rig.sources
         .0
         .send_replace(default_places(Some(&[SERVED_KEY])));
-    let started = tokio::time::timeout(scaled(GUARD), async {
+    let started = tokio::time::timeout(test_timeout(), async {
         while flags(SERVED_KEY) != Some(1) {
             tokio::task::yield_now().await;
         }
@@ -5564,7 +5562,7 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
         .0
         .send_replace(default_places(Some(&[OTHER_KEY])));
     // the keys apply at once, which shows that the reload was followed
-    let rekeyed = tokio::time::timeout(scaled(GUARD), async {
+    let rekeyed = tokio::time::timeout(test_timeout(), async {
         while flags(OTHER_KEY).is_none() {
             tokio::task::yield_now().await;
         }
@@ -5654,7 +5652,7 @@ async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends() {
         assert_eq!(file(), (Some(1), Some(1)), "{}: waiting", case.name);
         if case.abandoned {
             // the lane reads the file again only once its abandoned pass was merged
-            let again = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let again = wait_until(Duration::from_millis(1), async || {
                 rig.bound.tick();
                 rig.schedule.tick();
                 let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5791,7 +5789,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file() {
                 double.slow_gate.add_permits(1);
             }
             // the lane of this definition has begun to read, so the reload was followed
-            let reads = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let reads = wait_until(Duration::from_millis(1), async || {
                 rig.schedule.tick();
                 let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
                 asked.contains(&file)
@@ -5805,7 +5803,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file() {
                 double.slow_gate.add_permits(2);
             }
             // the lane reads the file again only once its failed pass was merged
-            let again = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let again = wait_until(Duration::from_millis(1), async || {
                 if matches!(fault, Fault::Bound) {
                     rig.bound.tick();
                 }
@@ -6763,7 +6761,7 @@ async fn a_restored_source_that_never_answers_is_ready_at_the_start_bound() {
         let a = Double::new(SET, ONE);
         let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
         let saved_one =
-            tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+            tokio::time::timeout(test_timeout(), writes.wait_for(|sets| !sets.is_empty()))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
         assert!(saved_one, "{name}: no save");
@@ -6879,7 +6877,7 @@ async fn restored_block_of(block: fn() -> DefaultSet) -> (Arc<Double>, Saved) {
         Some(Box::new(first_cache)),
         Some(block()),
     );
-    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+    let saved_one = tokio::time::timeout(test_timeout(), writes.wait_for(|sets| !sets.is_empty()))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(saved_one, "no save");
@@ -6983,7 +6981,7 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         assert!(now == gone || now == refused, "{name}: after: {now}");
         assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
         // semaphore persists the generation that it serves: the copy of the cut block leaves the cache directory
-        let dropped = tokio::time::timeout(scaled(GUARD), async {
+        let dropped = tokio::time::timeout(test_timeout(), async {
             // the restored copy is what was saved already, so a change is a save after the cut
             saves.changed().await.is_ok() && saves.wait_for(Vec::is_empty).await.is_ok()
         })
@@ -7198,14 +7196,18 @@ async fn listed_by_ticks(rig: &Rig, double: &Double, count: u64) {
         .await;
 }
 
-/// Abandon the read of `double` that hangs, and give ticks until it is listed again. One waiter measures the passes
-/// of every lane, so a tick of it goes to the pass of a source beside the block when that one is still running: it is
+/// Abandon the read of `double` that hangs, and tick the schedule until it is listed again. One waiter measures the
+/// passes of every lane, so with a source `beside` the block a tick of it may go to the pass of that source: it is
 /// given again until the lane of `double` has moved, and the ticks that no pass took are then taken back.
-async fn abandon_the_hung_read(rig: &Rig, double: &Double) {
+async fn abandon_the_hung_read(rig: &Rig, double: &Double, beside: bool) {
     let next = double.lists().saturating_add(1);
+    if !beside {
+        // the one lane: its hung pass alone waits on the bound, so one tick abandons it and none is left over
+        rig.bound.tick();
+    }
     rig.ticks_until("the hung read was not abandoned", || {
         let listed = double.lists() >= next;
-        if !listed {
+        if beside && !listed {
             rig.bound.tick();
         }
         listed
@@ -7222,7 +7224,7 @@ async fn read_again(rig: &Rig, double: &Double) {
 }
 
 /// What the first read comes to after the start bound; when it has ended already, a further read that goes as it did.
-async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
+async fn late_outcome(rig: &Rig, a: &Double, first: Read, beside: bool) {
     match first {
         Read::Answers | Read::Fails | Read::Panics => read_again(rig, a).await,
         // semaphore cuts a read that is open at the start bound, so what comes later is the outcome of the next one
@@ -7230,12 +7232,12 @@ async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
             let next = a.lists().saturating_add(1);
             listed_by_ticks(rig, a, next).await;
             // the read after the abandoned one hangs too: the lane is past the merge of that one
-            abandon_the_hung_read(rig, a).await;
+            abandon_the_hung_read(rig, a, beside).await;
             // a listing is counted before it looks whether it hangs: cleared in between, it would end, and the tick
             // that is to abandon it would be left to abandon a later read that works
             let mut held = a.held_lists.subscribe();
             let last = next.saturating_add(1);
-            let holds = tokio::time::timeout(scaled(GUARD), held.wait_for(|n| *n >= last))
+            let holds = tokio::time::timeout(test_timeout(), held.wait_for(|n| *n >= last))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(holds, "the last listing hangs");
@@ -7306,23 +7308,25 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     }
     seen.push(seen_272(&rig));
 
-    late_outcome(&rig, &a, first).await;
+    late_outcome(&rig, &a, first, beside).await;
     seen.push(seen_272(&rig));
 
     for fault in [&a.fail, &a.panics, &a.hang, &a.gated] {
         fault.store(false, Ordering::SeqCst);
     }
     if matches!(first, Read::Abandoned | Read::Hangs) {
-        abandon_the_hung_read(&rig, &a).await;
+        abandon_the_hung_read(&rig, &a, beside).await;
     }
-    // a tick releases whichever lane waits: tick until the block has had a further read and it is merged. A tick of the
-    // bound that a source beside the block gave back late may still fail that read, so the ticks go on until one works
     read_again(&rig, &a).await;
-    let status = Arc::clone(&rig.status);
-    rig.ticks_until("the read of the block is merged", || {
-        status.readiness() == Readiness::Ready("serving")
-    })
-    .await;
+    // one read that works restores `serving`, and the row looks right after it. The exception is the row that abandons
+    // beside another source: a tick of the bound that the pass of that source gave back late may fail this read
+    if beside && matches!(first, Read::Hangs) {
+        let status = Arc::clone(&rig.status);
+        rig.ticks_until("the read of the block beside a source is merged", || {
+            status.readiness() == Readiness::Ready("serving")
+        })
+        .await;
+    }
     seen.push(seen_272(&rig));
 
     let mut passes = rig.status.subscribe();
@@ -7341,7 +7345,7 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     // waited for up to the guard and then fails on what was seen
     let status = Arc::clone(&rig.status);
     let _ = tokio::time::timeout(
-        scaled(GUARD),
+        test_timeout(),
         passes.wait_for(|_| status.readiness() == Readiness::Ready("empty")),
     )
     .await;
@@ -7513,7 +7517,7 @@ async fn a_copy_restored_after_the_start_bound_cut_the_block_is_not_served() {
     );
     rig.status.bootstrapped();
     // the restore is asked for once the places are known
-    let restoring = tokio::time::timeout(scaled(GUARD), asked.acquire())
+    let restoring = tokio::time::timeout(test_timeout(), asked.acquire())
         .await
         .is_ok_and(|asked| asked.is_ok());
     assert!(restoring, "no restore");
@@ -7562,7 +7566,7 @@ async fn a_flags_block_added_after_the_start_bound_was_not_cut() {
     let mut passes = rig.status.subscribe();
     reload(None);
     let gone = tokio::time::timeout(
-        scaled(GUARD),
+        test_timeout(),
         passes.wait_for(|_| info_of_the_sources(&rig).get("invalidCount") == Some(&0.into())),
     )
     .await
@@ -8003,7 +8007,7 @@ async fn one_late_answer_serves_a_keyed_and_a_public_flag_set_in_either_order() 
             rig.passes(2).await;
             a.slow_gate.add_permits(1);
             // the woken pass ends, or waits for a second read
-            let settled = wait_until(Duration::from_millis(1), GUARD, async || {
+            let settled = wait_until(Duration::from_millis(1), async || {
                 rig.status.passes() >= 3 || asked(&a, key) > before.saturating_add(1)
             })
             .await;
@@ -8089,7 +8093,7 @@ async fn restored_source() -> (Arc<Double>, Saved) {
     let mut writes = records.subscribe();
     let a = Double::new(SET, ONE);
     let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
-    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+    let saved_one = tokio::time::timeout(test_timeout(), writes.wait_for(|sets| !sets.is_empty()))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(saved_one, "no save");
@@ -8112,7 +8116,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     };
     let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
     rig.status.bootstrapped();
-    let restoring = tokio::time::timeout(scaled(GUARD), asked.acquire())
+    let restoring = tokio::time::timeout(test_timeout(), asked.acquire())
         .await
         .is_ok_and(|asked| asked.is_ok());
     assert!(restoring, "no restore");
@@ -8145,7 +8149,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
 
 /// A reload that removes the `flags` block merges once: no look finds the block without an answer (issue #278). The
 /// lane of the block cannot be joined while the test looks, so what is seen is what the first merge left.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reload_that_removes_the_flags_block_is_empty_at_once() {
     let a = Double::new(SET, ONE);
     a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
@@ -8242,7 +8246,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
     let want = serde_json::json!([1, [cut]]);
     let mut passes = rig.status.subscribe();
     let told = tokio::time::timeout(
-        scaled(GUARD),
+        test_timeout(),
         passes.wait_for(|_| slow_of_info(&rig) == want),
     )
     .await
@@ -8268,7 +8272,7 @@ async fn the_start_deadline_passes_after_a_start_that_ended_in_time() {
     let mut told = status.subscribe();
     waiter.tick();
     let passed = tokio::time::timeout(
-        scaled(GUARD),
+        test_timeout(),
         told.wait_for(|_| status.start_deadline_passed()),
     )
     .await
@@ -8459,14 +8463,14 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HeldRead {
                 .release
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(scaled(GUARD));
+                .recv_timeout(test_timeout());
         }
     }
 }
 
 /// The wake of a pass comes before the task of the read has returned. That pass still takes the read as ended: it
 /// describes the key, so that it knows what the listing names now and can ask for the pass after it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
     use tracing::instrument::{Instrument as _, WithSubscriber as _};
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -8499,14 +8503,14 @@ async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
     let described = *a.heads.borrow();
     armed.store(true, Ordering::SeqCst);
     a.slow_gate.add_permits(1);
-    let parked = tokio::time::timeout(scaled(GUARD), is_held.wait_for(|held| *held))
+    let parked = tokio::time::timeout(test_timeout(), is_held.wait_for(|held| *held))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(parked, "the read never ended");
 
     let mut heads = a.heads.subscribe();
     tokio::join!(hand.read(0), async {
-        let asked = tokio::time::timeout(scaled(GUARD), heads.wait_for(|n| *n > described))
+        let asked = tokio::time::timeout(test_timeout(), heads.wait_for(|n| *n > described))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(asked, "the key of the ended read was not described");
@@ -9170,7 +9174,7 @@ async fn a_failed_first_read_of_a_restored_flag_set_file_says_it_is_kept() {
         let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
         rig.status.bootstrapped();
         // the first pass alone: no tick
-        let told = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let told = wait_until(Duration::from_millis(1), async || {
             rig.status.report().place.invalid_count > 0
         });
         assert!(told.await, "{name}: told");
@@ -9594,14 +9598,14 @@ async fn a_file_that_was_not_read_ahead_waits_for_a_reader() {
             }
             rig.schedule.tick();
             // the eight that run, and one wait more: for a reader, or of a ninth read
-            let waiting = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let waiting = wait_until(Duration::from_millis(1), async || {
                 reads.waits() >= before.saturating_add(10)
             })
             .await;
             assert!(waiting, "{}: the readers are busy", case.name);
         } else {
             let mut parked = double.parked.subscribe();
-            let waiting = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 8))
+            let waiting = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n >= 8))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(waiting, "{}: the readers are busy", case.name);
@@ -9693,21 +9697,18 @@ async fn a_pass_reads_up_to_eight_files_at_once() {
             rig.schedule.tick();
         }
         let mut parked = double.parked.subscribe();
-        let all = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 8))
+        let all = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n >= 8))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(all, "{}: 8 reads are in flight together", case.name);
         // the time bound of each counts from its start, not from when the pass comes to it
-        let counting = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-            reads.waits() >= 8
-        })
-        .await;
+        let counting = wait_until(Duration::from_millis(1), async || reads.waits() >= 8).await;
         assert!(counting, "{}: the bound of each read runs", case.name);
         // one read ends at a time, each making room for one more
         for released in 1..=12_u64 {
             double.slow_gate.add_permits(1);
             let next = released.saturating_add(8);
-            let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= next))
+            let more = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n >= next))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(more, "{}: read {next}", case.name);
@@ -9759,12 +9760,12 @@ async fn reads_at_once_give_the_results_of_one_at_a_time() {
         let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
         if case.last.is_some() {
             let mut parked = double.parked.subscribe();
-            let held = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 1))
+            let held = tokio::time::timeout(test_timeout(), parked.wait_for(|n| *n >= 1))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(held, "{}: held", case.name);
             // a read that is not held answers as it is asked: all 20 asked are 19 ended
-            let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let others = wait_until(Duration::from_millis(1), async || {
                 let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
                 asked.len() >= 20
             })
@@ -9908,7 +9909,7 @@ async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     let doubles = [sets, Arc::clone(&files)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
-    let answered = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+    let answered = wait_until(Duration::from_millis(1), async || {
         let ended = files
             .answered
             .lock()
@@ -9978,7 +9979,7 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
-    let all_ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+    let all_ended = wait_until(Duration::from_millis(1), async || {
         let ended = double
             .answered
             .lock()
@@ -10040,7 +10041,7 @@ async fn one_hung_set_file_among_100_is_waited_for_to_its_bound() {
         let reads = Arc::new(ManualWaiter::new());
         let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
-        let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let others = wait_until(Duration::from_millis(1), async || {
             answered_under(&double, "sets/") == 99 && !reads.delays().is_empty()
         });
         assert!(others.await, "{name}: the 99 others answer");
@@ -10102,7 +10103,7 @@ async fn flag_set_files_that_are_all_slow_are_waited_for() {
         let reads = Arc::new(ManualWaiter::new());
         let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
-        let full = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let full = wait_until(Duration::from_millis(1), async || {
             double.held_reads.load(Ordering::SeqCst) == 8
         });
         assert!(full.await, "{name}: every reader is taken");
@@ -10112,7 +10113,7 @@ async fn flag_set_files_that_are_all_slow_are_waited_for() {
                 break;
             }
             double.slow_gate.add_permits(1);
-            let one = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            let one = wait_until(Duration::from_millis(1), async || {
                 answered_under(&double, slow) >= n
             });
             assert!(one.await, "{name}: read {n} answers");
@@ -10165,7 +10166,7 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers() {
         let reads = Arc::new(ManualWaiter::new());
         let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
-        let other = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let other = wait_until(Duration::from_millis(1), async || {
             answered_under(&double, "sets/") == 1 && !reads.delays().is_empty()
         });
         assert!(other.await, "{}: the other file answers", case.name);
@@ -10174,7 +10175,7 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers() {
         assert_eq!(rig.serves("n"), Some(case.meanwhile), "{}", case.name);
 
         double.slow_gate.add_permits(1);
-        let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let ended = wait_until(Duration::from_millis(1), async || {
             rig.status.slow_reads() == 0
         });
         assert!(ended.await, "{}", case.name);
@@ -10455,17 +10456,13 @@ async fn a_panic_of_the_cache_writer_leaves_the_flags_loading() {
         let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
         rig.passes(1).await;
         if saved_again {
-            let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-                *seen.borrow() >= 1
-            });
+            let reached = wait_until(Duration::from_millis(1), async || *seen.borrow() >= 1);
             assert!(reached.await, "{case}");
         }
         a.put("f.yaml", TWO);
         rig.tick_until(case, || rig.flags_of_x() == Some(2)).await;
         if saved_again {
-            let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-                *seen.borrow() >= 2
-            });
+            let reached = wait_until(Duration::from_millis(1), async || *seen.borrow() >= 2);
             assert!(reached.await, "{case}");
         }
         rig.stopped().await;
@@ -10536,7 +10533,7 @@ async fn after_the_start(a: &Arc<Double>, set: &str, reads: &Arc<ManualWaiter>) 
 
 /// Ticks the bound of a read until `passes` passes have ended: a tick before the wait is registered is lost.
 async fn leave_reads(rig: &Rig, reads: &ManualWaiter, passes: u64) {
-    let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+    let ended = wait_until(Duration::from_millis(1), async || {
         reads.tick();
         rig.status.passes() >= passes
     });
@@ -10560,7 +10557,7 @@ async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
     a.slow_gate.add_permits(1);
-    let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+    let ended = wait_until(Duration::from_millis(1), async || {
         rig.status.slow_reads() == 0
     });
     assert!(ended.await, "the left read ends");
@@ -10632,7 +10629,7 @@ async fn a_file_that_ended_without_content_holds_its_set_no_more() {
         let reads = Arc::new(ManualWaiter::new());
         let rig = after_the_start(&a, &set_of(&[case.key, "h.yaml"]), &reads).await;
         rig.ticks_until(case.name, || *a.parked.borrow() >= 1).await;
-        let failed = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let failed = wait_until(Duration::from_millis(1), async || {
             a.answered
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

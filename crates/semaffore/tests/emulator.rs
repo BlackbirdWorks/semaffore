@@ -88,17 +88,13 @@ impl Emulator {
             id,
         };
         let health = reqwest::Client::new();
-        let healthy = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || {
-                health
-                    .get(format!("{}/_gopherstack/health", emulator.endpoint))
-                    .send()
-                    .await
-                    .is_ok_and(|r| r.status().is_success())
-            },
-        )
+        let healthy = wait_until(Duration::from_millis(200), async || {
+            health
+                .get(format!("{}/_gopherstack/health", emulator.endpoint))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
         .await;
         assert!(healthy, "emulator not healthy in 60 s");
         emulator

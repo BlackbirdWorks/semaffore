@@ -147,18 +147,19 @@ fn drain<R: Read + Send + 'static>(
 
 /// The first request with bytes: a client, or the relay's own dial, may connect and send nothing.
 fn first_request(rx: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
-    let bound = semaffore_testhelpers::scaled(Duration::from_secs(30));
+    let bound = semaffore_testhelpers::test_timeout();
     std::iter::from_fn(|| rx.recv_timeout(bound).ok())
         .find(|seen| !seen.is_empty())
         .expect("no request with bytes arrived")
 }
 
-/// `seconds` as the client timeouts of a bootstrap file take it, longer in a sanitized build: there a client that has
-/// the plain bound can give up before it has sent anything.
-fn client_timeout(seconds: u64) -> String {
+/// The client timeouts of a bootstrap file: the guard, so none passes before the event a row waits on, and no more than
+/// the longest a connection takes.
+fn client_timeout() -> String {
+    let longest = Duration::from_secs(60);
     format!(
         "{}s",
-        semaffore_testhelpers::scaled(Duration::from_secs(seconds)).as_secs()
+        semaffore_testhelpers::test_timeout().min(longest).as_secs()
     )
 }
 
@@ -182,8 +183,8 @@ async fn an_s3_pass_logs_no_credential() {
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
         secret.path().display(),
-        connect = client_timeout(10),
-        request = client_timeout(30),
+        connect = client_timeout(),
+        request = client_timeout(),
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
@@ -212,13 +213,13 @@ async fn a_valkey_connect_logs_no_password() {
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: {bound}, io: {bound}}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
         decode(USER),
         password.path().display(),
-        bound = client_timeout(2),
+        bound = client_timeout(),
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         unreachable!()
     };
-    let bound = semaffore_testhelpers::scaled(Duration::from_secs(60));
+    let bound = semaffore_testhelpers::test_timeout();
     let made = tokio::time::timeout(
         bound,
         ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None),
@@ -278,7 +279,7 @@ fn an_otlp_export_logs_no_header_value() {
     if let Some(pipe) = child.stderr.take() {
         readers.push(drain(pipe, out.clone()));
     }
-    let request = rx.recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(60)));
+    let request = rx.recv_timeout(semaffore_testhelpers::test_timeout());
     let _ = child.kill();
     let _ = child.wait();
     for reader in readers {
@@ -325,7 +326,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     if let Some(pipe) = child.stderr.take() {
         readers.push(drain(pipe, out.clone()));
     }
-    let request = rx.recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(60)));
+    let request = rx.recv_timeout(semaffore_testhelpers::test_timeout());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -338,7 +339,6 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     };
     let told = runtime.block_on(semaffore_testhelpers::wait_until(
         Duration::from_millis(20),
-        Duration::from_secs(60),
         async || named(),
     ));
     let _ = child.kill();
@@ -393,10 +393,10 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
         "poll",
     ));
     tracer
-        .shutdown(semaffore_testhelpers::scaled(Duration::from_secs(10)))
+        .shutdown(semaffore_testhelpers::test_timeout())
         .unwrap();
     let request = rx
-        .recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(10)))
+        .recv_timeout(semaffore_testhelpers::test_timeout())
         .unwrap();
     assert!(!request.is_empty(), "the collector got the export");
     // the fixture does reach the library's warning: without the filter the collector text is in the log

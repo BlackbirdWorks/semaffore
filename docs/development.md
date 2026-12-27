@@ -13,6 +13,13 @@ task fmt-check
 
 `SEMAPHORE_SRC=/path/to/semaphore task test` also walks every in-scope YAML example of a semaphore checkout.
 
+## Test timeouts
+
+A test waits for an event or a resource, never for an amount of time, so it passes on a slow machine. What ends a test
+that would never end is one guard, the environment variable `TEST_TIMEOUT`: a duration such as `90s` or `10m`, 5 minutes
+when it is not set (CI sets `5m`). A value that is not a positive duration fails the test. Use
+`semaffore_testhelpers::within_test_timeout` or `test_timeout` for a wait; the guard is never what a test asserts.
+
 ## Pull requests and CI
 
 Every change is a pull request; the CI check `ci-ok` must be green. Each CI job has a task of the same name:
