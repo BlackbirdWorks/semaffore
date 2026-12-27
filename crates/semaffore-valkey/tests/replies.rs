@@ -4,6 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
+use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,12 +12,13 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Parent, Reply,
-    SegmentSetup, Segments, Settlement, Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker,
-    Trace, UsageError, UsageLedger, UsageRecord, UsageSink,
+    Attr, Awaited, Command, Component, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Parent,
+    Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd, SpanKind, Store,
+    StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::install_logs;
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
@@ -59,11 +61,31 @@ struct Script {
     scan: Option<Vec<u8>>,
     /// How many `SSCAN`s arrived.
     scans: Arc<AtomicUsize>,
+    /// The replies to the next `SSCAN`s and `CLIENT ID`s, one each, before `scan` and the usual answer.
+    pages: Queue,
+    ids: Queue,
+    /// The replies of `INFO server`, in order.
+    runs: Queue,
+    /// What `CLUSTER SLOTS` answers once two `SSCAN`s have arrived.
+    slots_after: Option<String>,
+    /// The command of this name is refused when it is queued in `MULTI`.
+    refused_queued: Option<&'static str>,
+    /// The cursors the `SSCAN`s asked.
+    cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
 }
 
 type Shared = Arc<Mutex<Script>>;
+
+type Queue = Arc<Mutex<VecDeque<String>>>;
+
+fn next_of(queue: &Queue) -> Option<String> {
+    queue
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pop_front()
+}
 
 struct Fake {
     port: u16,
@@ -198,6 +220,24 @@ enum LostAnswer {
     Reply(Vec<u8>),
 }
 
+/// The reply a row put in line for this `SSCAN` or `CLIENT ID`; the cursor of an `SSCAN` is noted.
+fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+    let reply = match name {
+        "SSCAN" => {
+            script
+                .cursors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(words.get(2).cloned());
+            next_of(&script.pages)
+        }
+        "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
+        "INFO" if words.get(1).is_some_and(|word| word == "server") => next_of(&script.runs),
+        _ => None,
+    };
+    reply.map(|raw| LostAnswer::Reply(raw.into_bytes()))
+}
+
 fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
     if script.drop_at_exec && name == "EXEC" {
         return Some(LostAnswer::Close);
@@ -221,6 +261,23 @@ fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
         .map(|raw| LostAnswer::Reply(raw.into_bytes()))
 }
 
+/// The reply of one command of a transaction, at `EXEC`.
+fn in_transaction(script: &Script, words: &[String]) -> String {
+    let name = words
+        .first()
+        .map_or_else(String::new, |word| word.to_ascii_uppercase());
+    if let Some(LostAnswer::Reply(raw)) = queued_reply(script, &name, words) {
+        return String::from_utf8_lossy(&raw).into_owned();
+    }
+    if name == "INFO" {
+        return "$10\r\n# Server\r\n\r\n".to_owned();
+    }
+    match &script.element {
+        Some(raw) if is_lookup(words) && scripted(script, words) => raw.clone(),
+        Some(_) | None => usual(words),
+    }
+}
+
 /// Keeps the key of a lookup that arrived outside `MULTI`.
 fn note_lookup(script: &Script, queued: Option<&Vec<Vec<String>>>, words: &[String]) {
     if queued.is_none() && is_lookup(words) {
@@ -230,6 +287,21 @@ fn note_lookup(script: &Script, queued: Option<&Vec<Vec<String>>>, words: &[Stri
             .unwrap_or_else(PoisonError::into_inner)
             .extend(words.get(1).cloned());
     }
+}
+
+/// What `CLUSTER SLOTS` answers: the slots of the row, else one node at `port`.
+fn cluster_slots(script: &Script, port: Option<u16>) -> String {
+    let handed_over = script
+        .cursors
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+        >= 2;
+    let after = script.slots_after.as_ref().filter(|_| handed_over);
+    after
+        .or(script.slots.as_ref())
+        .cloned()
+        .unwrap_or_else(|| port.map_or_else(String::new, slots_of))
 }
 
 /// The answer to the handshake of a connection.
@@ -242,6 +314,16 @@ fn hello(cluster: bool) -> String {
     format!(
         "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
     )
+}
+
+/// The refusal of a command that is queued in `MULTI`, if the row has one for it.
+fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<String> {
+    if script.refused_queued == Some(name) {
+        return Some(format!(
+            "-NOPERM no permissions to run the '{name}' command\r\n"
+        ));
+    }
+    script.queued.clone().filter(|_| lookup)
 }
 
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
@@ -271,7 +353,12 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
             }
-            match lost_answer_reply(&script, &name) {
+            // inside a transaction the line is taken when it runs
+            let lined = queued
+                .is_none()
+                .then(|| queued_reply(&script, &name, &words))
+                .flatten();
+            match lined.or_else(|| lost_answer_reply(&script, &name)) {
                 Some(LostAnswer::Close) => return,
                 Some(LostAnswer::Reply(raw)) => {
                     if socket.write_all(&raw).await.is_err() {
@@ -287,11 +374,11 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 continue;
             }
             let reply = match name.as_str() {
-                "CLUSTER" if cluster.is_some() => script
-                    .slots
-                    .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
+                "CLUSTER" if cluster.is_some() => cluster_slots(&script, cluster),
                 "HELLO" => hello(cluster.is_some()),
-                "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
+                "INFO" if queued.is_none() => {
+                    "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned()
+                }
                 "PING" => "+PONG\r\n".to_owned(),
                 "MULTI" => {
                     queued = Some(Vec::new());
@@ -315,20 +402,15 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                         "-EXECABORT Transaction discarded because of previous errors.\r\n"
                             .to_owned()
                     } else {
-                        let body: String = items
-                            .iter()
-                            .map(|w| match (&script.element, is_lookup(w)) {
-                                (Some(raw), true) if scripted(&script, w) => raw.clone(),
-                                _ => usual(w),
-                            })
-                            .collect();
+                        let body: String =
+                            items.iter().map(|w| in_transaction(&script, w)).collect();
                         format!("*{}\r\n{body}", items.len())
                     }
                 }
                 _ => match (&mut queued, is_lookup(&words)) {
                     (Some(items), lookup) => {
-                        let refusal = script.queued.as_ref().filter(|_| lookup);
-                        queue(items, words, refusal, &mut aborted)
+                        let refusal = refused_when_queued(&script, &name, lookup);
+                        queue(items, words, refusal.as_ref(), &mut aborted)
                     }
                     (None, true) if scripted(&script, &words) => {
                         script.element.unwrap_or_else(|| usual(&words))
@@ -356,20 +438,31 @@ async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
 }
 
 async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
+    store_at_with(ports, TIMEOUTS, extra, &GlideOptions::default()).await
+}
+
+async fn store_at_with(
+    ports: &[u16],
+    timeouts: &str,
+    extra: &str,
+    options: &GlideOptions,
+) -> Arc<ValkeyStore> {
+    // the one subscriber of the binary is installed before any store, ahead of the logger of the Valkey client
+    install_logs();
     let addresses = ports
         .iter()
         .map(|port| format!("\"127.0.0.1:{port}\""))
         .collect::<Vec<_>>()
         .join(", ");
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
     Arc::new(
-        ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+        ValkeyStore::connect_with("v", conn, options, &|_| None)
             .await
             .unwrap(),
     )
@@ -393,6 +486,7 @@ async fn store_in_cluster_of(
     extra: &str,
     options: &GlideOptions,
 ) -> Arc<ValkeyStore> {
+    install_logs();
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
@@ -1122,6 +1216,7 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
         transaction_recheck: Some(Duration::ZERO),
         ..GlideOptions::default()
     };
+    install_logs();
     let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
         .await
         .unwrap();
@@ -1628,5 +1723,475 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
         };
         assert_eq!(arrived(&on_first), owned(true), "{}: first", case.name);
         assert_eq!(arrived(&on_second), owned(false), "{}: second", case.name);
+    }
+}
+
+fn page(cursor: &str, member: &str) -> String {
+    format!(
+        "*2\r\n${}\r\n{cursor}\r\n*1\r\n${}\r\n{member}\r\n",
+        cursor.len(),
+        member.len()
+    )
+}
+
+const MOVED: &str = "-MOVED 1 127.0.0.1:1\r\n";
+const ASK: &str = "-ASK 1 127.0.0.1:1\r\n";
+const SAME_ID: &[&str] = &[":7\r\n"; 8];
+
+/// One row of [`a_scan_never_takes_a_cursor_to_another_server`].
+struct ScanRow {
+    name: &'static str,
+    cluster: bool,
+    /// The one slot range names no host, so the node has no client of its own.
+    unnamed: bool,
+    /// The slot has another primary after the second page.
+    handed_over: bool,
+    ids: &'static [&'static str],
+    runs: &'static [char],
+    pages: Vec<String>,
+    want: (
+        Result<Option<HashSet<String>>, StoreError>,
+        &'static [&'static str],
+    ),
+}
+
+/// A scan that ends with these members.
+fn found(members: &[&str]) -> HashSet<String> {
+    members.iter().map(|m| (*m).to_owned()).collect()
+}
+
+/// A server that changes, or says who it is in another way.
+fn scans_of_one_server() -> Vec<ScanRow> {
+    let moved_once = || {
+        vec![
+            page("5", "ada"),
+            MOVED.to_owned(),
+            page("5", "bob"),
+            page("0", "cyd"),
+        ]
+    };
+    vec![
+        ScanRow {
+            name: "moved at the second page",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: SAME_ID,
+            pages: moved_once(),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "moved at the second page, in a cluster",
+            cluster: true,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: SAME_ID,
+            pages: moved_once(),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "another connection at the second page",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: &[":7\r\n", ":8\r\n", ":8\r\n", ":8\r\n"],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "moved every time",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: SAME_ID,
+            pages: vec![MOVED.to_owned(); 4],
+            want: (Err(StoreError::Protocol), &["0", "0", "0"]),
+        },
+        ScanRow {
+            name: "a refusal at the second page",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: SAME_ID,
+            pages: vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
+            want: (Err(StoreError::WrongType), &["0", "5"]),
+        },
+        ScanRow {
+            name: "a user that may not ask the connection id",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
+            ids: &["-NOPERM no\r\n"],
+            pages: vec![page("5", "ada"), page("0", "bob")],
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "5"]),
+        },
+    ]
+}
+
+/// Who answered, and a slot whose owner has no client.
+fn scans_that_tell_more() -> Vec<ScanRow> {
+    vec![
+        ScanRow {
+            name: "a passing error to the connection id keeps the check",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            ids: &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
+            runs: &[],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "the same connection id on another server",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            ids: SAME_ID,
+            runs: &['a', 'b', 'b', 'b'],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "asked at the first page, for a node with no client",
+            cluster: true,
+            unnamed: false,
+            handed_over: false,
+            ids: SAME_ID,
+            runs: &[],
+            pages: vec![ASK.to_owned(), page("5", "ada"), page("0", "bob")],
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "0", "5"]),
+        },
+        ScanRow {
+            name: "asked at the second page",
+            cluster: true,
+            unnamed: false,
+            handed_over: false,
+            ids: SAME_ID,
+            runs: &[],
+            pages: vec![
+                page("5", "lost"),
+                ASK.to_owned(),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "a slot range with no host is scanned by the cluster client",
+            cluster: true,
+            unnamed: true,
+            handed_over: false,
+            ids: &[],
+            runs: &[],
+            pages: vec![page("5", "ada"), page("0", "bob")],
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "5"]),
+        },
+        ScanRow {
+            name: "the slot has another primary after the last page",
+            cluster: true,
+            unnamed: true,
+            handed_over: true,
+            ids: &[],
+            runs: &[],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
+            name: "another server answers the cluster client",
+            cluster: true,
+            unnamed: true,
+            handed_over: false,
+            ids: &[],
+            runs: &['a', 'b', 'b', 'b'],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+    ]
+}
+
+/// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
+/// page, three times in all, and a refusal of the command ends it at once.
+#[tokio::test]
+async fn a_scan_never_takes_a_cursor_to_another_server() {
+    for row in scans_of_one_server()
+        .into_iter()
+        .chain(scans_that_tell_more())
+    {
+        let fake = Fake::start_as(row.cluster).await;
+        let cursors = Arc::new(Mutex::new(Vec::new()));
+        let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
+        let run = |id: char| {
+            let body = format!("# Server\r\nrun_id:{id}\r\n");
+            format!("${}\r\n{body}\r\n", body.len())
+        };
+        let unnamed = |node: &str| {
+            format!(
+                "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+                fake.port,
+                node.repeat(40)
+            )
+        };
+        fake.set(Script {
+            slots: row.unnamed.then(|| unnamed("0")),
+            slots_after: row.handed_over.then(|| unnamed("1")),
+            runs: queue(row.runs.iter().map(|id| run(*id)).collect()),
+            ids: queue(row.ids.iter().map(|id| (*id).to_owned()).collect()),
+            pages: queue(row.pages),
+            cursors: Arc::clone(&cursors),
+            ..Script::default()
+        });
+        let client = if row.cluster {
+            connected(store_in_cluster(fake.port, "").await).await
+        } else {
+            connected(store(fake.port, "").await).await
+        };
+        let got = client.members("k").await;
+        let sent = cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            (got, sent.iter().map(String::as_str).collect::<Vec<_>>()),
+            (row.want.0, row.want.1.to_vec()),
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// One row of [`a_refused_probe_command_is_no_failed_call`].
+struct Refusal {
+    name: &'static str,
+    /// The one slot range names no host, so the cluster client scans, in a transaction.
+    unnamed: bool,
+    id: Option<&'static str>,
+    run: Option<&'static str>,
+    multi: bool,
+    queued: Option<&'static str>,
+    pages: Vec<String>,
+    /// The cursors of two scans, what the timer was told of their calls, and the refusals logged.
+    want: (&'static [&'static str], &'static [bool], usize),
+}
+
+/// A user that may not run a command that only names the server still reads the page: with one server's client the
+/// call is not a failed one, and the refusal is logged once. In a transaction the refusal aborts the page, which is a
+/// failed call, once: the page is asked again without, and no later scan of the store asks (issue #368).
+#[tokio::test]
+async fn a_refused_probe_command_is_no_failed_call() {
+    const NO: &str = "-NOPERM no\r\n";
+    const NO_MULTI: &str = "-NOPERM no permissions to run the 'multi' command\r\n";
+    let two = || vec![page("0", "ada"), page("0", "ada")];
+    let row = |name, pages, want| Refusal {
+        name,
+        unnamed: false,
+        id: None,
+        run: None,
+        multi: false,
+        queued: None,
+        pages,
+        want,
+    };
+    let rows = [
+        Refusal {
+            id: Some(NO),
+            ..row("CLIENT ID", two(), (&["0", "0"], &[false, false], 1))
+        },
+        Refusal {
+            run: Some(NO),
+            ..row("INFO", two(), (&["0", "0"], &[false, false], 1))
+        },
+        Refusal {
+            unnamed: true,
+            queued: Some("INFO"),
+            ..row(
+                "INFO in a transaction",
+                two(),
+                (&["0", "0"], &[true, false, false], 1),
+            )
+        },
+        Refusal {
+            unnamed: true,
+            multi: true,
+            // the refused `MULTI` leaves the `SSCAN` to run on its own
+            ..row(
+                "MULTI",
+                vec![page("9", "lost"), page("0", "ada"), page("0", "ada")],
+                (&["0", "0", "0"], &[true, false, false], 1),
+            )
+        },
+    ];
+    for case in rows {
+        let log = semaffore_testhelpers::capture_logs();
+        let fake = Fake::start_as(case.unnamed).await;
+        let cursors = Arc::new(Mutex::new(Vec::new()));
+        let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
+        let slots = format!(
+            "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+            fake.port,
+            "0".repeat(40)
+        );
+        fake.set(Script {
+            slots: case.unnamed.then_some(slots),
+            ids: queue(case.id.into_iter().map(str::to_owned).collect()),
+            runs: queue(case.run.into_iter().map(str::to_owned).collect()),
+            raw: case.multi.then(|| ("MULTI", NO_MULTI.as_bytes().to_vec())),
+            refused_queued: case.queued,
+            pages: queue(case.pages),
+            cursors: Arc::clone(&cursors),
+            ..Script::default()
+        });
+        let told = Arc::new(Told::default());
+        let options = GlideOptions {
+            cluster: case.unnamed,
+            ..GlideOptions::default()
+        };
+        options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+        let client = if case.unnamed {
+            connected(store_in_cluster_of(fake.port, TIMEOUTS, "", &options).await).await
+        } else {
+            connected(store_at_with(&[fake.port], TIMEOUTS, "", &options).await).await
+        };
+        told.0.lock().unwrap().clear();
+        for _ in 0..2 {
+            assert_eq!(
+                client.members("k").await,
+                Ok(Some(found(&["ada"]))),
+                "{}",
+                case.name
+            );
+        }
+        let sent = cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let failed = told.0.lock().unwrap().clone();
+        assert_eq!(
+            (
+                sent.iter().map(String::as_str).collect::<Vec<_>>(),
+                failed.as_slice(),
+                log.lines_with("is not allowed to this user")
+            ),
+            (case.want.0.to_vec(), case.want.1, case.want.2),
+            "{}: {}",
+            case.name,
+            log.text()
+        );
+    }
+}
+
+/// A tracer that panics when the dial of a new client begins, once armed.
+#[derive(Debug, Default)]
+struct PanicsOnDial(std::sync::atomic::AtomicBool);
+
+impl Tracer for PanicsOnDial {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn dial(&self, _: &'static str) -> Option<Box<dyn Span>> {
+        assert!(!self.0.load(Ordering::SeqCst), "the dial tracer panics");
+        None
+    }
+}
+
+/// A span that records nothing.
+struct NoSpan;
+
+impl Span for NoSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, _: &'static str, _: Attr) {}
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
+/// The tasks that make a silent client again log a panic of theirs.
+#[tokio::test]
+async fn a_panic_while_a_client_is_made_again_is_logged() {
+    // the lookup timeout is what ends the wait for a node that never answers
+    const SHORT: &str = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1m}";
+    for (name, cluster) in [("standalone", false), ("one node of a cluster", true)] {
+        let log = semaffore_testhelpers::capture_logs();
+        let fake = Fake::start_as(cluster).await;
+        fake.set(Script {
+            mute: true,
+            ..Script::default()
+        });
+        let tracer = Arc::new(PanicsOnDial::default());
+        let options = GlideOptions {
+            cluster,
+            dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<PanicsOnDial>::clone(
+                &tracer,
+            ))),
+            ..GlideOptions::default()
+        };
+        let client = if cluster {
+            connected(store_in_cluster_of(fake.port, SHORT, "", &options).await).await
+        } else {
+            connected(store_at_with(&[fake.port], SHORT, "", &options).await).await
+        };
+        tracer.0.store(true, Ordering::SeqCst);
+        let commands = [Command::Exists {
+            key: "k".to_owned(),
+        }];
+        let mut logged = 0;
+        // each call waits out its bound, which paces the loop
+        for _ in 0..40 {
+            drop(client.round_trip(&commands).await);
+            logged = log.lines_with("making the valkey client again panicked");
+            if logged > 0 {
+                break;
+            }
+        }
+        assert!(logged > 0, "{name}: {}", log.text());
     }
 }

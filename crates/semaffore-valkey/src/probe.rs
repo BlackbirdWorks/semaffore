@@ -129,7 +129,7 @@ impl ValkeyStore {
         ping.cmd("PING");
         let limit = self.io_timeout.max(Duration::from_secs(1));
         let send = tokio::time::timeout(limit, self.run(&ping));
-        match self.reported(&[vec!["PING"]], false, send).await {
+        match self.reported(&[vec!["PING"]], false, 0, send).await {
             Ok(Ok(_)) => {
                 self.note(true);
                 Check::Passed
@@ -163,7 +163,7 @@ impl ValkeyStore {
             self.io_timeout,
             self.run_mode(&pipeline, true, Via::Cluster),
         );
-        match self.reported(&words, false, send).await {
+        match self.reported(&words, false, 0, send).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => {
                     match ServerReply::of(err.err_code(), err.details()) {
@@ -207,7 +207,7 @@ impl ValkeyStore {
             let pipeline = pipeline_of(std::slice::from_ref(&words));
             let listed = [words.iter().map(String::as_str).collect()];
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
-            match self.reported(&listed, false, send).await {
+            match self.reported(&listed, false, 0, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if Failure::is_denied(&err) => {
                     return Check::Failed(Class::Permission, name);
@@ -238,7 +238,7 @@ impl ValkeyStore {
                 .map(|words| words.iter().map(String::as_str).collect())
                 .collect();
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
-            self.reported(&listed, true, send).await
+            self.reported(&listed, true, 0, send).await
         });
         let mut denied = false;
         for answer in futures::future::join_all(calls).await {

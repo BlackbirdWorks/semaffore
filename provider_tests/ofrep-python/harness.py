@@ -45,11 +45,14 @@ def checked_scenarios():
     return scenarios
 
 
-def _free_port():
-    with socket.socket() as sock:
-        # a port free on loopback; one that another address holds makes the start fail, which is tried again
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def _free_ports():
+    # both sockets are held until both ports are known: a port given back before the next one is asked for can be
+    # handed out again
+    with socket.socket() as first, socket.socket() as second:
+        # ports free on loopback; one that another address holds makes the start fail, which is tried again
+        first.bind(("127.0.0.1", 0))
+        second.bind(("127.0.0.1", 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 class Relay:
@@ -80,8 +83,7 @@ class Relay:
 
 
 def _start_once():
-    port = _free_port()
-    ops_port = _free_port()
+    port, ops_port = _free_ports()
     work = tempfile.TemporaryDirectory(prefix="ofrep-relay-")
     # the fixture store, committed: the flags of flags.yaml served to API_KEY
     store = SCENARIOS_DIR / "store"
