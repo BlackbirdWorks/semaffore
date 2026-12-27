@@ -46,11 +46,11 @@ use tokio::sync::watch;
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
-/// `marker-key-zq81`
+/// The marker API key that no output may hold, base64.
 const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
-/// `key-of-a`
+/// The API key of set a, base64.
 const KEY_A_B64: &str = "a2V5LW9mLWE=";
-/// `key-of-b`
+/// The API key of set b, base64.
 const KEY_B_B64: &str = "a2V5LW9mLWI=";
 /// The words the start logs, which a check must say too.
 const DEFINED_TWICE: &str = "a segment name is defined twice";

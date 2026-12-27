@@ -30,7 +30,7 @@ impl Clock for PanickingClock {
     }
 }
 
-/// `reload-admin-key`
+/// The admin key of the reload, base64.
 const ADMIN_KEY_B64: &str = "cmVsb2FkLWFkbWluLWtleQ==";
 
 const FILE: &str = "version: 2\nauth:\n  adminKeys:\n    - {fromEnv: ADMIN}\nconnections:\n  control: {type: file, path: /flags}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
