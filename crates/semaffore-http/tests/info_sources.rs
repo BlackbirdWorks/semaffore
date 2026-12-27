@@ -246,7 +246,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     let (_, info) = get(&state, "/info").await;
 
     // left out while no read runs past its bound; a count takes a loader, so the name is compared where one is made
-    // (`semaffore/tests/lanes.rs`)
+    // (`semaffore/tests/lanes/`)
     let mut want = model["FlagSourceInfo"].clone();
     assert!(want.remove("slowReads"));
     assert_eq!(keys(&info["config"]["flagSources"]), want);
