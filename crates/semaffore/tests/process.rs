@@ -490,7 +490,10 @@ fn request_duration_over(tls: bool) {
     );
     // Go names the server only by a configured name, and the relay configures none
     for absent in [b"server.address".as_slice(), b"server.port"] {
-        assert!(!holds(&metrics, absent), "the request names no server");
+        assert!(
+            !holds(&metrics, absent),
+            "{case}: the request names no server"
+        );
     }
 }
 

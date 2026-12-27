@@ -503,6 +503,12 @@ async fn a_pass_publishes_only_what_changed() {
         let mut all = files();
         all.push(("flagsets/zz.yaml", set_file(KEY_ONE, "loser.yaml")));
         all.push(("loser.yaml", flag_file("3")));
+        // a public flag set in every row: a pass that changes nothing of the keyless sets must publish nothing for them
+        all.push((
+            "flagsets/open.yaml",
+            "public: true\nflags:\n  - key: open.yaml\n".to_owned(),
+        ));
+        all.push(("open.yaml", file_of("open", "4")));
         let mut rig = Rig::prepare(&all, "").await;
         rig.loader.pass().await;
         // the builds of the first pass are kept by now, so the passes below start from a quiet state
