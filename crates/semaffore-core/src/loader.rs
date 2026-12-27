@@ -73,7 +73,6 @@ use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
-use problems::Telling;
 use problems::told_as;
 use publish::Builds;
 use publish::Published;
@@ -774,7 +773,6 @@ pub struct Loader {
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
     spec_read: Vec<bool>,
-    announced: HashMap<String, String>,
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
     // the parses that run on the blocking threads; they outlive a pass that is dropped
@@ -794,7 +792,6 @@ pub struct Loader {
     restored: HashMap<String, restore::RestoredDef>,
     told: Told,
     problem_events: usize,
-    telling: Box<Telling>,
     pass: PassState,
     // what a pass that the request limit cut keeps for the next one
     // not in `pass`: what a cut pass keeps is for the next one
@@ -831,9 +828,6 @@ pub struct Loader {
     unclaimed: Unlisted,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
-    told_listing: Vec<ListingFailure>,
-    // the never-read places whose flag set files could not be read, as last told: place, code and reason
-    told_unread: Vec<(String, &'static str, String)>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read: SetRead,
     /// The first flag set file of the last discovery that the source could not give.
@@ -933,7 +927,6 @@ impl Loader {
             objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
-            announced: HashMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
             set_parsing: Offload::new(),
@@ -952,7 +945,6 @@ impl Loader {
             unclaimed: HashMap::new(),
             told: Told::default(),
             problem_events: 0,
-            telling: Box::default(),
             pass: PassState::default(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
@@ -966,8 +958,6 @@ impl Loader {
             started: None,
             causes: Vec::new(),
             clock: None,
-            told_listing: Vec::new(),
-            told_unread: Vec::new(),
             set_read: SetRead::Fine,
             set_failure: None,
             lost_files: Arc::default(),

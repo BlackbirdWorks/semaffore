@@ -256,8 +256,7 @@ impl Default for PassState {
 impl Loader {
     /// Remember that a flag set changed, and when (`/info`).
     pub(super) fn note_change(&mut self, state: &FlagSetState) {
-        self.announced
-            .insert(state.name.clone(), state.version.clone());
+        self.told.note_loaded(&state.name, &state.version);
     }
 
     /// Tell the readiness how the pass went.
@@ -278,7 +277,7 @@ impl Loader {
 
     /// A flag set that left is forgotten.
     pub(super) fn forget_sets(&mut self, names: &BTreeMap<String, Option<ObjectId>>) {
-        self.announced.retain(|name, _| names.contains_key(name));
+        self.told.retain_loaded(|name| names.contains_key(name));
         let taken: BTreeSet<String> = self
             .sets
             .holders()
@@ -389,7 +388,7 @@ impl Loader {
     pub(super) fn announce(&mut self, states: &[FlagSetState]) -> usize {
         let mut count = 0_usize;
         for state in by_name(states).into_values() {
-            let changed = self.announced.get(&state.name) != Some(&state.version);
+            let changed = !self.told.has_loaded(&state.name, &state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
                 self.note_change(state);
@@ -573,7 +572,7 @@ impl Loader {
 
     /// The names of the flag set files of a pass; the ones held whole are remembered.
     pub(super) fn note_live(&mut self, defs: &[SetDef]) -> BTreeSet<String> {
-        self.telling.held_sets = defs
+        self.told.problems.held_sets = defs
             .iter()
             .filter(|d| d.standing != Standing::Current)
             .map(|d| d.label.clone())

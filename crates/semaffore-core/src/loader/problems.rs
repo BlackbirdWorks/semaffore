@@ -731,7 +731,7 @@ impl Loader {
     /// Tell of the listings that failed, when they changed. A place that was never read is an error, any other a
     /// warning (semaphore `noteIncomplete`).
     pub(super) fn tell_listing_failures(&mut self) {
-        if self.pass.listing_failures != self.told_listing {
+        if self.pass.listing_failures != self.told.listing {
             // the two lists are filled together
             for (place, (_, text)) in self.pass.unlisted.iter().zip(&self.pass.listing_failures) {
                 if self.never_read(&place.source) {
@@ -740,7 +740,7 @@ impl Loader {
                     tracing::warn!(source = %place.source, reason = place.code, detail = %text, "{NOT_LISTED}");
                 }
             }
-            self.told_listing.clone_from(&self.pass.listing_failures);
+            self.told.listing.clone_from(&self.pass.listing_failures);
         }
         self.tell_never_read_files();
     }
@@ -767,11 +767,11 @@ impl Loader {
                 Some((source, files.code, files.reason.clone()))
             })
             .collect();
-        if unread != self.told_unread {
+        if unread != self.told.unread_places {
             for (source, code, reason) in &unread {
                 tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
             }
-            self.told_unread = unread;
+            self.told.unread_places = unread;
         }
     }
 
@@ -789,18 +789,18 @@ impl Loader {
             return;
         }
         // every entry was listed
-        self.telling.unlisted.clear();
+        self.told.problems.unlisted.clear();
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
         let mut fresh: Vec<(String, String)> = Vec::new();
         for (file, problem) in &self.pass.problems {
             let key = problem.key(file);
-            if self.telling.told.contains(&key) {
+            if self.told.problems.told.contains(&key) {
                 next.insert(key);
                 continue;
             }
             if problem.settles() {
-                let seen = self.telling.settling.contains(&key);
+                let seen = self.told.problems.settling.contains(&key);
                 settling.insert(key.clone());
                 if !seen {
                     continue;
@@ -809,7 +809,7 @@ impl Loader {
             fresh.push((file.clone(), key));
         }
         // an invalid file that has another problem for one pass keeps its marker, so its recovery is told
-        for key in &self.telling.told {
+        for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
             if kind != ProblemKind::Invalid.word() && kind != ProblemKind::InvalidKeys.word() {
@@ -835,7 +835,7 @@ impl Loader {
                 tell(&file, problem);
             }
         }
-        if more > 0 && more != self.telling.last_more {
+        if more > 0 && more != self.told.problems.last_more {
             tracing::warn!(
                 more,
                 named = next.len(),
@@ -843,8 +843,8 @@ impl Loader {
                 "{MSG_MORE_NOT_USABLE}"
             );
         }
-        self.telling.last_more = more;
-        for key in &self.telling.told {
+        self.told.problems.last_more = more;
+        for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
             if kind != ProblemKind::Invalid.word()
@@ -860,15 +860,16 @@ impl Loader {
                 tracing::info!(file = %file, "{MSG_SET_VALID}");
             }
         }
-        self.telling.told = next;
-        self.telling.settling = settling;
+        self.told.problems.told = next;
+        self.told.problems.settling = settling;
         self.tell_recovered_files();
     }
 
     /// A file of a flag set that fell back to its last good content and is not failing any more.
     fn tell_recovered_files(&mut self) {
         let told_files: BTreeSet<&str> = self
-            .telling
+            .told
+            .problems
             .told
             .iter()
             .filter_map(|key| key.split('\0').next())
@@ -880,19 +881,19 @@ impl Loader {
             .filter(|(file, problem)| problem.child && told_files.contains(file.as_str()))
             .filter_map(|(file, problem)| Some((file.clone(), problem.owner.clone()?)))
             .collect();
-        for (file, owner) in &self.telling.failing_files {
+        for (file, owner) in &self.told.problems.failing_files {
             if now.contains_key(file) {
                 continue;
             }
             // semaphore, `noteRecoveredFiles`: a flag set file that is not usable (held whole) has no details of its
             // files, so a file that was failing stays failing until a version reads it or drops it
-            if self.telling.held_sets.contains(owner) {
+            if self.told.problems.held_sets.contains(owner) {
                 now.insert(file.clone(), owner.clone());
                 continue;
             }
             tracing::info!(file = %file, "{MSG_FILE_RECOVERED}");
         }
-        self.telling.failing_files = now;
+        self.told.problems.failing_files = now;
     }
 
     /// semaphore `polling`, `lane.failed` and the end of a good pass: a pass that could not read all of its places is
@@ -944,23 +945,25 @@ impl Loader {
             .iter()
             .filter_map(|file| Some(self.pass.problems.get(file)?.key(file)))
             .collect();
-        for key in self.telling.unlisted.difference(&now) {
-            self.telling.told.remove(key);
-            self.telling.settling.remove(key);
+        for key in self.told.problems.unlisted.difference(&now) {
+            self.told.problems.told.remove(key);
+            self.told.problems.settling.remove(key);
         }
-        self.telling.unlisted = now;
+        self.told.problems.unlisted = now;
         for file in &self.pass.unlisted_problems {
             let Some(problem) = self.pass.problems.get(file) else {
                 continue;
             };
             let key = problem.key(file);
-            if self.telling.told.contains(&key) || self.telling.told.len() >= MAX_PROBLEMS {
+            if self.told.problems.told.contains(&key)
+                || self.told.problems.told.len() >= MAX_PROBLEMS
+            {
                 continue;
             }
-            if (problem.settles() || throttled) && self.telling.settling.insert(key.clone()) {
+            if (problem.settles() || throttled) && self.told.problems.settling.insert(key.clone()) {
                 continue;
             }
-            self.telling.told.insert(key);
+            self.told.problems.told.insert(key);
             tell(file, problem);
         }
     }

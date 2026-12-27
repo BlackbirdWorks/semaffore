@@ -1,6 +1,9 @@
-//! What the log was told of each flag set, so that it is not told again on every pass.
+//! What the log was told, so that it is not told again on every pass.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::ListingFailure;
+use super::problems::Telling;
 
 /// A segment that a flag names and no document defines: (flag, segment).
 type Undefined = (String, String);
@@ -13,9 +16,33 @@ pub(super) struct Told {
     rejected: BTreeMap<String, usize>,
     /// Flag set and connection that an error was logged for.
     unusable: BTreeSet<(String, String)>,
+    /// The version each flag set was last told to be loaded with.
+    loaded: HashMap<String, String>,
+    /// The problems that were told (boxed: the loader is held by value in the futures of its callers).
+    pub(super) problems: Box<Telling>,
+    /// The listings that failed, as last told.
+    pub(super) listing: Vec<ListingFailure>,
+    /// The never-read places whose flag set files could not be read, as last told: place, code and reason.
+    pub(super) unread_places: Vec<(String, &'static str, String)>,
 }
 
 impl Told {
+    /// `set` was told to be loaded with `version`.
+    pub(super) fn note_loaded(&mut self, set: &str, version: &str) {
+        self.loaded.insert(set.to_owned(), version.to_owned());
+    }
+
+    /// Whether `set` was told to be loaded with exactly `version`.
+    pub(super) fn has_loaded(&self, set: &str, version: &str) -> bool {
+        self.loaded.get(set).is_some_and(|told| told == version)
+    }
+
+    /// The versions of the flag sets that are not named now are forgotten: by the live names only, unlike
+    /// [`Told::retain`].
+    pub(super) fn retain_loaded(&mut self, live: impl Fn(&str) -> bool) {
+        self.loaded.retain(|set, _| live(set));
+    }
+
     /// What is kept of the flag sets that left is forgotten.
     pub(super) fn retain(&mut self, mut stays: impl FnMut(&str) -> bool) {
         self.undefined.retain(|set, _| stays(set));
