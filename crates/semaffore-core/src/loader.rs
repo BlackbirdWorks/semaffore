@@ -42,6 +42,7 @@ mod publish;
 mod restore;
 mod served;
 mod slow;
+mod told;
 
 use crate::{
     BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
@@ -100,6 +101,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::watch;
+use told::Told;
 
 const NO_SOURCE: &str = "needs at least one source";
 
@@ -792,12 +794,7 @@ pub struct Loader {
     revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, restore::RestoredDef>,
-    // undefined segments that a warning was logged for: (flag set, flag, segment)
-    warned_undefined: BTreeMap<String, BTreeSet<(String, String)>>,
-    // the flag sets that were last told to have rejected definitions, with how many
-    told_rejected: BTreeMap<String, usize>,
-    // flag set and connection that an error was logged for
-    told_unusable: BTreeSet<(String, String)>,
+    told: Told,
     problem_events: usize,
     telling: Box<Telling>,
     pass: PassState,
@@ -961,9 +958,7 @@ impl Loader {
             restored_records: HashMap::new(),
             gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
-            warned_undefined: BTreeMap::new(),
-            told_rejected: BTreeMap::new(),
-            told_unusable: BTreeSet::new(),
+            told: Told::default(),
             problem_events: 0,
             telling: Box::default(),
             pass: PassState::default(),

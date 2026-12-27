@@ -660,15 +660,10 @@ impl Loader {
     pub(super) fn tell_served(&mut self, set: &str, made: &mut Made) {
         let found: BTreeSet<(String, String)> =
             std::mem::take(&mut made.undefined).into_iter().collect();
-        // only what this build found is kept, so a problem that was fixed is told again when it comes back
-        let before = self.warned_undefined.remove(set).unwrap_or_default();
-        for (flag, segment) in found.difference(&before) {
+        for (flag, segment) in self.told.found_undefined(set, found) {
             tracing::warn!(flag_set = %set, flag = %flag, segment = %segment, "{UNDEFINED_SEGMENT}");
         }
-        if !found.is_empty() {
-            self.warned_undefined.insert(set.to_owned(), found);
-        }
-        self.told_unusable.retain(|(of, _)| of != set);
+        self.told.usable(set);
         let Some((Provider { files, handle, .. }, rejected)) = made.provider.take() else {
             return;
         };
@@ -678,10 +673,8 @@ impl Loader {
         if rejected > 0 {
             // no segment name: it is user data
             tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
-            self.told_rejected.insert(set.to_owned(), rejected);
-        } else {
-            self.told_rejected.remove(set);
         }
+        self.told.rejected(set, rejected);
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
     }

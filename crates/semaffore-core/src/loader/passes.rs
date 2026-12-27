@@ -314,9 +314,7 @@ impl Loader {
             }
         }
         self.declared.retain(|name, _| stays(name));
-        self.warned_undefined.retain(|name, _| stays(name));
-        self.told_rejected.retain(|name, _| stays(name));
-        self.told_unusable.retain(|(name, _)| stays(name));
+        self.told.retain(stays);
     }
 
     /// Before anything is judged by name: a flag set file that was renamed takes what is kept of it along.

@@ -288,7 +288,7 @@ impl Loader {
             ));
         }
         // what the pass warned of the segments, in the same words
-        for (set, undefined) in &self.warned_undefined {
+        for (set, undefined) in self.told.all_undefined() {
             found.extend(undefined.iter().map(|(flag, segment)| {
                 Finding::warning(
                     set,
@@ -309,7 +309,7 @@ impl Loader {
                 )
             }));
         }
-        for (set, rejected) in &self.told_rejected {
+        for (set, rejected) in self.told.all_rejected() {
             // the start serves the rest, but a segment is silently missing: a problem to a check
             found.insert(Finding::problem(
                 set,

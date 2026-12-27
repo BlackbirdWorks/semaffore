@@ -613,10 +613,7 @@ impl Loader {
         lacks.segments = true;
         let id = (connection.to_owned(), "type".to_owned());
         let reason = unusable_reason(connection, &kind);
-        if self
-            .told_unusable
-            .insert((set.to_owned(), connection.to_owned()))
-        {
+        if self.told.unusable(set, connection) {
             tracing::error!(flag_set = %set, connection = %connection, kind = %kind, "a flag set needs a connection of a type this relay cannot use: it is not served");
         }
         let kept = self.sets.state(set).is_some();
