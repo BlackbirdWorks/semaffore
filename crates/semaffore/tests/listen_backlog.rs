@@ -1,6 +1,6 @@
 //! The queue of connections that wait to be accepted: every listener asks for the system's maximum, as Go's
-//! `net.Listen` does. The relay is stopped, so nothing is accepted and the kernel alone completes the connections:
-//! a connect that does not fit the queue does not end.
+//! `net.Listen` does. The kernel reports the queue of a listening socket (`ss`), and takes connections up to it while
+//! the relay is stopped and nothing is accepted: a connect that does not fit the queue does not end.
 
 #![cfg(target_os = "linux")]
 
@@ -11,12 +11,14 @@ mod rows {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use semaffore::app::listen_queue;
     use semaffore_testhelpers::{free_port, scaled};
 
     /// The bound of one wait, before the factor of a sanitized build.
     const BOUND: Duration = Duration::from_secs(20);
-    /// More than the 128 of `TcpListener::bind` and the 1024 the relay asked for once.
-    const MANY: usize = 1100;
+    /// Well above the 128 of `TcpListener::bind`, and below the usual limit of 1024 open files. The 1024 the relay
+    /// asked for once is told apart by the queue the kernel reports.
+    const MANY: usize = 300;
     const SET: &str =
         "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
 
@@ -78,6 +80,11 @@ mod rows {
             }
             for (port, host) in [(main, main_host), (ops, ops_host)] {
                 let pid = relay.0.id().to_string();
+                assert_eq!(
+                    queue_of(port),
+                    most,
+                    "host {host:?}: the queue of the listening socket"
+                );
                 signal("STOP", &pid);
                 // `localhost` may be either loopback address: the one the relay took answers
                 let address: SocketAddr = ["127.0.0.1", "[::1]"]
@@ -86,17 +93,21 @@ mod rows {
                     .find(|address| TcpStream::connect_timeout(address, scaled(BOUND)).is_ok())
                     .expect("the listener takes a connection");
                 let mut waiting = Vec::new();
+                let mut refused = None;
                 while waiting.len() + 1 < count {
-                    let Ok(stream) = TcpStream::connect_timeout(&address, scaled(BOUND)) else {
-                        break;
-                    };
-                    waiting.push(stream);
+                    match TcpStream::connect_timeout(&address, scaled(BOUND)) {
+                        Ok(stream) => waiting.push(stream),
+                        Err(error) => {
+                            refused = Some(error);
+                            break;
+                        }
+                    }
                 }
                 signal("CONT", &pid);
                 assert_eq!(
                     waiting.len() + 1,
                     count,
-                    "host {host:?}: connections queued while nothing is accepted"
+                    "host {host:?}: connections queued while nothing is accepted: {refused:?}"
                 );
                 // the listener still serves once it goes on
                 let mut stream = TcpStream::connect(address).expect("connect");
@@ -110,6 +121,35 @@ mod rows {
                 stream.read_to_string(&mut answer).expect("read");
                 assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
             }
+        }
+    }
+
+    /// The queue the kernel holds for the one listening socket on `port`: the `Send-Q` column of `ss`.
+    fn queue_of(port: u16) -> usize {
+        let output = Command::new("ss")
+            .args(["-H", "-l", "-t", "-n", &format!("sport = :{port}")])
+            .output()
+            .expect("ss");
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.split_whitespace()
+            .nth(2)
+            .and_then(|queue| queue.parse().ok())
+            .unwrap_or_else(|| panic!("no listener on {port}: {text}"))
+    }
+
+    #[test]
+    fn the_queue_asked_for_is_the_system_value_with_go_s_fallback() {
+        let cases: [(&str, Option<&str>, i32); 7] = [
+            ("the value of the file", Some("4096\n"), 4096),
+            ("above 16 bits", Some("1048576\n"), 1_048_576),
+            ("no file", None, 128),
+            ("an empty file", Some(""), 128),
+            ("zero", Some("0\n"), 128),
+            ("not a number", Some("many\n"), 128),
+            ("too large for Go", Some("16777215\n"), 128),
+        ];
+        for (name, somaxconn, want) in cases {
+            assert_eq!(listen_queue(somaxconn), want, "{name}");
         }
     }
 

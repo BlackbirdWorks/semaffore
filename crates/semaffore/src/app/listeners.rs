@@ -33,20 +33,22 @@ pub(super) const fn limits(
 }
 
 /// Bind a listener; the error names the role and the address.
-async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError> {
-    listen(address).await.map_err(|source| RunError::Listen {
-        role,
-        address: address.to_owned(),
-        source,
-    })
+async fn bind(role: &'static str, address: &str, queue: i32) -> Result<TcpListener, RunError> {
+    listen(address, queue)
+        .await
+        .map_err(|source| RunError::Listen {
+            role,
+            address: address.to_owned(),
+            source,
+        })
 }
 
 /// Listen on `address`: the one place every listener is made. An address with no host (`:1031`, the form of Go's
 /// documentation and of semaphore's default) or with the host `[::]` or `0.0.0.0` takes every address of both families,
 /// as Go's `net.Listen` does; any other goes to the standard resolver, and the first address that binds is taken.
-async fn listen(address: &str) -> io::Result<TcpListener> {
+async fn listen(address: &str, queue: i32) -> io::Result<TcpListener> {
     if let Some(port) = port_of_every_host(address) {
-        return listen_everywhere(port);
+        return listen_everywhere(port, queue);
     }
     let mut failed = io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -54,7 +56,7 @@ async fn listen(address: &str) -> io::Result<TcpListener> {
     );
     for resolved in tokio::net::lookup_host(address).await? {
         let socket = stream(Domain::for_address(resolved));
-        match socket.and_then(|socket| listen_on(socket, resolved)) {
+        match socket.and_then(|socket| listen_on(socket, resolved, queue)) {
             Ok(listener) => return Ok(listener),
             Err(error) => failed = error,
         }
@@ -75,36 +77,41 @@ fn stream(domain: Domain) -> io::Result<Socket> {
 }
 
 /// One socket on `[::]` that takes IPv4 too, or `0.0.0.0` where the host has no IPv6.
-fn listen_everywhere(port: u16) -> io::Result<TcpListener> {
+fn listen_everywhere(port: u16, queue: i32) -> io::Result<TcpListener> {
     let both = stream(Domain::IPV6).and_then(|socket| socket.set_only_v6(false).map(|()| socket));
     let (socket, host) = match both {
         Ok(socket) => (socket, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         Err(_) => (stream(Domain::IPV4)?, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
     };
-    listen_on(socket, SocketAddr::new(host, port))
+    listen_on(socket, SocketAddr::new(host, port), queue)
 }
 
-/// Bind `socket` to `address` and listen with the system's longest queue.
-fn listen_on(socket: Socket, address: SocketAddr) -> io::Result<TcpListener> {
+/// Bind `socket` to `address` and listen with `queue` places for connections that wait to be accepted.
+fn listen_on(socket: Socket, address: SocketAddr, queue: i32) -> io::Result<TcpListener> {
     // what `TcpListener::bind` sets: a restart is not held up by the connections of the process before
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
-    socket.listen(backlog())?;
+    socket.listen(queue)?;
     TcpListener::from_std(socket.into())
 }
 
 /// Go's `syscall.SOMAXCONN` on Linux, its answer where the file says nothing.
 const SOMAXCONN: i32 = 128;
 
-/// The connections that may wait to be accepted, as Go's `net` asks for them (`maxListenerBacklog`, `sock_linux.go`):
-/// the system's `somaxconn`, not the 128 that `TcpListener::bind` passes.
-fn backlog() -> i32 {
-    std::fs::read_to_string("/proc/sys/net/core/somaxconn")
-        .ok()
-        .and_then(|text| text.split_whitespace().next()?.parse::<u32>().ok())
-        .filter(|most| *most != 0)
-        .map_or(SOMAXCONN, |most| i32::try_from(most).unwrap_or(i32::MAX))
+/// Go's `dtoi` refuses a number from here on.
+const GO_TOO_LARGE: i32 = 0x00FF_FFFF;
+
+/// The connections that may wait to be accepted, as Go's `net` asks for them.
+///
+/// Go's `maxListenerBacklog` (`sock_linux.go`) takes the system's `somaxconn`, not the 128 that `TcpListener::bind`
+/// passes. The argument is the text of that file, `None` when it cannot be read.
+#[must_use]
+pub fn listen_queue(somaxconn: Option<&str>) -> i32 {
+    somaxconn
+        .and_then(|text| text.split_whitespace().next()?.parse::<i32>().ok())
+        .filter(|most| (1..GO_TOO_LARGE).contains(most))
+        .unwrap_or(SOMAXCONN)
 }
 
 /// What a start line says of a listener: TLS on or off, and the protocols it speaks.
@@ -124,10 +131,13 @@ pub(super) async fn bind_all(
     (main_tls, ops_tls): (Option<Identity>, Option<Identity>),
     (main_limits, ops_limits): (ListenLimits, ListenLimits),
 ) -> Result<Listeners, RunError> {
-    let listener = bind("main", address).await?;
+    // read once, for every listener
+    let somaxconn = tokio::fs::read_to_string("/proc/sys/net/core/somaxconn").await;
+    let queue = listen_queue(somaxconn.ok().as_deref());
+    let listener = bind("main", address, queue).await?;
     let (tls, protocols) = protocols_of(main_tls.as_ref(), main_limits.h2c);
     tracing::info!(address = %address, tls, protocols, "listening");
-    let ops = bind_ops(ops_address, ops_tls.as_ref(), ops_limits.h2c).await?;
+    let ops = bind_ops(ops_address, ops_tls.as_ref(), ops_limits.h2c, queue).await?;
     Ok(Listeners {
         main: (listener, address.to_owned(), main_tls, main_limits),
         ops: ops
@@ -141,11 +151,12 @@ async fn bind_ops(
     address: Option<&str>,
     identity: Option<&Identity>,
     h2c: bool,
+    queue: i32,
 ) -> Result<Option<TcpListener>, RunError> {
     let Some(address) = address else {
         return Ok(None);
     };
-    let bound = bind("ops", address).await?;
+    let bound = bind("ops", address, queue).await?;
     let (tls, protocols) = protocols_of(identity, h2c);
     tracing::info!(address = %address, tls, protocols, "ops listening");
     Ok(Some(bound))
