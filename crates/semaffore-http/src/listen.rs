@@ -1031,7 +1031,8 @@ async fn connection<S>(
                 stream: Wire::new(stream, shared),
                 peer,
                 h2: None,
-                unasked_since: None,
+                // as `net/http`: a connection that has not asked yet is not closed at once
+                unasked_since: Some(tokio::time::Instant::now()),
             };
             run(speaks, conn, service, served).await;
         }
