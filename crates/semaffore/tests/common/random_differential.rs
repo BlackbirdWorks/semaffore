@@ -59,11 +59,11 @@ const PATHS: &[&str] = &[
     "targetingKey",
     "anonymous",
 ];
-/// Past, far past, and far future: no generated date is near enough for the two relays to read it differently.
 const ATTRIBUTES: &[&str] = &[
     "plan", "region", "size", "ratio", "active", "tags", "release", "user", "company",
 ];
 const JSONLOGIC: &[&str] = &["==", "===", "!=", "!==", ">", "<", ">=", "<=", "in"];
+/// Far past and far future: no generated date is near enough for the two relays to read it differently.
 const DATES: &[&str] = &[
     "2001-01-01T00:00:00Z",
     "2002-06-01T00:00:00Z",
@@ -403,8 +403,18 @@ fn readable(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
 }
 
-/// Both relays over the files of `world`: the rig that removes them, the folder and the base of each.
-async fn start(world: &World, http: &reqwest::Client) -> (Rig, tempfile::TempDir, [String; 2]) {
+/// Both relays over the files of `world`, on the Go relay's port and ours: the rig that removes them, the folder and the
+/// base of each. Dropping the rig waits for both processes to be gone, so the next world takes the same ports.
+async fn start(
+    world: &World,
+    ports: [u16; 2],
+    http: &reqwest::Client,
+) -> (Rig, tempfile::TempDir, [String; 2]) {
+    // a relay of the last world that still listened would answer for this one
+    for port in ports {
+        let free = std::net::TcpListener::bind(("127.0.0.1", port));
+        assert!(free.is_ok(), "something still listens on port {port}");
+    }
     let mut rig = Rig::default();
     let dir = tempfile::tempdir().unwrap();
     // the Go image runs as a non-root user
@@ -415,7 +425,6 @@ async fn start(world: &World, http: &reqwest::Client) -> (Rig, tempfile::TempDir
         std::fs::write(dir.path().join(name), body).unwrap();
         readable(&dir.path().join(name), 0o644);
     }
-    let ports = [free_port(), free_port()];
     let folder = dir.path().display().to_string();
     for (name, root, port) in [
         ("go.yaml", "/cfg", ports[0]),
@@ -506,8 +515,13 @@ struct Tally {
 }
 
 /// The first answer of a world that differs, after those of the known differences.
-async fn compare(world: &World, http: &reqwest::Client, tally: &mut Tally) -> Result<(), String> {
-    let (_rig, _dir, [go_base, rs_base]) = start(world, http).await;
+async fn compare(world: &World, ports: [u16; 2], tally: &mut Tally) -> Result<(), String> {
+    // a client for this world alone: no pooled connection leads to the relays of the last one
+    let http = &reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let (_rig, _dir, [go_base, rs_base]) = start(world, ports, http).await;
     let requests = requests(world);
     for (request, flag, context) in &requests {
         let go = send(http, &go_base, request, None).await;
@@ -558,13 +572,36 @@ fn from_environment(name: &str) -> Option<u64> {
     )
 }
 
-/// Generate the world of `seed`, compare it, and on a difference shrink it to the smallest one that still differs.
-fn run_seed(
+/// Prints the first world of a seed that fails, before shrinking starts: on a difference, and when dropped by a panic.
+struct FirstFailure<'a> {
     seed: u64,
-    runtime: &tokio::runtime::Runtime,
-    http: &reqwest::Client,
-    tally: &mut Tally,
-) {
+    world: &'a World,
+    reported: &'a std::cell::Cell<bool>,
+}
+
+impl FirstFailure<'_> {
+    fn print(&self, why: &str) {
+        if !self.reported.replace(true) {
+            println!(
+                "random differential: seed {} failed, before shrinking: {why}\nfiles: {:?}\ncontexts: {}",
+                self.seed,
+                files(self.world),
+                json!(self.world.contexts)
+            );
+        }
+    }
+}
+
+impl Drop for FirstFailure<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.print("a panic");
+        }
+    }
+}
+
+/// Generate the world of `seed`, compare it, and on a difference shrink it to the smallest one that still differs.
+fn run_seed(seed: u64, runtime: &tokio::runtime::Runtime, ports: [u16; 2], tally: &mut Tally) {
     let mut bytes = [0_u8; 32];
     for (to, from) in bytes.iter_mut().zip(seed.to_le_bytes()) {
         *to = from;
@@ -572,16 +609,28 @@ fn run_seed(
     let config = Config {
         cases: 1,
         max_shrink_iters: 300,
+        // a step that waits for a relay that never becomes ready takes 90 s
+        max_shrink_time: 300_000,
         failure_persistence: None,
         ..Config::default()
     };
     let mut runner =
         TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &bytes));
     let tally = std::cell::RefCell::new(tally);
+    // printed before anything can hang: the seed alone repeats the world
+    println!("random differential: seed {seed}");
+    let reported = std::cell::Cell::new(false);
     let result = runner.run(&world(), |world| {
-        runtime
-            .block_on(compare(&world, http, &mut tally.borrow_mut()))
-            .map_err(TestCaseError::fail)
+        let report = FirstFailure {
+            seed,
+            world: &world,
+            reported: &reported,
+        };
+        let compared = runtime.block_on(compare(&world, ports, &mut tally.borrow_mut()));
+        if let Err(difference) = &compared {
+            report.print(difference);
+        }
+        compared.map_err(TestCaseError::fail)
     });
     if let Err(error) = result {
         panic!(
@@ -607,14 +656,12 @@ fn random_flag_sets_answer_alike() {
         .enable_all()
         .build()
         .unwrap();
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap();
+    // the Go relay's port and ours, for every world of the run
+    let ports = [free_port(), free_port()];
     let started = Instant::now();
     let (mut done, mut tally) = (0_u64, Tally::default());
     while budget.map_or(done < worlds, |budget| started.elapsed() < budget) {
-        run_seed(first.saturating_add(done), &runtime, &http, &mut tally);
+        run_seed(first.saturating_add(done), &runtime, ports, &mut tally);
         done = done.saturating_add(1);
     }
     let Tally { requests, outcomes } = tally;

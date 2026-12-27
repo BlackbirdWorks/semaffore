@@ -52,7 +52,7 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// Known differences: (case name prefixes, the categories that differ, note). The first entry that has a prefix of the
 /// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
-/// `random_differential.rs` reads the same table; an entry for its cases alone (`random/`) may go unmet in a run.
+/// `random_differential.rs` reads the same table.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["scope/goff-allflags"],
@@ -1905,7 +1905,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         }
     }
     for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
-        if !seen[i] && !prefixes.iter().all(|p| p.starts_with("random/")) {
+        if !seen[i] {
             let _ = writeln!(
                 unexpected,
                 "known difference {prefixes:?} matched no differing case"
