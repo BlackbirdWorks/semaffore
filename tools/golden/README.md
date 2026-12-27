@@ -139,8 +139,8 @@ changes` compares the rows.
 ## Segment ids
 
 `segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw
-id, `normalize`, `maxIdBytes`, the key or the refusal `tooLong` or `empty`) and `code_points.jsonl` (under `trimLower`,
-each Unicode code point whose key as an id is not itself; the test takes the rest as unchanged). The first line of each
+id, `normalize`, `maxIdBytes`, the key or the refusal `tooLong` or `empty`), and calls `resolver.NormalizeID` for
+`code_points.jsonl` (under `trimLower`, each Unicode code point whose key as an id is not itself; the test takes the rest as unchanged). The first line of each
 file names the semaphore version the rows came from. Usage, from `tools/golden/segment_ids`:
 
     GOWORK=off go run . ../../../crates/semaffore/tests/fixtures/segment_ids
