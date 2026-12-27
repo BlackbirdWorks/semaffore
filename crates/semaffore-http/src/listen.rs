@@ -74,6 +74,10 @@ const H2_LOCAL_RESETS: usize = 1024;
 /// by default; a bounded value keeps a peer that vanished from holding a task.
 const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
+/// `firstSettingsTimeout` of the Go `http2` server: the time for the first SETTINGS frame once the preface is in.
+const H2_FIRST_SETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
+/// The length of the header of an HTTP/2 frame: all of an empty SETTINGS frame.
+const H2_FRAME_HEADER: usize = 9;
 /// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
 const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
 /// `rstAvoidanceDelay` of `net/http`: how long a connection that may close with a body unread stays after the end of
@@ -88,8 +92,9 @@ pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct ListenLimits {
-    /// Time to send the request line and the headers; a connection that is slower is closed, with no status. HTTP/1.1
-    /// only: the `http2` server of Go has no header limit either, an h2 connection has the idle limit.
+    /// Time to send the request line and the headers; a connection that is slower is closed, with no status. Over HTTP/2
+    /// no request has a header limit, as in the `http2` server of Go: this is the time to send the connection preface,
+    /// counted after the TLS handshake (cleartext: from the accept), and the first SETTINGS frame then has 2 seconds.
     pub read_header: Duration,
     /// Time to read a whole request, its body included. Slower: the read of the body fails and the handler answers, which
     /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
@@ -549,8 +554,9 @@ async fn stopped(drained: &mut watch::Receiver<bool>) {
     let _ = drained.wait_for(|done| *done).await;
 }
 
-/// Resolves at once for a connection that is closed as soon as the listener stops (`since` is `None`). Else it waits
-/// for the first request of the connection, or until it has had [`UNASKED_AT_STOP`] to send one.
+/// Resolves at once for a connection that is closed as soon as the listener stops (`since` is `None`), and for one that
+/// speaks HTTP/2, which is told with a GOAWAY. Else it waits for the first request of the connection, or until it has had
+/// [`UNASKED_AT_STOP`] to send one.
 async fn may_close(requests: &Requests, since: Option<tokio::time::Instant>) {
     let Some(since) = since else {
         return;
@@ -558,7 +564,7 @@ async fn may_close(requests: &Requests, since: Option<tokio::time::Instant>) {
     let asked = async {
         loop {
             let changed = requests.changed.notified();
-            if requests.begun.load(Ordering::Acquire) > 0 {
+            if requests.begun.load(Ordering::Acquire) > 0 || requests.h2.load(Ordering::Acquire) {
                 return;
             }
             changed.await;
@@ -1761,9 +1767,12 @@ struct Guarded<S> {
     timer: Pin<Box<Sleep>>,
     /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS; otherwise from the whole preface, and never
     /// where HTTP/2 over cleartext is off. There
-    /// no read deadline holds: the idle limit is [`idle_h2`], which frames do not renew.
+    /// no read deadline holds past the opening (see `opening`): the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
+    /// HTTP/2: the bytes received, until the preface and a frame header are in; `None` after that. Until then the read
+    /// deadline holds: the header limit for the preface, then [`H2_FIRST_SETTINGS_TIMEOUT`].
+    opening: Option<usize>,
     /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
     /// `Requests::begun` of that request.
@@ -1803,6 +1812,7 @@ impl<S: Socket> Guarded<S> {
             timer,
             h2,
             sniffed: Vec::new(),
+            opening: Some(0),
             write_seen: 0,
             begun_seen: 0,
             write: None,
@@ -1859,8 +1869,23 @@ impl<S: Socket> Guarded<S> {
             self.h2 = Some(false);
         } else if seen == H2_PREFACE.len() {
             self.h2 = Some(true);
+            self.opened(0, self.sniffed.len());
             self.requests.read_from.store(0, Ordering::Release);
             self.requests.speaks_h2();
+        }
+    }
+
+    /// Takes `count` more bytes of an HTTP/2 connection that had sent `seen`: the whole preface starts the time of the
+    /// first SETTINGS frame, and its header ends the read deadlines. Bytes are counted, not read: `h2` does that.
+    fn opened(&mut self, seen: usize, count: usize) {
+        let now = seen.saturating_add(count);
+        if now >= H2_PREFACE.len().saturating_add(H2_FRAME_HEADER) {
+            self.opening = None;
+            return;
+        }
+        self.opening = Some(now);
+        if seen < H2_PREFACE.len() && now >= H2_PREFACE.len() {
+            self.arm(H2_FIRST_SETTINGS_TIMEOUT);
         }
     }
 
@@ -1987,7 +2012,20 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         if self.h2 == Some(true) {
-            return Pin::new(&mut self.inner).poll_read(cx, buf);
+            let Some(seen) = self.opening else {
+                return Pin::new(&mut self.inner).poll_read(cx, buf);
+            };
+            let before = buf.filled().len();
+            return match Pin::new(&mut self.inner).poll_read(cx, buf) {
+                Poll::Ready(read) => {
+                    self.opened(seen, buf.filled().len().saturating_sub(before));
+                    Poll::Ready(read)
+                }
+                Poll::Pending if self.poll_deadline(cx) => {
+                    Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
+                }
+                Poll::Pending => Poll::Pending,
+            };
         }
         self.requests.reader.register(cx.waker());
         if self.requests.active.load(Ordering::Acquire) > 0 {
