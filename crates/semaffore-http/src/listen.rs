@@ -2199,7 +2199,7 @@ struct Conn<I> {
     stream: I,
     peer: SocketAddr,
     h2: Option<bool>,
-    /// The accept of a connection that a stop gives time to send its first request (TLS over HTTP/1.1).
+    /// The accept of a connection that a stop gives time to send its first request (cleartext, and TLS over HTTP/1.1).
     unasked_since: Option<tokio::time::Instant>,
 }
 
