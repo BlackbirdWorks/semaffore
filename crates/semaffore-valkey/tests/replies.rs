@@ -63,6 +63,10 @@ struct Script {
     /// The replies to the next `SSCAN`s and `CLIENT ID`s, one each, before `scan` and the usual answer.
     pages: Queue,
     ids: Queue,
+    /// The replies of `INFO server`, in order.
+    runs: Queue,
+    /// What `CLUSTER SLOTS` answers once two `SSCAN`s have arrived.
+    slots_after: Option<String>,
     /// The cursors the `SSCAN`s asked.
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
@@ -225,6 +229,7 @@ fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<LostAns
             next_of(&script.pages)
         }
         "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
+        "INFO" if words.get(1).is_some_and(|word| word == "server") => next_of(&script.runs),
         _ => None,
     };
     reply.map(|raw| LostAnswer::Reply(raw.into_bytes()))
@@ -251,6 +256,23 @@ fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
         .get
         .clone()
         .map(|raw| LostAnswer::Reply(raw.into_bytes()))
+}
+
+/// The reply of one command of a transaction, at `EXEC`.
+fn in_transaction(script: &Script, words: &[String]) -> String {
+    let name = words
+        .first()
+        .map_or_else(String::new, |word| word.to_ascii_uppercase());
+    if let Some(LostAnswer::Reply(raw)) = queued_reply(script, &name, words) {
+        return String::from_utf8_lossy(&raw).into_owned();
+    }
+    if name == "INFO" {
+        return "$10\r\n# Server\r\n\r\n".to_owned();
+    }
+    match &script.element {
+        Some(raw) if is_lookup(words) && scripted(script, words) => raw.clone(),
+        Some(_) | None => usual(words),
+    }
 }
 
 /// Keeps the key of a lookup that arrived outside `MULTI`.
@@ -303,7 +325,11 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
             }
-            let lined = queued_reply(&script, &name, &words);
+            // inside a transaction the line is taken when it runs
+            let lined = queued
+                .is_none()
+                .then(|| queued_reply(&script, &name, &words))
+                .flatten();
             match lined.or_else(|| lost_answer_reply(&script, &name)) {
                 Some(LostAnswer::Close) => return,
                 Some(LostAnswer::Reply(raw)) => {
@@ -319,12 +345,22 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             if silent {
                 continue;
             }
+            let handed_over = script
+                .cursors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+                >= 2;
             let reply = match name.as_str() {
                 "CLUSTER" if cluster.is_some() => script
-                    .slots
+                    .slots_after
+                    .filter(|_| handed_over)
+                    .or(script.slots)
                     .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
                 "HELLO" => hello(cluster.is_some()),
-                "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
+                "INFO" if queued.is_none() => {
+                    "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned()
+                }
                 "PING" => "+PONG\r\n".to_owned(),
                 "MULTI" => {
                     queued = Some(Vec::new());
@@ -348,13 +384,8 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                         "-EXECABORT Transaction discarded because of previous errors.\r\n"
                             .to_owned()
                     } else {
-                        let body: String = items
-                            .iter()
-                            .map(|w| match (&script.element, is_lookup(w)) {
-                                (Some(raw), true) if scripted(&script, w) => raw.clone(),
-                                _ => usual(w),
-                            })
-                            .collect();
+                        let body: String =
+                            items.iter().map(|w| in_transaction(&script, w)).collect();
                         format!("*{}\r\n{body}", items.len())
                     }
                 }
@@ -1680,7 +1711,12 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
     struct Row {
         name: &'static str,
         cluster: bool,
+        /// The one slot range names no host, so the node has no client of its own.
+        unnamed: bool,
+        /// The slot has another primary after the second page.
+        handed_over: bool,
         ids: &'static [&'static str],
+        runs: &'static [char],
         pages: Vec<String>,
         want: (
             Result<Option<HashSet<String>>, StoreError>,
@@ -1701,6 +1737,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "moved at the second page",
             cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: same,
             pages: moved_once(),
             want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
@@ -1708,6 +1747,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "moved at the second page, in a cluster",
             cluster: true,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: same,
             pages: moved_once(),
             want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
@@ -1715,6 +1757,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "another connection at the second page",
             cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: &[":7\r\n", ":8\r\n", ":8\r\n", ":8\r\n"],
             pages: vec![
                 page("5", "ada"),
@@ -1727,6 +1772,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "moved every time",
             cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: same,
             pages: vec![MOVED.to_owned(); 4],
             want: (Err(StoreError::Protocol), &["0", "0", "0"]),
@@ -1734,6 +1782,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "a refusal at the second page",
             cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: same,
             pages: vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
             want: (Err(StoreError::WrongType), &["0", "5"]),
@@ -1741,16 +1792,103 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
         Row {
             name: "a user that may not ask the connection id",
             cluster: false,
+            unnamed: false,
+            handed_over: false,
+            runs: &[],
             ids: &["-NOPERM no\r\n"],
             pages: vec![page("5", "ada"), page("0", "bob")],
             want: (found(&["ada", "bob"]), &["0", "5"]),
+        },
+        Row {
+            name: "a passing error to the connection id keeps the check",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            ids: &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
+            runs: &[],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "the same connection id on another server",
+            cluster: false,
+            unnamed: false,
+            handed_over: false,
+            ids: same,
+            runs: &['a', 'b', 'b', 'b'],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "a slot range with no host is scanned by the cluster client",
+            cluster: true,
+            unnamed: true,
+            handed_over: false,
+            ids: &[],
+            runs: &[],
+            pages: vec![page("5", "ada"), page("0", "bob")],
+            want: (found(&["ada", "bob"]), &["0", "5"]),
+        },
+        Row {
+            name: "the slot has another primary after the last page",
+            cluster: true,
+            unnamed: true,
+            handed_over: true,
+            ids: &[],
+            runs: &[],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "another server answers the cluster client",
+            cluster: true,
+            unnamed: true,
+            handed_over: false,
+            ids: &[],
+            runs: &['a', 'b', 'b', 'b'],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
         },
     ];
     for row in rows {
         let fake = Fake::start_as(row.cluster).await;
         let cursors = Arc::new(Mutex::new(Vec::new()));
         let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
+        let run = |id: char| {
+            let body = format!("# Server\r\nrun_id:{id}\r\n");
+            format!("${}\r\n{body}\r\n", body.len())
+        };
+        let unnamed = |node: &str| {
+            format!(
+                "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+                fake.port,
+                node.repeat(40)
+            )
+        };
         fake.set(Script {
+            slots: row.unnamed.then(|| unnamed("0")),
+            slots_after: row.handed_over.then(|| unnamed("1")),
+            runs: queue(row.runs.iter().map(|id| run(*id)).collect()),
             ids: queue(row.ids.iter().map(|id| (*id).to_owned()).collect()),
             pages: queue(row.pages),
             cursors: Arc::clone(&cursors),

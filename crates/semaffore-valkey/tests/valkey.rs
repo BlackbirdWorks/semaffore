@@ -4363,12 +4363,46 @@ impl Parties {
 }
 
 /// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
-/// misses a member (issue #368).
+/// misses a member (issue #368). Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
+/// redirects, scans.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scan_whose_slot_changes_server_holds_every_member() {
-    for migrate in [false, true] {
+    struct Row {
+        tag: &'static str,
+        migrate: bool,
+        unnamed: bool,
+        extra: &'static str,
+    }
+    let row = |tag, migrate, unnamed, extra| Row {
+        tag,
+        migrate,
+        unnamed,
+        extra,
+    };
+    for Row {
+        tag,
+        migrate,
+        unnamed,
+        extra,
+    } in [
+        row("failed", false, false, ""),
+        row("moved", true, false, ""),
+        row("nohost-failed", false, true, ""),
+        row("nohost-moved", true, true, ""),
+        row("nohost-plain", true, true, ", atomic: false"),
+    ] {
         let wire = Arc::new(Wire::default());
-        let nodes = proxied_cluster(if migrate { "moved" } else { "failed" }, &wire).await;
+        let nodes = proxied_cluster(tag, &wire).await;
+        if unnamed {
+            for (server, _) in &nodes {
+                server.cli(&[
+                    "CONFIG",
+                    "SET",
+                    "cluster-preferred-endpoint-type",
+                    "unknown-endpoint",
+                ]);
+            }
+        }
         let key = default_key("", "big", semaffore_config::Layout::Set);
         let parties = Parties::of(&nodes, slot_of(&key));
         cli_of(
@@ -4386,7 +4420,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
             .iter()
             .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
             .collect();
-        let store = connect(&seeds, "", &GlideOptions::default()).await;
+        let store = connect(&seeds, extra, &GlideOptions::default()).await;
         assert!(store.wait_up(Duration::from_secs(30)).await);
 
         let moved = key.clone();
@@ -4403,9 +4437,45 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
             },
         )
         .await;
-        assert!(complete, "migrate {migrate}: the set was never read");
-        assert!(wire.hand_over.lock().unwrap().is_none(), "no hand-over");
+        assert!(complete, "{tag}: the set was never read");
+        assert!(
+            wire.hand_over.lock().unwrap().is_none(),
+            "{tag}: no hand-over"
+        );
         let missing = all.difference(&read.unwrap()).count();
-        assert_eq!(missing, 0, "migrate {migrate}");
+        assert_eq!(missing, 0, "{tag}");
     }
+}
+
+/// The connection to one node goes silent while the node stays primary: its client is replaced, and the snapshot
+/// follows the store again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_node_connection_is_replaced_in_a_cluster() {
+    let wire = Arc::new(Wire::default());
+    let nodes = proxied_cluster("hush", &wire).await;
+    let key = default_key("", "held", semaffore_config::Layout::Set);
+    let parties = Parties::of(&nodes, slot_of(&key));
+    cli_of(&parties.from, &["SADD", &key, "alice"]);
+    let seeds: Vec<String> = nodes
+        .iter()
+        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+        .collect();
+    let store = connect(&seeds, "", &GlideOptions::default()).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert_eq!(
+        store.members(&key).await,
+        Ok(Some(HashSet::from(["alice".to_owned()])))
+    );
+
+    wire.silenced
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    cli_of(&parties.from, &["SADD", &key, "bob"]);
+    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || store.members(&key).await == Ok(Some(both.clone())),
+    )
+    .await;
+    assert!(followed, "the silent node connection was never replaced");
 }

@@ -8,17 +8,18 @@ use semaffore_core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
     Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
-    ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore,
-    Via, backoff,
+    ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT,
+    ValkeyStore, Via, backoff,
     errors::{classify, is_no_primary},
     reply_error,
+    shards::primary_of,
     slots::slot_of,
     unanswered,
 };
@@ -48,15 +49,26 @@ impl Drop for Timed<'_> {
 struct Awaited<'a> {
     store: Option<&'a ValkeyStore>,
     client: &'a Arc<Client>,
+    /// The node the client is of; `None` for the client of the connection.
+    shard: Option<&'a Shard<GlideNode>>,
     sent: Instant,
 }
 
 impl Drop for Awaited<'_> {
     fn drop(&mut self) {
-        if let Some(store) = self.store {
-            store
-                .remake
-                .unanswered(self.client, self.sent.elapsed(), store.lookup_timeout);
+        let Some(store) = self.store else {
+            return;
+        };
+        let (waited, bound) = (self.sent.elapsed(), store.lookup_timeout);
+        match self.shard {
+            // a node that refuses connections is not a silent one
+            Some(shard) if shard.is_down() => {}
+            Some(shard) => {
+                store
+                    .remake
+                    .node_unanswered(shard.glide(), self.client, waited, bound);
+            }
+            None => store.remake.unanswered(self.client, waited, bound),
         }
     }
 }
@@ -178,7 +190,22 @@ impl ValkeyStore {
             Via::Slot(shard) | Via::Node(shard) => Some(shard),
         };
         if let Some(shard) = shard {
-            match shard.send(pipeline).await {
+            let client = shard.glide().client.load_full();
+            let mut call = Awaited {
+                store: Some(self),
+                client: &client,
+                shard: Some(shard),
+                sent: Instant::now(),
+            };
+            let sent = shard.send(pipeline).await;
+            if !matches!(sent, Sent::Answer(Err(GlideError::Timeout(_)))) {
+                call.store = None;
+            }
+            drop(call);
+            if matches!(sent, Sent::Answer(Ok(_)) | Sent::Redirected(_)) {
+                shard.glide().stall.answered();
+            }
+            match sent {
                 Sent::Answer(answer) => return answer,
                 // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
                 // once more, and the caller of a batch of a node sends the commands that were told so
@@ -194,6 +221,7 @@ impl ValkeyStore {
         let mut call = Awaited {
             store: Some(self),
             client: &client,
+            shard: None,
             sent: Instant::now(),
         };
         let result = Self::run_on(&client, pipeline, inline).await;
@@ -685,6 +713,14 @@ impl ValkeyStore {
     /// One scan on one server. In a cluster it runs on the client of the node that owns the slot, which follows no
     /// redirect (the cluster client would send the cursor to the next node). With replica reads there is no such
     /// client, and the scan is left to the client's routing.
+    ///
+    /// With no client for the owner (a node with no host in `CLUSTER SLOTS`, a client that could not be made, no slot
+    /// table) the cluster client scans. It follows redirects, so: each page goes in one transaction with `INFO
+    /// server`, whose run id names the server that answered; and the primary of the slot is read before the first
+    /// page and after the last, and a change throws the scan away. Where the transaction or `INFO` is refused there is
+    /// the second check only, which misses a key moved by a migration that has not ended. The transaction is used
+    /// whatever `atomic` says: it is also how the cluster client learns of a redirect here (a pipeline without one
+    /// gets `MOVED` back until the client's own slot check).
     async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
         self.phases
             .ready()
@@ -692,32 +728,28 @@ impl ValkeyStore {
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();
         let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
-        let owner = match *client {
-            Client::Cluster(_) if primary => Some(self.scan_owner(key, &client, again).await?),
-            Client::Cluster(_) | Client::Standalone(_) => None,
+        let cluster = matches!(*client, Client::Cluster(_));
+        let owner = if cluster && primary {
+            self.scan_owner(key, &client, again).await
+        } else {
+            None
+        };
+        let unpinned = cluster && primary && owner.is_none();
+        let slot = slot_of(key);
+        let before = if unpinned {
+            primary_of(&client, slot, self.io_timeout).await
+        } else {
+            None
         };
         let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
         let mut scan = Scan::default();
-        let mut connection = None;
+        let mut server = None;
         loop {
             let first = scan == Scan::default();
             let cursor = scan.cursor().to_string();
             let count = SCAN_COUNT.to_string();
-            // the id of the connection the page came over: a reconnect may have reached another server
-            let ask = primary && !self.client_id_refused.load(Ordering::Relaxed);
-            let mut pipeline = pipe();
-            if ask {
-                pipeline.cmd("CLIENT").arg("ID");
-            }
-            pipeline
-                .cmd("SSCAN")
-                .arg(key)
-                .arg(&cursor)
-                .arg("COUNT")
-                .arg(SCAN_COUNT);
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, via));
-            let page = self.reported(&words, false, send).await;
+            let page = self.scan_page(&words, via, unpinned).await;
             let lost = |err: StoreError| {
                 if owner.is_some() {
                     self.endpoint.shards.doubt();
@@ -729,8 +761,8 @@ impl ValkeyStore {
                     ScanEnd::Failed(err)
                 }
             };
-            let values = match page {
-                Ok(Ok(values)) => values,
+            let (answered, reply) = match page {
+                Ok(Ok(page)) => page,
                 Ok(Err(err)) => {
                     let err = classify(&err);
                     if err == StoreError::Unavailable {
@@ -744,16 +776,7 @@ impl ValkeyStore {
                 }
             };
             self.note(true);
-            let mut values = values.into_iter();
-            let mut id = None;
-            if ask {
-                if let Some(ValkeyValue::Int(found)) = values.next() {
-                    id = Some(found);
-                } else {
-                    self.client_id_refused.store(true, Ordering::Relaxed);
-                }
-            }
-            let reply = values.next().ok_or(ScanEnd::Failed(StoreError::Protocol))?;
+            let reply = reply.ok_or(ScanEnd::Failed(StoreError::Protocol))?;
             if Shards::is_redirect(&reply) {
                 self.endpoint.shards.doubt();
                 return Err(ScanEnd::Moved(StoreError::Protocol));
@@ -766,26 +789,89 @@ impl ValkeyStore {
             }
             let rebuilt =
                 owner.is_none() && !Arc::ptr_eq(&client, &self.endpoint.client.load_full());
-            let reconnected = !first && id.is_some() && connection.is_some() && id != connection;
-            if rebuilt || reconnected {
+            let changed = server.as_ref().is_some_and(|seen| *seen != answered);
+            if rebuilt || changed {
                 return Err(ScanEnd::Moved(StoreError::Unavailable));
             }
-            connection = id;
+            server = Some(answered);
             match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
-                Step::Done(members) => return Ok(members),
+                Step::Done(members) => {
+                    if unpinned && primary_of(&client, slot, self.io_timeout).await != before {
+                        self.endpoint.shards.doubt();
+                        return Err(ScanEnd::Moved(StoreError::Unavailable));
+                    }
+                    return Ok(members);
+                }
             }
         }
     }
 
-    /// The node that owns the slot of a snapshot key. The slots are read when due, and waited for when no owner is
-    /// known: no lookup may ever ask for them on a connection of snapshots alone.
+    /// One `SSCAN` with, in front of it, what names who answers: the run id of the server and, on one server's
+    /// client, the id of the connection (a reconnect may have reached another server). The cluster client
+    /// (`unpinned`) routes a command with no key anywhere, so there the run id goes in a transaction with the scan.
+    async fn scan_page(
+        &self,
+        words: &[Vec<&str>],
+        via: Via<'_>,
+        unpinned: bool,
+    ) -> Result<Result<Page, GlideError>, Elapsed> {
+        let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
+        loop {
+            let run_allowed = !self.run_id_refused.load(Ordering::Relaxed);
+            let atomic = unpinned && run_allowed;
+            let ask_id = primary && !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
+            let ask_run = primary && run_allowed && (atomic || !unpinned);
+            let mut pipeline = pipe();
+            if atomic {
+                pipeline.atomic();
+            }
+            if ask_id {
+                pipeline.cmd("CLIENT").arg("ID");
+            }
+            if ask_run {
+                pipeline.cmd("INFO").arg("server");
+            }
+            let mut scan = pipeline.cmd("SSCAN");
+            for word in words.iter().flatten().skip(1) {
+                scan = scan.arg(*word);
+            }
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, via));
+            let values = match self.reported(words, atomic, send).await {
+                Ok(Ok(values)) => values,
+                // the transaction, or `INFO` in it, is refused: the page is asked again without
+                Ok(Err(err)) if atomic && Failure::is_denied(&err) => {
+                    self.run_id_refused.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                Ok(Err(err)) => return Ok(Err(err)),
+                Err(elapsed) => return Err(elapsed),
+            };
+            let mut values = values.into_iter();
+            let id = if ask_id {
+                asked(values.next(), &self.client_id_refused)
+            } else {
+                None
+            };
+            let run = if ask_run {
+                asked(values.next(), &self.run_id_refused)
+                    .as_ref()
+                    .and_then(run_id)
+            } else {
+                None
+            };
+            return Ok(Ok(((id, run), values.next())));
+        }
+    }
+
+    /// The node that owns the slot of a snapshot key, `None` when no client of it is known. The slots are read when
+    /// due, and waited for when no owner is known: no lookup may ever ask for them on a connection of snapshots alone.
     async fn scan_owner(
         &self,
         key: &str,
         cluster: &Client,
         again: bool,
-    ) -> Result<Arc<Shard<GlideNode>>, ScanEnd> {
+    ) -> Option<Arc<Shard<GlideNode>>> {
         let shards = &self.endpoint.shards;
         let slot = slot_of(key);
         if shards.owner(slot).is_none() {
@@ -802,11 +888,41 @@ impl ValkeyStore {
                 .load(&self.cluster_link, cluster, self.io_timeout)
                 .await;
         }
-        shards
-            .owner(slot)
-            .ok_or(ScanEnd::Failed(StoreError::Unavailable))
+        shards.owner(slot)
     }
 }
+
+/// The reply of a command that names the server; `None` for an error. Only a refusal of the command (`NOPERM`, not
+/// known) stops it being asked: a passing error such as `BUSY` says nothing of the user.
+fn asked(value: Option<ValkeyValue>, refused: &AtomicBool) -> Option<ValkeyValue> {
+    match value {
+        Some(ValkeyValue::ServerError(err)) => {
+            if matches!(
+                ServerReply::of(err.err_code(), err.details()),
+                ServerReply::Denied
+            ) {
+                refused.store(true, Ordering::Relaxed);
+            }
+            None
+        }
+        other => other,
+    }
+}
+
+/// The `run_id` line of `INFO server`: new at each start of a server process.
+fn run_id(info: &ValkeyValue) -> Option<String> {
+    let text = match info {
+        ValkeyValue::BulkString(bytes) => std::str::from_utf8(bytes).ok()?,
+        ValkeyValue::VerbatimString { text, .. } => text,
+        _ => return None,
+    };
+    text.lines()
+        .find_map(|line| line.strip_prefix("run_id:"))
+        .map(str::to_owned)
+}
+
+/// Who answered a page (connection id, run id) and the reply of the `SSCAN`.
+type Page = ((Option<ValkeyValue>, Option<String>), Option<ValkeyValue>);
 
 /// Why a scan did not end.
 enum ScanEnd {

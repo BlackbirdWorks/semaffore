@@ -187,6 +187,42 @@ pub(super) fn spawn(dial: Dial) -> tokio::task::JoinHandle<()> {
     tokio::spawn(dial.run())
 }
 
+/// The span of one try to dial `address`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) fn dial_span(
+    tracer: Option<&crate::DialTracer>,
+    address: Option<&(String, u16)>,
+) -> Option<Box<dyn Span>> {
+    let mut span = tracer?.0.dial("valkey.dial")?;
+    span.set("db.system", Attr::Str("valkey".to_owned()));
+    if let Some((host, port)) = address {
+        span.set("server.address", Attr::Str(host.clone()));
+        span.set("server.port", Attr::Int(i64::from(*port)));
+    }
+    Some(span)
+}
+
+/// Ends the span of a try; a failed one carries the class of the failure, never the text of the client.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) fn end_span(span: Option<Box<dyn Span>>, class: Option<Class>) {
+    let Some(mut span) = span else {
+        return;
+    };
+    match class {
+        Some(class) => {
+            span.set("error.type", Attr::Str(class.word().to_owned()));
+            span.fail(class.word());
+        }
+        None => span.ok(),
+    }
+}
+
 impl Dial {
     /// One dial: the quick look at the address, then the client. The look has the connect timeout of its own, so a
     /// slow handshake that the look passed leaves the client its whole connect timeout (a cluster: GLIDE connects the
@@ -260,27 +296,7 @@ impl Dial {
     /// The span of one try (Go `valkeyotel` `trackDialing`: kind client, the server address, a root when the dial is
     /// background work). The address is the first of the connection, which the try starts with.
     fn span(&self) -> Option<Box<dyn Span>> {
-        let mut span = self.tracer.as_ref()?.0.dial("valkey.dial")?;
-        span.set("db.system", Attr::Str("valkey".to_owned()));
-        if let Some((host, port)) = self.link.addresses.first() {
-            span.set("server.address", Attr::Str(host.clone()));
-            span.set("server.port", Attr::Int(i64::from(*port)));
-        }
-        Some(span)
-    }
-
-    /// Ends the span of a try; a failed one carries the class of the failure, never the text of the client.
-    fn ended(span: Option<Box<dyn Span>>, class: Option<Class>) {
-        let Some(mut span) = span else {
-            return;
-        };
-        match class {
-            Some(class) => {
-                span.set("error.type", Attr::Str(class.word().to_owned()));
-                span.fail(class.word());
-            }
-            None => span.ok(),
-        }
+        dial_span(self.tracer.as_ref(), self.link.addresses.first())
     }
 
     /// One try and, after a failure, the wait for the next; true when the connection is made.
@@ -297,7 +313,7 @@ impl Dial {
                         .load(&self.link, &client, self.bound)
                         .await;
                 }
-                Self::ended(span, None);
+                end_span(span, None);
                 self.endpoint.client.store(Arc::new(client));
                 self.phases.set(Phase::Up);
                 return true;
@@ -308,7 +324,7 @@ impl Dial {
                     && self.link.addresses.len() == 1
                     && self.static_up().await =>
             {
-                Self::ended(span, None);
+                end_span(span, None);
                 self.phases.set(Phase::Up);
                 return true;
             }
@@ -317,7 +333,7 @@ impl Dial {
         };
         // the cluster client connects every node or none: a node that hangs must not keep the others out
         if self.node_by_node().await {
-            Self::ended(span, None);
+            end_span(span, None);
             self.phases.set(Phase::Up);
             return true;
         }
@@ -325,7 +341,7 @@ impl Dial {
         if !told {
             self.class_the_failure(&err).await;
         }
-        Self::ended(span, Some(self.phases.class()));
+        end_span(span, Some(self.phases.class()));
         self.waiter.wait(self.retry).await;
         false
     }

@@ -7,16 +7,25 @@
 //! the promoted replica. semaphore's library (`valkey-go`) closes a connection whose ping is not answered in
 //! `ConnWriteTimeout` and dials again.
 
+use semaffore_core::Class;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::{Client, Endpoint, Link, Owned, errors::is_no_primary};
+use crate::{
+    Client, DialTracer, Endpoint, GlideNode, Link, Owned,
+    connector::{dial_span, end_span},
+    dial::Dial,
+    errors::{classify_check, is_no_primary},
+    shards::connect_now,
+};
 
-/// The unanswered calls that make a client be made again: one or two come of a slow moment. They are counted with no
-/// window, so a segment read once in an hour still gets there.
+/// The unanswered calls that make a client be made again: one or two come of a slow moment.
 const CALLS: u32 = 3;
+/// An unanswered call this long after the one before it starts the count again: faults hours apart are not one stall.
+/// Long, so that a segment read every few minutes still gets to [`CALLS`].
+const FORGET: Duration = Duration::from_mins(10);
 /// A call that was not answered for this long counts for [`CALLS`]: far past what a serving node takes, and the usage
 /// flush then needs one bound of its own, not three.
 const LONG: Duration = Duration::from_secs(5);
@@ -36,6 +45,8 @@ pub(super) struct Stall {
     running: AtomicBool,
     /// When the last one was begun, in milliseconds after `epoch`, plus one; zero for never.
     made: AtomicU64,
+    /// When the last unanswered call was counted, in the same form.
+    last: AtomicU64,
     epoch: OnceLock<Instant>,
 }
 
@@ -55,6 +66,14 @@ impl Stall {
     /// Counts a call that was not answered after `waited`. True when the client is to be made again: the one caller
     /// that gets it makes it, and calls [`Self::done`] after.
     fn unanswered(&self, now: Instant, waited: Duration) -> bool {
+        let epoch = *self.epoch.get_or_init(|| now);
+        let at = u64::try_from(now.saturating_duration_since(epoch).as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let last = self.last.swap(at, Ordering::Relaxed);
+        if last != 0 && u128::from(at.saturating_sub(last)) > FORGET.as_millis() {
+            self.count.store(0, Ordering::Relaxed);
+        }
         let add = if waited >= LONG { CALLS } else { 1 };
         let count = self
             .count
@@ -63,10 +82,6 @@ impl Stall {
         if count < CALLS || self.running.swap(true, Ordering::AcqRel) {
             return false;
         }
-        let epoch = *self.epoch.get_or_init(|| now);
-        let at = u64::try_from(now.saturating_duration_since(epoch).as_millis())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
         let made = self.made.load(Ordering::Relaxed);
         if made != 0 && u128::from(at.saturating_sub(made)) < PAUSE.as_millis() {
             self.running.store(false, Ordering::Release);
@@ -83,11 +98,11 @@ impl Stall {
 }
 
 /// The claim on the one client that is being made: given back however its task ends.
-struct Claim(Arc<Endpoint>);
+struct Claim(Arc<Stall>);
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        self.0.stall.done();
+        self.0.done();
     }
 }
 
@@ -102,6 +117,7 @@ pub(super) struct Remaker {
     pub(super) link: Link,
     pub(super) name: String,
     pub(super) task: Arc<Owned>,
+    pub(super) tracer: Option<DialTracer>,
 }
 
 /// The new client, `None` when it is not made within `bound`: GLIDE bounds each connection, not the whole connect of a
@@ -126,17 +142,79 @@ impl Remaker {
         if !self.endpoint.stall.unanswered(Instant::now(), waited) {
             return;
         }
-        let claim = Claim(Arc::clone(&self.endpoint));
+        let claim = Claim(Arc::clone(&self.endpoint.stall));
+        let endpoint = Arc::clone(&self.endpoint);
+        let tracer = self.tracer.clone();
         let mut link = self.link.clone();
         link.read_only_endpoint |= self.endpoint.read_only.load(Ordering::Relaxed);
         let name = self.name.clone();
         let old = Arc::clone(client);
         self.task.keep(runtime.spawn(async move {
-            Self::make(&claim.0, &link, &name, &old).await;
+            let span = dial_span(tracer.as_ref(), link.addresses.first());
+            let class = Self::make(&endpoint, &link, &name, &old).await;
+            end_span(span, class);
+            drop(claim);
         }));
     }
 
-    async fn make(endpoint: &Endpoint, link: &Link, name: &str, old: &Arc<Client>) {
+    /// Counts a call on the client of one node that was not answered, by the same rules, and makes that client again
+    /// in a task of the node.
+    pub(super) fn node_unanswered(
+        &self,
+        node: &Arc<GlideNode>,
+        client: &Arc<Client>,
+        waited: Duration,
+        bound: Duration,
+    ) {
+        if !Stall::counts(waited, bound) || !Arc::ptr_eq(client, &node.client.load_full()) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if !node.stall.unanswered(Instant::now(), waited) {
+            return;
+        }
+        let claim = Claim(Arc::clone(&node.stall));
+        let made = Arc::clone(node);
+        let tracer = self.tracer.clone();
+        let link = self.link.clone();
+        let name = self.name.clone();
+        node.remake.keep(runtime.spawn(async move {
+            let span = dial_span(tracer.as_ref(), Some(&made.address));
+            let class = Self::make_node(&made, &link, &name).await;
+            end_span(span, class);
+            drop(claim);
+        }));
+    }
+
+    /// The class of the failure, `None` when the client of the node was made.
+    async fn make_node(node: &GlideNode, link: &Link, name: &str) -> Option<Class> {
+        if let Some(client) = connect_now(link, &node.address, link.connect_timeout).await {
+            node.client.store(Arc::new(client));
+            node.stall.answered();
+            tracing::info!(connection = %name, "the valkey client of a node was made again: calls had no answer");
+            return None;
+        }
+        tracing::warn!(connection = %name, "the valkey client of a node could not be made again");
+        // the client tells no cause: the relay's own dial does
+        match Dial::of(
+            std::slice::from_ref(&node.address),
+            None,
+            link.connect_timeout,
+        ) {
+            Some(dial) => Some(dial.class().await.unwrap_or(Class::Timeout)),
+            None => Some(Class::Timeout),
+        }
+    }
+
+    /// The class of the failure, `None` when the client was made.
+    async fn make(
+        endpoint: &Endpoint,
+        link: &Link,
+        name: &str,
+        old: &Arc<Client>,
+    ) -> Option<Class> {
         // the connect of a cluster is the question for the slots, the seeds and the nodes, as at the start
         let bound = match **old {
             Client::Cluster(_) => link.connect_timeout.saturating_mul(3),
@@ -164,11 +242,19 @@ impl Remaker {
         match made {
             Some(Ok(Some(client))) => {
                 endpoint.client.store(Arc::new(client));
+                // what was counted on the old client says nothing of this one
+                endpoint.stall.answered();
                 tracing::info!(connection = %name, "the valkey client was made again: calls had no answer");
+                None
             }
-            Some(Ok(None)) => {}
-            Some(Err(_)) | None => {
+            Some(Ok(None)) => None,
+            Some(Err(err)) => {
                 tracing::warn!(connection = %name, "the valkey client could not be made again");
+                Some(classify_check(&err))
+            }
+            None => {
+                tracing::warn!(connection = %name, "the valkey client could not be made again");
+                Some(Class::Timeout)
             }
         }
     }
@@ -221,6 +307,16 @@ mod tests {
                     (0, 100, false),
                 ],
                 want: &[false, false, false, false],
+            },
+            Case {
+                name: "calls far apart are not one stall",
+                calls: &[(0, 100, false), (1, 100, false), (602, 100, false)],
+                want: &[false, false, false],
+            },
+            Case {
+                name: "a segment read every few minutes",
+                calls: &[(0, 100, false), (300, 100, false), (600, 100, false)],
+                want: &[false, false, true],
             },
             Case {
                 name: "no second client within the pause",

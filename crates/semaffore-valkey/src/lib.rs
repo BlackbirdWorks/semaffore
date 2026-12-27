@@ -195,6 +195,8 @@ pub struct ValkeyStore {
     remake: Remaker,
     /// The user may not run `CLIENT ID`: scans do without it, and it is not asked again.
     client_id_refused: AtomicBool,
+    /// The same of `INFO server`, and of the transaction that holds it where no node is known.
+    run_id_refused: AtomicBool,
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
@@ -233,8 +235,14 @@ type Address = (String, u16);
 
 /// The node client of GLIDE, and the relay's own dial of its address.
 struct GlideNode {
-    client: Client,
+    /// Made again when its calls are not answered.
+    client: ArcSwap<Client>,
+    address: Address,
     dial: Option<Dial>,
+    /// The unanswered calls of the client.
+    stall: Arc<Stall>,
+    /// The task that makes the client again; ended with the connection.
+    remake: Owned,
 }
 
 /// Which primary owns which slots, and the shard of each.
@@ -264,7 +272,7 @@ struct Endpoint {
     /// The clients of the primaries of a cluster.
     shards: Shards,
     /// The unanswered calls of the client.
-    stall: Stall,
+    stall: Arc<Stall>,
 }
 
 impl Endpoint {

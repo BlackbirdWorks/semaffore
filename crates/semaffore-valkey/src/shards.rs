@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::{
-    Address, Client, GlideError, GlideNode, Link, ReadFrom, Shards, Table, ValkeyStore,
+    Address, Client, GlideError, GlideNode, Link, Owned, ReadFrom, Shards, Table, ValkeyStore,
     ValkeyValue, dial, pipe, reply::slot_ranges, reply_code,
 };
 
@@ -224,7 +224,10 @@ impl Node for GlideNode {
         &'a self,
         pipeline: &'a glide::pipeline::Pipeline,
     ) -> BoxFuture<'a, Result<Vec<ValkeyValue>, GlideError>> {
-        Box::pin(ValkeyStore::run_on(&self.client, pipeline, true))
+        Box::pin(async move {
+            let client = self.client.load_full();
+            ValkeyStore::run_on(&client, pipeline, true).await
+        })
     }
 
     fn dial(&self) -> BoxFuture<'_, Option<Class>> {
@@ -235,6 +238,46 @@ impl Node for GlideNode {
             }
         })
     }
+}
+
+impl Shard<GlideNode> {
+    /// The connection to the node, to count its unanswered calls.
+    pub(super) const fn glide(&self) -> &Arc<GlideNode> {
+        &self.node
+    }
+}
+
+/// The primary of the slot as `CLUSTER SLOTS` says it, whole (host, port, node id), also when it has no host to
+/// make a client for. `None` when it cannot be read.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) async fn primary_of(client: &Client, slot: u16, bound: Duration) -> Option<ValkeyValue> {
+    let mut pipeline = pipe();
+    pipeline.cmd("CLUSTER").arg("SLOTS");
+    let replies: Result<Vec<ValkeyValue>, GlideError> = tokio::time::timeout(bound, async {
+        match client {
+            Client::Standalone(client) => pipeline.query_async(client).await,
+            Client::Cluster(client) => pipeline.query_async(client).await,
+        }
+    })
+    .await
+    .ok()?;
+    let ValkeyValue::Array(ranges) = replies.ok()?.into_iter().next()? else {
+        return None;
+    };
+    ranges.into_iter().find_map(|range| match range {
+        ValkeyValue::Array(fields) => match fields.as_slice() {
+            [ValkeyValue::Int(low), ValkeyValue::Int(high), primary, ..]
+                if (*low..=*high).contains(&i64::from(slot)) =>
+            {
+                Some(primary.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// Clears the mark of a slot read however it ends, a panic included: a mark that stays would stop every later read.
@@ -279,6 +322,7 @@ impl Shards {
             return;
         };
         for shard in table.shards.values() {
+            shard.node.remake.end().await;
             shard.close().await;
         }
     }
@@ -363,8 +407,9 @@ impl Shards {
             .iter()
             .flat_map(|table| table.shards.values())
             .filter(|shard| !shard.is_down())
-            .map(|shard| &shard.node.client);
-        for client in known.chain([cluster]) {
+            .map(|shard| shard.node.client.load_full())
+            .collect::<Vec<_>>();
+        for client in known.iter().map(AsRef::as_ref).chain([cluster]) {
             if let Ok(Ok(found)) = tokio::time::timeout(bound, slots(client)).await
                 && !found.is_empty()
             {
@@ -393,7 +438,13 @@ impl Shards {
                 let client = connect(link, &address, bound).await?;
                 let dial =
                     dial::Dial::of(std::slice::from_ref(&address), None, link.connect_timeout);
-                let node = GlideNode { client, dial };
+                let node = GlideNode {
+                    client: ArcSwap::from_pointee(client),
+                    address: address.clone(),
+                    dial,
+                    stall: Arc::default(),
+                    remake: Owned::default(),
+                };
                 let shard = Shard::new(node, Arc::clone(&self.waiter));
                 Some((address, Arc::new(shard)))
             }
@@ -413,7 +464,11 @@ fn one_node(link: &Link, node: &Address) -> Link {
 }
 
 /// The connected client of one node, `None` when it is not made within `bound`.
-async fn connect_now(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) async fn connect_now(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
     tokio::time::timeout(bound, Box::pin(one_node(link, node).standalone(false)))
         .await
         .ok()?
