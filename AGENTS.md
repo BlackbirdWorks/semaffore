@@ -61,7 +61,7 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
    - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
      `usage_exporter` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
    - The root `Cargo.toml` (`members`, step 1) and `crates/semaffore/Cargo.toml`.
-   - An exporter also changes: `semaffore-config/src/bootstrap.rs` (an `ExporterKind` variant and any new key of
+   - An exporter also changes: `semaffore-config/src/bootstrap/exporters.rs` (an `ExporterKind` variant and any new key of
      `Exporter`), `rules.rs` (`exporters` and `exporter_bounds` hold the rules and texts of the valkey kind only),
      `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`) and `wire.rs` (`build_foo_usage_sink` and its arm in
      `usage_exporter`).
