@@ -98,13 +98,21 @@ impl Segments {
         };
         // a panic is logged and leaves the lookups without an answer, as a stop that ends the call does
         let end = self.states.end.clone();
-        let run = async move { end.run_until_cancelled(call.run()).await };
-        let task = self
-            .states
-            .calls
-            .spawn(guarded("segment lookup", run).in_current_span());
+        // the misses are of one connection: the state of any of their segments is its state
+        let asked = call.store.as_ref().and_then(|_| call.asked.first());
+        let counted = asked.map(|asked| Arc::clone(&asked.segment));
+        let run = async move {
+            let ended = guarded("segment lookup", end.run_until_cancelled(call.run())).await;
+            if ended.is_none()
+                && let Some(segment) = counted
+            {
+                segment.state.count_store_error();
+            }
+            ended.flatten()
+        };
+        let task = self.states.calls.spawn(run.in_current_span());
         async move {
-            let ended = task.await.ok().flatten().flatten();
+            let ended = task.await.ok().flatten();
             let (tally, states) = ended.unwrap_or_else(|| {
                 let tally = SegmentTally {
                     store_calls: sent,

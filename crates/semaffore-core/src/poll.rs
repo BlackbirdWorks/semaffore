@@ -310,7 +310,12 @@ pub async fn run_bounded(
     let retry = async {
         loop {
             tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            match store.check().await {
+            // this runs in the poller task: a panic that left it would stop flag loading
+            let Some(check) = crate::guard::guarded("connection check", store.check()).await else {
+                waiter.wait(CHECK_RETRY_EVERY).await;
+                continue;
+            };
+            match check {
                 Check::Passed => return Check::Passed,
                 Check::Failed(class, detail) => {
                     let cures = if gated {

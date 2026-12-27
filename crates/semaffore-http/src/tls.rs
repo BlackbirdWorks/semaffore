@@ -30,7 +30,7 @@ use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
-use semaffore_core::Waiter;
+use semaffore_core::{Waiter, guarded, pause};
 use semaffore_eval::Clock;
 use serde::Serialize;
 
@@ -384,6 +384,9 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
+/// The name of the reload in the line of a panic.
+const RELOAD: &str = "tls certificate reload";
+
 /// What [`Identity::keep_fresh`] watches.
 enum Watched {
     Files {
@@ -561,7 +564,7 @@ impl Identity {
 
     /// Look at the files every `interval` (and renew a generated certificate that is due), until the future is dropped.
     /// A pair that does not load keeps the last good one; the same bad content is told once. The lines hold no path and
-    /// no key material.
+    /// no key material. A panic of a look, a renewal or the waiter is logged and the loop goes on.
     pub async fn keep_fresh(&self, waiter: &dyn Waiter, interval: Duration) -> Infallible {
         let mut last = match &self.watched {
             Watched::Files { last, .. } => Some(last.clone()),
@@ -572,16 +575,20 @@ impl Identity {
             if matches!(self.watched, Watched::Static) {
                 std::future::pending::<()>().await;
             }
-            waiter.wait(interval).await;
-            match &self.watched {
-                Watched::Files {
-                    cert_file,
-                    key_file,
-                    ..
-                } => self.look(cert_file, key_file, &mut last, &mut told).await,
-                Watched::SelfSigned(spec) => self.renew(spec),
-                Watched::Static => {}
-            }
+            pause(RELOAD, waiter, interval).await;
+            // a panic keeps the last good certificate: the swap is one store, and the next tick looks again
+            let round = async {
+                match &self.watched {
+                    Watched::Files {
+                        cert_file,
+                        key_file,
+                        ..
+                    } => self.look(cert_file, key_file, &mut last, &mut told).await,
+                    Watched::SelfSigned(spec) => self.renew(spec),
+                    Watched::Static => {}
+                }
+            };
+            guarded(RELOAD, round).await;
         }
     }
 
