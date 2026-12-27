@@ -372,7 +372,7 @@ impl Loader {
         );
         let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
         touched.extend(taken.flatten().map(|copy| copy.id.clone()));
-        self.reads.retain_named(&touched);
+        self.reads.history.retain_named(&touched);
         let set_files = &self.set_files;
         self.objects
             .retain_touched(&touched, |id| set_files.contains_key(id));

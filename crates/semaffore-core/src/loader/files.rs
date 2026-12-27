@@ -17,6 +17,7 @@ use super::SetSource;
 use super::UnknownFields;
 use super::cut;
 use super::date_of;
+use super::history::ReadEnd;
 use super::label;
 use super::parse_of;
 use super::parsing::parse_flags;
@@ -100,7 +101,7 @@ impl Loader {
             // asked for before in this round: what failed then is not read now either
             self.unread.note(connection, Some(&known));
             // another pass may have asked for it, with other reads
-            self.reads.note_read(&ask_id, Some(&known));
+            self.reads.history.read(&ask_id, ReadEnd::of(Some(&known)));
             return Some((Err(known), under_keys));
         }
         let ask = slow::Ask {
@@ -128,7 +129,9 @@ impl Loader {
         } else {
             self.reads.read(ask, source, &self.status).await
         };
-        self.reads.note_read(&ask_id, outcome.as_ref().err());
+        self.reads
+            .history
+            .read(&ask_id, ReadEnd::of(outcome.as_ref().err()));
         // the source refused: nothing more is asked of it ahead of the pass
         if matches!(outcome, Err(SourceError::Throttled)) {
             self.reads.refused();

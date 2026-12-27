@@ -1,5 +1,6 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
+use super::history::ReadEnd;
 use super::{
     Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
 };
@@ -334,7 +335,7 @@ impl Loader {
         };
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
             let id = (connection.to_owned(), prefix.to_owned());
-            self.reads.note_read(&id, Some(&SourceError::StartCut));
+            self.reads.history.read(&id, ReadEnd::Unfinished);
             self.starting.was_cut(id);
         }
         // a key the store did not describe is read next, and that read says why; it is no success of the connection
@@ -444,7 +445,9 @@ impl Loader {
         if let (None, Some(prefix)) = (key, prefix)
             && keys <= self.bound_of(connection, prefix)
         {
-            self.reads.forget_unlisted(connection, prefix, &found);
+            self.reads
+                .history
+                .forget_unlisted(connection, prefix, &found);
         }
         if key.is_none() {
             found.retain(|o| is_listed(&o.key));

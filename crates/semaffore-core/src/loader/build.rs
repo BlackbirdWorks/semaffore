@@ -196,9 +196,9 @@ impl Loader {
         if previous.is_none() {
             if missed.is_none() {
                 // the listing answered: there is no such object
-                self.reads.gone(&file_id);
+                self.reads.history.forget(&file_id);
             }
-            lacks.unread |= self.reads.never_read(&file_id);
+            lacks.unread |= self.reads.history.unfinished(&file_id);
         }
         let problem = missed.map_or_else(
             || (ProblemKind::Missing, "the object does not exist".to_owned()),
@@ -537,7 +537,7 @@ impl Loader {
                     self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
                 } else {
                     let id = (connection.clone(), info.key.clone());
-                    build.lacks.unread |= self.reads.never_read(&id);
+                    build.lacks.unread |= self.reads.history.unfinished(&id);
                 }
             }
         }

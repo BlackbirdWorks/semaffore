@@ -22,6 +22,7 @@ mod check;
 pub use check::{Finding, Severity};
 mod cut;
 mod files;
+mod history;
 mod listing;
 mod objects;
 mod offload;
