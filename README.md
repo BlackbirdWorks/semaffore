@@ -142,7 +142,7 @@ In this order, with a server ACL user:
 3. Remove the old password (`ACL SETUSER <user> <<old>`).
 
 Connections that are open stay logged in. When one is lost, its redial with the old password is refused, and the relay
-makes a new client with the password of the file once calls go unanswered. Until then lookups follow `onError`.
+makes a new client with the password of the file once calls go unanswered or fail. Until then lookups follow `onError`.
 If the server is changed before the file, the same holds until the file has the new value, and the connection check
 says `auth`. A file that holds nothing or only white space is refused at the start.
 

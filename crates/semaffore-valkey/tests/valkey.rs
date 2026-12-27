@@ -4790,6 +4790,22 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
     run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
     assert_eq!(log.lines_with("error=auth cause="), 1, "{}", log.text());
 
+    // a file that is emptied makes no client: never a login without the password
+    std::fs::write(row.file.path(), "\n").unwrap();
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                !answers(&segments, "bob").await
+                    && log.lines_with("password: the secret cannot be read or is empty") > 0
+            }
+        )
+        .await,
+        "no client was tried with the empty file: {}",
+        log.text()
+    );
+
     row.write_file();
     assert!(
         wait_until(
@@ -4803,4 +4819,89 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
     );
     assert_eq!(store.probe().await, Check::Passed);
     row.no_password_in(&log.text());
+}
+
+/// The safe order on a cluster: each node has its own client, and the cluster client has one more.
+#[tokio::test]
+async fn a_rotated_password_file_is_read_again_on_a_cluster() {
+    let log = capture_logs();
+    let (servers, nodes) = cluster("rotate").await;
+    let (old, new) = (password(1), password(2));
+    let each = |rule: &[&str]| {
+        for server in &servers {
+            let mut args = vec!["ACL", "SETUSER", "relay"];
+            args.extend_from_slice(rule);
+            assert_eq!(server.cli(&args), "OK");
+        }
+    };
+    each(&["on", &format!(">{old}"), "~*", "&*", "+@all"]);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &old).unwrap();
+    let extra = format!(
+        ", username: relay, password: {{fromFile: \"{}\"}}",
+        file.path().display()
+    );
+    let store = connect(&nodes, &extra, &GlideOptions::default()).await;
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let set = default_key("", "s", semaffore_config::Layout::Set);
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    // `-c` follows the redirect to the node of the key
+    let on_cluster = |args: &[&str]| {
+        let mut all = vec!["-c"];
+        all.extend_from_slice(args);
+        servers.first().unwrap().cli(&all)
+    };
+    on_cluster(&["SADD", &set, "alice", "bob"]);
+    on_cluster(&["SADD", &snap, "alice"]);
+    on_cluster(&["SET", "snap-version", "1"]);
+    let segments = segments(store, ROTATED);
+    // the exporter has its own client, and no lookup of another store would make it again
+    let sink = usage_sink(
+        connect(&nodes, &extra, &GlideOptions::default()).await,
+        Retention::default(),
+    );
+    export_once(&sink, &[record("s", "a", 3, NOW)]).await;
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(tick_next(&segments).await, 0);
+    assert!(answers(&segments, "alice").await);
+
+    each(&[&format!(">{new}")]);
+    std::fs::write(file.path(), &new).unwrap();
+    each(&[&format!("<{old}")]);
+    for server in &servers {
+        server.cli(&["CLIENT", "KILL", "USER", "relay"]);
+    }
+    export_once(&sink, &[record("s", "a", 4, NOW)]).await;
+
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || { answers(&segments, "bob").await }
+        )
+        .await,
+        "the lookups never answered again: {}",
+        log.text()
+    );
+    on_cluster(&["SADD", &snap, "carol"]);
+    on_cluster(&["SET", "snap-version", "2"]);
+    assert!(
+        wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                tick_next(&segments).await;
+                state(&segments, "snap", "carol").await.0 == SegmentState::Member
+            }
+        )
+        .await,
+        "the snapshot never followed the change: {}",
+        log.text()
+    );
+    assert_eq!(
+        on_cluster(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
+        "7"
+    );
+    assert!(!log.text().contains(&old) && !log.text().contains(&new));
 }

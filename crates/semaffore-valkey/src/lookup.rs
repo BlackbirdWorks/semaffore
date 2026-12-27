@@ -17,13 +17,14 @@ use super::{
     Address, Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES,
     REVIVE_GAP, ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards,
     TIMED_OUT, ValkeyStore, Via, backoff,
-    errors::{classify, is_no_primary},
+    errors::{classify, is_no_primary, reply_code},
     reply_error,
     shards::primary_of,
     slots::slot_of,
     unanswered,
 };
 use crate::{
+    connect::Login,
     connector,
     reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
 };
@@ -141,6 +142,24 @@ impl ValkeyStore {
         }
     }
 
+    /// The cluster client fails a call at once while its redial is refused, with an error of its own (`Connection in
+    /// recovery`, a lost connection) and no word of the login. With a password from a file that can be a rotation, so a
+    /// failure that is no reply of the server counts as an unanswered call towards a new client, which reads the file
+    /// again.
+    fn refused_redial(&self, client: &Arc<Client>, result: &Result<Vec<ValkeyValue>, GlideError>) {
+        let Err(err) = result else {
+            return;
+        };
+        if matches!(**client, Client::Cluster(_))
+            && matches!(self.cluster_link.login, Login::File { .. })
+            && !matches!(err, GlideError::Timeout(_))
+            && reply_code(err).is_none()
+        {
+            self.remake
+                .unanswered(client, self.lookup_timeout, self.lookup_timeout);
+        }
+    }
+
     /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
     /// [`NO_PRIMARY`] when the store comes up as a replica-only endpoint: that error, at this place only, makes the
     /// client again in the static way (one address) and the request is sent once more.
@@ -236,6 +255,7 @@ impl ValkeyStore {
             sent: Instant::now(),
         };
         let result = Self::run_on(&client, pipeline, inline).await;
+        self.refused_redial(&client, &result);
         if !matches!(result, Err(GlideError::Timeout(_))) {
             call.store = None;
         }

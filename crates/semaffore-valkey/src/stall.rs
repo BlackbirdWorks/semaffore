@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 use crate::{
     Client, DialTracer, Endpoint, GlideNode, Link, Owned,
+    connect::PASSWORD_UNREAD,
     connector::{dial_span, end_span},
     dial::Dial,
     errors::{classify_check, is_no_primary},
@@ -267,7 +268,13 @@ impl Remaker {
             Some(Ok(None)) => None,
             Some(Err(err)) => {
                 let class = classify_check(&err);
-                tracing::warn!(connection = %name, error = %class.word(), "the valkey client could not be made again");
+                // only the relay's own text: it names the setting
+                let cause = if err.message() == PASSWORD_UNREAD {
+                    PASSWORD_UNREAD
+                } else {
+                    class.cause()
+                };
+                tracing::warn!(connection = %name, error = %class.word(), cause, "the valkey client could not be made again");
                 Some(class)
             }
             None => {

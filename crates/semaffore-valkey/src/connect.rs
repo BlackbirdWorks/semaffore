@@ -53,7 +53,7 @@ pub enum ValkeyBuildError {
     #[error("connection {0:?}: the address is not host:port")]
     Address(String),
     /// A secret that cannot be read.
-    #[error("connection {0:?}: a secret could not be read")]
+    #[error("connection {0:?}: password: a secret could not be read")]
     Secret(String),
     /// A secret that reads as nothing or only white space: it must never become a login without a password
     /// (semaphore `ResolveCredentials`).
@@ -211,6 +211,13 @@ fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials
     }
 }
 
+/// Why a client was not made: the setting, and nothing of the value.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or is empty";
+
 impl Login {
     /// The credentials of a client that is made now. A file that cannot be read, or holds nothing, makes no client:
     /// never a login without the password.
@@ -225,9 +232,7 @@ impl Login {
                     .flatten()
                     .filter(|password| !password.trim().is_empty())
                     .map(|password| Some(server_credentials(user.as_deref(), password)))
-                    .ok_or_else(|| {
-                        GlideError::Configuration("the password secret cannot be read".to_owned())
-                    })
+                    .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned()))
             }
         }
     }
