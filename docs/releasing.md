@@ -76,7 +76,7 @@ the commit of a release tag, and downloads that release only when its `checksums
 3. In `.github/workflows/`, replace the commit and its `# vX.Y.Z` comment on every `uses:` line of a toolkit action, and
    the two `env` values in every workflow that has them. Change all of them in one pull request. Dependabot leaves toolkit
    alone (`.github/dependabot.yml`): it would change the commit only.
-4. Change the version named in `Taskfile.yml`, `README.md` and `fuzz/README.md`.
+4. Change the version named in `Taskfile.yml`, `docs/development.md` and `fuzz/README.md`.
 
 ## What is published
 

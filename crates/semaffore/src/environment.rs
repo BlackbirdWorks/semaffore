@@ -26,7 +26,15 @@ pub const ENV_SHUTDOWN_DRAIN_DELAY: &str = "SEMAPHORE_SHUTDOWN_DRAIN_DELAY";
 /// `SEMAPHORE_SHUTDOWN_TIMEOUT`.
 pub const ENV_SHUTDOWN_TIMEOUT: &str = "SEMAPHORE_SHUTDOWN_TIMEOUT";
 
-const ALL_VARIABLES: [&str; 8] = [
+/// Every `SEMAPHORE_*` variable that the relay reads; `docs/configuration.md` is held against it.
+///
+/// ```
+/// use semaffore::environment::{ALL_VARIABLES, ENV_CONFIG};
+///
+/// assert!(ALL_VARIABLES.contains(&ENV_CONFIG));
+/// assert!(ALL_VARIABLES.iter().all(|name| name.starts_with("SEMAPHORE_")));
+/// ```
+pub const ALL_VARIABLES: [&str; 8] = [
     ENV_CONFIG,
     ENV_LOG_LEVEL,
     ENV_LOG_FORMAT,
