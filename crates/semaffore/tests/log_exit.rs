@@ -13,15 +13,13 @@ use std::time::Duration;
 
 use semaffore::logs::Output;
 use semaffore_core::Status;
-use semaffore_testhelpers::{scaled, slow_factor, wait_until};
+use semaffore_testhelpers::{test_timeout, wait_until};
 
-/// The bound of a wait for something that must happen.
-const BOUND: Duration = Duration::from_secs(60);
 /// What fills the buffer of standard error before the relay starts.
 const FILL: u8 = b'x';
 
 /// Whether the threads of `pid` are the main one and the writer of the log: the runtime is gone, the process is at its
-/// end. A sanitizer adds a thread of its own.
+/// end. A sanitizer adds a thread of its own, so a third one passes.
 fn at_its_end(pid: u32) -> bool {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
@@ -30,7 +28,7 @@ fn at_its_end(pid: u32) -> bool {
         .filter_map(Result::ok)
         .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
         .collect();
-    names.len() <= if slow_factor() > 1 { 3 } else { 2 }
+    names.len() <= 3
         && names.iter().any(|name| name.starts_with("semaffore-log"))
         && !names.iter().any(|name| name.starts_with("tokio"))
 }
@@ -81,7 +79,7 @@ async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
     drop(command);
     let pid = relay.id();
     let mut exited = None;
-    let came = wait_until(Duration::from_millis(5), BOUND, async || {
+    let came = wait_until(Duration::from_millis(5), async || {
         exited = relay.try_wait().unwrap();
         exited.is_some() || at_its_end(pid)
     })
@@ -90,16 +88,16 @@ async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
     // slow the machine is
     let left = came
         && (exited.is_some()
-            || wait_until(
-                Duration::from_millis(20),
+            || tokio::time::timeout(
                 Duration::from_secs(3),
-                async || {
+                wait_until(Duration::from_millis(20), async || {
                     exited = relay.try_wait().unwrap();
                     exited.is_some()
-                },
+                }),
             )
-            .await);
-    reader.set_read_timeout(Some(scaled(BOUND))).unwrap();
+            .await
+            .is_ok());
+    reader.set_read_timeout(Some(test_timeout())).unwrap();
     let mut bytes = Vec::new();
     let read = reader.read_to_end(&mut bytes);
     let _ = relay.kill();
@@ -159,7 +157,7 @@ async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     let release = release;
     let mut writer = output.writer();
     writer.write_all(b"one\n").unwrap();
-    in_write.recv_timeout(scaled(BOUND)).unwrap();
+    in_write.recv_timeout(test_timeout()).unwrap();
     // one waits in the queue, one finds it full
     writer.write_all(b"two\n").unwrap();
     writer.write_all(b"three\n").unwrap();
@@ -168,7 +166,7 @@ async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     assert_eq!(status.dropped_log_lines(), Some(1));
     let dropping = std::thread::spawn(move || drop(output));
     // the drop counts each time it finds the queue full
-    let asked = wait_until(Duration::from_millis(1), BOUND, async || {
+    let asked = wait_until(Duration::from_millis(1), async || {
         status.dropped_log_lines() > Some(1)
     })
     .await;

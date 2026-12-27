@@ -1147,14 +1147,10 @@ async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_i
         other.container.id()
     );
     held.await.unwrap();
-    let caught_up = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        async || {
-            second.flush(&NoWait).await;
-            second.stats().written() == 12
-        },
-    )
+    let caught_up = wait_until(Duration::from_millis(100), async || {
+        second.flush(&NoWait).await;
+        second.stats().written() == 12
+    })
     .await;
     assert!(caught_up, "the paused store never got its counts");
     assert_eq!(hourly(&other), want("8", "4"));
@@ -1180,14 +1176,10 @@ async fn a_restart_of_one_store_loses_nothing_of_the_other() {
     assert_eq!((second.stats().written(), second.owed_count()), (0, 6));
     let (container, port) = valkey_docker::start_at(&name, port, None).await;
     let other = Server { container, port };
-    let caught_up = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        async || {
-            second.flush(&NoWait).await;
-            second.stats().written() == 6
-        },
-    )
+    let caught_up = wait_until(Duration::from_millis(100), async || {
+        second.flush(&NoWait).await;
+        second.stats().written() == 6
+    })
     .await;
     assert!(caught_up, "the restarted store never got the counts");
     assert_eq!(
