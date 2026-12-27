@@ -23,13 +23,19 @@ struct ObjectEntry {
 /// The object as a segments file.
 #[derive(Debug, Default)]
 struct SegmentsEntry {
-    read: Option<ReadSegments>,
+    content: Option<SegmentsContent>,
+    /// The version whose content was refused (its reason is the refusal of the object).
+    refused: Option<Version>,
+}
+
+/// A segments file that was read valid: its bytes and checksum are not held without it.
+#[derive(Debug)]
+struct SegmentsContent {
+    read: ReadSegments,
     /// The bytes and date, for the cache directory.
     body: Option<DatedBody>,
     /// The checksum of the content, for `/info`.
     digest: Option<ContentDigest>,
-    /// The version whose content was refused (its reason is the refusal of the object).
-    refused: Option<Version>,
 }
 
 /// The one cache of the objects, by connection and key.
@@ -64,15 +70,19 @@ impl ObjectCache {
     }
 
     pub(super) fn segments(&self, id: &ObjectId) -> Option<&ReadSegments> {
-        self.0.get(id)?.segments.read.as_ref()
+        Some(&self.segments_content(id)?.read)
+    }
+
+    fn segments_content(&self, id: &ObjectId) -> Option<&SegmentsContent> {
+        self.0.get(id)?.segments.content.as_ref()
     }
 
     pub(super) fn segments_body(&self, id: &ObjectId) -> Option<&DatedBody> {
-        self.0.get(id)?.segments.body.as_ref()
+        self.segments_content(id)?.body.as_ref()
     }
 
     pub(super) fn segments_digest(&self, id: &ObjectId) -> Option<&ContentDigest> {
-        self.0.get(id)?.segments.digest.as_ref()
+        self.segments_content(id)?.digest.as_ref()
     }
 
     /// Keep a segments file that was read valid; without a `body` the one held stays.
@@ -84,9 +94,12 @@ impl ObjectCache {
         digest: ContentDigest,
     ) {
         let segments = &mut self.entry(id).segments;
-        segments.read = Some(read);
-        segments.body = body.or_else(|| segments.body.take());
-        segments.digest = Some(digest);
+        let held = segments.content.take().and_then(|content| content.body);
+        segments.content = Some(SegmentsContent {
+            read,
+            body: body.or(held),
+            digest: Some(digest),
+        });
     }
 
     /// Keep each part of a segments file that the object does not have yet.
@@ -98,16 +111,20 @@ impl ObjectCache {
         digest: Option<ContentDigest>,
     ) {
         let segments = &mut self.entry(id).segments;
-        segments.read.get_or_insert(read);
-        segments.body = segments.body.take().or(body);
-        segments.digest = segments.digest.take().or(digest);
+        match &mut segments.content {
+            Some(content) => {
+                content.body = content.body.take().or(body);
+                content.digest = content.digest.take().or(digest);
+            }
+            None => segments.content = Some(SegmentsContent { read, body, digest }),
+        }
     }
 
     pub(super) fn segment_ids(&self) -> impl Iterator<Item = &ObjectId> {
         let held = self
             .0
             .iter()
-            .filter(|(_, entry)| entry.segments.read.is_some());
+            .filter(|(_, entry)| entry.segments.content.is_some());
         held.map(|(id, _)| id)
     }
 
