@@ -541,6 +541,10 @@ fn probe_commands(
         out.push(("EXISTS", words(&["EXISTS", key])));
     }
     if !lookups_only {
+        if let Some(key) = &plan.held {
+            out.push(("SCARD", words(&["SCARD", key])));
+            out.push(("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])));
+        }
         for snapshot in &plan.snapshots {
             out.push(match snapshot {
                 SnapshotProbe::Scan(key) => ("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])),

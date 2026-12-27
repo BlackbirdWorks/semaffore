@@ -73,7 +73,8 @@ impl ValkeyStore {
 
     /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
     /// it), then the commands the declared segments of the connection need, each alone: `SMISMEMBER` (and `EXISTS` of a
-    /// checked key) of the set namespaces, `EXISTS` of the keys namespaces, `SSCAN` and `GET` of the snapshots. A
+    /// checked key) of the set namespaces of the lookups, `EXISTS` of the keys namespaces, `SCARD` and `SSCAN` of a
+    /// held lookup set, `SSCAN` and `GET` of the snapshots. A
     /// command the user may not run is [`Class::Permission`]. When the lookups run in a transaction and there is a
     /// lookup command, the same commands run in `MULTI`/`EXEC` (`probeTransaction`): a user that may not run them is
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.

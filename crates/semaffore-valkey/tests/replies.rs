@@ -591,6 +591,7 @@ async fn the_check_reads_an_unknown_command_or_subcommand_as_denied() {
             semaffore_core::ProbeSegment {
                 name: "beta".to_owned(),
                 snapshot: false,
+                hold: false,
                 layout: semaffore_config::Layout::Set,
                 missing: semaffore_config::MissingKey::NotMember,
                 key: "seg:beta".to_owned(),

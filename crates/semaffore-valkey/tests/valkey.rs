@@ -2054,6 +2054,7 @@ fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> Prob
         key: key.to_owned(),
         missing: semaffore_config::MissingKey::NotMember,
         snapshot,
+        hold: false,
         version_key: version_key.map(str::to_owned),
         meta_key: None,
     }
@@ -2092,7 +2093,39 @@ async fn the_start_check_probes_the_commands_the_declared_segments_need() {
     }
     let lookup = seg("lookup", "k:lookup", false, None);
     let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let held = ProbeSegment {
+        hold: true,
+        ..lookup.clone()
+    };
     let rows = [
+        Row {
+            name: "no SCARD with a held lookup set",
+            denied: &["-scard"],
+            extra: "",
+            segments: vec![held.clone()],
+            want: Check::Failed(Class::Permission, "SCARD"),
+        },
+        Row {
+            name: "no SSCAN with a held lookup set",
+            denied: &["-sscan"],
+            extra: "",
+            segments: vec![held],
+            want: Check::Failed(Class::Permission, "SSCAN"),
+        },
+        Row {
+            name: "no SCARD with a lookup set that is not held",
+            denied: &["-scard"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "no SCARD and no SMISMEMBER with a snapshot",
+            denied: &["-scard", "-smismember"],
+            extra: "",
+            segments: vec![snapshot.clone()],
+            want: Check::Passed,
+        },
         Row {
             name: "all allowed",
             denied: &[],
@@ -2153,14 +2186,11 @@ async fn the_start_check_probes_the_commands_the_declared_segments_need() {
             want: Check::Passed,
         },
         Row {
-            name: "explicit atomic, no MULTI, a snapshot (Go probes its set key as a lookup too)",
+            name: "explicit atomic, no MULTI, a snapshot alone: its reads run in no transaction",
             denied: &["-multi", "-exec"],
             extra: ", atomic: true",
             segments: vec![snapshot.clone()],
-            want: Check::Failed(
-                Class::Other,
-                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
-            ),
+            want: Check::Passed,
         },
     ];
     for row in rows {
@@ -5332,4 +5362,68 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
         log.text()
     );
     row.no_password_in(&log.text());
+}
+
+/// Named users with nothing but the grants their segments send: the check passes and the reads work. A snapshot needs
+/// no `SMISMEMBER` and no `SCARD`; a held lookup set is refused at the check without `SCARD`.
+#[tokio::test]
+async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send() {
+    struct Row {
+        user: &'static str,
+        grants: &'static [&'static str],
+        segment: ProbeSegment,
+        want: Check,
+    }
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let held = ProbeSegment {
+        hold: true,
+        ..seg("big", "k:big", false, None)
+    };
+    let server = Server::start("probe-users").await;
+    server.cli(&["SADD", "k:snap", "alice"]);
+    server.cli(&["SADD", "k:big", "alice"]);
+    let password = runtime_password("users");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, &password).unwrap();
+    let rows = [
+        Row {
+            user: "snapshot-only",
+            grants: &["+sscan", "+get"],
+            segment: snapshot,
+            want: Check::Passed,
+        },
+        Row {
+            user: "lookup-no-scard",
+            grants: &["+smismember", "+sscan"],
+            segment: held.clone(),
+            want: Check::Failed(Class::Permission, "SCARD"),
+        },
+        Row {
+            user: "lookup-held",
+            grants: &["+smismember", "+sscan", "+scard"],
+            segment: held,
+            want: Check::Passed,
+        },
+    ];
+    for row in rows {
+        let secret = format!(">{password}");
+        let mut acl = vec!["ACL", "SETUSER", row.user, "on", &secret, "~k:*", "-@all"];
+        acl.extend(["+ping", "+multi", "+exec"]);
+        acl.extend(row.grants);
+        assert_eq!(server.cli(&acl), "OK", "{}", row.user);
+        let store = server
+            .store_with(&format!(
+                ", username: {}, password: {{fromFile: \"{}\"}}",
+                row.user,
+                file.display()
+            ))
+            .await;
+        store.declare(&ProbePlan::of(std::slice::from_ref(&row.segment)));
+        assert_eq!(store.probe().await, row.want, "{}", row.user);
+        if row.want == Check::Passed {
+            let read = store.members(&row.segment.key).await.unwrap().unwrap();
+            assert!(read.contains("alice"), "{}", row.user);
+        }
+    }
 }

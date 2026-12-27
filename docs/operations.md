@@ -159,10 +159,10 @@ What the relay sends, for an ACL user. "Refused" means the user may not run the 
 
 | Command | Sent for | When refused |
 |---|---|---|
-| `SMISMEMBER` | Lookups of the `set` layout. The start check sends it for a set read as a snapshot too. | Required. The start check reports it; lookups follow `onError`. |
+| `SMISMEMBER` | Lookups of the `set` layout. A set read as a snapshot does not need it. | Required for those. The start check reports it; lookups follow `onError`. |
 | `EXISTS` | Lookups of the `keys` layout, and of a set with `missingKey: unknown`. | Required for those, as above. |
-| `SSCAN` | Reading a snapshot. | Required for snapshots: the start check reports it, and the last set is kept. |
-| `SCARD` | The size of a set before a snapshot reads it. | Required for snapshots. The start check does not try it. |
+| `SSCAN` | Reading a snapshot, and a lookup set held in memory (`lru.hold`, on by default). | Required for those: the start check reports it. A snapshot keeps the last set; a held set is dropped after its `ttl` and lookups go to the store. |
+| `SCARD` | The size of a lookup set, before it is held in memory. A snapshot does not need it. | Required unless `lru.hold` is `false`: the start check reports it, and without it no set is held. |
 | `GET` | The version key of a segment that declares one. | Required for those: the start check reports it. |
 | `HMGET` | The metadata hash (`:meta`), [what the segment writer records](segments.md#what-the-segment-writer-records). | Optional. The relay stops following the metadata, with one warning (tests `a_user_without_hmget_turns_the_following_off`, `the_start_check_turns_the_metadata_off_when_hmget_is_denied`). |
 | `MULTI`, `EXEC` | A lookup that runs as one transaction ([`atomic`](configuration.md#valkey)). | Optional while `atomic` is unset: lookups go on without a transaction, with one warning, and it is tried again after 1 minute, then less often, up to every 15 minutes (tests `a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again`, `a_user_without_exec_only_falls_back_to_the_plain_call`). With `atomic: true`, an error. |

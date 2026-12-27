@@ -994,6 +994,7 @@ impl Segments {
                     key: lookup.spec.key.clone(),
                     missing: lookup.spec.missing,
                     snapshot: false,
+                    hold: lookup.holds(),
                     version_key: None,
                     meta_key: lookup.spec.meta_key.clone(),
                 });
@@ -1008,6 +1009,7 @@ impl Segments {
                     key: snap.spec.key.clone(),
                     missing: snap.spec.missing,
                     snapshot: true,
+                    hold: false,
                     version_key: match &snap.spec.version {
                         SnapshotVersion::Key(key) => Some(key.clone()),
                         SnapshotVersion::Fixed | SnapshotVersion::Always => None,

@@ -1,5 +1,7 @@
 //! What the start check of a connection asks of the store: the commands that the segments of the connection need (port
-//! of semaphore `redisproto.ProbeKeys`, `SnapshotProbes` and `PlanProbes`).
+//! of semaphore `redisproto.ProbeKeys`, `SnapshotProbes` and `PlanProbes`). Unlike semaphore, only the commands that
+//! the segments will send are asked for: none of the lookup commands for a snapshot, and `SCARD` and `SSCAN` for a
+//! lookup set that is held in memory.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -24,6 +26,8 @@ pub struct ProbeSegment {
     pub missing: MissingKey,
     /// The segment is read as a snapshot.
     pub snapshot: bool,
+    /// A lookup set that is held whole in memory when it fits: it is counted (`SCARD`) and then scanned (`SSCAN`).
+    pub hold: bool,
     /// The declared version key, if any.
     pub version_key: Option<String>,
     /// The key of the metadata of the segment writer, when the segment follows it.
@@ -46,6 +50,8 @@ pub struct ProbePlan {
     pub sets: Vec<(String, bool)>,
     /// The member keys of the keys layout: `EXISTS key`.
     pub keys: Vec<String>,
+    /// The key of the first held lookup set (by name): `SCARD key`, then `SSCAN key 0 COUNT 1`.
+    pub held: Option<String>,
     /// The snapshot reads.
     pub snapshots: Vec<SnapshotProbe>,
     /// The metadata key of the first segment (by name) that follows it: the `HMGET` of `probeMeta` reads it.
@@ -68,6 +74,7 @@ impl ProbePlan {
     ///     key: "seg:vip".to_owned(),
     ///     missing: MissingKey::NotMember,
     ///     snapshot: false,
+    ///     hold: true,
     ///     version_key: None,
     ///     meta_key: None,
     /// }]);
@@ -81,8 +88,10 @@ impl ProbePlan {
             by_name.insert(segment.name.as_str(), segment);
         }
         let ordered: Vec<&ProbeSegment> = by_name.values().copied().collect();
-        let (sets, keys) = namespaces(&ordered);
-        let rules: HashSet<bool> = ordered
+        // a snapshot is never looked up by id
+        let lookups: Vec<&ProbeSegment> = ordered.iter().copied().filter(|s| !s.snapshot).collect();
+        let (sets, keys) = namespaces(&lookups);
+        let rules: HashSet<bool> = lookups
             .iter()
             .filter(|s| s.layout != Layout::Keys)
             .map(|s| s.missing == MissingKey::Unknown)
@@ -98,7 +107,7 @@ impl ProbePlan {
             .into_iter()
             .take(room.saturating_sub(sets.len()))
             .collect();
-        let checked: HashSet<&str> = ordered
+        let checked: HashSet<&str> = lookups
             .iter()
             .filter(|s| s.layout == Layout::Set && s.missing == MissingKey::Unknown)
             .map(|s| s.key.as_str())
@@ -112,6 +121,7 @@ impl ProbePlan {
                 })
                 .collect(),
             keys,
+            held: lookups.iter().find(|s| s.hold).map(|s| s.key.clone()),
             snapshots,
             meta_key: ordered.iter().find_map(|s| s.meta_key.clone()),
         }
