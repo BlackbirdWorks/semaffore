@@ -2272,7 +2272,7 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
             file.display()
         ))
         .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
@@ -5559,7 +5559,7 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
             ..GlideOptions::default()
         };
         let store = connect(&nodes, atomic, &options).await;
-        assert!(store.wait_up(Duration::from_secs(30)).await, "{atomic}");
+        assert!(store.wait_up(test_timeout()).await, "{atomic}");
         let segments = Arc::new(segments(store, &defs));
         assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
         stores.push((atomic, segments));
@@ -5633,7 +5633,7 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
             .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
             .collect();
         let store = connect(&seeds, "", &GlideOptions::default()).await;
-        assert!(store.wait_up(Duration::from_secs(30)).await);
+        assert!(store.wait_up(test_timeout()).await);
         assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
         let (moved, hand) = (key.clone(), Arc::clone(&parties));
         tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))

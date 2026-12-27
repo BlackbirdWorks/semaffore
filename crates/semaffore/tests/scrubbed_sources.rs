@@ -202,11 +202,7 @@ server:
     let identity = parts.ops_tls.unwrap();
     let waiter = ManualWaiter::new();
     waiter.tick();
-    let looked = wait_until(
-        Duration::from_millis(5),
-        Duration::from_secs(5),
-        async || held(&next_line),
-    );
+    let looked = wait_until(Duration::from_millis(5), async || held(&next_line));
     tokio::select! {
         never = identity.keep_fresh(&waiter, Duration::from_secs(1)) => match never {},
         looked = looked => assert!(looked, "the replaced key file"),
@@ -245,13 +241,9 @@ flags: {{sources: [{{connection: files, key: a.yaml}}]}}
     let next = plain(VALKEY_NEXT_B64);
     assert_eq!(scrubber.scrub(&next), next);
     std::fs::write(&path, &next).unwrap();
-    let read = wait_until(
-        Duration::from_millis(5),
-        Duration::from_secs(5),
-        async || {
-            waiter.tick();
-            scrubber.scrub(&next) == "[redacted]"
-        },
-    );
+    let read = wait_until(Duration::from_millis(5), async || {
+        waiter.tick();
+        scrubber.scrub(&next) == "[redacted]"
+    });
     assert!(read.await, "the next client read the file");
 }
