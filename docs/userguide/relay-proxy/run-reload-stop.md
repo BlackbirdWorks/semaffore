@@ -20,6 +20,7 @@ Important rules to know:
 
 - The saved copy holds API keys; keep the directory private (`0700`).
 - On `main` and releases after `v0.3.0`, a `cacheDir` written by **Semaphore** (or an older Semaffore format without source provenance) is **not** read: Semaffore leaves its files untouched (adding at most a `LOCK` file), logs one `warn`, and runs without a cache directory. Point Semaffore at an empty directory of its own.
+- The other way round too: an older relay and Semaphore do not read a `cacheDir` written in this format. Before a downgrade, give the older one an empty directory of its own.
 - For the bootstrap `flags` block, a saved copy is restored only when its `sources` and `segments` match the current config, and API-keyed vs. public mode matches.
 - For flag set files, a saved copy is restored only under a `flagSets.sources` prefix that equals or covers the prefix it was read under.
 

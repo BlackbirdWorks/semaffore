@@ -389,10 +389,12 @@ impl Loader {
             .map(|def| (def.name.as_str(), FileKey::of(def.file.as_ref())))
             .collect();
         let set_files = &self.set_files;
-        self.sets.retain_files(|name, file| {
+        let gone = self.sets.retain_files(|name, file| {
             let kept = || file.object().is_some_and(|id| set_files.is_revocation(id));
             defined.contains(&(name, file.clone())) || kept()
         });
+        // a flag set that stood by this pass still marked what a file that is gone had read
+        self.pass.touched.retain(|id| !gone.contains(id));
     }
 
     /// Tell of the flag sets whose version changed.
