@@ -3535,7 +3535,6 @@ dependencies = [
 name = "semaffore-core"
 version = "0.1.0"
 dependencies = [
- "aho-corasick",
  "arc-swap",
  "base64 0.23.1",
  "dashmap",
@@ -3544,7 +3543,6 @@ dependencies = [
  "futures-util",
  "jiff",
  "lru 0.19.2",
- "percent-encoding",
  "proptest",
  "radix_fmt",
  "semaffore-config",

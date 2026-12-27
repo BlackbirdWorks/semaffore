@@ -30,7 +30,7 @@ use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
-use semaffore_core::{Scrubber, Waiter, guarded, pause};
+use semaffore_core::{Waiter, guarded, pause};
 use semaffore_eval::Clock;
 use serde::Serialize;
 
@@ -393,7 +393,6 @@ enum Watched {
         cert_file: PathBuf,
         key_file: PathBuf,
         last: (Vec<u8>, Vec<u8>),
-        scrubber: Scrubber,
     },
     Static,
     SelfSigned(SelfSignedSpec),
@@ -428,46 +427,12 @@ impl Identity {
         registry: Arc<CertRegistry>,
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<Self, TlsError> {
-        Self::load_scrubbed(settings, registry, clock, Scrubber::default()).await
-    }
-
-    /// [`load`](Self::load) that hands the text of a key file to `scrubber`, at this read and at every later one.
-    ///
-    /// # Errors
-    /// As [`load`](Self::load).
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    ///
-    /// use semaffore_core::Scrubber;
-    /// use semaffore_testhelpers::FixedClock;
-    /// use semaffore_http::{CertSource, Identity, SelfSignedSpec, TlsSettings};
-    ///
-    /// # tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-    /// let settings = TlsSettings {
-    ///     name: "api".to_owned(),
-    ///     source: CertSource::SelfSigned(SelfSignedSpec::default()),
-    ///     min_tls13: false,
-    ///     http2: true,
-    /// };
-    /// let clock = Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH));
-    /// let loaded = Identity::load_scrubbed(settings, Arc::default(), clock, Scrubber::default()).await;
-    /// assert!(loaded.is_ok());
-    /// # });
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub async fn load_scrubbed(
-        settings: TlsSettings,
-        registry: Arc<CertRegistry>,
-        clock: Arc<dyn Clock + Send + Sync>,
-        scrubber: Scrubber,
-    ) -> Result<Self, TlsError> {
         let (certified, watched) = match settings.source {
             CertSource::Files {
                 cert_file,
                 key_file,
             } => {
-                let (cert, key) = read_pair(&cert_file, &key_file, &scrubber).await?;
+                let (cert, key) = read_pair(&cert_file, &key_file).await?;
                 let certified = pair(&cert, &key).map_err(|fault| TlsError::Pair {
                     cert: cert_file.display().to_string(),
                     key: key_file.display().to_string(),
@@ -480,7 +445,6 @@ impl Identity {
                         cert_file,
                         key_file,
                         last,
-                        scrubber,
                     },
                 )
             }
@@ -618,12 +582,8 @@ impl Identity {
                     Watched::Files {
                         cert_file,
                         key_file,
-                        scrubber,
                         ..
-                    } => {
-                        let files = (cert_file, key_file, scrubber);
-                        self.look(files, &mut last, &mut told).await;
-                    }
+                    } => self.look(cert_file, key_file, &mut last, &mut told).await,
                     Watched::SelfSigned(spec) => self.renew(spec),
                     Watched::Static => {}
                 }
@@ -634,11 +594,12 @@ impl Identity {
 
     async fn look(
         &self,
-        (cert_file, key_file, scrubber): (&PathBuf, &PathBuf, &Scrubber),
+        cert_file: &PathBuf,
+        key_file: &PathBuf,
         last: &mut Option<(Vec<u8>, Vec<u8>)>,
         told: &mut bool,
     ) {
-        let Ok(mut content) = read_pair(cert_file, key_file, scrubber).await else {
+        let Ok(mut content) = read_pair(cert_file, key_file).await else {
             // told once for as long as the files stay unreadable, not on every tick
             if !std::mem::replace(told, true) {
                 self.reload_failed("a certificate file cannot be read");
@@ -653,7 +614,7 @@ impl Identity {
         if loaded.is_err() {
             // the two files are read one after the other: a swap between the reads gives a certificate of one
             // generation and a key of the other; read once more before calling it a failure
-            let Ok(again) = read_pair(cert_file, key_file, scrubber).await else {
+            let Ok(again) = read_pair(cert_file, key_file).await else {
                 self.reload_failed("a certificate file cannot be read");
                 return;
             };
@@ -720,7 +681,6 @@ impl Identity {
 async fn read_pair(
     cert_file: &PathBuf,
     key_file: &PathBuf,
-    scrubber: &Scrubber,
 ) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
     let cert = tokio::fs::read(cert_file)
         .await
@@ -736,8 +696,6 @@ async fn read_pair(
             path: key_file.display().to_string(),
             source,
         })?;
-    // also a key that does not load: no panic message may carry what was read
-    scrubber.add_renewed(&String::from_utf8_lossy(&key));
     Ok((cert, key))
 }
 

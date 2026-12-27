@@ -73,7 +73,7 @@ When `cacheDir` is set, Semaffore saves a copy of the served flag data to disk s
 
 ## Logs and tracing hygiene
 
-- Semaffore never writes API keys, targeting keys, evaluation contexts, flag values, or raw store error strings into log lines, error messages, or OpenTelemetry spans. The one exception is the message of a panic, which is logged (see [Logs](probes-and-observability.md#logs)).
+- Semaffore never writes API keys, targeting keys, evaluation contexts, flag values, or raw store error strings into log lines, error messages, or OpenTelemetry spans.
 - `observability.logging` holds third-party crates at `warn`, and AWS SDK / OpenTelemetry libraries at `error`, preventing accidental leakage of STS details or collector responses.
 - When opting into `spanAttributes` (headers or flag metadata on spans), Semaffore blocks a **fixed list of 16 built-in credential header names** (such as `Authorization`, `Cookie`, and `X-API-Key`) plus anything listed in `refusedHeaders`. Custom sensitive headers outside that list (such as `x-service-secret`) are not blocked automatically, so list them in `refusedHeaders` and do not select them. A bootstrap file asking for a blocked header fails to start; in a flag file, a built-in credential header fails flag validation and a header in `refusedHeaders` excludes the flag during loading.
 

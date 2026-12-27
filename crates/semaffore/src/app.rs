@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use crate::{
     logs,
-    wire::{Parts, WireError, check_roots, from_bootstrap_scrubbed, offline_rules, with_cache},
+    wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache},
 };
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
 use semaffore_core::{
     Awaited, BoundedCheck, Builds, CheckTally, Elapsed, Loader, LoaderConfig, Lookup, Monotonic,
-    PassTrace, Places, Registry, ReloadedPlaces, Scrubber, SegmentSetup, SharedTracer, Source,
-    StartFailed, StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+    PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer, Source, StartFailed,
+    StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
@@ -47,7 +47,7 @@ use tasks::{
     start_flusher,
 };
 use telemetry::{Return, Telemetry, count_drops, logging, report_state, report_to};
-pub use telemetry::{hold_exporter_secrets, log_filter, log_panics};
+pub use telemetry::{log_filter, log_panics};
 
 /// Why the relay stopped with an error.
 #[derive(Debug, Error)]
@@ -125,11 +125,8 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
     (Places::new(count, interval, &clock, &waiter), clock)
 }
 
-/// The registry and the probe facts that the tasks share, and the stores that are held to the end.
-fn shared_state(
-    (parts, scrubber): (&Parts, &Scrubber),
-    telemetry: &Telemetry,
-) -> (Arc<Registry>, Arc<Status>, Held) {
+/// The registry and the probe facts that the tasks share.
+fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
@@ -137,13 +134,12 @@ fn shared_state(
         parts.flusher.clone(),
     );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
-    registry.scrub_keys_with(scrubber.clone());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
     status.bootstrapped();
     let registry = Arc::new(registry);
     report_state(telemetry, &registry, &status);
-    (registry, status, held_stores(parts))
+    (registry, status)
 }
 
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
@@ -199,19 +195,10 @@ async fn wired(
     bootstrap: &Bootstrap,
     variables: &Variables,
     var: &Lookup,
-    scrubber: &Scrubber,
 ) -> Result<(Telemetry, Parts, Option<crate::streaming::Clients>), RunError> {
-    hold_exporter_secrets(variables, scrubber);
     let version = format!("v{VERSION}");
     let telemetry = Telemetry::start(bootstrap, &version, variables).await;
-    match Box::pin(from_bootstrap_scrubbed(
-        bootstrap,
-        var,
-        telemetry.tracer.as_ref(),
-        scrubber,
-    ))
-    .await
-    {
+    match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
         Ok(mut parts) => {
             let hub = crate::streaming::prepare(bootstrap, &mut parts.settings);
             Ok((telemetry, parts, hub))
@@ -335,16 +322,16 @@ async fn run_logged(
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    let scrubber = logging(&bootstrap, returned, program);
+    logging(&bootstrap, returned, program);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref(), &scrubber).await?;
+    let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts, hub.as_ref());
     tell_bounds(bounds_of(&parts));
-    let (registry, status, held) = shared_state((&parts, &scrubber), &telemetry);
+    let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
     let (connections, members) = segment_followers(&parts);
     let (loader, places, clock, sources) = make_loader(

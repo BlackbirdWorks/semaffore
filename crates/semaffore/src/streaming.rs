@@ -7,8 +7,7 @@ use jiff::Timestamp;
 use semaffore_config::Bootstrap;
 use semaffore_core::{
     Attr, ChangeFeed, Component, ConnStates, InProcess, Monotonic, Registry, SCHEDULE_TICK,
-    ScheduleTicks, SharedTracer, SpanEnd, TimerWaiter, Transport, Waiter,
-    guarded_call_logging_text, guarded_logging_text,
+    ScheduleTicks, SharedTracer, SpanEnd, TimerWaiter, Transport, Waiter, guarded, guarded_call,
 };
 use semaffore_eval::Clock;
 use semaffore_http::Settings;
@@ -179,7 +178,7 @@ async fn publish(
 ) {
     tokio::select! {
         _ = stopped.wait_for(|stop| *stop) => {}
-        _ = guarded_logging_text("change publisher", publishing) => {}
+        _ = guarded("change publisher", publishing) => {}
     }
     drop(feed);
 }
@@ -208,7 +207,7 @@ async fn retell(
         // a publication hashes the members: off the runtime workers
         let registry = Arc::clone(&registry);
         let told = tokio::task::spawn_blocking(move || {
-            guarded_call_logging_text("snapshot members", || registry.retell_members());
+            guarded_call("snapshot members", || registry.retell_members());
         });
         if let Err(error) = told.await {
             tracing::debug!(%error, "snapshot members: the task did not run");
@@ -246,7 +245,7 @@ pub fn tick_once(
     now: Timestamp,
     tracer: Option<&SharedTracer>,
 ) {
-    let told = guarded_call_logging_text("schedule tick", || schedule.tick(registry, now));
+    let told = guarded_call("schedule tick", || schedule.tick(registry, now));
     let Some(sets) = told.filter(|sets| *sets > 0) else {
         return;
     };

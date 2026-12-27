@@ -1,13 +1,13 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{Monotonic, Registry, Scrubber, SharedTracer, Status, TimerWaiter};
+use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
 use std::collections::BTreeMap;
 use std::io;
-use std::io::Write;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -111,14 +111,7 @@ impl Drop for Return {
     }
 }
 
-/// Sets up the log and gives the set of secret values that it takes out of the line of a panic: built here, at the
-/// start, and handed to whoever reads a secret.
-pub(super) fn logging(
-    bootstrap: &Bootstrap,
-    returned: Arc<AtomicBool>,
-    program: &mut Program,
-) -> Scrubber {
-    let scrubber = Scrubber::default();
+pub(super) fn logging(bootstrap: &Bootstrap, returned: Arc<AtomicBool>, program: &mut Program) {
     let level = match bootstrap
         .observability
         .logging
@@ -142,8 +135,7 @@ pub(super) fn logging(
         queued: output.writer(),
         returned,
     };
-    let layer = logs::layer(format, logs::Scrubbing::new(scrubber.clone(), writer))
-        .with_filter(log_filter(level));
+    let layer = logs::layer(format, writer).with_filter(log_filter(level));
     if tracing_subscriber::registry()
         .with(layer)
         .try_init()
@@ -154,7 +146,6 @@ pub(super) fn logging(
     if let Some(allocator) = program.allocator {
         tracing::info!(allocator, "memory allocator");
     }
-    scrubber
 }
 
 /// `/info` and the metrics tell the lines that the writer of the log dropped.
@@ -206,8 +197,8 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
 
 /// Makes a panic one log line with its location and its thread or task, never its message.
 ///
-/// The hook sees every panic of the process, also one of code that holds a document whose secrets are not registered.
-/// The message is logged where the panic is caught, by the callers that know their input is safe.
+/// A message can quote what a client sent. This holds also before a logger is set, so the hook that was there before is
+/// not called.
 pub fn log_panics() {
     std::panic::set_hook(Box::new(|panic| {
         let location = panic
@@ -222,37 +213,6 @@ pub fn log_panics() {
         let task = tokio::task::try_id().map(tracing::field::display);
         tracing::error!(location = %location, thread, task, "panic");
     }));
-}
-
-/// Hands the collectors' credentials, which only the variables can carry (the file refuses them), to `scrubber`.
-///
-/// ```
-/// use semaffore::app::hold_exporter_secrets;
-/// use semaffore_core::Scrubber;
-/// use semaffore_otel::Variables;
-///
-/// let scrubber = Scrubber::default();
-/// let headers = |name: &str| (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "team=platform".to_owned());
-/// hold_exporter_secrets(&Variables::read(headers), &scrubber);
-/// assert_eq!(scrubber.scrub("platform"), "[redacted]");
-/// ```
-pub fn hold_exporter_secrets(variables: &Variables, scrubber: &Scrubber) {
-    for signal in ["", "TRACES_", "METRICS_"] {
-        if let Some(endpoint) = variables.get(&format!("OTEL_EXPORTER_OTLP_{signal}ENDPOINT")) {
-            scrubber.add_url_password(endpoint);
-        }
-        let Some(headers) = variables.get(&format!("OTEL_EXPORTER_OTLP_{signal}HEADERS")) else {
-            continue;
-        };
-        scrubber.add(headers);
-        // a value whole and without its scheme (`Bearer <token>`)
-        for value in semaffore_otel::parse_headers(headers).into_values() {
-            scrubber.add(&value);
-            if let Some((_, token)) = value.split_once(' ') {
-                scrubber.add(token.trim());
-            }
-        }
-    }
 }
 
 /// The OpenTelemetry parts that are on: none when no endpoint is set (Go `OtelService.Enabled`).

@@ -5,8 +5,8 @@ use std::io::Write;
 use std::sync::Arc;
 
 use semaffore_config::LogFormat;
-use semaffore_core::{LineDrops, Scrubber};
-use tracing::{Metadata, Subscriber};
+use semaffore_core::LineDrops;
+use tracing::Subscriber;
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
@@ -40,71 +40,6 @@ where
             .with_span_list(false)
             .boxed(),
         LogFormat::Text => lines.boxed(),
-    }
-}
-
-/// A writer of the log that takes the secret values of `scrubber` out of the line of a panic: an event with a field
-/// `panic`. Every other line is written as it is and is not looked at.
-///
-/// ```
-/// use semaffore_config::LogFormat;
-/// use semaffore_core::Scrubber;
-/// use tracing_subscriber::layer::SubscriberExt as _;
-///
-/// let writer = semaffore::logs::Scrubbing::new(Scrubber::default(), std::io::stderr);
-/// let _subscriber =
-///     tracing_subscriber::registry().with(semaffore::logs::layer(LogFormat::Json, writer));
-/// ```
-pub struct Scrubbing<W> {
-    scrubber: Scrubber,
-    writer: W,
-}
-
-impl<W> Scrubbing<W> {
-    /// `writer`, with `scrubber` before it.
-    #[must_use]
-    pub const fn new(scrubber: Scrubber, writer: W) -> Self {
-        Self { scrubber, writer }
-    }
-}
-
-/// The writer of one line of [`Scrubbing`].
-pub struct Line<'a, W> {
-    scrubber: Option<&'a Scrubber>,
-    writer: W,
-}
-
-/// The formatter of the library hands a whole line to one `write`.
-impl<W: Write> Write for Line<'_, W> {
-    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
-        let Some(scrubber) = self.scrubber else {
-            return self.writer.write(line);
-        };
-        let text = String::from_utf8_lossy(line);
-        self.writer.write_all(scrubber.scrub(&text).as_bytes())?;
-        Ok(line.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.writer.flush()
-    }
-}
-
-impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for Scrubbing<W> {
-    type Writer = Line<'a, W::Writer>;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        Line {
-            scrubber: None,
-            writer: self.writer.make_writer(),
-        }
-    }
-
-    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
-        Line {
-            scrubber: meta.fields().field("panic").map(|_| &self.scrubber),
-            writer: self.writer.make_writer_for(meta),
-        }
     }
 }
 

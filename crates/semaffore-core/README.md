@@ -61,7 +61,6 @@ flowchart TB
   - Unread sources retry fast during startup (1s doubling up to `startTimeout / 8`, max 10s, jittered).
   - Never-served flag sets wait until every referenced file finishes its first read (or pass timeout: max 5 min / 5 poll intervals); already-served flag sets keep advancing.
   - `SIGHUP` guards ensure newly added API keys never observe content loaded under previous `sources`/`segments`, and removing all API keys from `flags` drops the keyed set immediately.
-- **Scrubbing panic messages (`scrub.rs`)**: a `Scrubber` is an ordinary value, not a global, built at start and handed to whoever reads a secret (adapters, again when a password or TLS key file is read again), to the flag set registry (API keys, on publication) and to the log set-up. It holds each value as written, escaped, percent-encoded and in base64, a PEM key whole and by line, and nothing under 6 bytes. Configured credentials, renewed ones and API keys are bounded apart (10,000 each), so renewals cannot push a configured password out. The search (Aho-Corasick over all forms) is built at registration, only for a set that got a new value, and swapped whole (`ArcSwap`): a panic line takes no lock. Scrubbing covers registered values alone, so the message is logged only by catch sites that declare their input safe (`guard.rs`: `guarded` logs no message, `guarded_logging_text` does); a parse of a fetched document never does, since its keys are registered only on publication.
 - **Shared segments & answer-cache sizing**:
   - Identical segment files (same connection, key, content) share state, snapshots, caches, and `:meta` polls across flag sets.
   - Answer cache `maxEntries` applies **per lookup segment** (~104 bytes/entry for IDs up to 9 bytes); entries beyond distinct IDs queried within `ttl` (`30s` / `negativeTtl` `5s`) expire before helping. With `hold: true` (default, `set` layout), sets up to `maxEntries` members stay in memory (~90 bytes/member, refreshed every `min(negativeTtl, ttl/2)`).
@@ -74,7 +73,6 @@ flowchart TB
 | `src/loader.rs`, `src/loader/` | Listing, prefetch, ahead-buffer, slow-read tracking (`slow.rs`, `history.rs`), parsing, publishing, `cacheDir` restore |
 | `src/lanes.rs`, `src/lanes/`, `src/poll.rs`, `src/supervisor.rs`, `src/guard.rs` | Source lanes, claim tracking, polling loops, supervision, panic catching |
 | `src/state.rs`, `src/state/` | `Registry`, `Snapshot`, `FlagSetState`, readiness status, `withdrawn` list |
-| `src/scrub.rs` | `Scrubber`: the configured secret values taken out of the logged line of a panic |
 | `src/segments/` | Resolver, `lru`, `hold`, `flight`, `breaker`, `gate`, `meta`, `snapshots`, `probe`, `store` (`Store` port), `info`, `spans` |
 | `src/inprocess/` | Bounded snapshot/static segment inlining (`inline.rs`, `held.rs`) |
 | `src/refresh.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |

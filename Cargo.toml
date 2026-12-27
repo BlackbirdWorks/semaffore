@@ -36,8 +36,6 @@ reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false }
 axum = { version = "0.8", default-features = false }
 arc-swap = "1"
-# the search for the secrets in the line of a panic (already in the tree through `regex`)
-aho-corasick = "1"
 sha2 = "0.11"
 # one pin for the OpenTelemetry crates, so an upgrade misses none
 opentelemetry = { version = "=0.33.1", default-features = false }

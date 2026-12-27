@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +15,9 @@ use thiserror::Error;
 use semaffore_core::{
     Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, FlushSettings,
     Flusher, InProcess, InlineLimits, Limit, Limited, Loader, LoaderConfig, Lookup, Monotonic,
-    Normalize, PassTrace, PollSettings, ReloadedPlaces, RequestLimit, RetrySettings, Scrubber,
-    SegmentSetup, SetSource, SharedTracer, ShownEnrichment, Source, Store, SystemTicker,
-    TimerWaiter, UsageLedger, UsageSink,
+    Normalize, PassTrace, PollSettings, ReloadedPlaces, RequestLimit, RetrySettings, SegmentSetup,
+    SetSource, SharedTracer, ShownEnrichment, Source, Store, SystemTicker, TimerWaiter,
+    UsageLedger, UsageSink,
 };
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
@@ -230,7 +229,7 @@ async fn build(
 ) -> Result<Built, WireError> {
     match connection {
         Connection::File(file) => build_file(name, file),
-        Connection::S3(s3) => build_s3(name, s3, (pass_trace, &options.scrubber), var).await,
+        Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
         Connection::Valkey(valkey) => {
             build_valkey((name, valkey), call_timeout(bootstrap), options, var).await
         }
@@ -261,10 +260,10 @@ fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
 async fn build_s3(
     name: &str,
     s3: &S3Connection,
-    (pass_trace, scrubber): (&PassTrace, &Scrubber),
+    pass_trace: &PassTrace,
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    let mut source = S3Source::connect_scrubbed(name, s3, var, scrubber)
+    let mut source = S3Source::connect(name, s3, var)
         .await?
         .with_pass_trace(pass_trace.clone());
     // the limit counts every page of a listing and every read of the connection
@@ -450,43 +449,6 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
     Ok(())
 }
 
-/// The secrets no adapter reads by itself: the credentials that the default chain of the AWS SDK takes from the
-/// environment, the passwords of proxies, the admin keys and the private keys given as secrets to the listeners. A reference that cannot be read is refused where it is used.
-async fn hold_secrets(bootstrap: &Bootstrap, var: &Lookup, scrubber: &Scrubber) {
-    for name in [
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-    ] {
-        if let Some(value) = var(name) {
-            scrubber.add(&value);
-        }
-    }
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-        for name in [name.to_owned(), name.to_ascii_lowercase()] {
-            if let Some(url) = var(&name) {
-                scrubber.add_url_password(&url);
-            }
-        }
-    }
-    // the registry hands the admin keys over too, but only once it is made
-    for key in &bootstrap.auth.admin_keys {
-        match key {
-            AdminKey::Plain(plain) => scrubber.add(plain.expose()),
-            AdminKey::Secret(secret) => drop(scrubber.resolve(Some(secret), var).await),
-        }
-    }
-    let keys = bootstrap
-        .server
-        .listeners
-        .iter()
-        .filter_map(|listener| listener.tls.as_ref()?.key.as_ref());
-    for key in keys {
-        drop(scrubber.resolve(Some(key), var).await);
-    }
-}
-
 /// Make the parts of a relay from a bootstrap file.
 ///
 /// `tracer` is the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
@@ -513,46 +475,13 @@ pub async fn from_bootstrap(
     var: &Lookup,
     tracer: Option<&SharedTracer>,
 ) -> Result<Parts, WireError> {
-    let scrubber = Scrubber::default();
-    // boxed as a trait object: a caller that has to prove its own future `Send` stops here
-    let parts: Pin<Box<dyn Future<Output = Result<Parts, WireError>> + Send + '_>> =
-        Box::pin(from_bootstrap_scrubbed(bootstrap, var, tracer, &scrubber));
-    parts.await
-}
-
-/// [`from_bootstrap`] that hands every credential of the bootstrap file and its environment to `scrubber`, which the
-/// adapters keep for what they read later.
-///
-/// # Errors
-/// As [`from_bootstrap`].
-///
-/// ```
-/// use semaffore::wire::from_bootstrap_scrubbed;
-/// use semaffore_config::Bootstrap;
-/// use semaffore_core::Scrubber;
-///
-/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let yaml = "version: 2\nconnections:\n  one: {type: file, path: .}\nflags: {sources: [{connection: one, key: a.yaml}]}\n";
-/// let bootstrap = Bootstrap::from_yaml_with(yaml, &Default::default()).unwrap();
-/// let scrubber = Scrubber::default();
-/// assert!(from_bootstrap_scrubbed(&bootstrap, &|_| None, None, &scrubber).await.is_ok());
-/// # });
-/// ```
-pub async fn from_bootstrap_scrubbed(
-    bootstrap: &Bootstrap,
-    var: &Lookup,
-    tracer: Option<&SharedTracer>,
-    scrubber: &Scrubber,
-) -> Result<Parts, WireError> {
-    hold_secrets(bootstrap, var, scrubber).await;
     offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
-    let (pass_trace, store_options) = segment_options(dial_tracer.clone(), scrubber.clone());
+    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());
-    let telemetry = (dial_tracer.clone(), timed, scrubber.clone());
-    let usage = usage_exporter(bootstrap, telemetry, var).await?;
+    let usage = usage_exporter(bootstrap, (dial_tracer.clone(), timed), var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
@@ -600,7 +529,7 @@ pub async fn from_bootstrap_scrubbed(
         &address,
         address_of_ops.as_deref(),
         &settings,
-        (var, scrubber),
+        var,
     )
     .await?;
     Ok(Parts {
@@ -857,7 +786,7 @@ fn instance_id() -> String {
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
-    telemetry: (Option<DialTracer>, PassTrace, Scrubber),
+    telemetry: (Option<DialTracer>, PassTrace),
     var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     let Some(ExporterTarget {
@@ -966,7 +895,7 @@ fn usage_prefix(name: &str, exporter: &semaffore_config::Exporter) -> Result<Lay
 async fn build_valkey_usage_sink(
     (name, exporter): (&str, &semaffore_config::Exporter),
     (connection, valkey): (&str, &ValkeyConnection),
-    (dial_tracer, pass_trace, scrubber): (Option<DialTracer>, PassTrace, Scrubber),
+    (dial_tracer, pass_trace): (Option<DialTracer>, PassTrace),
     var: &Lookup,
 ) -> Result<Arc<dyn UsageSink>, WireError> {
     let (retention, layout) = usage_layout(name, exporter)?;
@@ -975,7 +904,6 @@ async fn build_valkey_usage_sink(
         default_io_timeout: Some(EXPORTER_TIMEOUT),
         dial_tracer,
         pass_trace,
-        scrubber,
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
@@ -1162,14 +1090,10 @@ struct Gates {
 }
 
 /// The options of the connections of the segments: where their dials and their background calls are told.
-fn segment_options(
-    dial_tracer: Option<DialTracer>,
-    scrubber: Scrubber,
-) -> (PassTrace, GlideOptions) {
+fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions) {
     let pass_trace = PassTrace::default();
     let options = GlideOptions {
         dial_tracer,
-        scrubber,
         pass_trace: pass_trace.clone(),
         ..GlideOptions::default()
     };
@@ -1199,13 +1123,11 @@ async fn identities(
     address: &str,
     ops: Option<&str>,
     settings: &Settings,
-    (var, scrubber): (&Lookup, &Scrubber),
+    var: &Lookup,
 ) -> Result<(Option<Identity>, Option<Identity>), WireError> {
-    let main = listener_identity(bootstrap, Role::Api, address, settings, (var, scrubber)).await?;
+    let main = listener_identity(bootstrap, Role::Api, address, settings, var).await?;
     let ops = match ops {
-        Some(ops) => {
-            listener_identity(bootstrap, Role::Ops, ops, settings, (var, scrubber)).await?
-        }
+        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings, var).await?,
         None => None,
     };
     Ok((main, ops))
@@ -1259,7 +1181,7 @@ async fn listener_identity(
     role: Role,
     address: &str,
     settings: &Settings,
-    (var, scrubber): (&Lookup, &Scrubber),
+    var: &Lookup,
 ) -> Result<Option<Identity>, WireError> {
     let Some((index, listener)) = listener_of(bootstrap, role) else {
         return Ok(None);
@@ -1278,11 +1200,10 @@ async fn listener_identity(
         min_tls13: block.min_version.as_deref() == Some("1.3"),
         http2: listener.protocols.contains(&Protocol::H2),
     };
-    let identity = Identity::load_scrubbed(
+    let identity = Identity::load(
         tls,
         Arc::clone(&settings.certificates),
         Arc::new(crate::app::WallClock),
-        scrubber.clone(),
     )
     .await?;
     Ok(Some(identity))

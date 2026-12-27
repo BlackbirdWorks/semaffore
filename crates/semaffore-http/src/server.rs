@@ -354,8 +354,8 @@ enum Routed<F> {
     Answered(Response),
     /// The refusal of a stream, made here too.
     Stream(StreamRefusal),
-    /// The inner service panicked while it was called, with what it panicked with.
-    Panicked(Box<dyn std::any::Any + Send>),
+    /// The inner service panicked while it was called.
+    Panicked,
     /// The future of the inner service.
     Future(F),
 }
@@ -363,14 +363,10 @@ enum Routed<F> {
 const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 
 /// The answer of a handler that panicked: 500 and the error body of the Go relay (`message` is the status text). The
-/// panic is logged once, at error level, with its message (Go logs it too); the answer and the span carry none of it.
-/// The panic hook of the relay (`app::log_panics`) tells the place.
-fn panic_response(payload: &(dyn std::any::Any + Send)) -> Response {
-    let panic = semaffore_core::panic_message(payload);
-    tracing::error!(
-        panic,
-        "a request handler panicked; the request is answered with 500"
-    );
+/// panic is logged once, at error level, with no request data: the payload is not read, because it may quote what the
+/// handler held. The panic hook of the relay (`app::log_panics`) logs the place alone, without the message.
+fn panic_response() -> Response {
+    tracing::error!("a request handler panicked; the request is answered with 500");
     let mut response = (StatusCode::INTERNAL_SERVER_ERROR, PANIC_BODY).into_response();
     response.extensions_mut().insert(Panicked);
     response.headers_mut().insert(
@@ -673,11 +669,11 @@ where
                         }
                     }
                 }))
-                .unwrap_or_else(Routed::Panicked)
+                .unwrap_or(Routed::Panicked)
             }
         };
         // every line logged while the request runs, is answered or is dropped carries the IDs
-        let written = line.is_some() || matches!(routed, Routed::Panicked(_) | Routed::Future(_));
+        let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
         let ids = traced
             .or_else(|| written.then(|| ids_span(trace_link)))
             .unwrap_or_else(tracing::Span::none);
@@ -700,8 +696,8 @@ where
                 }
                 return Either::Left(ready(Ok(response)));
             }
-            Routed::Panicked(payload) => Err(payload),
-            Routed::Future(future) => Ok(future),
+            Routed::Panicked => None,
+            Routed::Future(future) => Some(future),
         };
         let mut pending = Pending {
             line,
@@ -709,12 +705,12 @@ where
         };
         let answered = async move {
             let mut response = match future {
-                Ok(future) => match AssertUnwindSafe(future).catch_unwind().await {
+                Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
                     Ok(Ok(response)) => response,
                     Ok(Err(never)) => match never {},
-                    Err(payload) => panic_response(&*payload),
+                    Err(_) => panic_response(),
                 },
-                Err(payload) => panic_response(&*payload),
+                None => panic_response(),
             };
             pending
                 .held
@@ -1076,7 +1072,7 @@ async fn ops_panic_catch(request: Request, next: Next) -> Response {
     AssertUnwindSafe(next.run(request))
         .catch_unwind()
         .await
-        .unwrap_or_else(|payload| panic_response(&*payload))
+        .unwrap_or_else(|_| panic_response())
 }
 
 /// Version and `nosniff` headers of the ops port (no CORS, no `Vary`: the ops routes need no key).

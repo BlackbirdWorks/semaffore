@@ -39,7 +39,7 @@ Logs go to standard error, controlled by `observability.logging` or environment 
 - `format` / `SEMAPHORE_LOG_FORMAT`: `json` (default) or `text`.
 - Third-party crates stay at `warn`; AWS SDK and OpenTelemetry crates stay at `error` so library logs never leak credentials or collector responses.
 
-If the relay panics, the log tells the place; for a panic in a request (or a change stream) it also carries the panic message (field `panic`), and for other panics, such as one while a file is read, the location only. Secrets the relay is configured with appear in a message as `[redacted]`, and nothing else is removed: a message can contain values a caller sent. Treat these lines as sensitive: parts or other encodings of a secret, values shorter than 6 bytes and credentials the AWS SDK obtains by itself are not redacted.
+A panic is logged with its location, never its message, and the relay keeps serving.
 
 ### Non-blocking queue
 

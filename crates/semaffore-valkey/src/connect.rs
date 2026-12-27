@@ -6,7 +6,7 @@ use glide::{
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
 use semaffore_config::{Secret, ValkeyConnection};
-use semaffore_core::{Lookup, PassTrace, Scrubber, SharedTracer, TimerWaiter, Waiter};
+use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,8 +96,6 @@ pub struct GlideOptions {
     pub retry_waiter: Option<RetryWaiter>,
     /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
     pub dial_tracer: Option<DialTracer>,
-    /// Is handed every password read for a client, also after a rotation, for the panic lines of the log.
-    pub scrubber: Scrubber,
 }
 
 impl GlideOptions {
@@ -203,7 +201,6 @@ pub(super) enum Login {
     File {
         user: Option<String>,
         secret: Secret,
-        scrubber: Scrubber,
     },
 }
 
@@ -228,18 +225,15 @@ impl Login {
         match self {
             Self::Without => Ok(None),
             Self::Fixed(credentials) => Ok(Some(credentials.clone())),
-            Self::File {
-                user,
-                secret,
-                scrubber,
-            } => scrubber
-                .resolve(Some(secret), |_| None)
-                .await
-                .ok()
-                .flatten()
-                .filter(|password| !password.trim().is_empty())
-                .map(|password| Some(server_credentials(user.as_deref(), password)))
-                .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned())),
+            Self::File { user, secret } => {
+                semaffore_core::resolve_secret_with(Some(secret), |_| None)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|password| !password.trim().is_empty())
+                    .map(|password| Some(server_credentials(user.as_deref(), password)))
+                    .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned()))
+            }
         }
     }
 }
@@ -405,7 +399,7 @@ impl ValkeyStore {
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
-        let login = Self::login(name, conn, (var, &options.scrubber)).await?;
+        let login = Self::login(name, conn, var).await?;
         let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
@@ -627,13 +621,12 @@ impl ValkeyStore {
     async fn login(
         name: &str,
         conn: &ValkeyConnection,
-        (var, scrubber): (&Lookup, &Scrubber),
+        var: &Lookup,
     ) -> Result<Login, ValkeyBuildError> {
         let Some(secret) = conn.password.as_ref() else {
             return Ok(Login::Without);
         };
-        let password = scrubber
-            .resolve(Some(secret), var)
+        let password = semaffore_core::resolve_secret_with(Some(secret), var)
             .await
             .ok()
             .flatten()
@@ -650,7 +643,6 @@ impl ValkeyStore {
         Ok(Login::File {
             user,
             secret: secret.clone(),
-            scrubber: scrubber.clone(),
         })
     }
 }

@@ -457,15 +457,15 @@ impl Supervisor {
     /// logged, and the place is not read again (a restart would lose the state the lane holds).
     fn joined(&mut self, ended: Result<(Id, ()), JoinError>) {
         let (id, panicked) = match ended {
-            Ok((id, ())) => (id, None),
-            Err(error) => (error.id(), error.try_into_panic().ok()),
+            Ok((id, ())) => (id, false),
+            Err(error) => (error.id(), error.is_panic()),
         };
         let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
             return;
         };
         let entry = self.running.remove(position);
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        if panicked.is_some() {
+        if panicked {
             tracing::error!("a flag source lane task panicked outside a pass and ended");
             if let Some(gate) = &entry.gate {
                 gate.abandon();

@@ -99,7 +99,13 @@ async fn a_panic_in_the_future_is_a_500_and_the_service_keeps_serving() {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
     }
-    assert_eq!(log.lines_with("panic text with a marker"), 2);
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
 #[tokio::test]
@@ -113,7 +119,13 @@ async fn a_panic_while_the_inner_service_is_called_is_a_500() {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
     }
-    assert_eq!(log.lines_with("panic text with a marker"), 2);
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
 #[tokio::test]
@@ -176,7 +188,13 @@ async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
             assert_eq!(body, "fine");
         }
     }
-    assert_eq!(log.lines_with("panic text with a marker"), 2);
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
 /// What the server spans were told: the exception events, then every attribute and status text.

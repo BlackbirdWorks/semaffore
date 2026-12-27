@@ -34,7 +34,6 @@ mod report;
 mod round;
 mod rulefail;
 mod scheduled;
-mod scrub;
 mod secret;
 mod segments;
 mod source;
@@ -58,9 +57,7 @@ pub use events::{
 pub use flush::{
     ExporterState, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings,
 };
-pub use guard::{
-    guarded, guarded_call, guarded_call_logging_text, guarded_logging_text, panic_message, pause,
-};
+pub use guard::{guarded, guarded_call, pause};
 pub use inprocess::{
     Builds, Configuration, EncodeError, FlagChange, InProcess, InlineLimits, ShownEnrichment,
 };
@@ -88,7 +85,6 @@ pub use report::{
 pub use round::{Long, Round};
 pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
-pub use scrub::Scrubber;
 pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,

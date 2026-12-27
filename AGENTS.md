@@ -143,12 +143,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
     bootstrap names where a secret lives (`Secret`: environment variable, base64 variable or file); the value is not kept
     in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. One opt-in exception on
-    spans: `spanAttributes`, see Tracing. One exception on logs: the message of a panic is logged, as semaphore
-    does (field `panic`, with the location and the task name), but only where everything it could quote has passed the
-    scrubber: the request path. A panic anywhere else (the process hook, every parse or read of a document or secret,
-    every background pass) logs the location only, and a new catch site logs the location only unless it is shown safe.
-    Configured secrets in a logged message appear as `[redacted]`; it stays out of response bodies, headers and spans.
-    Check: review; `task secrets-check`.
+    spans: `spanAttributes`, see Tracing. Check: review; `task secrets-check`.
 
 ## Tracing
 
