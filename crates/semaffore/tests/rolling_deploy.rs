@@ -279,7 +279,7 @@ impl Load<'_> {
         self.left > 0
     }
 
-    fn answered(&mut self, answer: hyper::Result<StatusCode>) {
+    fn answered(&mut self, answer: &hyper::Result<StatusCode>) {
         assert!(
             matches!(answer, Ok(StatusCode::OK)),
             "after not-ready: {}, {answer:?}",
@@ -290,7 +290,7 @@ impl Load<'_> {
             self.balancer.started.fetch_add(1, Ordering::SeqCst);
         }
         if self.after {
-            self.left -= 1;
+            self.left = self.left.saturating_sub(1);
         }
     }
 }
@@ -308,7 +308,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
             let mut client = Http1::connect(port).await.unwrap();
             let mut load = balancer_of.load();
             while load.more() {
-                load.answered(client.evaluate().await);
+                load.answered(&client.evaluate().await);
             }
             client
         });
@@ -317,7 +317,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
             let mut load = balancer_of.load();
             while load.more() {
                 let mut client = Http1::connect(port).await.expect("accepted");
-                load.answered(client.evaluate().await);
+                load.answered(&client.evaluate().await);
             }
         });
     }
@@ -359,7 +359,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
         shared.spawn(async move {
             let mut load = balancer_of.load();
             while load.more() {
-                load.answered(client.evaluate().await);
+                load.answered(&client.evaluate().await);
             }
         });
         let balancer_of = Arc::clone(&balancer);
@@ -367,7 +367,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
             let mut load = balancer_of.load();
             while load.more() {
                 let (mut client, _connection) = Http2::connect(port).await;
-                load.answered(client.evaluate().await);
+                load.answered(&client.evaluate().await);
             }
         });
     }

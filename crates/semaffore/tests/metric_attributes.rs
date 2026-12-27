@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use axum::extract::State;
 use axum::http::Uri;
 use base64::Engine as _;
 use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 const BOUND: Duration = Duration::from_secs(20);
 /// The API key of the flag set, and one that no flag set has, base64.
@@ -47,18 +48,9 @@ fn holds(exported: &[u8], text: &str) -> bool {
         .any(|part| part == text.as_bytes())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
-    let exports = Exports::default();
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let collector = format!("http://{}", socket.local_addr().unwrap());
-    let router = Router::new()
-        .fallback(collect)
-        .with_state(Arc::clone(&exports));
-    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
-
+/// One flag set with one flag, and the bootstrap file that exports to `collector`.
+fn site(port: u16, collector: &str, key: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let (key, wrong) = (decode(KEY_B64), decode(WRONG_KEY_B64));
     std::fs::create_dir(dir.path().join("sets")).unwrap();
     std::fs::write(
         dir.path().join("sets").join("main.yaml"),
@@ -70,18 +62,20 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
         format!("{FLAG}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n"),
     )
     .unwrap();
-    let port = free_port();
-    let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
-        &config,
+        dir.path().join("bootstrap.yaml"),
         format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: sets/}}\nobservability:\n  tracing: {{otlpEndpoint: \"{collector}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             dir.path().display()
         ),
     )
     .unwrap();
-    let log = dir.path().join("relay.log");
-    let file = std::fs::File::create(&log).unwrap();
+    dir
+}
+
+/// The relay process of the site; it is killed when dropped.
+fn relay(site: &Path, log: &Path) -> Child {
+    let file = std::fs::File::create(log).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
     for (name, _) in std::env::vars_os() {
         if name
@@ -91,13 +85,30 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
             command.env_remove(name);
         }
     }
-    let mut child = command
-        .env("SEMAPHORE_CONFIG", &config)
+    command
+        .env("SEMAPHORE_CONFIG", site.join("bootstrap.yaml"))
         .stdout(Stdio::from(file.try_clone().unwrap()))
         .stderr(Stdio::from(file))
         .kill_on_drop(true)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
+    let exports = Exports::default();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let collector = format!("http://{}", socket.local_addr().unwrap());
+    let router = Router::new()
+        .fallback(collect)
+        .with_state(Arc::clone(&exports));
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+
+    let (key, wrong) = (decode(KEY_B64), decode(WRONG_KEY_B64));
+    let port = free_port();
+    let dir = site(port, &collector, &key);
+    let log = dir.path().join("relay.log");
+    let mut child = relay(dir.path(), &log);
     let output = || std::fs::read_to_string(&log).unwrap_or_default();
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{port}");
@@ -113,14 +124,14 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
 
     let body = format!(r#"{{"context":{{"targetingKey":"{MEMBER}"}}}}"#);
     let evaluate = "/ofrep/v1/evaluate/flags";
-    let post = reqwest::Method::POST;
+    let asked = reqwest::Method::POST;
     let verb = reqwest::Method::from_bytes(METHOD.as_bytes()).unwrap();
     for (method, path, key, want) in [
-        (&post, format!("{evaluate}/{FLAG}"), &key, 200),
-        (&post, format!("{evaluate}/{UNKNOWN_FLAG}"), &key, 404),
-        (&post, evaluate.to_owned(), &key, 200),
-        (&post, format!("{evaluate}/{FLAG}"), &wrong, 401),
-        (&post, format!("/{PATH}"), &key, 404),
+        (&asked, format!("{evaluate}/{FLAG}"), &key, 200),
+        (&asked, format!("{evaluate}/{UNKNOWN_FLAG}"), &key, 404),
+        (&asked, evaluate.to_owned(), &key, 200),
+        (&asked, format!("{evaluate}/{FLAG}"), &wrong, 401),
+        (&asked, format!("/{PATH}"), &key, 404),
         (&verb, format!("{evaluate}/{FLAG}"), &key, 404),
     ] {
         let answer = client

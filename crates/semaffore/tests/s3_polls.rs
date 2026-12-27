@@ -147,11 +147,11 @@ async fn serve(State(store): State<Arc<Store>>, method: Method, uri: Uri) -> Res
             seen.passes.push(counts);
         }
         if listing {
-            seen.counts.lists += 1;
+            seen.counts.lists = seen.counts.lists.saturating_add(1);
         } else if method == Method::HEAD {
-            seen.counts.heads += 1;
+            seen.counts.heads = seen.counts.heads.saturating_add(1);
         } else {
-            seen.counts.gets += 1;
+            seen.counts.gets = seen.counts.gets.saturating_add(1);
         }
         seen.mode
     };
@@ -170,20 +170,17 @@ async fn serve(State(store): State<Arc<Store>>, method: Method, uri: Uri) -> Res
         return store.list(&query).into_response();
     }
     let key = uri.path().trim_start_matches("/bucket/");
-    match store.objects.get(key) {
-        Some(object) => (
-            [
-                (header::ETAG, format!("\"{key}\"")),
-                (
-                    header::LAST_MODIFIED,
-                    "Thu, 01 Jan 2026 00:00:00 GMT".to_owned(),
-                ),
-            ],
-            object.clone(),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+    let Some(object) = store.objects.get(key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let headers = [
+        (header::ETAG, format!("\"{key}\"")),
+        (
+            header::LAST_MODIFIED,
+            "Thu, 01 Jan 2026 00:00:00 GMT".to_owned(),
+        ),
+    ];
+    (headers, object.clone()).into_response()
 }
 
 /// The relay process that reads `store`; it is killed when dropped.
@@ -279,8 +276,10 @@ impl Relay {
     /// Wait until `more` passes began after this call.
     async fn passed(&self, more: usize) {
         let from = self.store.passes().len();
-        self.until("passes", async || self.store.passes().len() >= from + more)
-            .await;
+        self.until("passes", async || {
+            self.store.passes().len() >= from.saturating_add(more)
+        })
+        .await;
     }
 
     /// The status of an evaluation in the first flag set.
@@ -324,11 +323,11 @@ async fn a_poll_that_finds_nothing_changed_lists_pages_and_reads_nothing() {
         relay.passed(4).await;
         let passes = relay.store.passes();
         let n = passes.len();
-        for pair in passes[n - 3..].windows(2) {
+        for pair in passes[n.saturating_sub(3)..].windows(2) {
             let got = Counts {
-                lists: pair[1].lists - pair[0].lists,
-                gets: pair[1].gets - pair[0].gets,
-                heads: pair[1].heads - pair[0].heads,
+                lists: pair[1].lists.abs_diff(pair[0].lists),
+                gets: pair[1].gets.abs_diff(pair[0].gets),
+                heads: pair[1].heads.abs_diff(pair[0].heads),
             };
             let want = Counts {
                 lists,
@@ -359,7 +358,7 @@ async fn a_store_that_fails_after_a_good_start_is_told_once_and_the_content_stay
         let before = relay.store.counts();
         relay.passed(2).await;
         // the SDK asks again within a pass
-        assert!(relay.store.counts().lists >= before.lists + 2);
+        assert!(relay.store.counts().lists >= before.lists.saturating_add(2));
         assert_eq!(
             relay.output().matches(FAILED).count(),
             1,
