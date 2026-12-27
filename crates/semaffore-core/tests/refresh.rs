@@ -4,6 +4,7 @@
 use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,17 @@ fn until(done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
         while !done().await {
             assert!(started.elapsed() < bound, "still not so: {at}");
             tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// Names the row of a table that fails inside a shared step, which tells only where it waits.
+struct Named(&'static str);
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = writeln!(std::io::stderr(), "the failing row: {}", self.0);
         }
     }
 }
@@ -233,6 +245,7 @@ async fn a_call_gets_the_result_of_its_own_pass() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         let rig = rig(SECOND);
         let call = rig.call();
         rig.refresher.asked().await;
@@ -609,6 +622,11 @@ async fn the_gate_waits_for_the_rest_of_the_interval() {
 #[tokio::test]
 async fn the_gate_interval_is_the_one_it_was_given() {
     for interval in [SECOND, Duration::from_secs(30)] {
+        let _named = Named(if interval == SECOND {
+            "interval 1 s"
+        } else {
+            "interval 30 s"
+        });
         let gate = gate(interval);
         let first = gate.ask("a");
         gate.pass(0).await;
@@ -1010,6 +1028,7 @@ async fn stop_closes_every_gate_for_waiting_callers() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         match case.mode {
             Mode::WaitingAsks => {
                 let (places, _clock, _waiter) = places(SECOND);
@@ -1098,6 +1117,7 @@ async fn interval_wait_ends_on_stop_in_run_refreshable() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         let a_set = set_yaml("a");
         let b_set = set_yaml("b");
         let f_body = flag_yaml(1);
@@ -1194,6 +1214,7 @@ async fn place_map_ownership_across_multiple_places() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         let shared_set = set_yaml("shared");
         let only_b_set = set_yaml("only-b");
         let (f1, f2) = (flag_yaml(1), flag_yaml(2));
@@ -1282,6 +1303,7 @@ async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         let a_set = set_yaml("a");
         let b_set = set_yaml("b");
         let f_body = flag_yaml(1);
@@ -1348,6 +1370,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later() {
         },
     ];
     for case in cases {
+        let _named = Named(case.name);
         let a_set = set_yaml("a");
         let f_body = flag_yaml(1);
         let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);

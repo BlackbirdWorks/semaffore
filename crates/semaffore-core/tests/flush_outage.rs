@@ -702,3 +702,125 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() 
         );
     }
 }
+
+/// Every write of flag set `a` sends nothing and ends at the deadline it is given.
+#[derive(Default)]
+struct NeverA(Mutex<Vec<String>>);
+
+impl UsageSink for NeverA {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        self.export_by(records, index, later(IO_TIMEOUT))
+    }
+
+    fn export_by<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            let set = records.first().map(|r| r.flag_set.clone()).unwrap();
+            if set == "a" {
+                Store::unanswered(deadline).await;
+                return Err(UsageError::Unavailable);
+            }
+            self.0.lock().unwrap().push(set);
+            Ok(())
+        })
+    }
+}
+
+/// Go `markSlow`, `sendOrder`: a flag set whose write ran out the flush goes last until it is written, so the others
+/// are written in every flush after.
+#[tokio::test(start_paused = true)]
+async fn a_flag_set_whose_write_hangs_goes_last() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(NeverA::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<NeverA>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in 1..=5 {
+        count(&ledger, "a", round);
+        count(&ledger, "b", round);
+        flusher.flush(&TimerWaiter).await;
+    }
+    // the first flush is spent on `a`; `b` gets the records of every flush from the second on
+    assert_eq!(sink.0.lock().unwrap().len(), 4);
+}
+
+/// The first write of flag set `a` loses its answer just before the flush ends; the first of `b` gets what is left and
+/// runs it out. `order` holds the flag set of every write.
+#[derive(Default)]
+struct Remainder {
+    order: Mutex<Vec<String>>,
+}
+
+impl UsageSink for Remainder {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        self.export_by(records, index, later(IO_TIMEOUT))
+    }
+
+    fn export_by<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            let set = records.first().map(|r| r.flag_set.clone()).unwrap();
+            let first = {
+                let mut order = self.order.lock().unwrap();
+                let first = !order.contains(&set);
+                order.push(set.clone());
+                first
+            };
+            if !first {
+                return Ok(());
+            }
+            if set == "a" {
+                let late = deadline.checked_sub(Duration::from_millis(1)).unwrap();
+                tokio::time::sleep_until(late).await;
+                return Err(UsageError::Lost(AttemptId(1)));
+            }
+            Store::unanswered(deadline).await;
+            Err(UsageError::Unavailable)
+        })
+    }
+}
+
+/// A flag set that only got what was left of a flush is not slow: it keeps the first turn of the next one.
+#[tokio::test(start_paused = true)]
+async fn a_flag_set_that_got_the_rest_of_a_flush_is_not_slow() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(Remainder::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Remainder>::clone(&sink),
+        FlushSettings::default(),
+    );
+    count(&ledger, "a", 1);
+    count(&ledger, "b", 2);
+    flusher.flush(&TimerWaiter).await;
+    flusher.flush(&TimerWaiter).await;
+    assert_eq!(*sink.order.lock().unwrap(), ["a", "b", "b", "a"]);
+}

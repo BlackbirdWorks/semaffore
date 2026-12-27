@@ -616,3 +616,64 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
     }
     leaks
 }
+
+/// semaphore `consumer.go`: a flag set file that is removed takes its last good content with it, also while another
+/// file still names its flag set. Back with a flag file that cannot be read, it serves nothing of before.
+#[tokio::test]
+async fn a_removed_file_that_held_its_name_keeps_no_content() {
+    let key = loser_key();
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    let bad = format!("name: x\napiKeys: [{key}]\nflags:\n  - prefix: bad/\n");
+    put(&files, "one/b.yaml", &bad);
+    lock(&files.down).push("bad/");
+    steps.pass().await;
+    assert_eq!(flags_behind(&registry, Some(&key)), ["hi-flag"]);
+    lock(&files.files).remove("one/a.yaml");
+    steps.pass().await;
+    assert_eq!(flags_behind(&registry, Some(&key)), NONE);
+    lock(&files.fails).insert("hi.yaml", || SourceError::failed("down"));
+    put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
+    lock(&files.files).remove("one/b.yaml");
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
+    }
+}
+
+/// A flag file that the set of another file reads too stays cached when a flag set file is removed: it is not read
+/// again. The listing marker does not follow the new content, so only a second read could show it.
+#[tokio::test]
+async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
+    let key = loser_key();
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    lock(&files.markers).insert("hi.yaml", "v1");
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
+    let other = "name: y\npublic: true\nflags:\n  - key: hi.yaml\n";
+    put(&files, "one/b.yaml", other);
+    // a second file of `x`: the name stays when the first file goes
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "one/c.yaml", &file_of_x(Some(&key), "lo.yaml"));
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.files).remove("one/a.yaml");
+    steps.pass().await;
+    put(&files, "hi.yaml", &flag_named("new-flag"));
+    // the other set is built again, with one file more
+    put(&files, "more.yaml", &flag_named("more-flag"));
+    put(
+        &files,
+        "one/b.yaml",
+        &format!("{other}  - key: more.yaml\n"),
+    );
+    steps.pass().await;
+    assert_eq!(flags_behind(&registry, None), ["hi-flag", "more-flag"]);
+}

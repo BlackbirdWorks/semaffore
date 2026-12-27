@@ -13,7 +13,8 @@ use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
     Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
 };
-use semaffore_testhelpers::{LogCapture, capture_logs};
+use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
+use tokio::sync::{Barrier, Semaphore};
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -44,6 +45,16 @@ struct Files {
     /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
     throttled: Mutex<BTreeSet<String>>,
     hung: Mutex<BTreeSet<String>>,
+    /// Keys whose every read waits for a permit of its own and then fails.
+    late_failing: Mutex<BTreeMap<String, Arc<Semaphore>>>,
+    /// Keys whose `HeadObject` is answered only once as many are held as the barrier takes.
+    held_heads: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    /// The keys whose `HeadObject` was asked for, and those it finds missing while the listing is refused.
+    heads: Mutex<Vec<String>>,
+    bare: Mutex<BTreeSet<String>>,
+    /// The reads of hung and late failing keys that were asked for, and the late failing ones.
+    waiting_reads: AtomicU64,
+    late_reads: AtomicU64,
 }
 
 #[cfg(test)]
@@ -94,6 +105,14 @@ impl Source for Shared {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
+            self.0.heads.lock().unwrap().push(key.to_owned());
+            if self.0.bare.lock().unwrap().contains(key) {
+                return (Err(SourceError::Unseen { down: true }), false);
+            }
+            let held = self.0.held_heads.lock().unwrap().get(key).cloned();
+            if let Some(barrier) = held {
+                barrier.wait().await;
+            }
             if self.0.unlisted.lock().unwrap().contains(key) {
                 return (Err(SourceError::Unseen { down: false }), false);
             }
@@ -141,7 +160,15 @@ impl Source for Shared {
             }
             let hangs = self.0.hung.lock().unwrap().contains(key);
             if hangs {
+                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 std::future::pending::<()>().await;
+            }
+            let late = self.0.late_failing.lock().unwrap().get(key).cloned();
+            if let Some(gate) = late {
+                self.0.late_reads.fetch_add(1, Ordering::SeqCst);
+                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
+                gate.acquire().await.unwrap().forget();
+                return Err(SourceError::failed("service"));
             }
             if self.0.failing.lock().unwrap().contains(key) {
                 return Err(SourceError::failed("service"));
@@ -1695,4 +1722,260 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     loader.pass().await;
     loader.pass().await;
     assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
+}
+
+/// semaphore `Readiness.state`: what could not be listed is looked at before whether anything is served, so a relay
+/// with nothing to serve for a denied listing says `degraded` and not `empty`.
+#[tokio::test]
+async fn a_denied_listing_with_nothing_served_is_degraded() {
+    let (_, readiness) = first_pass_of(100, &["[{key: denied/x.yaml}]"]).await;
+    assert_eq!(readiness, Readiness::Ready("degraded"));
+}
+
+/// One pass in which the reads that do not end reach their time bound: the bound is ticked from the moment the store
+/// holds such a read until the pass ends.
+async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
+    let files = Arc::clone(&rig.files);
+    let ticks = wait_until(Duration::from_millis(1), async || {
+        if files.waiting_reads.load(Ordering::SeqCst) > 0 {
+            bound.tick();
+        }
+        false
+    });
+    tokio::select! {
+        _ = rig.pass() => {}
+        ended = ticks => assert!(ended, "the pass never ended"),
+    }
+}
+
+/// Flags of the served flag set `x`, and nothing else.
+fn flags_of_x(rig: &Rig) -> Option<usize> {
+    let snapshot = rig.registry.load();
+    let mut sets = snapshot.sets();
+    sets.find(|set| set.name == "x").map(|set| set.flags.len())
+}
+
+/// A file never read whose reads outlast their bound and then fail holds its flag set once: the next pass serves the
+/// set without it, and every pass asks for the file again.
+#[tokio::test]
+async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
+    rig.files.put(
+        "g.yaml",
+        "f2:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    );
+    let gate = Arc::new(Semaphore::new(0));
+    let late = Arc::clone(&gate);
+    rig.files
+        .late_failing
+        .lock()
+        .unwrap()
+        .insert("g.yaml".to_owned(), late);
+    // the start is over before the flag set comes
+    rig.pass().await;
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(flags_of_x(&rig), None, "not whole yet");
+    gate.add_permits(1);
+    let status = Arc::clone(&rig.status);
+    let ended = wait_until(Duration::from_millis(1), async || status.slow_reads() == 0).await;
+    assert!(ended, "the late read fails");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(
+        (
+            flags_of_x(&rig),
+            rig.files.late_reads.load(Ordering::SeqCst)
+        ),
+        (Some(1), 2),
+        "served without the file that fails, and the file asked for again"
+    );
+    // the second read fails late too: the set stays served
+    gate.add_permits(1);
+    let status = Arc::clone(&rig.status);
+    let ended = wait_until(Duration::from_millis(1), async || status.slow_reads() == 0).await;
+    assert!(ended, "the second late read fails");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(
+        (
+            flags_of_x(&rig),
+            rig.files.late_reads.load(Ordering::SeqCst)
+        ),
+        (Some(1), 3),
+        "still served, and the file asked for again"
+    );
+}
+
+/// The `HeadObject` requests of the named keys after the first are sent at once during the start, so that several that
+/// hang take one bound and not one each. The store answers neither of the two before it holds both.
+#[tokio::test(start_paused = true)]
+async fn the_start_probes_the_named_keys_at_once() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
+    // the first key is asked by itself and answers; the two after it are held until both were asked
+    let barrier = Arc::new(Barrier::new(2));
+    for i in 0..3 {
+        let key = format!("h{i}.yaml");
+        rig.files.put(
+            &key,
+            &format!("h{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        let held = Arc::clone(&barrier);
+        if i > 0 {
+            rig.files.held_heads.lock().unwrap().insert(key, held);
+        }
+    }
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: h0.yaml\n  - key: h1.yaml\n  - key: h2.yaml\n",
+    );
+    // the clock is paused: it moves only when nothing else can go on
+    let pass = tokio::time::timeout(Duration::from_secs(1), rig.pass()).await;
+    assert!(pass.is_ok(), "the two later probes are held together");
+    assert_eq!(flags_of_x(&rig), Some(3));
+}
+
+/// Ten named keys, the first answered and the second held: the rest are all asked while it is held, also beyond the
+/// eight that are in flight at once.
+#[tokio::test(start_paused = true)]
+async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
+    let mut rig = rig_of(1000, 0);
+    let mut entries = String::new();
+    for i in 0..10 {
+        let key = format!("h{i}.yaml");
+        rig.files.put(
+            &key,
+            &format!("h{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        writeln!(entries, "  - key: {key}").unwrap();
+    }
+    let never = Arc::new(Barrier::new(2));
+    rig.files
+        .held_heads
+        .lock()
+        .unwrap()
+        .insert("h1.yaml".to_owned(), never);
+    rig.files.put(
+        "flagsets/x.yaml",
+        &format!("name: x\npublic: true\nflags:\n{entries}"),
+    );
+    let files = Arc::clone(&rig.files);
+    let last_asked = wait_until(Duration::from_millis(1), async || {
+        files.heads.lock().unwrap().iter().any(|k| k == "h9.yaml")
+    });
+    tokio::select! {
+        _ = rig.pass() => panic!("the held probe ended"),
+        asked = last_asked => assert!(asked, "the tenth key waits for the held one"),
+    }
+}
+
+/// semaphore `probe`, `confirmAbsent`: after a first key that is refused, the next is still asked by itself, so that a
+/// refused listing it shows stops the keys after it.
+#[tokio::test]
+async fn a_refused_first_key_does_not_send_the_rest_together() {
+    // refused as a read says it, and as `HeadObject` of the S3 store says it: a key it does not describe
+    for undescribed in [false, true] {
+        refused_first_key(undescribed).await;
+    }
+}
+
+#[cfg(test)]
+async fn refused_first_key(undescribed: bool) {
+    let files = Arc::new(Files::default());
+    let refused = if undescribed {
+        &files.unlisted
+    } else {
+        &files.denied
+    };
+    refused.lock().unwrap().insert("h0.yaml".to_owned());
+    for key in ["h1.yaml", "h2.yaml"] {
+        files.bare.lock().unwrap().insert(key.to_owned());
+    }
+    files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - {connection: keys, key: h0.yaml}\n  - {connection: keys, key: h1.yaml}\n  - {connection: keys, key: h2.yaml}\n",
+    );
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    // the keys are on a connection that no listing of the pass reaches
+    let sources = ["flags", "keys"].map(|name| {
+        let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+        (name.to_owned(), source)
+    });
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from(sources),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    loader.pass().await;
+    let heads = files.heads.lock().unwrap().clone();
+    assert!(heads.iter().any(|k| k == "h1.yaml"), "{heads:?}");
+    assert!(!heads.iter().any(|k| k == "h2.yaml"), "{heads:?}");
+}
+
+/// Hung reads that take all eight readers at the start: a flag set whose file got no reader is not served without it,
+/// at the start deadline and after it.
+#[tokio::test]
+async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig.loader.with(|loader| {
+        loader
+            .with_read_bound(waiter, Duration::from_secs(7))
+            .with_start_timeout(Duration::from_secs(60))
+    });
+    let flag =
+        |name: &str| format!("{name}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
+    for i in 0..8 {
+        let key = format!("a/h{i}.yaml");
+        rig.files.put(&key, &flag(&format!("h{i}")));
+        rig.files.hung.lock().unwrap().insert(key);
+    }
+    rig.files.put("g.yaml", &flag("f2"));
+    rig.files.put(
+        "flagsets/a.yaml",
+        "name: a\npublic: true\nflags:\n  - prefix: a/\n",
+    );
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    let files = Arc::clone(&rig.files);
+    let status = Arc::clone(&rig.status);
+    let start_end = wait_until(Duration::from_millis(1), async || {
+        let waiting = files.waiting_reads.load(Ordering::SeqCst);
+        if waiting > 0 {
+            bound.tick();
+        }
+        if waiting >= 8 {
+            status.pass_start_deadline();
+        }
+        false
+    });
+    tokio::select! {
+        _ = rig.pass() => {}
+        ended = start_end => assert!(ended, "the start never ended"),
+    }
+    assert_eq!(flags_of_x(&rig), None, "at the start deadline");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(flags_of_x(&rig), None, "a pass after it");
 }

@@ -55,6 +55,7 @@ impl Bootstrap {
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
+        errs.extend(Connection::unusable_startup(&tree));
         // a load takes the first of what the relay cannot run without
         let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
         match refused.into_iter().next() {
@@ -121,7 +122,7 @@ impl Bootstrap {
         let mut errs: Vec<ConfigError> = Vec::new();
         if let Some(tree) = &tree {
             errs.extend(bad_names(tree));
-            errs.extend(unusable_used(tree));
+            errs.extend(unusable_faults(tree));
         }
         let Some(mut parsed) = value else {
             return Checked {
@@ -691,6 +692,13 @@ fn bad_names(root: &Value) -> Vec<ConfigError> {
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
     unusable_used(root).into_iter().next().map_or(Ok(()), Err)
+}
+
+// Every fault of the connections of a type with no adapter.
+fn unusable_faults(root: &Value) -> Vec<ConfigError> {
+    let mut faults = unusable_used(root);
+    faults.extend(Connection::unusable_startup(root));
+    faults
 }
 
 fn unusable_used(root: &Value) -> Vec<ConfigError> {

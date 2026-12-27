@@ -106,6 +106,12 @@ pub trait UsageSink: Send + Sync {
         let _ = attempt;
     }
 
+    /// Wait for what the sink still writes beside its flushes. Only the flush at shutdown calls this, inside
+    /// `drainTimeout`: a sink that starts such a write overrides it, as the process may end right after.
+    fn finish(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
     fn kind(&self) -> &'static str;
 }

@@ -416,6 +416,12 @@ async fn the_keys_are_semaphores_keys_and_the_retentions_note_is_written_once() 
     let relay = Relay::start(server.port, AT).await;
     relay.evaluate().await;
     relay.flusher.flush(&NoWait).await;
+    // the note is written beside the flush, which does not wait for it
+    let noted = wait_until(Duration::from_millis(10), async || {
+        server.cli(&["EXISTS", NOTE_KEY]) == "1"
+    })
+    .await;
+    assert!(noted, "the retentions note");
     assert_eq!(
         key_list(&server),
         [
@@ -512,6 +518,11 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
         );
     }
     assert_eq!(relay.flusher.stats().written(), 0);
+    let told = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("cannot write its retentions note") > 0
+    })
+    .await;
+    assert!(told, "{}", log.text());
     assert_eq!(log.lines_with("cannot write its retentions note"), 1);
     // the relay stays ready and keeps answering
     let ready = relay
@@ -562,6 +573,11 @@ async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
         assert_eq!(counts(&server, key, field), want, "{key} {field}");
     }
     assert!(markers(&server).is_empty(), "no marker");
+    let told = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("cannot write its retentions note") > 0
+    })
+    .await;
+    assert!(told, "{}", log.text());
     assert_eq!(
         server.rejected("set"),
         2,

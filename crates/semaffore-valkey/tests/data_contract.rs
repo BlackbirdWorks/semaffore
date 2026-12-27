@@ -419,7 +419,17 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
             .collect();
         server.take();
         assert_eq!(sink.export(&records, 0).await, Ok(()), "{}", row.name);
-        assert_eq!(server.take(), row.commands, "{}", row.name);
+        let mut seen = Vec::new();
+        let all = async {
+            while seen.len() < row.commands.len() {
+                seen.extend(server.take());
+                tokio::task::yield_now().await;
+            }
+        };
+        semaffore_testhelpers::within_test_timeout(&row.name, all).await;
+        // the note is written beside the flush: its place among the commands is no part of the contract
+        seen.sort_by_key(|words| !words.iter().any(|word| word.ends_with(":retention")));
+        assert_eq!(seen, row.commands, "{}", row.name);
     }
 }
 

@@ -198,6 +198,14 @@ struct Keyless<'a> {
 impl SetFile {
     /// Why `apiKeys` and `public` do not say who may read the flag set, or `None` when they do (semaphore
     /// `validateSetKeys`): a blank key, both of them, or neither.
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// assert!(SetFile::from_yaml("public: true\n")?.key_settings_fault().is_none());
+    /// assert!(SetFile::from_yaml("name: x\n")?.key_settings_fault().is_some());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     #[must_use]
     pub fn key_settings_fault(&self) -> Option<&'static str> {
         let first = self.key_settings_faults().into_iter().next();

@@ -51,9 +51,11 @@ pub(super) struct Guarded<S> {
     /// no read deadline holds past the opening (see `opening`): the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
-    /// HTTP/2: the bytes received, until the preface and a frame header are in; `None` after that. Until then the read
+    /// HTTP/2: the bytes received, until the preface and the first frame are in; `None` after that. Until then the read
     /// deadline holds: the header limit for the preface, then [`H2_FIRST_SETTINGS_TIMEOUT`].
     opening: Option<usize>,
+    /// The payload length that the header of the first frame says, read while `opening`.
+    first_frame: usize,
     /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
     /// `Requests::begun` of that request.
@@ -99,6 +101,7 @@ impl<S: Socket> Guarded<S> {
             h2,
             sniffed: Vec::new(),
             opening: Some(0),
+            first_frame: 0,
             write_seen: 0,
             begun_seen: 0,
             write: None,
@@ -155,17 +158,26 @@ impl<S: Socket> Guarded<S> {
             self.h2 = Some(false);
         } else if seen == H2_PREFACE.len() {
             self.h2 = Some(true);
-            self.opened(0, self.sniffed.len());
+            let sniffed = std::mem::take(&mut self.sniffed);
+            self.opened(0, &sniffed);
             self.requests.read_from.store(0, Ordering::Release);
             self.requests.speaks_h2();
         }
     }
 
-    /// Takes `count` more bytes of an HTTP/2 connection that had sent `seen`: the whole preface starts the time of the
-    /// first SETTINGS frame, and its header ends the read deadlines. Bytes are counted, not read: `h2` does that.
-    fn opened(&mut self, seen: usize, count: usize) {
-        let now = seen.saturating_add(count);
-        if now >= H2_PREFACE.len().saturating_add(H2_FRAME_HEADER) {
+    /// Takes the bytes `got` of an HTTP/2 connection that had sent `seen`: the whole preface starts the time of the
+    /// first SETTINGS frame, and the end of that frame ends the read deadlines. Only its length is read here (the first
+    /// three bytes of its header); `h2` reads the frame.
+    fn opened(&mut self, seen: usize, got: &[u8]) {
+        let length_at = H2_PREFACE.len()..H2_PREFACE.len().saturating_add(3);
+        for (position, byte) in (seen..).zip(got).take(length_at.end) {
+            if length_at.contains(&position) {
+                self.first_frame = self.first_frame.saturating_mul(256) | usize::from(*byte);
+            }
+        }
+        let now = seen.saturating_add(got.len());
+        let header = H2_PREFACE.len().saturating_add(H2_FRAME_HEADER);
+        if now >= header.saturating_add(self.first_frame) && now >= header {
             self.opening = None;
             return;
         }
@@ -304,7 +316,7 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
             let before = buf.filled().len();
             return match Pin::new(&mut self.inner).poll_read(cx, buf) {
                 Poll::Ready(read) => {
-                    self.opened(seen, buf.filled().len().saturating_sub(before));
+                    self.opened(seen, buf.filled().get(before..).unwrap_or_default());
                     Poll::Ready(read)
                 }
                 Poll::Pending if self.poll_deadline(cx) => {

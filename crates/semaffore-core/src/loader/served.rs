@@ -242,15 +242,42 @@ impl Sets {
         self.0.get(name).into_iter().flat_map(|n| n.files.values())
     }
 
-    /// The entries of files that do not stand for their name and are not kept are forgotten (semaphore: a file that
-    /// is gone takes its last good content with it).
-    pub(super) fn retain_files(&mut self, mut stays: impl FnMut(&str, &FileKey) -> bool) {
+    /// The entries of files that are not kept are forgotten (semaphore: a file that is gone takes its last good
+    /// content with it). The one that stands for its name keeps standing, with nothing but the date of the name.
+    /// Returns the files that the forgotten ones had read and no entry left holds.
+    pub(super) fn retain_files(
+        &mut self,
+        mut stays: impl FnMut(&str, &FileKey) -> bool,
+    ) -> BTreeSet<ObjectId> {
+        let mut gone = BTreeSet::new();
         for (name, named) in &mut self.0 {
             let holder = &named.holder;
-            named
-                .files
-                .retain(|file, _| file == holder || stays(name, file));
+            named.files.retain(|file, entry| {
+                let kept = stays(name, file);
+                // what a new place took over is kept until its flag set file is read
+                let forgotten =
+                    !kept && (file != holder || file.object().is_some() && entry.taken.is_none());
+                if forgotten {
+                    gone.extend(entry.last.files().cloned());
+                    let flags = entry.good.iter().flat_map(|good| good.flags.keys());
+                    gone.extend(flags.cloned());
+                }
+                if forgotten && file == holder {
+                    *entry = Served {
+                        modified: entry.modified,
+                        ..Served::default()
+                    };
+                }
+                kept || file == holder
+            });
         }
+        for entry in self.all() {
+            let flags = entry.good.iter().flat_map(|good| good.flags.keys());
+            for held in entry.last.files().chain(flags) {
+                gone.remove(held);
+            }
+        }
+        gone
     }
 
     /// Every entry of every file.

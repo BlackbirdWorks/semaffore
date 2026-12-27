@@ -13,14 +13,14 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::{AttemptId, BoxFuture, Settlement, UsageError, UsageRecord, UsageSink};
 use thiserror::Error;
 
-use crate::{ValkeyStore, WriteError};
+use crate::{Owned, ValkeyStore, WriteError};
 
 /// The prefix of every key unless another is set (Go `layout.DefaultPrefix`).
 const DEFAULT_PREFIX: &str = "semaphore:usage";
@@ -149,7 +149,7 @@ fn cmd(parts: &[&str]) -> Vec<String> {
 /// The client is built from the `connection` of the exporter. One chunk (the flags of one flag set, at most 500) is one
 /// `MULTI`/`EXEC`, the commands of Go `kvusage.buildOps` in its order.
 pub struct ValkeyUsageSink {
-    store: ValkeyStore,
+    store: Arc<ValkeyStore>,
     layout: Layout,
     retention: Retention,
     now: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -157,10 +157,10 @@ pub struct ValkeyUsageSink {
     sequence: AtomicU64,
     attempts: Mutex<HashMap<u64, Attempt>>,
     markers: Mutex<MarkerState>,
-    /// True until the retentions note is written (Go `Engine.announce`).
+    /// True until the retentions note is tried (Go `Engine.announce`).
     announce: AtomicBool,
-    /// The deadline of the last flush that tried the note: all chunks of one flush have the same one.
-    announced_by: Mutex<Option<tokio::time::Instant>>,
+    /// The write of the retentions note, beside the flush; ended with the sink.
+    note: Owned,
 }
 
 /// One transaction whose answer was lost: the key and id of its marker and when it was sent (Go `attempt`).
@@ -250,7 +250,7 @@ impl ValkeyUsageSink {
         instance: &str,
     ) -> Self {
         Self {
-            store,
+            store: Arc::new(store),
             layout,
             retention,
             now,
@@ -259,7 +259,7 @@ impl ValkeyUsageSink {
             attempts: Mutex::new(HashMap::new()),
             markers: Mutex::new(MarkerState::default()),
             announce: AtomicBool::new(true),
-            announced_by: Mutex::new(None),
+            note: Owned::default(),
         }
     }
 
@@ -381,10 +381,11 @@ impl ValkeyUsageSink {
 }
 
 impl ValkeyUsageSink {
-    /// Writes the retentions note before the first chunk, so that a reader learns the retentions from the store (Go
-    /// `announceOnce`): one `SET` with no expiry. A refusal is told once and never repeated. A store that was not reached
-    /// leaves the note due: Go asks the store before it writes the note and stops there when nothing answers.
-    async fn announce(&self, now: i64) {
+    /// Starts the write of the retentions note, so that a reader learns the retentions from the store (Go
+    /// `announceOnce`): one `SET` with no expiry, tried once for the connection, a failure told once. No flush waits for
+    /// it but the one at shutdown ([`UsageSink::finish`]). It is started only once the store has answered a transaction (Go probes the store first), so an outage does
+    /// not spend the one try.
+    fn announce(&self, now: i64) {
         if !self.announce.swap(false, Ordering::Relaxed) {
             return;
         }
@@ -397,39 +398,15 @@ impl ValkeyUsageSink {
             secs(self.retention.daily),
             secs(self.retention.last_used),
         );
-        match self.store.set(&self.layout.retention_key(), &note).await {
-            Ok(()) => {}
-            Err(WriteError::Owed | WriteError::Lost) => {
-                self.announce.store(true, Ordering::Relaxed);
+        let key = self.layout.retention_key();
+        let store = Arc::clone(&self.store);
+        self.note.keep(tokio::spawn(async move {
+            if store.set(&key, &note).await.is_err() {
+                tracing::warn!(
+                    "the usage exporter cannot write its retentions note: readers use their own defaults"
+                );
             }
-            Err(WriteError::ReadOnly | WriteError::Refused { .. }) => tracing::warn!(
-                "the usage exporter cannot write its retentions note: readers use their own defaults"
-            ),
-        }
-    }
-
-    /// [`Self::announce`] inside a flush that ends at `deadline`: once in that flush, and for no more than half of the
-    /// time it has left, so that a note that gets no answer leaves the chunks the rest. Dropped at that point the note
-    /// stays due: the flag is not left cleared by a write that never ended.
-    async fn announce_by(&self, deadline: tokio::time::Instant, now: i64) {
-        let tried = self
-            .announced_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(deadline);
-        if tried == Some(deadline) {
-            return;
-        }
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let share = deadline
-            .checked_sub(left.checked_div(2).unwrap_or_default())
-            .unwrap_or(deadline);
-        if tokio::time::timeout_at(share, self.announce(now))
-            .await
-            .is_err()
-        {
-            self.announce.store(true, Ordering::Relaxed);
-        }
+        }));
     }
 
     /// A marker for chunk `index` of `flag_set`: a unique id on a key of its own; chunk 0 keeps the key of an unchunked
@@ -542,6 +519,10 @@ impl UsageSink for ValkeyUsageSink {
         Box::pin(self.write(records, index, Some(deadline)))
     }
 
+    fn finish(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.note.finish())
+    }
+
     fn abandon(&self, attempt: AttemptId) {
         self.close(attempt);
     }
@@ -598,10 +579,6 @@ impl ValkeyUsageSink {
             return Ok(());
         };
         let now = (self.now)();
-        match deadline {
-            Some(at) => self.announce_by(at, now).await,
-            None => self.announce(now).await,
-        }
         let mut marker = self
             .marker_due(now)
             .then(|| self.new_marker(&first.flag_set, index));
@@ -615,6 +592,9 @@ impl ValkeyUsageSink {
             marker = None;
             built = self.commands(&first.flag_set, records, now, None);
             result = self.store.transaction_by(&built.ops, deadline).await;
+        }
+        if !matches!(result, Err(WriteError::Owed | WriteError::Lost)) {
+            self.announce(now);
         }
         match result {
             Ok(replies) => {

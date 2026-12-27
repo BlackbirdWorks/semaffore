@@ -124,6 +124,36 @@ async fn a_snapshot_is_asked_for_the_normalised_and_the_raw_id() {
     }
 }
 
+/// Two raw ids of one evaluation with one key: the second lookup waits on the flight that its own evaluation leads. Both
+/// are answered and the store is asked for the key once.
+#[tokio::test]
+async fn two_raw_ids_of_one_evaluation_with_one_key_are_one_lookup() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{looked}", &["ada"]);
+    let segments = segments(TRIM_LOWER, &store).await;
+    let asks = [("looked", "Ada"), ("looked", "ada")];
+    let trace = Trace::off();
+    let prefetch = segments.prefetch_traced(&asks, &trace);
+    let got = semaffore_testhelpers::within_test_timeout("the prefetch", prefetch).await;
+    for (name, id) in asks {
+        let id_value = serde_json::Value::String(id.to_owned());
+        assert_eq!(
+            got.state(name, Some(&id_value)),
+            SegmentState::Member,
+            "{id}"
+        );
+    }
+    let asked: Vec<String> = store
+        .commands()
+        .into_iter()
+        .flat_map(|command| match command {
+            Command::Members { ids, .. } => ids,
+            Command::Exists { .. } => Vec::new(),
+        })
+        .collect();
+    assert_eq!(asked, ["ada"]);
+}
+
 /// Go takes a static segment as written: `memberSets` (`internal/relay/flagruntime/segcatalog.go:188`) makes the set
 /// from `members`, and `Catalog` asks it for the id as it is (`modules/core/segment/segment.go:302`, `memory.go:97`).
 /// Only the live holders are wrapped with the setting (`internal/relay/segmentruntime/segview.go:261-262`).
