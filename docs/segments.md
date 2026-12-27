@@ -29,7 +29,9 @@ segments:
   out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
   shared one counted once; members written in files are not counted (left out at zero).
   `config.segmentBindings.lookups` (`connection`, `name`, `entries`), the answers in the cache of each lookup segment,
-  a shared cache told once; an expired answer counts until it is asked for again or evicted.
+  a shared cache told once; an expired answer counts until it is asked for again or evicted. Two
+  segments files that define the same lookup segment name can give two rows of the same `connection` and `name`; a row does
+  not name its file.
 
 ## Sizing the answer cache
 

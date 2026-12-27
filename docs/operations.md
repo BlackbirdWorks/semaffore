@@ -89,7 +89,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Changes of state of the circuit breakers, by the state entered; a series appears with its first change |
 | `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason` (`store`, `circuit_open`, `timeout`, `unsupported_format`, `unanswered`) | Lookups left unknown by a failed lookup; not counted: a missing set under `missingKey: unknown`, and snapshot segments; a series appears with its first such lookup |
 | `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome` (`ok`, `error`, `timeout`) | Store calls of segment lookups; a series appears with its first store call |
-| `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused at once while the store connection was being dialled; only with a `valkey` connection |
+| `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused at once while the store connection was being dialled; only with a `valkey` connection. With the circuit breaker on (the default) most refusals of an outage come from the breaker and are not counted here |
 
 A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
 not reset them; a lookup adds one to them as it is answered, and nothing else is done for the metrics on a request.

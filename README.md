@@ -234,6 +234,8 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
   read from, is not read. Its files are left as they are (at most a `LOCK` file is added), nothing is saved into it and
   the relay runs without a cache directory; one warning at start names it. To have a saved copy, name an empty
   directory.
+- The other way round too: an older relay and semaphore do not read a `cacheDir` written in this format. Before a
+  downgrade, give the older one an empty directory of its own.
 - A `cacheDir` copy of the flag set of the `flags` block is restored only when the block names the same `sources` and
   `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy saved while content read under other ones may have
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
