@@ -122,8 +122,7 @@ impl Bootstrap {
         let mut errs: Vec<ConfigError> = Vec::new();
         if let Some(tree) = &tree {
             errs.extend(bad_names(tree));
-            errs.extend(unusable_used(tree));
-            errs.extend(Connection::unusable_startup(tree));
+            errs.extend(unusable_faults(tree));
         }
         let Some(mut parsed) = value else {
             return Checked {
@@ -693,6 +692,13 @@ fn bad_names(root: &Value) -> Vec<ConfigError> {
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
     unusable_used(root).into_iter().next().map_or(Ok(()), Err)
+}
+
+// Every fault of the connections of a type with no adapter.
+fn unusable_faults(root: &Value) -> Vec<ConfigError> {
+    let mut faults = unusable_used(root);
+    faults.extend(Connection::unusable_startup(root));
+    faults
 }
 
 fn unusable_used(root: &Value) -> Vec<ConfigError> {

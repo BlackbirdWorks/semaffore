@@ -4,6 +4,7 @@
 use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ struct Named(&'static str);
 impl Drop for Named {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!("the failing row: {}", self.0);
+            let _ = writeln!(std::io::stderr(), "the failing row: {}", self.0);
         }
     }
 }
