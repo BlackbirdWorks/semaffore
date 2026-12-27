@@ -82,6 +82,9 @@ struct Flight {
     /// Closed once the read has run for its time bound, counted from its start: reads that hang together delay a pass
     /// by one bound and not by one each (semaphore `startRead`).
     expired: Arc<Semaphore>,
+    /// Closed once a flag set file of the start has run for [`MIN_BOUND`] and its bound is longer than that: from then
+    /// on it is left as soon as it is the only kind of read that the pass waits for.
+    quiet: Arc<Semaphore>,
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
     bytes: Arc<AtomicU64>,
@@ -355,11 +358,14 @@ impl Reads {
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let expired = Arc::new(Semaphore::new(0));
         let closer = Arc::clone(&expired);
+        let quiet = Arc::new(Semaphore::new(0));
+        let (hush, freed) = (Arc::clone(&quiet), Arc::clone(&self.freed));
         let start_bound = self.start_bound(ask.set_file);
         let bound = self
             .bound
             .clone()
             .map(|(waiter, bound)| (waiter, start_bound.map_or(bound, |start| bound.min(start))));
+        let early = (ask.set_file && start_bound.is_some()).then_some(MIN_BOUND);
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
@@ -382,7 +388,14 @@ impl Reads {
                 };
                 // polled after the request, so that a read that answers at once starts no wait
                 let over_bound = async {
-                    if let Some((waiter, bound)) = bound {
+                    if let Some((waiter, mut bound)) = bound {
+                        if let Some(early) = early.filter(|early| *early < bound) {
+                            waiter.wait(early).await;
+                            hush.close();
+                            // the pass looks again: nothing else may be left to wake it
+                            freed.notify_one();
+                            bound = bound.saturating_sub(early);
+                        }
                         waiter.wait(bound).await;
                         closer.close();
                     }
@@ -400,7 +413,19 @@ impl Reads {
                         ANSWERED
                     }
                     Err(SourceError::Throttled) => REFUSED,
-                    Err(_) => FAILED,
+                    Err(
+                        SourceError::NotFound
+                        | SourceError::BadKey
+                        | SourceError::TooLarge
+                        | SourceError::Empty
+                        | SourceError::RootUnavailable
+                        | SourceError::Denied
+                        | SourceError::Unseen { .. }
+                        | SourceError::Failed { .. }
+                        | SourceError::StillRunning(_)
+                        | SourceError::StartCut
+                        | SourceError::NotStarted,
+                    ) => FAILED,
                 };
                 answer
             })
@@ -412,6 +437,7 @@ impl Reads {
             set_file: ask.set_file,
             ahead: false,
             expired,
+            quiet,
             task,
             state,
             bytes,
@@ -428,11 +454,26 @@ impl Reads {
     }
 
     /// How long a pass of the start waits for one read before it goes on without it. A flag set file may hang for
-    /// half of the start and a file it names for a quarter after that, so that the pass still ends before the start.
+    /// half of the start and a file it names for a quarter after that, so that the pass still ends before the start. A
+    /// flag set file is left sooner when no other read of one is waited for (see [`Reads::alone`]).
     pub(super) fn start_bound(&self, set_file: bool) -> Option<Duration> {
         let part = if set_file { 2 } else { 4 };
         self.start_timeout
             .and_then(|timeout| timeout.checked_div(part))
+    }
+
+    /// Whether the read of the flag set file `id` is all that keeps a pass of the start from the files that the flag
+    /// set files name: no flag set file waits for a reader, and every other read of one has ended or has run for
+    /// [`MIN_BOUND`] too.
+    fn alone(&self, id: &ObjectId) -> bool {
+        let others_late = self.flights.iter().all(|(other, flight)| {
+            other == id
+                || !flight.set_file
+                || flight.ended()
+                || flight.quiet.is_closed()
+                || flight.expired.is_closed()
+        });
+        !self.ahead.holds_set_file() && others_late
     }
 
     /// Forget what waits to be read ahead.
@@ -488,16 +529,19 @@ impl Reads {
         }
     }
 
-    /// Wait for the read of `id` in a pass of the start. None when the pass goes on without it: it is past its bound
-    /// while another read of its kind answered, so the other flag sets need not wait for it. With no other answer there
+    /// Wait for the read of `id` in a pass of the start. None when the pass goes on without it: another read of its kind
+    /// answered, so the other flag sets need not wait for it, and it is past its bound, or it is a flag set file past
+    /// [`MIN_BOUND`] that nothing else of its kind is [`Reads::alone`] with. With no other answer there
     /// is nothing to go on with, and it is waited for to the start deadline.
     async fn wait_at_start(&mut self, id: &ObjectId, status: &Arc<Status>) -> Option<Outcome> {
         let freed = Arc::clone(&self.freed);
         let flight = self.flights.get(id)?;
         let (expired, set_file) = (Arc::clone(&flight.expired), flight.set_file);
+        let quiet = Arc::clone(&flight.quiet);
         loop {
+            let late = expired.is_closed() || quiet.is_closed() && self.alone(id);
             let others = self.start_timeout.is_some()
-                && expired.is_closed()
+                && late
                 && (*self.answered_at_start.of(set_file)
                     || self.flights.iter().any(|(other, flight)| {
                         other != id && flight.set_file == set_file && flight.answered()
@@ -513,6 +557,7 @@ impl Reads {
                 () = freed.notified() => {}
                 // no permit is ever added: this ends when the read closes it
                 _ = expired.acquire(), if !expired.is_closed() => {}
+                _ = quiet.acquire(), if !quiet.is_closed() => {}
             }
             self.fill(status);
         }
@@ -542,7 +587,11 @@ impl Reads {
                 Ok(None) => {
                     let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
                     let start = self.start_bound(ask.set_file);
-                    let bound = start.map_or(bound, |start| bound.min(start));
+                    let mut bound = start.map_or(bound, |start| bound.min(start));
+                    let flight = self.flights.get(&ask.id);
+                    if flight.is_some_and(|flight| !flight.expired.is_closed()) {
+                        bound = MIN_BOUND;
+                    }
                     self.tell_slow(&ask.id, bound);
                     return Some((Err(SourceError::StillRunning(bound)), under_keys));
                 }

@@ -498,6 +498,9 @@ impl Source for Double {
     }
 }
 
+/// The time bound of one read, and the bytes that are read ahead.
+type PerRead = (Arc<dyn Waiter>, u64);
+
 /// A relay's poll loop over doubles, on waiters the test ticks.
 struct Rig {
     registry: Arc<Registry>,
@@ -595,7 +598,7 @@ impl Rig {
 
     /// One lane with a time bound per read, that reads ahead up to `bytes`.
     fn start_within(doubles: &[Arc<Double>], reads: Arc<ManualWaiter>, bytes: u64) -> Self {
-        Self::start_set_up(doubles, &[0], None, None, Some((reads, bytes)))
+        Self::start_set_up(doubles, &[0], None, None, (Some((reads, bytes)), None))
     }
 
     /// The same with a time bound per read, which `reads` measures.
@@ -607,8 +610,16 @@ impl Rig {
         reads: Option<Arc<ManualWaiter>>,
     ) -> Self {
         // the default budget of the reads ahead is never reached by a test
-        let reads = reads.map(|reads| (reads, u64::MAX));
-        Self::start_set_up(doubles, which, cache, default_set, reads)
+        let reads = reads.map(|reads| -> (Arc<dyn Waiter>, u64) { (reads, u64::MAX) });
+        Self::start_set_up(doubles, which, cache, default_set, (reads, None))
+    }
+
+    /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, which is also
+    /// half of the start. Only the waits of the least bound of a read (5 s) or less ever end.
+    fn start_timed(double: &Arc<Double>) -> Self {
+        let reads: Arc<dyn Waiter> = Arc::new(ShortWaits);
+        let reads = (Some((reads, u64::MAX)), Some(START));
+        Self::start_set_up(&[Arc::clone(double)], &[0], None, None, reads)
     }
 
     fn start_set_up(
@@ -616,7 +627,7 @@ impl Rig {
         which: &[usize],
         cache: Option<Box<dyn SnapshotCache>>,
         default_set: Option<DefaultSet>,
-        reads: Option<(Arc<ManualWaiter>, u64)>,
+        (reads, start): (Option<PerRead>, Option<Duration>),
     ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
@@ -637,9 +648,13 @@ impl Rig {
             loader = loader.with_cache(cache);
         }
         if let Some((reads, bytes)) = reads {
+            let interval = Duration::from_secs(if start.is_some() { 60 } else { 7 });
             loader = loader
-                .with_read_bound(reads, Duration::from_secs(7))
+                .with_read_bound(reads, interval)
                 .with_read_ahead_bytes(bytes);
+        }
+        if let Some(timeout) = start {
+            loader = loader.with_start_timeout(timeout);
         }
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
@@ -9957,6 +9972,144 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     rig.passes(1).await;
     assert_eq!(rig.registry.load().sets().count(), 99);
     rig.stopped().await;
+}
+
+const START: Duration = Duration::from_secs(60);
+
+/// A paused clock on which only the short waits pass.
+struct ShortWaits;
+
+impl Waiter for ShortWaits {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        if delay <= Duration::from_secs(5) {
+            Box::pin(std::future::ready(()))
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+}
+
+/// 100 flag set files, each with a flag file of its own; `x.yaml` is not one of them.
+fn hundred_sets() -> Arc<Double> {
+    let double = Double::new(SET, ONE);
+    double.files().remove("sets/x.yaml");
+    for n in 100..200 {
+        let set = format!("name: s{n}\napiKeys: [k{n}]\nflags:\n  - key: flags/{n}.yaml\n");
+        double.put(&format!("sets/{n}.yaml"), &set);
+        double.put(&format!("flags/{n}.yaml"), ONE);
+    }
+    double
+}
+
+/// A flag set file that hangs at start is left once it is the only read of a flag set file that the pass still waits
+/// for and it ran for the least bound of a read: the other flag sets do not wait for half of the start. It is served
+/// when its file answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_hung_set_file_among_100_does_not_hold_the_others_back() {
+    let cases = [
+        ("the first file of the listing", "sets/100.yaml"),
+        ("a file in the middle", "sets/150.yaml"),
+        ("the last file", "sets/199.yaml"),
+    ];
+    for (name, hung) in cases {
+        let double = hundred_sets();
+        *double
+            .slow_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hung);
+        let rig = Rig::start_timed(&double);
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+        assert_eq!(rig.registry.load().sets().count(), 99, "{name}");
+
+        double.slow_gate.add_permits(1);
+        rig.tick_until(name, || rig.registry.load().sets().count() == 100)
+            .await;
+        rig.stopped().await;
+    }
+}
+
+/// While flag set files still wait for a reader, one that runs for the least bound of a read is not left: it is slow
+/// like the rest, and not the one that the pass waits for alone.
+#[tokio::test]
+async fn a_slow_set_file_is_not_left_while_others_wait_for_a_reader() {
+    let double = hundred_sets();
+    double.put("sets/000.yaml", SET);
+    *double
+        .slow_prefix
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("sets/1");
+    let rig = Rig::start_timed(&double);
+    rig.status.bootstrapped();
+    let full = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        double.held_reads.load(Ordering::SeqCst) == 8
+    });
+    assert!(full.await, "every reader is taken");
+    run_until_idle().await;
+    assert_eq!(rig.status.slow_reads(), 0, "none is left");
+    double.slow_gate.add_permits(100);
+    rig.passes(1).await;
+    // the last reads of the listing may be left, the ones before them may not
+    assert!(rig.registry.load().sets().count() >= 92);
+    rig.stopped().await;
+}
+
+/// Two flag set files claim one name and one of them hangs at start: the other has the name until the hung one answers,
+/// and then the first of the listing has it, as when both answer at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers() {
+    struct Case {
+        name: &'static str,
+        hung: &'static str,
+        /// The flags of the set while the file hangs.
+        meanwhile: usize,
+    }
+    let cases = [
+        Case {
+            name: "the first of the listing hangs",
+            hung: "sets/a.yaml",
+            meanwhile: 2,
+        },
+        Case {
+            name: "the second of the listing hangs",
+            hung: "sets/b.yaml",
+            meanwhile: 1,
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        double.files().remove("sets/x.yaml");
+        double.put(
+            "sets/a.yaml",
+            "name: n\napiKeys: [ka]\nflags:\n  - key: f.yaml\n",
+        );
+        double.put(
+            "sets/b.yaml",
+            "name: n\napiKeys: [kb]\nflags:\n  - key: g.yaml\n",
+        );
+        let two = format!("{ONE}{}", ONE.replace("one:", "other:"));
+        double.put("g.yaml", &two);
+        *double
+            .slow_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(case.hung);
+        let rig = Rig::start_timed(&double);
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+        assert_eq!(rig.serves("n"), Some(case.meanwhile), "{}", case.name);
+
+        double.slow_gate.add_permits(1);
+        let ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            rig.status.slow_reads() == 0
+        });
+        assert!(ended.await, "{}", case.name);
+        // the pass that runs now may have begun before the answer: the one after it has it
+        let after = rig.status.passes().saturating_add(2);
+        rig.tick_until(case.name, || rig.status.passes() >= after)
+            .await;
+        assert_eq!(rig.serves("n"), Some(1), "{}", case.name);
+        rig.stopped().await;
+    }
 }
 
 /// After a pass has taken a refusal of the request limit it starts nothing more ahead, also not the files that it

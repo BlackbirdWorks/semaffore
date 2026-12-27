@@ -38,6 +38,11 @@ impl Ahead {
         }
     }
 
+    /// Whether a flag set file still waits for a reader.
+    pub(super) fn holds_set_file(&self) -> bool {
+        self.wants.values().any(|want| want.set_file)
+    }
+
     /// The pass asks for `id` now: it is not to be started again.
     pub(super) fn asked(&mut self, id: &ObjectId) {
         self.wants.remove(id);
