@@ -36,6 +36,7 @@ Semaffore's parity baseline is **[Semaphore](https://github.com/BlackbirdWorks/s
 - **Config error reporting**: Malformed bootstrap files format as `yaml: <path>: <reason> at line N column M`.
 - **`SIGHUP` on `flags` block**: Removing all API keys from `flags` drops the set immediately and re-serves it publicly only after a fresh pass reads the new block.
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
+- **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 
 For contributors looking for the full engineering parity list and differential test harness, see the [Semaffore repository](https://github.com/BlackbirdWorks/semaffore).
