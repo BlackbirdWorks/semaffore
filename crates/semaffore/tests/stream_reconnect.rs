@@ -48,7 +48,7 @@ async fn relay(dir: &Path, name: &str) -> Relay {
     std::fs::write(
         &file,
         format!(
-            "version: 2\nconnections:\n  c: {{type: file, path: {}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  shutdown: {{drainDelay: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+            "version: 2\nconnections:\n  c: {{type: file, path: {}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  streams: {{sse: true, websocket: true}}\n  shutdown: {{drainDelay: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             dir.display()
         ),
     )

@@ -34,10 +34,11 @@ const KEY_ONE: &str = "a2V5LW9uZQ==";
 #[tokio::test]
 async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
     for (streams, tasks) in [
+        ("{}", 0),
         ("{sse: false, websocket: false}", 0),
-        ("{websocket: false}", 3),
-        ("{sse: false}", 2),
-        ("{}", 4),
+        ("{sse: true}", 3),
+        ("{websocket: true}", 2),
+        ("{sse: true, websocket: true}", 4),
     ] {
         let bootstrap = semaffore_testhelpers::bootstrap(&format!(
             "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
@@ -49,12 +50,12 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
         assert_eq!(settings.streams.is_some(), tasks > 0, "{streams}");
         assert_eq!(
             settings.sse.is_some(),
-            !streams.contains("sse: false"),
+            streams.contains("sse: true"),
             "{streams}"
         );
         assert_eq!(
             settings.ws.is_some(),
-            !streams.contains("websocket: false"),
+            streams.contains("websocket: true"),
             "{streams}"
         );
         let (_stop, stopped) = watch::channel(false);
@@ -116,7 +117,7 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
         },
         Case {
             name: "all on",
-            server: "  inProcessEvaluation: true\n",
+            server: "  streams: {sse: true, websocket: true}\n  inProcessEvaluation: true\n",
             want: Seen {
                 values,
                 of_both: ALL.to_vec(),

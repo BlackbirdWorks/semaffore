@@ -61,6 +61,39 @@ const BREAKER_KEYS: [(&str, &str); 3] = [
     ("noBreaker", "enabled"),
 ];
 
+/// semaphore has both change streams on unless a file turns them off, and this relay has them off unless a file turns
+/// them on (accepted by the maintainer on 2026-12-26). So a document that says something of the streams is read with
+/// semaphore's defaults written out, and the two loaders judge the same streams. A block of another type stays as it was.
+/// Is anything rewritten?
+fn streams_as_semaphore(doc: &mut Value) -> bool {
+    let told = doc.get("server").is_some_and(|server| {
+        server.get("streams").is_some() || server.get("ofrepEventStream").is_some()
+    });
+    let Some(root) = doc.as_mapping_mut().filter(|_| told) else {
+        return false;
+    };
+    let mut node = root;
+    for key in ["server", "streams"] {
+        let child = node.entry(Value::from(key)).or_insert(Value::Null);
+        if child.is_null() {
+            *child = Value::Mapping(yaml_serde::Mapping::new());
+        }
+        let Some(child) = child.as_mapping_mut() else {
+            return false;
+        };
+        node = child;
+    }
+    let mut rewritten = false;
+    for transport in ["sse", "websocket"] {
+        let on = node.entry(Value::from(transport)).or_insert(Value::Null);
+        if on.is_null() {
+            *on = Value::Bool(true);
+            rewritten = true;
+        }
+    }
+    rewritten
+}
+
 /// Is anything rewritten?
 fn renamed(doc: &mut Value) -> bool {
     let path = ["segments", "resolver", "default"];
@@ -104,7 +137,7 @@ fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
     if let Some(text) = row.get("doc").and_then(Value::as_str) {
         if rewrite
             && let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
-            && renamed(&mut doc)
+            && (renamed(&mut doc) | streams_as_semaphore(&mut doc))
         {
             return yaml_serde::to_string(&doc).ok();
         }
@@ -131,6 +164,7 @@ fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
     }
     if rewrite {
         renamed(&mut doc);
+        streams_as_semaphore(&mut doc);
     }
     yaml_serde::to_string(&doc).ok()
 }

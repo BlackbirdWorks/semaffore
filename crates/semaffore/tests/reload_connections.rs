@@ -200,7 +200,7 @@ async fn a_changed_stream_setting_waits_for_a_restart() {
         ),
         (
             "event stream",
-            "  ofrepEventStream: {baseUrl: \"https://f.example.com\"}\n",
+            "  ofrepEventStream: {inactivityDelaySec: 5}\n",
             &["server.ofrepEventStream"],
         ),
         (

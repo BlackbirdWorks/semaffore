@@ -1252,18 +1252,24 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
         Case {
             name: "a base URL with a slash more",
             text: |site, port| {
-                site.bootstrap(port, "  ofrepEventStream: {baseUrl: \"https://a.com/\"}\n")
+                site.bootstrap(
+                    port,
+                    "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://a.com/\"}\n",
+                )
             },
             settings: "\"settings\":\"server.ofrepEventStream\"",
-            server: "  ofrepEventStream: {baseUrl: \"https://a.com\"}\n",
+            server: "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://a.com\"}\n",
         },
         Case {
             name: "an origin in other letters",
             text: |site, port| {
-                site.bootstrap(port, "  streams: {allowedOrigins: [\"https://a.com\"]}\n")
+                site.bootstrap(
+                    port,
+                    "  streams: {sse: true, allowedOrigins: [\"https://a.com\"]}\n",
+                )
             },
             settings: "\"settings\":\"server.streams\"",
-            server: "  streams: {allowedOrigins: [\"https://A.com\"]}\n",
+            server: "  streams: {sse: true, allowedOrigins: [\"https://A.com\"]}\n",
         },
     ];
     for case in cases {

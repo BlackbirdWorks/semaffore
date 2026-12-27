@@ -849,21 +849,26 @@ async fn a_stream_that_is_off_is_logged_as_a_path_with_no_route() {
         want,
     };
     let cases = [
-        case("SSE on", "{}", SSE, json!(["DEBUG", SSE, 401])),
-        case("SSE off", "{sse: false}", SSE, json!(["DEBUG", "/", 404])),
-        case("WebSocket on", "{}", WS, json!(["DEBUG", WS, 401])),
+        case("SSE on", "{sse: true}", SSE, json!(["DEBUG", SSE, 401])),
         case(
-            "WebSocket off",
-            "{websocket: false}",
-            WS,
-            json!(["DEBUG", "/", 404]),
-        ),
-        case(
-            "both off",
-            "{sse: false, websocket: false}",
+            "SSE off",
+            "{websocket: true}",
             SSE,
             json!(["DEBUG", "/", 404]),
         ),
+        case(
+            "WebSocket on",
+            "{websocket: true}",
+            WS,
+            json!(["DEBUG", WS, 401]),
+        ),
+        case(
+            "WebSocket off",
+            "{sse: true}",
+            WS,
+            json!(["DEBUG", "/", 404]),
+        ),
+        case("both off", "{}", SSE, json!(["DEBUG", "/", 404])),
     ];
     let (mut got, mut want) = (Vec::new(), Vec::new());
     for case in cases {

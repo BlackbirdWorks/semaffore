@@ -148,7 +148,8 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
 ///     &Overrides::default(),
 /// )?;
 /// let streams = file.server.streams;
-/// assert!(!streams.sse_on() && streams.websocket_on());
+/// // a stream is off unless its key turns it on
+/// assert!(!streams.sse_on() && !streams.websocket_on());
 /// assert_eq!(streams.max_connections_per_key(), Some(50));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
@@ -171,16 +172,26 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// Whether the SSE stream is on (default true).
+    /// Whether the SSE stream is on (default false).
     #[must_use]
     pub fn sse_on(&self) -> bool {
-        self.sse.unwrap_or(true)
+        self.sse.unwrap_or(false)
     }
 
-    /// Whether the WebSocket stream is on (default true).
+    /// Whether the WebSocket stream is on (default false).
     #[must_use]
     pub fn websocket_on(&self) -> bool {
-        self.websocket.unwrap_or(true)
+        self.websocket.unwrap_or(false)
+    }
+
+    /// Whether a setting of the streams is given beside the two that turn them on.
+    pub(crate) const fn has_settings(&self) -> bool {
+        self.max_connections.is_some()
+            || self.max_connections_per_key.is_some()
+            || self.max_anonymous_connections.is_some()
+            || self.reconnect_min.is_some()
+            || self.reconnect_max.is_some()
+            || self.allowed_origins.is_some()
     }
 
     fn cap(&self) -> u64 {
@@ -400,7 +411,7 @@ fn origin_problem(origin: &str) -> Option<String> {
 /// use semaffore_config::{Bootstrap, Overrides};
 ///
 /// let file = Bootstrap::from_yaml_with(
-///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
 ///     &Overrides::default(),
 /// )?;
 /// let stream = file.server.ofrep_event_stream;

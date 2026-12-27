@@ -28,6 +28,8 @@ pub enum IgnoredKey {
     Setting(&'static str),
     /// The `server.collector` block while `server.inProcessEvaluation` is off: there is no data collector then.
     CollectorOff,
+    /// Settings of `server.streams` while neither change stream is on.
+    StreamsOff,
     /// A key of a connection.
     Connection {
         /// Connection name.
@@ -85,6 +87,7 @@ impl fmt::Display for IgnoredKey {
         match self {
             Self::Setting(path) => f.write_str(path),
             Self::CollectorOff => f.write_str("server.collector"),
+            Self::StreamsOff => f.write_str("server.streams"),
             Self::Connection { name, key } => write!(f, "connections.{name}.{key}"),
             Self::Client { name, key } => write!(f, "connections.{name}.client.{key}"),
             Self::Exporter { name, key: None } => write!(f, "exporters.{name}"),
@@ -196,6 +199,10 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     if !file.server.in_process_evaluation.enabled() && file.server.collector != Collector::default()
     {
         out.push(IgnoredKey::CollectorOff);
+    }
+    let streams = &file.server.streams;
+    if !streams.sse_on() && !streams.websocket_on() && streams.has_settings() {
+        out.push(IgnoredKey::StreamsOff);
     }
     let mut note = |set: bool, path: &'static str| {
         if set {

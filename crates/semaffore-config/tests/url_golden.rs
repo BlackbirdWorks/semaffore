@@ -208,12 +208,12 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
         let ours = [
             reason(
                 "server.ofrepEventStream.baseUrl",
-                &format!("ofrepEventStream: {{baseUrl: {value}}}"),
+                &format!("streams: {{sse: true}}\n  ofrepEventStream: {{baseUrl: {value}}}"),
             )
             .unwrap(),
             reason(
                 "server.streams.allowedOrigins",
-                &format!("streams: {{allowedOrigins: [{value}]}}"),
+                &format!("streams: {{sse: true, allowedOrigins: [{value}]}}"),
             )
             .unwrap(),
         ];

@@ -54,32 +54,32 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
     let cases: [(&str, &str, Vec<String>); 16] = [
         (
             "cap",
-            "  streams: {maxConnections: -1}",
+            "  streams: {sse: true, maxConnections: -1}",
             vec!["server.streams.maxConnections: expected zero (no cap) or more".into()],
         ),
         (
             "per key",
-            "  streams: {maxConnectionsPerKey: -1}",
+            "  streams: {sse: true, maxConnectionsPerKey: -1}",
             vec!["server.streams.maxConnectionsPerKey: expected zero (no limit) or more".into()],
         ),
         (
             "anonymous",
-            "  streams: {maxAnonymousConnections: -1}",
+            "  streams: {sse: true, maxAnonymousConnections: -1}",
             vec!["server.streams.maxAnonymousConnections: expected zero (no limit) or more".into()],
         ),
         (
             "window",
-            "  streams: {reconnectMin: 20s, reconnectMax: 5s}",
+            "  streams: {sse: true, reconnectMin: 20s, reconnectMax: 5s}",
             vec![WINDOW.into()],
         ),
         (
             "over the default end",
-            "  streams: {reconnectMin: 20s}",
+            "  streams: {sse: true, reconnectMin: 20s}",
             vec![WINDOW.into()],
         ),
         (
             "one stream off",
-            "  streams: {sse: false, reconnectMin: 20s, reconnectMax: 5s}",
+            "  streams: {sse: false, websocket: true, reconnectMin: 20s, reconnectMax: 5s}",
             vec![WINDOW.into()],
         ),
         (
@@ -89,18 +89,22 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
         ),
         (
             "end too long",
-            "  streams: {reconnectMax: 11m}",
+            "  streams: {sse: true, reconnectMax: 11m}",
             vec!["server.streams.reconnectMax: expected at most 10m0s".into()],
         ),
-        ("no hint", "  streams: {reconnectMax: 0s}", vec![]),
+        (
+            "no hint",
+            "  streams: {sse: true, reconnectMax: 0s}",
+            vec![],
+        ),
         (
             "unknown key",
-            "  streams: {maxConnection: 5}",
+            "  streams: {sse: true, maxConnection: 5}",
             vec![UNKNOWN_STREAMS.into()],
         ),
         (
             "cap as text",
-            "  streams: {maxConnections: \"5\"}",
+            "  streams: {sse: true, maxConnections: \"5\"}",
             vec![r"yaml: server.streams.maxConnections: expected an integer".into()],
         ),
         (
@@ -110,12 +114,12 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
         ),
         (
             "scheme",
-            "  ofrepEventStream: {baseUrl: \"ftp://f.example.com\"}",
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"ftp://f.example.com\"}",
             vec![format!("{URL}: expected an http or https URL")],
         ),
         (
             "query",
-            "  ofrepEventStream: {baseUrl: \"https://f.example.com/?a=b\"}",
+            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://f.example.com/?a=b\"}",
             vec![format!("{URL}: a query or a fragment is not allowed")],
         ),
         (
@@ -410,7 +414,11 @@ fn every_value_that_does_not_read_is_told_at_once() {
 #[test]
 fn an_allowed_origin_is_an_origin_as_a_browser_sends_it() {
     const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
-    let entry = |text: &str| refusals(&format!("  streams: {{allowedOrigins: [{text}]}}"));
+    let entry = |text: &str| {
+        refusals(&format!(
+            "  streams: {{sse: true, allowedOrigins: [{text}]}}"
+        ))
+    };
     let refused = |what: &str| vec![format!("server.streams.allowedOrigins: entry {what}")];
     for good in [
         "\"*\"",
@@ -493,7 +501,7 @@ fn limits(server: &str) -> Result<Limits, ConfigError> {
 #[test]
 fn the_defaults_and_the_given_values() {
     let defaults = || Limits {
-        on: (true, true),
+        on: (false, false),
         streams: [Some(10_000), Some(5_000), Some(2_500)],
         window: (Duration::from_secs(1), Duration::from_secs(15)),
         in_process: (false, [1000, 65_536, 262_144, 8_388_608]),
@@ -548,7 +556,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "all given",
-            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
+            "  streams: {websocket: true, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
             Limits {
                 on: (false, true),
                 window: (Duration::from_secs(2), Duration::from_secs(30)),
@@ -607,12 +615,12 @@ fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_
             "  apiAddress: \":1031\"\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}"
         )
     };
-    let server = format!("  ofrepEventStream: {{baseUrl: {url}}}");
+    let server = format!("  streams: {{sse: true}}\n  ofrepEventStream: {{baseUrl: {url}}}");
     assert_eq!(
         refusals(&server),
         ["server.ofrepEventStream.baseUrl: expected an http or https URL"]
     );
-    let server = format!("  streams: {{allowedOrigins: [{url}]}}");
+    let server = format!("  streams: {{sse: true, allowedOrigins: [{url}]}}");
     assert_eq!(refusals(&server).len(), 1, "allowedOrigins");
     for (path, settings) in [
         ("connections.s.endpoint", format!("endpoint: {url}")),
@@ -643,7 +651,7 @@ fn a_url_setting_holds_what_the_url_library_read() {
         endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
         stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
         ofrepEventStream:\n    baseUrl: |\n      HTTPS://Flags.Example.com:443/base\n  \
-        streams: {allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]}\n";
+        streams: {sse: true, allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]}\n";
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
         panic!("no S3 connection");
@@ -717,7 +725,8 @@ fn a_base_url_is_judged_by_the_url_library() {
         ("http://h?a=b", Some(QUERY)),
         ("http://h#", Some(QUERY)),
     ] {
-        let server = format!("  ofrepEventStream: {{baseUrl: \"{url}\"}}");
+        let server =
+            format!("  streams: {{sse: true}}\n  ofrepEventStream: {{baseUrl: \"{url}\"}}");
         let want: Vec<String> = want.map(str::to_owned).into_iter().collect();
         assert_eq!(refusals(&server), want, "{url}");
     }
@@ -812,7 +821,7 @@ fn an_origin_that_semaphore_refuses_is_refused() {
         },
     ] {
         let file = format!(
-            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{allowedOrigins: [\"{origin}\"]}}\n"
+            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{sse: true, allowedOrigins: [\"{origin}\"]}}\n"
         );
         let got = semaffore_testhelpers::bootstrap(&file)
             .err()

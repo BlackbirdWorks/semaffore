@@ -1968,10 +1968,10 @@ const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
 async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
     let files = [
-        "  streams: {maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
-        "  streams: {sse: false, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
-        "  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
-        "  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
+        "  streams: {sse: true, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+        "  streams: {sse: false, websocket: true, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+        "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
+        "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
         "  inProcessEvaluation: yes please\n",
         // values that do not read: an unknown key, a repeated key, and several bad values told at once
         "  streams: {zzqqbanana: 1}\n",
@@ -1981,9 +1981,9 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
         "  inProcessEvaluation: []\n",
         // URLs that both `url.Parse` of Go and the `url` library refuse
-        "  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
-        "  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
-        "  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
+        "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
+        "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
+        "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
     ];
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
@@ -1995,8 +1995,9 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     }
     // the delay makes both relays refuse the file of a URL that only one of them refuses, so both list their faults
     let differing = KNOWN_URL_DIFFERENCES.iter().map(|&(url, go_refuses, _)| {
-        let server =
-            format!("  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n");
+        let server = format!(
+            "  streams: {{sse: true}}\n  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n"
+        );
         (server, Some(go_refuses))
     });
     let files = files.iter().map(|&server| (server.to_owned(), None));
@@ -2631,7 +2632,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{sse: true, websocket: true, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
@@ -2756,7 +2757,7 @@ async fn stream_changes_alike(in_process: bool) {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{sse: true, websocket: true, reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }

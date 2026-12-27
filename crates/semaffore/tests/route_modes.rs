@@ -126,27 +126,22 @@ impl Relay {
 #[tokio::test]
 async fn each_switch_turns_on_exactly_its_routes() {
     for (server, in_process, sse, websocket) in [
-        // the streams are on unless switched off
-        ("", false, true, true),
-        ("server: {inProcessEvaluation: true}\n", true, true, true),
+        // by default OFREP, the health and the probes alone
+        ("", false, false, false),
+        ("server: {inProcessEvaluation: true}\n", true, false, false),
         (
             "server: {streams: {sse: false, websocket: false}}\n",
             false,
             false,
             false,
         ),
+        ("server: {streams: {sse: true}}\n", false, true, false),
+        ("server: {streams: {websocket: true}}\n", false, false, true),
         (
-            "server: {streams: {websocket: false}}\n",
-            false,
+            "server: {inProcessEvaluation: true, streams: {sse: true, websocket: true}}\n",
             true,
-            false,
-        ),
-        ("server: {streams: {sse: false}}\n", false, false, true),
-        (
-            "server: {inProcessEvaluation: true, streams: {sse: false, websocket: false}}\n",
             true,
-            false,
-            false,
+            true,
         ),
     ] {
         let relay = relay(server).await;
@@ -200,6 +195,34 @@ async fn collector_settings_that_are_not_applied_are_told_once() {
             lines,
             "{server:?}: {text}"
         );
+        assert!(
+            !text.contains("not supported by this relay"),
+            "{server:?}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stream_settings_with_no_stream_on_are_told_once() {
+    const LINE: &str = "server.streams is not applied";
+    for (server, lines) in [
+        ("server: {streams: {maxConnections: 5}}\n", 1),
+        ("server: {streams: {sse: false, allowedOrigins: []}}\n", 1),
+        (
+            "server: {streams: {reconnectMin: 2s, websocket: true}}\n",
+            0,
+        ),
+        (
+            "server: {streams: {sse: true, maxConnectionsPerKey: 5}}\n",
+            0,
+        ),
+        ("server: {streams: {sse: false, websocket: false}}\n", 0),
+        ("", 0),
+    ] {
+        let log = capture_logs();
+        relay(server).await;
+        let text = log.text();
+        assert_eq!(text.matches(LINE).count(), lines, "{server:?}: {text}");
         assert!(
             !text.contains("not supported by this relay"),
             "{server:?}: {text}"
