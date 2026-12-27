@@ -3,14 +3,18 @@
 use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
+/// The word written where a value goes.
 pub const MARKER: &str = "zqmarkerqz";
 /// Lists whose items are secrets: nothing the relay prints may hold one, a refusal by the validation included.
 const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 
-/// `text` as one YAML document to write the marker into. `None` for a text that is not one, for one with aliases
+/// `text` as one YAML document to write the marker into.
+///
+/// `None` for a text that is not one, for one with aliases
 /// (copying what they stand for can be very large), and for one that holds the marker already, in any spelling: a line
 /// that names it then names a word of the document, not what was put in. libFuzzer learns the marker from the
 /// comparisons of the checks, so its inputs do hold it.
+#[must_use]
 pub fn document(text: &str) -> Option<Value> {
     if text.contains('*') && text.contains('&') {
         return None;
@@ -36,7 +40,7 @@ impl Marked {
         let count = values(&mut document, false, &mut |_, _| {});
         let sum: usize = text.bytes().map(usize::from).sum();
         let wanted = sum.checked_rem(count)?;
-        let word = match sum / count % 3 {
+        let word = match sum.checked_div(count)? % 3 {
             0 => MARKER.to_owned(),
             1 => format!("x, expected {MARKER}"),
             _ => format!("invalid type: {MARKER}, expected {MARKER}, expected x"),
@@ -47,7 +51,7 @@ impl Marked {
                 *value = Value::String(word.clone());
                 secret = is_secret;
             }
-            at += 1;
+            at = at.saturating_add(1);
         });
         let text = yaml_serde::to_string(&document).ok()?;
         Some(Self { text, secret })
@@ -55,6 +59,9 @@ impl Marked {
 
     /// A reading error shows no value of the document. The validation may name a value (a connection, a variation), but
     /// never a secret, and what was read prints no secret.
+    ///
+    /// # Panics
+    /// When a value is shown.
     pub fn check<T: std::fmt::Debug>(&self, read: &Result<T, ConfigError>) {
         let hidden =
             self.secret || matches!(read, Err(ConfigError::Yaml(_) | ConfigError::Read(_)));

@@ -2,9 +2,15 @@
 //! has the same exposure: text from outside): no panic, no hang, and a document that was read is read the same twice.
 //! A crash found by a run becomes a row of `REGRESSIONS`.
 
+#[path = "../../../fuzz/shared/marker.rs"]
+pub mod marker;
+#[path = "../../../fuzz/shared/secrets.rs"]
+pub mod secrets;
+
 use std::time::Duration;
 
 use proptest::prelude::*;
+use semaffore_config::{Bootstrap, Overrides};
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -16,11 +22,18 @@ const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 
 /// Documents that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[(
-    // the reader refuses it and names the key; the fuzz target took that name for a secret it had written
-    "the_marker_word_is_a_key_of_the_file",
-    include_str!("../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
-)];
+const REGRESSIONS: &[(&str, &str)] = &[
+    (
+        // the reader refuses it and names the key; the fuzz target took that name for a secret it had written
+        "the_marker_word_is_a_key_of_the_file",
+        include_str!("../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
+    ),
+    (
+        // the fuzz target wrote its marker as a key of the `client` block, where a key is a setting and is told
+        "a_key_written_into_the_client_block",
+        include_str!("../../../fuzz/corpus/bootstrap_yaml/a_key_written_into_the_client_block"),
+    ),
+];
 
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {
@@ -141,6 +154,35 @@ fn a_nesting_of_the_longest_length_is_bounded() {
             "version: 2\nserver: {}",
             nested(open, NESTING_BYTES)
         ));
+    }
+}
+
+/// What the `bootstrap_yaml` target checks of a marker written into each regression.
+#[test]
+fn a_regression_tells_no_marker_the_fuzz_target_writes() {
+    for (_, text) in REGRESSIONS {
+        if let Some(marked) = secrets::nested_key(text) {
+            let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
+            for lines in [&checked.faults, &checked.rules, &checked.lost] {
+                secrets::check_told(&marked, &lines.join(" "));
+            }
+            if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
+                secrets::check_told(&marked, &format!("{error} {error:?}"));
+            }
+        }
+        for marked in [marker::Marked::of(text), secrets::secret_setting(text)]
+            .into_iter()
+            .flatten()
+        {
+            let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
+            marked.check(&read);
+            let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
+            secrets::check_told(&marked, &checked.faults.join(" "));
+            if let Ok(read) = &read {
+                let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
+                secrets::check_told(&marked, &ignored.join(" "));
+            }
+        }
     }
 }
 

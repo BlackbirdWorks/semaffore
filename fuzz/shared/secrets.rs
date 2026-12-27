@@ -5,20 +5,22 @@ use yaml_serde::{Mapping, Value};
 
 use crate::marker::{MARKER, Marked, document};
 
-/// `text`, a bootstrap file, with the marker written where one of its secret-bearing settings stands: in its place,
-/// in a wrong shape, as a map key, or as the user information of an address. `None` without such a setting.
+/// `text`, a bootstrap file, with the marker written where one of its secret-bearing settings stands.
+///
+/// The marker stands in its place, in a wrong shape, as a map key, or as the user information of an address. `None`
+/// without such a setting.
 pub fn secret_setting(text: &str) -> Option<Marked> {
     let mut document = document(text)?;
     let count = settings(&mut document, "", &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
     let wanted = sum.checked_rem(count)?;
-    let form = sum / count;
+    let form = sum.checked_div(count)?;
     let mut at = 0;
     settings(&mut document, "", &mut |setting| {
         if at == wanted {
             setting.write(form);
         }
-        at += 1;
+        at = at.saturating_add(1);
     });
     let text = yaml_serde::to_string(&document).ok()?;
     Some(Marked { text, secret: true })
@@ -31,7 +33,7 @@ pub fn nested_key(text: &str) -> Option<Marked> {
     let count = values(&mut document, BOOTSTRAP, &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
     let wanted = sum.checked_rem(count)?;
-    let form = sum / count;
+    let form = sum.checked_div(count)?;
     let mut at = 0;
     values(&mut document, BOOTSTRAP, &mut |value| {
         if at == wanted {
@@ -54,7 +56,7 @@ pub fn nested_key(text: &str) -> Option<Marked> {
                 )])),
             };
         }
-        at += 1;
+        at = at.saturating_add(1);
     });
     let text = yaml_serde::to_string(&document).ok()?;
     Some(Marked { text, secret: true })
@@ -70,21 +72,57 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
         Value::Mapping(map) => map
             .iter_mut()
             .filter(|(key, _)| key.as_str() != Some("<<"))
-            .filter_map(|(key, item)| Some((node.below(Step::Key(key.as_str()?))?, item)))
-            .map(|(below, item)| values(item, below, visit))
+            .filter_map(|(key, item)| {
+                let name = key.as_str()?;
+                Some((name, node.below(Step::Key(name))?, item))
+            })
+            .map(|(name, below, item)| match name {
+                "client" => client_values(item, visit),
+                _ => values(item, below, visit),
+            })
             .sum(),
-        Value::Sequence(items) => match node.below(Step::Item) {
-            Some(below) => items
+        Value::Sequence(items) => node.below(Step::Item).map_or(0, |below| {
+            items
                 .iter_mut()
                 .map(|item| values(item, below, visit))
-                .sum(),
-            None => 0,
-        },
+                .sum()
+        }),
         _ => 0,
     }
 }
 
+/// The blocks of settings within a `client` block: a key written into one of them is told.
+const CLIENT_BLOCKS: [&str; 4] = ["Dialer", "Resolver", "KeepAliveConfig", "ClusterOption"];
+
+/// Visit every setting of a `client` block that is no block of settings itself. The schema has the block as free data,
+/// but its keys are settings of the client library and an unknown one is told by name, as semaphore tells it, so the
+/// marker goes below a setting and never into the block or a block within it.
+fn client_values(block: &mut Value, visit: &mut impl FnMut(&mut Value)) -> usize {
+    let Value::Mapping(map) = block else {
+        return 0;
+    };
+    map.iter_mut()
+        .filter(|(key, _)| key.as_str() != Some("<<"))
+        .map(|(key, item)| {
+            if item.is_mapping() {
+                client_values(item, visit)
+            } else if CLIENT_BLOCKS.iter().any(|name| {
+                key.as_str()
+                    .is_some_and(|key| name.eq_ignore_ascii_case(key))
+            }) {
+                0
+            } else {
+                visit(item);
+                1
+            }
+        })
+        .sum()
+}
+
 /// A text the relay logs about an accepted document holds no secret.
+///
+/// # Panics
+/// When it does.
 pub fn check_told(marked: &Marked, told: &str) {
     assert!(
         !marked.secret || !told.contains(MARKER),
@@ -175,7 +213,7 @@ fn settings(value: &mut Value, parent: &str, visit: &mut impl FnMut(Setting<'_>)
                     } else {
                         Setting::Client(inner)
                     });
-                    1 + settings(item, name, visit)
+                    settings(item, name, visit).saturating_add(1)
                 }
                 name => settings(item, name, visit),
             })
