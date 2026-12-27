@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -134,6 +135,31 @@ impl Owned {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// Wait for the task to end by itself. It stays owned while waited for: a wait that is dropped detaches nothing.
+    async fn finish(&self) {
+        std::future::poll_fn(|context| self.poll_finished(context)).await;
+    }
+
+    fn poll_finished(&self, context: &mut std::task::Context<'_>) -> Poll<()> {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ended = match slot.as_mut() {
+            Some(task) => std::pin::Pin::new(task).poll(context),
+            None => return Poll::Ready(()),
+        };
+        if ended.is_ready() {
+            *slot = None;
+        }
+        drop(slot);
+        ended.map(|ended| {
+            if ended.is_err_and(|error| error.is_panic()) {
+                tracing::warn!("a task of the valkey store panicked");
+            }
+        })
     }
 
     async fn end(&self) {

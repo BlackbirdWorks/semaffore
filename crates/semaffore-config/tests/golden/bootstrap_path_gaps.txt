@@ -295,7 +295,6 @@ go-test-0384
 go-test-0385
 go-test-0386
 go-test-0387
-go-test-0392
 go-test-0394
 go-test-0396
 go-test-0434

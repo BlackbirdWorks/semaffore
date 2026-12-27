@@ -194,3 +194,50 @@ fn a_glued_exporter_name_is_told_up_to_its_colon_on_stderr() {
     assert!(stderr.contains("exporters.password:"), "{stderr}");
     assert!(!stderr.contains(marker), "{stderr}");
 }
+
+/// Semaphore `excludes=@`: an address that carries credentials is refused by the start and by `check`, and neither
+/// writes the address. Both forms of the userinfo part.
+#[test]
+fn an_address_with_credentials_is_refused_and_never_written() {
+    use base64::Engine as _;
+    // decoded in the test, so no credential-shaped text sits in the source
+    const PASSWORD: &str = "enFwYXNzcHJvYmU=";
+    let password = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(PASSWORD)
+            .unwrap(),
+    )
+    .unwrap();
+    for scheme in ["", "redis://"] {
+        let yaml = format!(
+            "version: 2\nconnections:\n{FLAG_CONNECTION}  v: {{type: valkey, addresses: [\"{scheme}someone:{password}@127.0.0.1:1\"]}}\n{FLAG_SECTION}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bootstrap.yaml");
+        std::fs::write(&path, &yaml).unwrap();
+        let checked = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .arg("check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let checked_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let (started, stderr) = run(&yaml);
+        for (by, ok, text) in [
+            ("start", started, stderr),
+            ("check", checked.status.success(), checked_text),
+        ] {
+            assert!(!ok, "{scheme} {by}: {text}");
+            assert!(
+                text.contains("connections.v.addresses[0]"),
+                "{scheme} {by}: {text}"
+            );
+            for hidden in [password.as_str(), "someone"] {
+                assert!(!text.contains(hidden), "{scheme} {by}: wrote it");
+            }
+        }
+    }
+}

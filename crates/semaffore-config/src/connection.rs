@@ -119,6 +119,11 @@ impl Connection {
         unsupported::unusable_connections(root)
     }
 
+    /// The refused `startup` keys of the connections of [`Self::unusable`].
+    pub(crate) fn unusable_startup(root: &Value) -> Vec<ConfigError> {
+        unsupported::startup_faults(root)
+    }
+
     /// What its adapter can be used for; none for a type with no adapter.
     #[must_use]
     pub const fn serves(&self) -> Option<Serves> {

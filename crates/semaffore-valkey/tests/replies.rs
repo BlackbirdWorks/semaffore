@@ -19,8 +19,8 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::install_logs;
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
+use semaffore_testhelpers::{capture_logs, install_logs, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};
@@ -966,62 +966,134 @@ fn one_use() -> [UsageRecord; 1] {
     }]
 }
 
-/// The write of the retentions note ends at the deadline of the flush, and stays due: a write that the flusher drops
-/// later would lose it for the life of the process.
+/// A store that answers no transaction is not asked for the note either, which stays due: semaphore probes the store
+/// first and stops there, so the try is not spent on an outage.
 #[tokio::test]
-async fn a_retentions_note_not_written_by_the_deadline_stays_due() {
+async fn a_retentions_note_is_not_tried_while_the_store_does_not_answer() {
     let fake = Fake::start().await;
     let script = Script {
-        mute_note: true,
+        drop_at_exec: true,
         ..Script::default()
     };
     fake.set(script.clone());
     let (sink, _) = usage_sink(fake.port).await;
-    for write in 1..=2 {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_secs(2))
-            .unwrap();
-        let guard = deadline.checked_add(Duration::from_secs(20)).unwrap();
-        let records = one_use();
-        let ended = tokio::time::timeout_at(guard, sink.export_by(&records, 0, deadline)).await;
-        assert!(ended.is_ok(), "write {write} ends by its deadline");
-        assert_eq!(script.notes.load(Ordering::SeqCst), write);
-    }
+    let got = sink.export(&one_use(), 0).await;
+    assert!(got.is_err(), "the transaction has no answer: {got:?}");
+    assert_eq!(script.notes.load(Ordering::SeqCst), 0, "during the outage");
+    fake.set(Script {
+        drop_at_exec: false,
+        ..script.clone()
+    });
+    let noted = wait_until(Duration::from_millis(10), async || {
+        let _ = sink.export(&one_use(), 0).await;
+        script.notes.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    assert!(noted, "once the store answers");
+    assert_eq!(script.notes.load(Ordering::SeqCst), 1);
 }
 
-/// The node of the retentions note never answers it, the node of the flag set is healthy: the chunks land in the same
-/// flush, and the note is tried once in a flush, however many chunks it has.
+/// The node of the retentions note never answers it, the node of the flag set is healthy. semaphore `announceOnce`: the
+/// note is tried once for a connection, its failure told in one line and never retried; here no flush waits for it.
 #[tokio::test]
-async fn an_unanswered_retentions_note_leaves_the_chunks_of_its_flush_the_time() {
+async fn an_unanswered_retentions_note_is_tried_once_and_takes_no_time_from_a_flush() {
+    struct Row {
+        name: &'static str,
+        timeouts: &'static str,
+        /// The note runs out its time while the row runs.
+        fails: bool,
+    }
+    let rows = [
+        Row {
+            name: "the note is still unanswered",
+            timeouts: SILENT_TIMEOUTS,
+            fails: false,
+        },
+        Row {
+            name: "the note has failed",
+            timeouts: "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}",
+            fails: true,
+        },
+    ];
     let note = slot_of("semaphore:usage:v1:retention");
     let end = 8191;
     let set = (0..1000)
         .map(|n| format!("set-{n}"))
         .find(|set| (slot_of(set) <= end) != (note <= end))
         .unwrap();
-    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
-    let (holds_note, healthy) = if note <= end {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    let ports = if note <= end {
-        (holds_note.port, healthy.port)
-    } else {
-        (healthy.port, holds_note.port)
-    };
-    let slots = Some(split_slots(ports.0, ports.1, end));
+    for row in rows {
+        let name = row.name;
+        let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+        let slots = Some(split_slots(first.port, second.port, end));
+        let (holds_note, healthy) = if note <= end {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let script = Script {
+            slots: slots.clone(),
+            mute_note: true,
+            ..Script::default()
+        };
+        holds_note.set(script.clone());
+        healthy.set(Script {
+            slots,
+            ..Script::default()
+        });
+        let store = connected(store_in_cluster_with(healthy.port, row.timeouts, "").await).await;
+        let log = capture_logs();
+        let sink = ValkeyUsageSink::new(
+            Arc::try_unwrap(store).ok().unwrap(),
+            Layout::new("").unwrap(),
+            Retention::default(),
+            Box::new(|| USAGE_NOW),
+            "row",
+        );
+        let records = [UsageRecord {
+            flag_set: set.clone(),
+            ..one_use()[0].clone()
+        }];
+        let flush = async || {
+            for index in 0..3 {
+                let export = sink.export(&records, index);
+                let got = semaffore_testhelpers::within_test_timeout(name, export).await;
+                assert_eq!(got, Ok(()), "{name}: chunk {index}");
+            }
+        };
+        flush().await;
+        let arrived = wait_until(Duration::from_millis(10), async || {
+            script.notes.load(Ordering::SeqCst) > 0
+        })
+        .await;
+        assert!(arrived, "{name}");
+        if row.fails {
+            let told = wait_until(Duration::from_millis(10), async || {
+                log.lines_with("cannot write its retentions note") > 0
+            })
+            .await;
+            assert!(told, "{name}: {}", log.text());
+        }
+        flush().await;
+        assert_eq!(script.notes.load(Ordering::SeqCst), 1, "{name}");
+        let lines = log.lines_with("cannot write its retentions note");
+        assert_eq!(lines, usize::from(row.fails), "{name}");
+    }
+}
+
+/// A relay whose only flush is the one at shutdown still sends its retentions note: that flush waits for it, within
+/// `drainTimeout`. Here the node never answers it, so the wait ends when the write of it fails.
+#[tokio::test]
+async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
+    let fake = Fake::start().await;
     let script = Script {
-        slots: slots.clone(),
         mute_note: true,
         ..Script::default()
     };
-    holds_note.set(script.clone());
-    healthy.set(Script {
-        slots,
-        ..Script::default()
-    });
-    let store = connected(store_in_cluster(healthy.port, "").await).await;
+    fake.set(script.clone());
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = store_at_with(&[fake.port], timeouts, "", &GlideOptions::default()).await;
+    let store = connected(store).await;
+    let log = capture_logs();
     let sink = ValkeyUsageSink::new(
         Arc::try_unwrap(store).ok().unwrap(),
         Layout::new("").unwrap(),
@@ -1029,20 +1101,25 @@ async fn an_unanswered_retentions_note_leaves_the_chunks_of_its_flush_the_time()
         Box::new(|| USAGE_NOW),
         "row",
     );
-    let records = [UsageRecord {
-        flag_set: set,
-        ..one_use()[0].clone()
-    }];
-    for flush in 1..=2 {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_secs(6))
-            .unwrap();
-        for index in 0..3 {
-            let got = sink.export_by(&records, index, deadline).await;
-            assert_eq!(got, Ok(()), "flush {flush}, chunk {index}");
-        }
-        assert_eq!(script.notes.load(Ordering::SeqCst), flush, "once a flush");
-    }
+    let ledger = Arc::new(UsageLedger::new());
+    ledger
+        .retain("s", std::iter::once("a"))
+        .count("a", USAGE_NOW);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(sink),
+        FlushSettings::default(),
+    );
+    let (_stop, stopped) = tokio::sync::watch::channel(true);
+    flusher.run(&ManualWaiter::new(), stopped).await;
+    assert_eq!(script.notes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        log.lines_with("cannot write its retentions note"),
+        1,
+        "{}",
+        log.text()
+    );
 }
 
 /// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal
@@ -2049,7 +2126,7 @@ async fn a_refused_probe_command_is_no_failed_call() {
         },
     ];
     for case in rows {
-        let log = semaffore_testhelpers::capture_logs();
+        let log = capture_logs();
         let fake = Fake::start_as(case.unnamed).await;
         let cursors = Arc::new(Mutex::new(Vec::new()));
         let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
@@ -2140,7 +2217,7 @@ async fn a_panic_while_a_client_is_made_again_is_logged() {
     // the lookup timeout is what ends the wait for a node that never answers
     const SHORT: &str = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1m}";
     for (name, cluster) in [("standalone", false), ("one node of a cluster", true)] {
-        let log = semaffore_testhelpers::capture_logs();
+        let log = capture_logs();
         let fake = Fake::start_as(cluster).await;
         fake.set(Script {
             mute: true,

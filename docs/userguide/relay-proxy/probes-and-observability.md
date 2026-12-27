@@ -22,7 +22,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `config.flagSources`: per-source `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError`, and `slowReads`.
 - `config.flagSets[]`: served flag sets, `file`, `invalidCount`, `problems`, `segments.conflicts` / `conflictCount`, and `segments.dynamicStates` (including unsupported metadata format flags).
 - `config.segmentStores`: Valkey store state and `refusedWhileDialing` (omitted when zero).
-- `config.segmentBindings`: `heldMembers` (deduplicated across shared files) and lookup cache `entries`.
+- `config.segmentBindings`: `heldMembers` (deduplicated across shared files) and lookup cache `entries`. Two segments files that define the same lookup segment name can give two `lookups` rows of the same `connection` and `name`; a row does not name its file.
 - `config.droppedLogLines`: count of log lines dropped when stderr stalled.
 - `config.withdrawn`: last 256 flag sets withdrawn (`name` and `generation`; a flag set that is served again leaves the list).
 - `streams`: active SSE/WebSocket counts and `websocketClosed`.
@@ -88,7 +88,7 @@ With OTLP metrics enabled, Semaffore exports these relay-state metrics (attribut
 | `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Lookup segment queries. |
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups answered from memory cache. |
 | `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls. |
-| `semaffore.segment.refused_while_dialing` | counter | | | Lookups refused while Valkey is still dialing. |
+| `semaffore.segment.refused_while_dialing` | counter | | | Lookups refused while Valkey is still dialing. With the circuit breaker on (the default) most refusals of an outage come from the breaker and are not counted here. |
 | `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Current count of segments using an unsupported metadata `format`. |
 | `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency` (not counted in `semaffore.segment.unknown`). |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` | Lookup segments by breaker state (`closed`, `open`, `half_open`). |

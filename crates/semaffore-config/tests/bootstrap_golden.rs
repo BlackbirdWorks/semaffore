@@ -433,6 +433,40 @@ fn a_retired_startup_fail_is_told_as_semaphore_tells_it() {
     }
 }
 
+/// semaphore `decode.go` `refuseKey`: a connection of a type with no adapter here is judged too, also when nothing uses
+/// it. Only redis (with valkey) has a start-up check, so only it takes `wait`.
+#[test]
+fn startup_of_a_connection_with_no_adapter_is_judged_as_semaphore_judges_it() {
+    let fail = "startup: fail is gone: use startup: wait";
+    let wait = "startup: wait is not supported for connections of this type";
+    let rows = [
+        ("{type: redis, startup: fail}", Some(fail)),
+        ("{type: dynamodb, startup: fail}", Some(fail)),
+        ("{type: dynamodb, startup: wait}", Some(wait)),
+        ("{type: http, startup: null}", Some(wait)),
+        ("{type: redis, startup: wait}", None),
+        ("{type: redis, startup: skip}", None),
+        ("{type: dynamodb, startup: skip}", None),
+        ("{type: dynamodb}", None),
+    ];
+    for (connection, told) in rows {
+        let text = format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: flags}}\n  c: {connection}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\n"
+        );
+        let err = semaffore_testhelpers::bootstrap(&text)
+            .err()
+            .map(|err| err.to_string());
+        match told {
+            Some(told) => assert!(
+                err.as_ref()
+                    .is_some_and(|err| err.contains("connections.c.startup") && err.contains(told)),
+                "{connection}: {err:?}"
+            ),
+            None => assert_eq!(err, None, "{connection}"),
+        }
+    }
+}
+
 /// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key, so the bootstrap file is not refused
 /// for a merge key: the v1.15.0 relay loads the connection under that name.
 #[test]
