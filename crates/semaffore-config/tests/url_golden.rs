@@ -1,5 +1,5 @@
 //! Every row of `golden/urls.jsonl`, recorded from semaphore by `tools/golden/urls`: a URL written as
-//! `server.ofrepEventStream.baseUrl` and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
+//! `server.ofrepEventStream.baseUrl` (here `server.streams.sse.publicUrl`) and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
 //! same text, unless `KNOWN_DIFFERENCES` lists it. A listed row that changes side fails, as does an unlisted one.
 
 use std::collections::BTreeMap;
@@ -207,13 +207,13 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
         let value = quoted(&url).unwrap();
         let ours = [
             reason(
-                "server.ofrepEventStream.baseUrl",
-                &format!("streams: {{sse: true}}\n  ofrepEventStream: {{baseUrl: {value}}}"),
+                "server.streams.sse.publicUrl",
+                &format!("streams: {{sse: {{enabled: true, publicUrl: {value}}}}}"),
             )
             .unwrap(),
             reason(
                 "server.streams.allowedOrigins",
-                &format!("streams: {{sse: true, allowedOrigins: [{value}]}}"),
+                &format!("streams: {{sse: {{enabled: true}}, allowedOrigins: [{value}]}}"),
             )
             .unwrap(),
         ];

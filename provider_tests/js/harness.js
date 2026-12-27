@@ -131,7 +131,7 @@ function bootstrapText(port, opsPort, store, opts) {
     .replace('pollInterval: 1s', `pollInterval: ${opts.poll || '1s'}`);
   if (opts.eventStreams) {
     // bulk answers then hold `eventStreams`, at this address
-    text = text.replace('server:\n', `server:\n  streams: {sse: true}\n  ofrepEventStream: {baseUrl: "http://127.0.0.1:${port}"}\n`);
+    text = text.replace('server:\n', `server:\n  streams: {sse: {enabled: true, publicUrl: "http://127.0.0.1:${port}"}}\n`);
   }
   if (opts.adminKeys && opts.adminKeys.length > 0) {
     text += `auth:\n  adminKeys: [${opts.adminKeys.join(', ')}]\n`;

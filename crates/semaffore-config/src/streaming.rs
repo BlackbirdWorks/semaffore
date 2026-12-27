@@ -1,9 +1,11 @@
-//! `server.streams`, `server.ofrepEventStream`, `server.inProcessEvaluation` and `server.collector` (semaphore
-//! `streams.go`, `inprocess.go`, `server_settings.go`, `defaults.go`). The settings are read and checked.
+//! `server.streams`, `server.inProcessEvaluation` and `server.collector` (semaphore `streams.go`, `inprocess.go`,
+//! `server_settings.go`, `defaults.go`). The settings are read and checked. The stream settings are not those of
+//! semaphore: each stream is an object, and the public URL of the event stream is in the SSE one.
 //! `server.collector` sets the limits of the data collector and `server.inProcessEvaluation` turns the routes
 //! of the in-process providers, the data collector among them, on; the start log names the other keys as not applied.
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::time;
 
 use semaffore_rules::go_quoted;
@@ -138,28 +140,186 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
     })
 }
 
-/// The `server.streams` block: the change streams over SSE and WebSocket.
+/// The object form of `server.streams.sse`.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Sse {
+    #[serde(default, deserialize_with = "plain_boolean")]
+    enabled: bool,
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
+    public_url: Option<String>,
+    inactivity_delay_sec: Option<i64>,
+}
+
+impl Sse {
+    fn url(&self) -> Option<&str> {
+        self.public_url.as_deref().filter(|url| !url.is_empty())
+    }
+}
+
+/// A written-out empty URL or delay is none, as semaphore compares the plain values of its block.
+impl PartialEq for Sse {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.url() == other.url()
+            && self.inactivity_delay_sec.unwrap_or(0) == other.inactivity_delay_sec.unwrap_or(0)
+    }
+}
+
+impl Eq for Sse {}
+
+impl fmt::Debug for Sse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sse")
+            .field("enabled", &self.enabled)
+            .field("public_url", &self.url().map(|_| "(set)"))
+            .field("inactivity_delay_sec", &self.inactivity_delay_sec)
+            .finish()
+    }
+}
+
+/// The object form of `server.streams.websocket`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WebSocket {
+    #[serde(default, deserialize_with = "plain_boolean")]
+    enabled: bool,
+}
+
+/// One stream of the block: its object, or what is told of a value of the removed scalar form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stream<T> {
+    Object(T),
+    /// Told by [`Streams::check`]: what to write in place of the value.
+    Refused(&'static str),
+}
+
+impl<T: Default> Default for Stream<T> {
+    fn default() -> Self {
+        Self::Object(T::default())
+    }
+}
+
+impl<T> Stream<T> {
+    const fn object(&self) -> Option<&T> {
+        match self {
+            Self::Object(object) => Some(object),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+/// What is told in place of a value of a stream that is no object, by the value.
+struct Hints {
+    on: &'static str,
+    off: &'static str,
+    other: &'static str,
+}
+
+const SSE_HINTS: Hints = Hints {
+    on: "the boolean form is removed: write server.streams.sse.enabled: true",
+    off: "the boolean form is removed: write server.streams.sse.enabled: false, or remove the key",
+    other: "expected a mapping such as {enabled: true}",
+};
+
+const WEBSOCKET_HINTS: Hints = Hints {
+    on: "the boolean form is removed: write server.streams.websocket.enabled: true",
+    off: "the boolean form is removed: write server.streams.websocket.enabled: false, or remove the key",
+    other: "expected a mapping such as {enabled: true}",
+};
+
+struct StreamVisitor<T> {
+    hints: Hints,
+    object: PhantomData<T>,
+}
+
+impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for StreamVisitor<T> {
+    type Value = Stream<T>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.hints.other)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map)).map(Stream::Object)
+    }
+
+    fn visit_bool<E>(self, on: bool) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(if on {
+            self.hints.on
+        } else {
+            self.hints.off
+        }))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Stream::default())
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(self.hints.other))
+    }
+
+    // how the reader gives an unquoted date
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+        Ok(Stream::Refused(self.hints.other))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(self.hints.other))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(self.hints.other))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(self.hints.other))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Stream::Refused(self.hints.other))
+    }
+}
+
+fn sse<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Stream<Sse>, D::Error> {
+    deserializer.deserialize_any(StreamVisitor {
+        hints: SSE_HINTS,
+        object: PhantomData,
+    })
+}
+
+fn websocket<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Stream<WebSocket>, D::Error> {
+    deserializer.deserialize_any(StreamVisitor {
+        hints: WEBSOCKET_HINTS,
+        object: PhantomData,
+    })
+}
+
+/// The `server.streams` block: the change streams over SSE and WebSocket, each off unless its `enabled` is `true`.
 ///
 /// ```
 /// use semaffore_config::{Bootstrap, Overrides};
 ///
 /// let file = Bootstrap::from_yaml_with(
-///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: false, maxConnections: 100}\n",
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com\"}, maxConnections: 100}\n",
 ///     &Overrides::default(),
 /// )?;
 /// let streams = file.server.streams;
-/// // a stream is off unless its key turns it on
-/// assert!(!streams.sse_on() && !streams.websocket_on());
+/// assert!(streams.sse_on() && !streams.websocket_on());
+/// assert_eq!(streams.public_url(), Some("https://flags.example.com/"));
+/// assert_eq!(streams.inactivity_delay_sec(), None);
 /// assert_eq!(streams.max_connections_per_key(), Some(50));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Streams {
-    #[serde(default, deserialize_with = "boolean")]
-    sse: Option<bool>,
-    #[serde(default, deserialize_with = "boolean")]
-    websocket: Option<bool>,
+    #[serde(default, deserialize_with = "sse")]
+    sse: Stream<Sse>,
+    #[serde(default, deserialize_with = "websocket")]
+    websocket: Stream<WebSocket>,
     max_connections: Option<i64>,
     max_connections_per_key: Option<i64>,
     max_anonymous_connections: Option<i64>,
@@ -172,21 +332,51 @@ pub struct Streams {
 }
 
 impl Streams {
+    /// Read `sse`, for its faults alone.
+    pub(crate) fn read_sse<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+        sse(deserializer).map(drop)
+    }
+
+    /// Read `websocket`, for its faults alone.
+    pub(crate) fn read_websocket<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(), D::Error> {
+        websocket(deserializer).map(drop)
+    }
+
     /// Whether the SSE stream is on (default false).
     #[must_use]
     pub fn sse_on(&self) -> bool {
-        self.sse.unwrap_or(false)
+        self.sse.object().is_some_and(|sse| sse.enabled)
     }
 
     /// Whether the WebSocket stream is on (default false).
     #[must_use]
     pub fn websocket_on(&self) -> bool {
-        self.websocket.unwrap_or(false)
+        self.websocket.object().is_some_and(|ws| ws.enabled)
+    }
+
+    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised. It is written as the
+    /// `url` library writes it, so a URL of a host alone ends in `/`.
+    #[must_use]
+    pub fn public_url(&self) -> Option<&str> {
+        self.sse.object().and_then(Sse::url)
+    }
+
+    /// The delay a client waits before it closes an idle stream; `None` leaves it out.
+    #[must_use]
+    pub fn inactivity_delay_sec(&self) -> Option<u64> {
+        self.sse
+            .object()
+            .and_then(|sse| sse.inactivity_delay_sec)
+            .and_then(|secs| u64::try_from(secs).ok())
+            .filter(|secs| *secs > 0)
     }
 
     /// Whether a setting of the streams is given beside the two that turn them on.
-    pub(crate) const fn has_settings(&self) -> bool {
-        self.max_connections.is_some()
+    pub(crate) fn has_settings(&self) -> bool {
+        self.inactivity_delay_sec().is_some()
+            || self.max_connections.is_some()
             || self.max_connections_per_key.is_some()
             || self.max_anonymous_connections.is_some()
             || self.reconnect_min.is_some()
@@ -242,6 +432,9 @@ impl Streams {
 
     /// Each origin as a browser sends it: no path, no default port, scheme and host in lower case.
     pub(crate) fn as_read(&mut self) {
+        if let Stream::Object(sse) = &mut self.sse {
+            crate::rules::as_read(&mut sse.public_url, String::from);
+        }
         for origin in self.allowed_origins.iter_mut().flatten() {
             // the URL library only for a form that it takes and Go's normaliser leaves as it is
             if let Some(normal) = normal_origin(origin) {
@@ -258,10 +451,11 @@ impl Streams {
         self.allowed_origins.as_deref().unwrap_or_default()
     }
 
-    /// Whether a reload of `other` changes nothing, as semaphore compares the block after its defaults.
+    /// Whether a reload of `other` changes nothing, as semaphore compares the block after its defaults. An absent stream
+    /// and one that is not enabled are the same.
     #[must_use]
     pub fn same_settings(&self, other: &Self) -> bool {
-        (self.sse, self.websocket, self.cap()) == (other.sse, other.websocket, other.cap())
+        (&self.sse, &self.websocket, self.cap()) == (&other.sse, &other.websocket, other.cap())
             && (self.max_connections_per_key, self.max_anonymous_connections)
                 == (
                     other.max_connections_per_key,
@@ -272,7 +466,43 @@ impl Streams {
             && self.allowed_origins == other.allowed_origins
     }
 
+    /// The faults of the event stream itself, which are told whether a stream is on or not.
+    fn check_streams(&self, errs: &mut Vec<ConfigError>) {
+        const URL: &str = "server.streams.sse.publicUrl";
+        if let Stream::Refused(reason) = self.sse {
+            errs.push(invalid("server.streams.sse", reason));
+        }
+        if let Stream::Refused(reason) = self.websocket {
+            errs.push(invalid("server.streams.websocket", reason));
+        }
+        let Some(sse) = self.sse.object() else {
+            return;
+        };
+        if sse.inactivity_delay_sec.is_some_and(|secs| secs < 0) {
+            errs.push(invalid(
+                "server.streams.sse.inactivityDelaySec",
+                "expected zero or more seconds",
+            ));
+        }
+        let Some(url) = sse.url() else {
+            return;
+        };
+        if http_url(URL, url, errs)
+            .is_some_and(|url| url.query().is_some() || url.fragment().is_some())
+        {
+            errs.push(invalid(URL, "a query or a fragment is not allowed"));
+        }
+        if !sse.enabled {
+            errs.push(invalid(
+                URL,
+                "must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a \
+                 stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl",
+            ));
+        }
+    }
+
     fn check(&self, errs: &mut Vec<ConfigError>) {
+        self.check_streams(errs);
         // with both streams off the other settings have no effect, so semaphore does not refuse them
         if !self.sse_on() && !self.websocket_on() {
             return;
@@ -403,87 +633,6 @@ fn origin_problem(origin: &str) -> Option<String> {
         return Some(FORM.to_owned());
     }
     None
-}
-
-/// The `server.ofrepEventStream` block.
-///
-/// ```
-/// use semaffore_config::{Bootstrap, Overrides};
-///
-/// let file = Bootstrap::from_yaml_with(
-///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
-///     &Overrides::default(),
-/// )?;
-/// let stream = file.server.ofrep_event_stream;
-/// assert_eq!(stream.base_url(), Some("https://flags.example.com/"));
-/// assert_eq!(stream.inactivity_delay_sec(), None);
-/// # Ok::<(), semaffore_config::ConfigError>(())
-/// ```
-#[derive(Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct EventStream {
-    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
-    base_url: Option<String>,
-    inactivity_delay_sec: Option<i64>,
-}
-
-/// As semaphore compares the block in a reload: its fields are plain values there, so a written-out empty one is none.
-impl PartialEq for EventStream {
-    fn eq(&self, other: &Self) -> bool {
-        self.base_url() == other.base_url()
-            && self.inactivity_delay_sec.unwrap_or(0) == other.inactivity_delay_sec.unwrap_or(0)
-    }
-}
-
-impl Eq for EventStream {}
-
-impl fmt::Debug for EventStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EventStream")
-            .field("base_url", &self.base_url().map(|_| "(set)"))
-            .field("inactivity_delay_sec", &self.inactivity_delay_sec)
-            .finish()
-    }
-}
-
-impl EventStream {
-    /// The URL as the `url` library writes it.
-    pub(crate) fn as_read(&mut self) {
-        crate::rules::as_read(&mut self.base_url, String::from);
-    }
-
-    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised. It is written as the
-    /// `url` library writes it, so a URL of a host alone ends in `/`.
-    #[must_use]
-    pub fn base_url(&self) -> Option<&str> {
-        self.base_url.as_deref().filter(|url| !url.is_empty())
-    }
-
-    /// The delay a client waits before it closes an idle stream; `None` leaves it out.
-    #[must_use]
-    pub fn inactivity_delay_sec(&self) -> Option<u64> {
-        self.inactivity_delay_sec
-            .and_then(|secs| u64::try_from(secs).ok())
-            .filter(|secs| *secs > 0)
-    }
-
-    fn check(&self, errs: &mut Vec<ConfigError>) {
-        const URL: &str = "server.ofrepEventStream.baseUrl";
-        if self.inactivity_delay_sec.is_some_and(|secs| secs < 0) {
-            errs.push(invalid(
-                "server.ofrepEventStream.inactivityDelaySec",
-                "expected zero or more seconds",
-            ));
-        }
-        let Some(url) = self.base_url() else {
-            return;
-        };
-        if http_url(URL, url, errs)
-            .is_some_and(|url| url.query().is_some() || url.fragment().is_some())
-        {
-            errs.push(invalid(URL, "a query or a fragment is not allowed"));
-        }
-    }
 }
 
 /// The bounds of one segment whose members are written into a rule.
@@ -740,15 +889,14 @@ impl Collector {
 impl Server {
     /// The checks of the four blocks, in the order of semaphore's `serverSettings`.
     pub(crate) fn check_streaming(&self, errs: &mut Vec<ConfigError>) {
-        self.ofrep_event_stream.check(errs);
-        self.streams.check(errs);
-        if !self.streams.sse_on() && self.ofrep_event_stream.base_url().is_some() {
+        if self.ofrep_event_stream {
             errs.push(invalid(
-                "server.ofrepEventStream.baseUrl",
-                "must not be set while server.streams.sse is false: the answers would point clients at a stream that is \
-                 not served",
+                "server.ofrepEventStream",
+                "this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with \
+                 server.streams.sse.enabled: true",
             ));
         }
+        self.streams.check(errs);
         self.collector.check(errs);
         self.in_process_evaluation.check(errs);
     }

@@ -849,22 +849,27 @@ async fn a_stream_that_is_off_is_logged_as_a_path_with_no_route() {
         want,
     };
     let cases = [
-        case("SSE on", "{sse: true}", SSE, json!(["DEBUG", SSE, 401])),
+        case(
+            "SSE on",
+            "{sse: {enabled: true}}",
+            SSE,
+            json!(["DEBUG", SSE, 401]),
+        ),
         case(
             "SSE off",
-            "{websocket: true}",
+            "{websocket: {enabled: true}}",
             SSE,
             json!(["DEBUG", "/", 404]),
         ),
         case(
             "WebSocket on",
-            "{websocket: true}",
+            "{websocket: {enabled: true}}",
             WS,
             json!(["DEBUG", WS, 401]),
         ),
         case(
             "WebSocket off",
-            "{sse: true}",
+            "{sse: {enabled: true}}",
             WS,
             json!(["DEBUG", "/", 404]),
         ),

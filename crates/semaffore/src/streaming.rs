@@ -41,11 +41,11 @@ pub struct Members {
 /// Set what the listeners need of the change streams. The clients, when a stream is served.
 pub fn prepare(bootstrap: &Bootstrap, settings: &mut Settings) -> Option<Clients> {
     let server = &bootstrap.server;
-    // advertised whether or not the relay itself serves the stream, as in semaphore
-    let event_stream = &server.ofrep_event_stream;
-    settings.event_stream = event_stream
-        .base_url()
-        .map(|url| Arc::new(Advertised::new(url, event_stream.inactivity_delay_sec())));
+    // a URL with the stream off was refused when the file was read
+    let streams = &server.streams;
+    settings.event_stream = streams
+        .public_url()
+        .map(|url| Arc::new(Advertised::new(url, streams.inactivity_delay_sec())));
     let (sse, ws) = (server.streams.sse_on(), server.streams.websocket_on());
     if !sse && !ws {
         return None;

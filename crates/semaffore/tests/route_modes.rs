@@ -130,15 +130,25 @@ async fn each_switch_turns_on_exactly_its_routes() {
         ("", false, false, false),
         ("server: {inProcessEvaluation: true}\n", true, false, false),
         (
-            "server: {streams: {sse: false, websocket: false}}\n",
+            "server: {streams: {sse: {enabled: false}, websocket: {enabled: false}}}\n",
             false,
             false,
             false,
         ),
-        ("server: {streams: {sse: true}}\n", false, true, false),
-        ("server: {streams: {websocket: true}}\n", false, false, true),
         (
-            "server: {inProcessEvaluation: true, streams: {sse: true, websocket: true}}\n",
+            "server: {streams: {sse: {enabled: true}}}\n",
+            false,
+            true,
+            false,
+        ),
+        (
+            "server: {streams: {websocket: {enabled: true}}}\n",
+            false,
+            false,
+            true,
+        ),
+        (
+            "server: {inProcessEvaluation: true, streams: {sse: {enabled: true}, websocket: {enabled: true}}}\n",
             true,
             true,
             true,
@@ -166,7 +176,10 @@ async fn each_switch_turns_on_exactly_its_routes() {
         }
         assert_eq!(
             relay.modes().await,
-            serde_json::json!({"inProcessEvaluation": in_process, "sse": sse, "websocket": websocket}),
+            serde_json::json!({
+                "inProcessEvaluation": in_process,
+                "streams": {"sse": {"enabled": sse}, "websocket": {"enabled": websocket}},
+            }),
             "{server:?}"
         );
     }
@@ -207,16 +220,22 @@ async fn stream_settings_with_no_stream_on_are_told_once() {
     const LINE: &str = "server.streams is not applied";
     for (server, lines) in [
         ("server: {streams: {maxConnections: 5}}\n", 1),
-        ("server: {streams: {sse: false, allowedOrigins: []}}\n", 1),
         (
-            "server: {streams: {reconnectMin: 2s, websocket: true}}\n",
+            "server: {streams: {sse: {enabled: false}, allowedOrigins: []}}\n",
+            1,
+        ),
+        (
+            "server: {streams: {reconnectMin: 2s, websocket: {enabled: true}}}\n",
             0,
         ),
         (
-            "server: {streams: {sse: true, maxConnectionsPerKey: 5}}\n",
+            "server: {streams: {sse: {enabled: true}, maxConnectionsPerKey: 5}}\n",
             0,
         ),
-        ("server: {streams: {sse: false, websocket: false}}\n", 0),
+        (
+            "server: {streams: {sse: {enabled: false}, websocket: {enabled: false}}}\n",
+            0,
+        ),
         ("", 0),
     ] {
         let log = capture_logs();

@@ -213,7 +213,7 @@ pub struct Settings {
     pub sse: Option<sse::SseSettings>,
     /// The routes of the change stream over WebSocket, with [`Self::streams`]; none: they are not served.
     pub ws: Option<ws::WsSettings>,
-    /// What bulk answers say of the change stream (`server.ofrepEventStream`); none: nothing is advertised.
+    /// What bulk answers say of the change stream (`server.streams.sse.publicUrl`); none: nothing is advertised.
     pub event_stream: Option<Arc<sse::Advertised>>,
     /// The connections of each listener; `/info` says those of a listener with a limit
     /// (`server.listeners[].maxConnections`).
@@ -1136,10 +1136,19 @@ struct Info<'a> {
 #[serde(rename_all = "camelCase")]
 struct ModesInfo {
     in_process_evaluation: bool,
-    /// The change stream over SSE.
-    sse: bool,
-    /// The change stream over WebSocket.
-    websocket: bool,
+    streams: StreamModes,
+}
+
+/// The two change streams, in the shape of `server.streams`.
+#[derive(Serialize)]
+struct StreamModes {
+    sse: StreamMode,
+    websocket: StreamMode,
+}
+
+#[derive(Serialize)]
+struct StreamMode {
+    enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -1200,8 +1209,14 @@ async fn info(State(state): State<AppState>) -> Response {
         rules: rules_info(state.registry.rule_failure_log().stats()),
         modes: ModesInfo {
             in_process_evaluation: state.settings.in_process.is_some(),
-            sse: state.settings.streams.is_some() && state.settings.sse.is_some(),
-            websocket: state.settings.streams.is_some() && state.settings.ws.is_some(),
+            streams: StreamModes {
+                sse: StreamMode {
+                    enabled: state.settings.streams.is_some() && state.settings.sse.is_some(),
+                },
+                websocket: StreamMode {
+                    enabled: state.settings.streams.is_some() && state.settings.ws.is_some(),
+                },
+            },
         },
         publications: PublicationsInfo {
             snapshots: publications.snapshots,

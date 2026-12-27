@@ -41,8 +41,8 @@ server:
     - {name: api, address: ":1031"}
     - {name: ops, role: ops, address: "127.0.0.1:1032"}
   streams:
-    sse: true
-    websocket: true
+    sse: {enabled: true}
+    websocket: {enabled: true}
     maxConnections: 2000
     maxConnectionsPerKey: 500
     maxAnonymousConnections: 100

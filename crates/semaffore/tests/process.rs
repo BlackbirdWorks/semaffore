@@ -1254,22 +1254,22 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
             text: |site, port| {
                 site.bootstrap(
                     port,
-                    "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://a.com/\"}\n",
+                    "  streams: {sse: {enabled: true, publicUrl: \"https://a.com/\"}}\n",
                 )
             },
-            settings: "\"settings\":\"server.ofrepEventStream\"",
-            server: "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://a.com\"}\n",
+            settings: "\"settings\":\"server.streams\"",
+            server: "  streams: {sse: {enabled: true, publicUrl: \"https://a.com\"}}\n",
         },
         Case {
             name: "an origin in other letters",
             text: |site, port| {
                 site.bootstrap(
                     port,
-                    "  streams: {sse: true, allowedOrigins: [\"https://a.com\"]}\n",
+                    "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://a.com\"]}\n",
                 )
             },
             settings: "\"settings\":\"server.streams\"",
-            server: "  streams: {sse: true, allowedOrigins: [\"https://A.com\"]}\n",
+            server: "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://A.com\"]}\n",
         },
     ];
     for case in cases {

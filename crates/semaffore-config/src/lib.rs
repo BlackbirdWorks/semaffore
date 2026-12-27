@@ -62,7 +62,7 @@ pub use segments::{
 };
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
-pub use streaming::{Collector, EventStream, InProcess, Streams, normal_origin};
+pub use streaming::{Collector, InProcess, Streams, normal_origin};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.

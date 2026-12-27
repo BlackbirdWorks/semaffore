@@ -61,37 +61,56 @@ const BREAKER_KEYS: [(&str, &str); 3] = [
     ("noBreaker", "enabled"),
 ];
 
-/// semaphore has both change streams on unless a file turns them off, and this relay has them off unless a file turns
-/// them on (accepted by the maintainer on 2026-12-26). So a document that says something of the streams is read with
-/// semaphore's defaults written out, and the two loaders judge the same streams. A block of another type stays as it was.
-/// Is anything rewritten?
-fn streams_as_semaphore(doc: &mut Value) -> bool {
+/// semaphore has both change streams on unless a file turns them off, its switches are booleans and the public URL of
+/// its event stream is in `server.ofrepEventStream`. Here each stream is an object that is off unless enabled and holds
+/// its URL (decided by the maintainer on 2026-12-26). So a document that says something of the streams is translated,
+/// with semaphore's defaults written out, and the two loaders judge the same streams. A block of another type stays as
+/// it was. Is anything rewritten?
+fn streams_as_objects(doc: &mut Value) -> bool {
     let told = doc.get("server").is_some_and(|server| {
         server.get("streams").is_some() || server.get("ofrepEventStream").is_some()
     });
-    let Some(root) = doc.as_mapping_mut().filter(|_| told) else {
+    let Some(server) = step(doc, &Value::from("server"))
+        .and_then(Value::as_mapping_mut)
+        .filter(|_| told)
+    else {
         return false;
     };
-    let mut node = root;
-    for key in ["server", "streams"] {
-        let child = node.entry(Value::from(key)).or_insert(Value::Null);
-        if child.is_null() {
-            *child = Value::Mapping(yaml_serde::Mapping::new());
-        }
-        let Some(child) = child.as_mapping_mut() else {
-            return false;
-        };
-        node = child;
-    }
-    let mut rewritten = false;
+    let mut streams = match server.get("streams") {
+        None | Some(Value::Null) => yaml_serde::Mapping::new(),
+        Some(Value::Mapping(streams)) => streams.clone(),
+        Some(_) => return false,
+    };
     for transport in ["sse", "websocket"] {
-        let on = node.entry(Value::from(transport)).or_insert(Value::Null);
-        if on.is_null() {
-            *on = Value::Bool(true);
-            rewritten = true;
+        let enabled = match streams.remove(transport) {
+            None | Some(Value::Null) => Value::Bool(true),
+            Some(value) => value,
+        };
+        let mut object = yaml_serde::Mapping::new();
+        object.insert(Value::from("enabled"), enabled);
+        streams.insert(Value::from(transport), Value::Mapping(object));
+    }
+    match server.remove("ofrepEventStream") {
+        None | Some(Value::Null) => {}
+        Some(Value::Mapping(advertised)) => {
+            let Some(sse) = streams.get_mut("sse").and_then(Value::as_mapping_mut) else {
+                return false;
+            };
+            for (key, value) in advertised {
+                let key = if key.as_str() == Some("baseUrl") {
+                    Value::from("publicUrl")
+                } else {
+                    key
+                };
+                sse.insert(key, value);
+            }
+        }
+        Some(other) => {
+            server.insert(Value::from("ofrepEventStream"), other);
         }
     }
-    rewritten
+    server.insert(Value::from("streams"), Value::Mapping(streams));
+    true
 }
 
 /// Is anything rewritten?
@@ -123,7 +142,29 @@ fn renamed(doc: &mut Value) -> bool {
     true
 }
 
+/// Where this relay tells a fault, and where semaphore does.
+const STREAM_PATHS: [(&str, &str); 4] = [
+    ("server.streams.sse.enabled", "server.streams.sse"),
+    (
+        "server.streams.websocket.enabled",
+        "server.streams.websocket",
+    ),
+    (
+        "server.streams.sse.publicUrl",
+        "server.ofrepEventStream.baseUrl",
+    ),
+    (
+        "server.streams.sse.inactivityDelaySec",
+        "server.ofrepEventStream.inactivityDelaySec",
+    ),
+];
+
 fn go_key(path: String) -> String {
+    for (ours, theirs) in STREAM_PATHS {
+        if path == ours {
+            return theirs.to_owned();
+        }
+    }
     for (old, new) in BREAKER_KEYS {
         if path == format!("segments.resolver.default.breaker.{new}") {
             return format!("segments.resolver.default.{old}");
@@ -137,7 +178,7 @@ fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
     if let Some(text) = row.get("doc").and_then(Value::as_str) {
         if rewrite
             && let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
-            && (renamed(&mut doc) | streams_as_semaphore(&mut doc))
+            && (renamed(&mut doc) | streams_as_objects(&mut doc))
         {
             return yaml_serde::to_string(&doc).ok();
         }
@@ -164,7 +205,7 @@ fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
     }
     if rewrite {
         renamed(&mut doc);
-        streams_as_semaphore(&mut doc);
+        streams_as_objects(&mut doc);
     }
     yaml_serde::to_string(&doc).ok()
 }

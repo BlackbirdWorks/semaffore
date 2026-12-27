@@ -17,7 +17,7 @@ pub fn warn(ignored: &[IgnoredKey]) {
     }
     if ignored.contains(&IgnoredKey::StreamsOff) {
         tracing::warn!(
-            "server.streams is not applied: no change stream is on (server.streams.sse, server.streams.websocket)"
+            "server.streams is not applied: no change stream is on (server.streams.sse.enabled, server.streams.websocket.enabled)"
         );
     }
     let mut keys: Vec<String> = ignored

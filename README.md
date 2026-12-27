@@ -19,8 +19,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes). The GO Feature Flag routes are
   behind the switches under Modes below.
-- Change streams over SSE and WebSocket, both off by default (`server.streams.sse: true` and
-  `server.streams.websocket: true` turn them on): see [change streams](docs/streams.md).
+- Change streams over SSE and WebSocket, both off by default (`server.streams.sse.enabled: true` and
+  `server.streams.websocket.enabled: true` turn them on): see [change streams](docs/streams.md).
 - With `server.inProcessEvaluation: true`, `POST /v1/data/collector` takes the evaluations and tracking events that
   GO Feature Flag providers send, with the
   limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
@@ -65,8 +65,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 |---|---|---|
 | always | | OFREP (`POST /ofrep/v1/evaluate/flags` and `/{flagKey}`), `/health`, `/livez`, `/readyz`, `/startupz` |
 | `server.inProcessEvaluation: true` | off | `POST /v1/data/collector`, `GET /v1/flag/change`, `POST /v1/flag/configuration` |
-| `server.streams.sse: true` | off | `GET /stream/v1/sse/flag/change` (OFREP event stream) |
-| `server.streams.websocket: true` | off | `GET /stream/v1/ws/flag/change` (GO Feature Flag change stream) |
+| `server.streams.sse.enabled: true` | off | `GET /stream/v1/sse/flag/change` (OFREP event stream) |
+| `server.streams.websocket.enabled: true` | off | `GET /stream/v1/ws/flag/change` (GO Feature Flag change stream) |
 
 A route that is off answers 404 as an unknown path does: no key is checked and no body is read. `/info` on the ops port
 shows what is on under `modes`. A `server.collector` block given while in-process evaluation is off is not applied, and
@@ -254,17 +254,18 @@ server:
 ## Change stream
 
 `GET /stream/v1/sse/flag/change` tells an OFREP client to fetch its evaluations again when its flag set changes or a
-scheduled date passes, as semaphore does. It is off by default; `server.streams.sse: true` serves the route (404
+scheduled date passes, as semaphore does. It is off by default; `server.streams.sse.enabled: true` serves the route (404
 otherwise).
-The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.ofrepEventStream.baseUrl` set,
-bulk answers hold `eventStreams` with a URL that carries the key of the caller. `server.streams` also sets the caps of
+The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.streams.sse.publicUrl` set (the
+address clients reach the relay at), bulk answers hold `eventStreams` with a URL that carries the key of the caller;
+without it the route is served and nothing is advertised. `server.streams` also sets the caps of
 open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
 
 - Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
 - A stream whose key was removed gets no further event and ends at once, also when a write to it waits.
 
 `GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is off by
-default; `server.streams.websocket: true` serves the route. semaphore's deprecated `/ws/v1/flag/change` is not
+default; `server.streams.websocket.enabled: true` serves the route. semaphore's deprecated `/ws/v1/flag/change` is not
 served.
 
 - A browser may connect from the relay's own origin and from those of `server.streams.allowedOrigins` (`*` for all).
@@ -461,13 +462,17 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
   answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay
   serves OFREP only. A GO Feature Flag provider that reports events or polls for changes needs the setting.
-- Both change streams are off unless `server.streams.sse` or `server.streams.websocket` is `true`; semaphore has them on
-  unless turned off. Accepted by the maintainer on 2026-12-26. A file that sets `server.ofrepEventStream.baseUrl` also
-  needs `server.streams.sse: true`, or the start is refused.
+- Both change streams are off unless `server.streams.sse.enabled` or `server.streams.websocket.enabled` is `true`;
+  semaphore has them on unless turned off. Accepted by the maintainer on 2026-12-26.
+- Each stream is an object: `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and
+  `server.streams.websocket: {enabled}`. semaphore keeps the boolean switches `server.streams.sse` and
+  `server.streams.websocket`, and `server.ofrepEventStream.baseUrl` with its delay; this relay refuses them with what to
+  write instead. A `publicUrl` with the stream off is refused too. Accepted by the maintainer on 2026-12-26; an issue for
+  the same shape is filed on semaphore.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
 - A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line
-  and a class around the path and the reason. In `server.streams`, `server.ofrepEventStream`,
+  and a class around the path and the reason. In `server.streams`,
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
