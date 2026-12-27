@@ -1088,17 +1088,12 @@ impl Loader {
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = self.sets.state(&def.name).is_none();
-        // a flag set that turned public lost its state with its keyed content, but it was served (semaphore serves it
-        // without a file that is slow)
-        if !never_served {
-            self.turned_public.remove(&def.name);
-        }
         let listing = build.lacks.unlisted;
         let unlisted = listing != NotListed::No && self.held_of(def).is_none();
         // A flag set that has never been served is served whole or not at all: it waits for every file it names to be
         // read once. A flag set that is already served keeps moving: a new file whose first read has not ended is left
         // out until it reads, as semaphore leaves it out, and every other change of the set goes live.
-        let unread = build.lacks.unread && never_served && !self.turned_public.contains(&def.name);
+        let unread = build.lacks.unread && never_served;
         if build.lacks.segments
             || unread
             || unlisted

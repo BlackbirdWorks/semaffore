@@ -93,7 +93,6 @@ use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -839,8 +838,6 @@ pub struct Loader {
     causes: Vec<SpanLink>,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
-    // flag sets that were served under API keys and are public now: they were served once
-    turned_public: HashSet<String>,
     /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
     gather: std::sync::Weak<Gather>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
@@ -947,7 +944,6 @@ impl Loader {
             recording: false,
             restored: HashMap::new(),
             restored_records: HashMap::new(),
-            turned_public: HashSet::new(),
             gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
             told: Told::default(),

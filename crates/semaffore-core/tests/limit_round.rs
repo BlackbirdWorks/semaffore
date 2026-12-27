@@ -13,7 +13,7 @@ use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
     Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
 };
-use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
+use semaffore_testhelpers::{LogCapture, capture_logs};
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -44,8 +44,6 @@ struct Files {
     /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
     throttled: Mutex<BTreeSet<String>>,
     hung: Mutex<BTreeSet<String>>,
-    /// The reads of hung keys that were asked for.
-    waiting_reads: AtomicU64,
 }
 
 #[cfg(test)]
@@ -143,7 +141,6 @@ impl Source for Shared {
             }
             let hangs = self.0.hung.lock().unwrap().contains(key);
             if hangs {
-                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 std::future::pending::<()>().await;
             }
             if self.0.failing.lock().unwrap().contains(key) {
@@ -1698,66 +1695,6 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     loader.pass().await;
     loader.pass().await;
     assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
-}
-
-/// An API key, in base64.
-const PUBLIC_TURN_KEY: &str = "b2xkLWtleQ==";
-
-/// Flags of the served flag set `x`, and nothing else.
-fn flags_of_x(rig: &Rig) -> Option<usize> {
-    let snapshot = rig.registry.load();
-    let mut sets = snapshot.sets();
-    sets.find(|set| set.name == "x").map(|set| set.flags.len())
-}
-
-/// One pass in which the reads that do not end reach their time bound: the bound is ticked from the moment the store
-/// holds such a read until the pass ends.
-async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
-    let files = Arc::clone(&rig.files);
-    let ticks = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(60),
-        async || {
-            if files.waiting_reads.load(Ordering::SeqCst) > 0 {
-                bound.tick();
-            }
-            false
-        },
-    );
-    tokio::select! {
-        _ = rig.pass() => {}
-        _ = ticks => assert!(rig.status.passes() == u64::MAX, "the pass never ended"),
-    }
-}
-
-/// A keyed flag set that was served and turns public is served without a file that is slow, as semaphore serves it:
-/// it was served before, so it does not wait for every file to be read once.
-#[tokio::test]
-async fn a_served_keyed_set_that_turns_public_does_not_wait_for_a_slow_file() {
-    let mut rig = rig_of(1000, 0);
-    let bound = Arc::new(ManualWaiter::new());
-    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
-    rig.loader = rig
-        .loader
-        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
-    let key = decode_base64(PUBLIC_TURN_KEY).unwrap();
-    rig.files.put(
-        "g.yaml",
-        "f2:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-    );
-    let flags = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
-    let keyed = format!("name: x\napiKeys: [{key}]\n{flags}");
-    rig.files.put("flagsets/x.yaml", &keyed);
-    rig.pass().await;
-    assert_eq!(flags_of_x(&rig), Some(2));
-
-    rig.files.hung.lock().unwrap().insert("g.yaml".to_owned());
-    rig.files.put(
-        "flagsets/x.yaml",
-        &format!("name: x\npublic: true\n{flags}"),
-    );
-    bounded_pass(&mut rig, &bound).await;
-    assert_eq!(flags_of_x(&rig), Some(1), "served without the slow file");
 }
 
 /// semaphore `Readiness.state`: what could not be listed is looked at before whether anything is served, so a relay
