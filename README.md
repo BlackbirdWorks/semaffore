@@ -95,7 +95,8 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
 - [Configuration reference](docs/configuration.md): every setting, default and environment variable.
 - [Flag set files](docs/flag-sets.md), [segments](docs/segments.md), [limits of a rule](docs/rule-limits.md).
 - [Checking files before upload](docs/check.md).
-- [Operations](docs/operations.md): logs, metrics, `/info`, telemetry, connection limit, shutdown.
+- [Operations](docs/operations.md): logs, metrics, `/info`, telemetry, connection limit, shutdown,
+  [rotating a Valkey password](docs/operations.md#rotating-a-valkey-password).
 - [Change streams](docs/streams.md), [stream limits](docs/stream-limits.md),
   [in-process evaluation](docs/in-process-evaluation.md).
 - [Development](docs/development.md), [releasing](docs/releasing.md).

@@ -17,13 +17,14 @@ use super::{
     Address, Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES,
     REVIVE_GAP, ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards,
     TIMED_OUT, ValkeyStore, Via, backoff,
-    errors::{classify, is_no_primary},
+    errors::{classify, is_no_primary, reply_code},
     reply_error,
-    shards::primary_of,
+    shards::primary_in,
     slots::slot_of,
     unanswered,
 };
 use crate::{
+    connect::Login,
     connector,
     reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
 };
@@ -141,6 +142,24 @@ impl ValkeyStore {
         }
     }
 
+    /// The cluster client fails a call at once while its redial is refused, with an error of its own (`Connection in
+    /// recovery`, a lost connection) and no word of the login. With a password from a file that can be a rotation, so a
+    /// failure that is no reply of the server counts as an unanswered call towards a new client, which reads the file
+    /// again.
+    fn refused_redial(&self, client: &Arc<Client>, result: &Result<Vec<ValkeyValue>, GlideError>) {
+        let Err(err) = result else {
+            return;
+        };
+        if matches!(**client, Client::Cluster(_))
+            && matches!(self.cluster_link.login, Login::File { .. })
+            && !matches!(err, GlideError::Timeout(_))
+            && reply_code(err).is_none()
+        {
+            self.remake
+                .unanswered(client, self.lookup_timeout, self.lookup_timeout);
+        }
+    }
+
     /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
     /// [`NO_PRIMARY`] when the store comes up as a replica-only endpoint: that error, at this place only, makes the
     /// client again in the static way (one address) and the request is sent once more.
@@ -236,6 +255,7 @@ impl ValkeyStore {
             sent: Instant::now(),
         };
         let result = Self::run_on(&client, pipeline, inline).await;
+        self.refused_redial(&client, &result);
         if !matches!(result, Err(GlideError::Timeout(_))) {
             call.store = None;
         }
@@ -753,7 +773,7 @@ impl ValkeyStore {
         let mut unpinned = cluster && primary && owner.is_none();
         let slot = slot_of(key);
         let mut before = if unpinned {
-            primary_of(&client, slot, self.io_timeout).await
+            self.primary_of(&client, slot).await
         } else {
             None
         };
@@ -803,7 +823,7 @@ impl ValkeyStore {
                 asking = owner.is_some();
                 if owner.is_none() {
                     unpinned = true;
-                    before = primary_of(&client, slot, self.io_timeout).await;
+                    before = self.primary_of(&client, slot).await;
                 }
                 continue;
             }
@@ -817,17 +837,14 @@ impl ValkeyStore {
                     code => reply_error(code),
                 }));
             }
-            let rebuilt =
-                owner.is_none() && !Arc::ptr_eq(&client, &self.endpoint.client.load_full());
-            let changed = server.as_ref().is_some_and(|seen| *seen != answered);
-            if rebuilt || changed {
+            if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
                 return Err(ScanEnd::Moved(StoreError::Unavailable));
             }
             server = Some(answered);
             match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
-                    if unpinned && primary_of(&client, slot, self.io_timeout).await != before {
+                    if unpinned && self.primary_changed(before.as_ref(), slot).await {
                         self.endpoint.shards.doubt();
                         return Err(ScanEnd::Moved(StoreError::Unavailable));
                     }
@@ -835,6 +852,38 @@ impl ValkeyStore {
                 }
             }
         }
+    }
+
+    /// The primary of the slot as `client` says it, `None` when it cannot be read.
+    async fn primary_of(&self, client: &Client, slot: u16) -> Option<ValkeyValue> {
+        let mut pipeline = pipe();
+        pipeline.cmd("CLUSTER").arg("SLOTS");
+        let send = tokio::time::timeout(self.io_timeout, Self::run_on(client, &pipeline, false));
+        let words = [vec!["CLUSTER", "SLOTS"]];
+        let replies = self.reported(&words, false, 0, send).await.ok()?.ok()?;
+        primary_in(replies, slot)
+    }
+
+    /// Did this page meet another server than the pages before it? A new client of the same server keeps the cursor:
+    /// only a server with no run id is also told by its client (`client`, when the scan has no node client).
+    fn met_another(
+        &self,
+        unpinned: bool,
+        client: &Arc<Client>,
+        seen: Option<&Identity>,
+        answered: &Identity,
+    ) -> bool {
+        let rebuilt = unpinned
+            && answered.1.is_none()
+            && !Arc::ptr_eq(client, &self.endpoint.client.load_full());
+        rebuilt || seen.is_some_and(|seen| other_server(seen, answered))
+    }
+
+    /// Is the primary of the slot not the one of `before`? One that cannot be read, then or now, is not known to be
+    /// the same.
+    async fn primary_changed(&self, before: Option<&ValkeyValue>, slot: u16) -> bool {
+        let client = self.endpoint.client.load_full();
+        before.is_none() || self.primary_of(&client, slot).await.as_ref() != before
     }
 
     /// One `SSCAN` with, in front of it, what names who answers: the run id of the server and, on one server's
@@ -879,7 +928,7 @@ impl ValkeyStore {
             let values = match self.reported(words, atomic, probes, send).await {
                 Ok(Ok(values)) => values,
                 // the transaction, or `INFO` in it, is refused: the page is asked again without
-                Ok(Err(err)) if atomic && Failure::is_denied(&err) => {
+                Ok(Err(err)) if atomic && Failure::is_check_denied(&err) => {
                     self.refuse(&self.run_id_refused, "INFO or MULTI");
                     continue;
                 }
@@ -1322,4 +1371,16 @@ fn merge_groups(
         }
     }
     Ok(out)
+}
+
+/// The connection id and the run id a page of a scan was answered with.
+type Identity = (Option<ValkeyValue>, Option<String>);
+
+/// Did another server answer? The run ids say it when both are known. Without them the id of the connection is all
+/// there is.
+fn other_server(seen: &Identity, now: &Identity) -> bool {
+    if let (Some(seen), Some(now)) = (&seen.1, &now.1) {
+        return seen != now;
+    }
+    seen != now
 }

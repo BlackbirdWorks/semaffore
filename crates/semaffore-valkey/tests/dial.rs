@@ -177,3 +177,36 @@ async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
         "{err}"
     );
 }
+
+/// A password file that holds nothing must never become a login without a password (semaphore refuses the start).
+#[tokio::test]
+async fn an_empty_password_is_refused_at_the_start() {
+    use semaffore_config::Connection;
+    use semaffore_valkey::{GlideOptions, ValkeyStore};
+
+    let cases = [
+        ("nothing", ""),
+        ("a line break", "\n"),
+        ("white space", " \t \n"),
+    ];
+    for (name, content) in cases {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), content).unwrap();
+        let yaml = format!(
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+            file.path().display()
+        );
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+            panic!("no valkey connection");
+        };
+        let refused = ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "connection \"v\": password: secret cannot be resolved: the value is empty",
+            "{name}"
+        );
+    }
+}

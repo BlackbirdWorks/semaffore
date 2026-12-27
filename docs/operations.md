@@ -134,6 +134,75 @@ Beside the flag sources, `/readyz` waits at the start for two things, each at mo
 - the first dial of each segment store in use (`segments.waitForStores`, on by default);
 - with [in-process evaluation](in-process-evaluation.md) on, the first load of the snapshot segments written into rules.
 
+## Rotating a Valkey password
+
+A connection whose `password` is `{fromFile: PATH}` reads the file again for every client it makes, so a password is
+rotated with no restart and no `SIGHUP`. A password from `fromEnv` or `fromEnvB64` is read at the start only.
+
+In this order, with a server ACL user:
+
+1. Add the new password to the user, beside the old one (`ACL SETUSER <user> ><new>`).
+2. Write the new password to the file.
+3. Remove the old password (`ACL SETUSER <user> <<old>`).
+
+Connections that are open stay logged in. When one is lost, its redial with the old password is refused, and the relay
+makes a new client with the password of the file once calls go unanswered or fail. Until then lookups follow `onError`.
+If the server is changed before the file, the same holds until the file has the new value, and the connection check
+says `auth`. A file that holds nothing or only white space is refused at the start; later it makes no client, and a
+warning names the setting.
+
+## Valkey permissions
+
+What the relay sends, for an ACL user. "Refused" means the user may not run the command.
+
+### Segments
+
+| Command | Sent for | When refused |
+|---|---|---|
+| `SMISMEMBER` | Lookups of the `set` layout. The start check sends it for a set read as a snapshot too. | Required. The start check reports it; lookups follow `onError`. |
+| `EXISTS` | Lookups of the `keys` layout, and of a set with `missingKey: unknown`. | Required for those, as above. |
+| `SSCAN` | Reading a snapshot. | Required for snapshots: the start check reports it, and the last set is kept. |
+| `SCARD` | The size of a set before a snapshot reads it. | Required for snapshots. The start check does not try it. |
+| `GET` | The version key of a segment that declares one. | Required for those: the start check reports it. |
+| `HMGET` | The metadata hash (`:meta`), [what the segment writer records](segments.md#what-the-segment-writer-records). | Optional. The relay stops following the metadata, with one warning (tests `a_user_without_hmget_turns_the_following_off`, `the_start_check_turns_the_metadata_off_when_hmget_is_denied`). |
+| `MULTI`, `EXEC` | A lookup that runs as one transaction ([`atomic`](configuration.md#valkey)). | Optional while `atomic` is unset: lookups go on without a transaction, with one warning, and it is tried again after 1 minute, then less often, up to every 15 minutes (tests `a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again`, `a_user_without_exec_only_falls_back_to_the_plain_call`). With `atomic: true`, an error. |
+| `CLIENT ID`, `INFO` (`server`), and `MULTI`/`EXEC` around the latter | Checking that every page of a snapshot scan comes from the same server. | Optional. The scan goes on without that part of the check, and the command is not asked again; one `info` line says so (test `a_refused_probe_command_is_no_failed_call`). |
+| `PING` | The start check, and before a silent client is replaced. | Optional: a refusal counts as an answer (test `a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once`). |
+
+### Usage counts
+
+| Command | Sent for | When refused |
+|---|---|---|
+| `MULTI`, `EXEC` | Each write is one transaction. | Required: without them a write fails. |
+| `HINCRBY`, `EXPIREAT`, `ZADD`, `ZREMRANGEBYSCORE` | The hourly and daily counts and the last uses. | Required: a refused write is not sent again, and its counts are lost. |
+| `PERSIST` | In place of the last two above for the last uses, when `lastUsedRetention` is `0s`. | Required then, as above. |
+| `SET` | The delivery marker of each write, and the note of the retentions. | Optional. Counts are written without markers, so one can be counted twice after a lost answer; no note is written. Each is warned of once (test `a_user_without_set_has_its_counts_written_without_markers_told_once`). |
+| `GET` | Reading the marker after a lost answer. | Optional: the write is sent again, so it can be counted twice; one warning. |
+
+The relay does not read the counts back.
+
+### The connection
+
+| Command | Sent for | When refused |
+|---|---|---|
+| `INFO` | The client library looks for the primary when it connects. | The relay still connects (test `a_user_without_info_is_connected_as_semaphore_does`). |
+| `CLUSTER SLOTS` | Finding a cluster and the owner of each key. | Required on a cluster. A single address that refuses it is taken as no cluster. |
+| `ASKING` | A cluster that is moving a slot. | Required on a cluster. |
+| `SELECT` | A `db` other than 0. | Required then. |
+| `CLIENT SETINFO`, `CLIENT SETNAME` | The client library names itself. | Optional: nothing changes. |
+
+`HELLO` and `AUTH` log the user in; the server lets every user run them.
+
+### Examples
+
+One user for segments and one for usage counts, with the default key prefixes. Add `~<key>` for each version key and
+for each segment `key` or `keyPrefix` outside the prefix. Add `+select` with a `db`.
+
+```text
+ACL SETUSER segments on ><password> resetkeys ~semaphore:segment:* resetchannels -@all +ping +info +client|setinfo +client|setname +client|id +cluster|slots +asking +smismember +exists +sscan +scard +hmget +get +multi +exec
+ACL SETUSER usage on ><password> resetkeys ~semaphore:usage:* resetchannels -@all +ping +info +client|setinfo +client|setname +cluster|slots +asking +multi +exec +hincrby +expireat +zadd +zremrangebyscore +persist +set +get
+```
+
 ## /info
 
 `GET /info` on the ops listener answers JSON. A field with nothing to report may be left out.

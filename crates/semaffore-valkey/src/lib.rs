@@ -27,7 +27,7 @@ use std::time::Duration;
 use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
-use glide::{GlideClient, GlideClusterClient, ServerCredentials, pipe};
+use glide::{GlideClient, GlideClusterClient, pipe};
 use semaffore_core::{Class, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
@@ -118,6 +118,17 @@ enum Client {
 struct Owned(Mutex<Option<tokio::task::JoinHandle<()>>>);
 
 impl Owned {
+    fn abort(&self) {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
     fn keep(&self, task: tokio::task::JoinHandle<()>) {
         *self
             .0
@@ -241,8 +252,10 @@ struct GlideNode {
     dial: Option<Dial>,
     /// The unanswered calls of the client.
     stall: Arc<Stall>,
-    /// The task that makes the client again; ended with the connection.
+    /// The task that makes the client again; ended with the connection, and when the node leaves the slot table.
     remake: Owned,
+    /// The node left the slot table: its client is not made again.
+    gone: AtomicBool,
 }
 
 /// Which primary owns which slots, and the shard of each.
@@ -264,6 +277,8 @@ struct Shards {
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
+    /// The node clients being made again.
+    node_remakes: std::sync::atomic::AtomicUsize,
     client: ArcSwap<Client>,
     read_only: AtomicBool,
     #[cfg(feature = "emulator")]
@@ -418,7 +433,7 @@ struct Link {
     connect_timeout: Duration,
     /// The roots the client trusts as PEM texts: set when TLS is on.
     tls: Option<Vec<Vec<u8>>>,
-    credentials: Option<ServerCredentials>,
+    login: connect::Login,
     db: i64,
     read_only_endpoint: bool,
 }
@@ -444,6 +459,13 @@ impl ValkeyStore {
     #[must_use]
     pub fn lookup_sends(&self) -> u64 {
         self.sends.load(Ordering::Relaxed)
+    }
+
+    /// How many node clients of a cluster are being made again.
+    #[cfg(feature = "emulator")]
+    #[must_use]
+    pub fn node_remakes_running(&self) -> usize {
+        self.endpoint.node_remakes.load(Ordering::Relaxed)
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
