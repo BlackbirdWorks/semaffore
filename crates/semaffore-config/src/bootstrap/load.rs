@@ -55,6 +55,7 @@ impl Bootstrap {
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
+        errs.extend(Connection::unusable_startup(&tree));
         // a load takes the first of what the relay cannot run without
         let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
         match refused.into_iter().next() {
@@ -122,6 +123,7 @@ impl Bootstrap {
         if let Some(tree) = &tree {
             errs.extend(bad_names(tree));
             errs.extend(unusable_used(tree));
+            errs.extend(Connection::unusable_startup(tree));
         }
         let Some(mut parsed) = value else {
             return Checked {

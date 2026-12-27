@@ -118,6 +118,10 @@ pub fn strict_opt_string<'de, D: Deserializer<'de>>(
 pub(crate) const STARTUP_FAIL: &str = "invalid value: startup: fail is gone: use startup: wait, which fails the start when the \
      connection is not reachable inside startTimeout";
 
+/// semaphore `decode.go` `refuseKey`: what is told of `startup` on a connection of a type with no start-up check.
+pub(crate) const STARTUP_NOT_SUPPORTED: &str = "unknown key: startup: wait is not supported for connections of this type: only \
+     valkey and redis connections take it";
+
 /// `startup` of a valkey or redis connection: `wait`, `skip` or the empty text; `null` is unset.
 ///
 /// # Errors
@@ -165,9 +169,7 @@ pub fn skip_only<'de, D: Deserializer<'de>>(
                 return Ok(Some(crate::bootstrap::Startup::Skip));
             }
             Err(E::custom(match value {
-                "wait" => {
-                    "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it"
-                }
+                "wait" => STARTUP_NOT_SUPPORTED,
                 "fail" => STARTUP_FAIL,
                 _ => "invalid value, expected `skip`",
             }))
