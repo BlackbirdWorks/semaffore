@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Lists the key paths the bootstrap reader accepts (read from the typed structs of
-crates/semaffore-config/src/bootstrap.rs) and the ones the base document of the differential lacks.
+crates/semaffore-config/src/bootstrap.rs and bootstrap/) and the ones the base document of the differential lacks.
 
 A key written in the base document or in tools/golden/bootstrap/extra_rows.json counts as covered. A secret is covered
 where its path is present; the forms fromEnv, fromEnvB64 and fromFile must each appear somewhere.
@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[3]
-src = (root / "crates/semaffore-config/src/bootstrap.rs").read_text()
+reader = root / "crates/semaffore-config/src/bootstrap"
+files = [reader.with_suffix(".rs"), *sorted(reader.glob("*.rs"))]
+src = "\n".join(f.read_text() for f in files)
 base = json.loads((root / "crates/semaffore-config/tests/golden/bootstrap_base.json").read_text())
 
 structs = {}
