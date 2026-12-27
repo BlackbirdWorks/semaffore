@@ -12,7 +12,8 @@ The flag set is the one of the API key; a client without a key gets the public f
 `/ws/v1/flag/change` is not served.
 
 The SSE key is read from `X-API-Key`, the bearer token or the query `apiKey`. A stream whose key was removed ends at
-once. With `server.inProcessEvaluation` on, a WebSocket message holds the definitions of the flags, as semaphore sends
+once. With `server.streams.sse.publicUrl` set, bulk answers hold `eventStreams` with a URL that carries the caller's
+API key in its query, so proxy and client URL logs can record keys. With `server.inProcessEvaluation` on, a WebSocket message holds the definitions of the flags, as semaphore sends
 them; with it off, names only.
 
 ## Example

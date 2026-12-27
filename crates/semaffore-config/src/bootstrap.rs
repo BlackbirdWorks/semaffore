@@ -1001,7 +1001,7 @@ pub struct Exporter {
     /// Connection name of a Valkey connection.
     pub connection: Option<String>,
     /// Read connection name (semaphore: the connection of the usage read route of its ops port; semaffore has no such
-    /// route, so the relay refuses to start with it).
+    /// route, so the key is ignored with a warning).
     pub read_connection: Option<String>,
     /// Free text pairs of the exporter. semaphore sends them only from its webhook exporter; a usage exporter on
     /// Valkey does nothing with them, here as there.

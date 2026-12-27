@@ -212,8 +212,8 @@ How segments are written: [segments](segments.md).
 
 ## Usage exporter
 
-Counts of the evaluations, written to Valkey. One exporter is served: the first by name. Both hourly and daily
-buckets cannot be turned off.
+Counts of the evaluations, written to Valkey. One exporter is served: the first by name. Hourly and daily
+buckets cannot both be turned off.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -227,7 +227,7 @@ buckets cannot be turned off.
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |
-| `exporters.<name>.retry.initialBackoff` | at most `maxBackoff` and 10m | `200ms` | First wait. |
+| `exporters.<name>.retry.initialBackoff` | at most 10m | `200ms` | First wait. When `maxBackoff` is written too, at most that. |
 | `exporters.<name>.retry.maxBackoff` | at most 10m | `5s` | Longest wait. |
 | `exporters.<name>.retry.maxElapsed` | at most 1h | `30s` | Longest total time. |
 | `exporters.<name>.retry.onExhausted` | `keep`, `drop` | `keep` | What happens to the counts when retries are over. |
@@ -305,14 +305,14 @@ Off by default. See [change streams](streams.md) and [stream limits](stream-limi
 | `server.streams` | mapping | | |
 | `server.streams.sse` | mapping | off | The OFREP event stream. |
 | `server.streams.sse.enabled` | boolean | `false` | Serves it. |
-| `server.streams.sse.publicUrl` | URL | none | The address clients reach the relay at; bulk answers then advertise the stream. Not with `enabled: false`. |
+| `server.streams.sse.publicUrl` | URL | none | The address clients reach the relay at; bulk answers then advertise the stream, in a URL that carries the caller's API key in its query, so proxy and client URL logs can record keys. Needs `enabled: true`. |
 | `server.streams.sse.inactivityDelaySec` | seconds | none | Idle time after which a client may close the stream. |
 | `server.streams.websocket` | mapping | off | The GO Feature Flag change stream. |
 | `server.streams.websocket.enabled` | boolean | `false` | Serves it. |
 | `server.streams.maxConnections` | 0 or more | `10000` | Open streams of the relay; `0` is no cap. |
 | `server.streams.maxConnectionsPerKey` | 0 or more | half of the cap | Open streams of one API key; `0` is no limit. |
 | `server.streams.maxAnonymousConnections` | 0 or more | a quarter of the cap | Open streams without a key; `0` is no limit. |
-| `server.streams.reconnectMin` | duration or `0s` | `1s` | Lower end of the reconnect window; at most `reconnectMax`, unless that is `0s`. |
+| `server.streams.reconnectMin` | at most 10m, or `0s` | `1s` | Lower end of the reconnect window; at most `reconnectMax`, unless that is `0s`. |
 | `server.streams.reconnectMax` | at most 10m, or `0s` | `15s` | Upper end of the window. `0s` sends clients no reconnect hint; a refused stream then says `Retry-After: 1`. |
 | `server.streams.allowedOrigins` | list of URLs or `*` | the relay's own origin | Browser origins that may open a WebSocket. |
 
@@ -373,7 +373,7 @@ The start fails and says so.
 
 | Key | Instead |
 |---|---|
-| `server.ofrepEventStream` | `server.streams.sse.publicUrl` and `server.streams.sse.inactivityDelaySec`. |
+| `server.ofrepEventStream` | `server.streams.sse.enabled: true` with `server.streams.sse.publicUrl` and `server.streams.sse.inactivityDelaySec`. |
 | `segments.resolver.default.breakerFailures` | `segments.resolver.default.breaker.failures`. |
 | `segments.resolver.default.breakerCooldown` | `segments.resolver.default.breaker.cooldown`. |
 | `segments.resolver.default.noBreaker` | `segments.resolver.default.breaker.enabled`, with the opposite value. |
