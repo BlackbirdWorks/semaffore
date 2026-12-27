@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::watch_pass;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::process::Command as Process;
 use std::sync::Arc;
@@ -3929,4 +3929,664 @@ async fn each_call_of_a_lookup_is_timed() {
     told.0.lock().unwrap().clear();
     state(&segments, "s", "bob").await;
     assert_eq!(*told.0.lock().unwrap(), ["Command { failed: true }"]);
+}
+
+/// Three primaries with one replica each, and a node timeout short enough for a failover inside a test.
+async fn replicated_cluster(tag: &str) -> Vec<Server> {
+    let mut servers = Vec::new();
+    for i in 0..6 {
+        let mut last = String::new();
+        let mut started = None;
+        for _ in 0..START_TRIES {
+            let (port, bus) = (free_port(), free_port().to_string());
+            let tried = Server::try_start(
+                &format!("{tag}{i}"),
+                port,
+                &[
+                    "--cluster-enabled",
+                    "yes",
+                    "--cluster-announce-ip",
+                    "127.0.0.1",
+                    "--cluster-port",
+                    &bus,
+                    "--cluster-config-file",
+                    "/tmp/nodes.conf",
+                    "--cluster-node-timeout",
+                    "3000",
+                ],
+                &[],
+            )
+            .await;
+            match tried {
+                Ok(server) => {
+                    started = Some(server);
+                    break;
+                }
+                Err(why) => last = why,
+            }
+        }
+        servers.push(started.unwrap_or_else(|| panic!("{last}")));
+    }
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(nodes.iter().map(String::as_str));
+    create.extend(["--cluster-replicas", "1", "--cluster-yes"]);
+    let out = servers.first().unwrap().cli(&create);
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let ok = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            servers.iter().all(|server| {
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                let role = server.cli(&["INFO", "replication"]);
+                info.contains("cluster_state:ok")
+                    && info.contains("cluster_known_nodes:6")
+                    && (role.contains("role:master") || role.contains("master_link_status:up"))
+            })
+        },
+    )
+    .await;
+    assert!(ok, "cluster not ok");
+    servers
+}
+
+/// A primary that stops answering and keeps its connections open is replaced by its replica: the version read, the
+/// writes and the lookups of its slots move to the new primary (issue #360). The bound is far under the 60 s at which
+/// the client library checks the topology by itself.
+#[tokio::test]
+async fn a_silent_primary_is_left_for_its_promoted_replica() {
+    let servers = replicated_cluster("silent").await;
+    let key = default_key("", "gone", semaffore_config::Layout::Set);
+    let (version, count) = ("{gone}:ver", "{gone}:count");
+    let slot = slot_of(&key);
+    let listing = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
+    let rows: Vec<Vec<&str>> = listing
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let owner = rows
+        .iter()
+        .find(|row| {
+            row.get(2).is_some_and(|flags| flags.contains("master"))
+                && row.get(8).is_some_and(|range| {
+                    let (low, high) = range.split_once('-').unwrap();
+                    (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
+                })
+        })
+        .unwrap();
+    let port_of = |row: &[&str]| {
+        let address = row.get(1).unwrap().split('@').next().unwrap();
+        address.rsplit_once(':').unwrap().1.parse::<u16>().unwrap()
+    };
+    let replica_row = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
+    let server_at = |port: u16| servers.iter().find(|s| s.port == port).unwrap();
+    let victim = server_at(port_of(owner));
+    let replica = server_at(port_of(replica_row));
+    let seeds: Vec<String> = servers
+        .iter()
+        .filter(|s| s.port != victim.port)
+        .map(Server::address)
+        .collect();
+    let store = connect(&seeds, "", &GlideOptions::default()).await;
+    let segments = segments(
+        Arc::clone(&store),
+        "segments:\n  - {name: gone, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
+    );
+    assert_eq!(victim.cli(&["SADD", &key, "alice"]), "1");
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let add = [vec!["INCR".to_owned(), count.to_owned()]];
+    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+    assert_eq!(victim.cli(&["SET", version, "1"]), "OK");
+    let alice = Value::String("alice".to_owned());
+    let state = async || {
+        let got = segments
+            .prefetch_traced(&[("gone", "alice")], &Trace::off())
+            .await;
+        got.state("gone", Some(&alice))
+    };
+    assert_eq!(state().await, SegmentState::Member);
+    // the set, the version and the count are on the replica before its primary goes silent
+    let synced = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(10),
+        async || replica.cli(&["DBSIZE"]) == victim.cli(&["DBSIZE"]),
+    )
+    .await;
+    assert!(synced, "the replica did not catch up");
+
+    victim.signal("pause");
+    let promoted = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("role:master")
+        },
+    )
+    .await;
+    assert!(promoted, "the replica was not promoted");
+    assert_eq!(replica.cli(&["SREM", &key, "alice"]), "1");
+    assert_eq!(replica.cli(&["SET", version, "2"]), "OK");
+
+    let mut written = 1_u64;
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let ok = store.transaction(&add).await == Ok(vec![None]);
+            written += u64::from(ok);
+            ok && store.get(version).await == Ok(Some("2".to_owned()))
+                && state().await == SegmentState::NotMember
+        },
+    )
+    .await;
+    assert!(followed, "the store did not follow the new primary");
+    assert_eq!(replica.cli(&["GET", count]), written.to_string());
+    victim.signal("unpause");
+}
+
+/// What a [`Proxy`] does to what it carries.
+#[derive(Default)]
+struct Wire {
+    /// Connections made before the last silencing carry nothing more, and are not closed.
+    silenced: std::sync::atomic::AtomicUsize,
+    /// The `SSCAN`s that went to any node behind proxies sharing this.
+    scans: std::sync::atomic::AtomicUsize,
+    /// Run once, before the `SSCAN` with this number is passed on.
+    hand_over: std::sync::Mutex<Option<HandOver>>,
+}
+
+type HandOver = (usize, Box<dyn FnOnce() + Send>);
+
+/// A TCP proxy in front of one server, so that a test can act on the wire.
+struct Proxy {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Proxy {
+    async fn start(to: u16, wire: Arc<Wire>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let Ok(server) = tokio::net::TcpStream::connect(("127.0.0.1", to)).await else {
+                    continue;
+                };
+                let born = wire.silenced.load(std::sync::atomic::Ordering::SeqCst);
+                let (client_read, client_write) = client.into_split();
+                let (server_read, server_write) = server.into_split();
+                tokio::spawn(pump(client_read, server_write, born, Arc::clone(&wire)));
+                tokio::spawn(pump(server_read, client_write, born, Arc::clone(&wire)));
+            }
+        });
+        Self { port, task }
+    }
+}
+
+async fn pump(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    born: usize,
+    wire: Arc<Wire>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut chunk = vec![0_u8; 65536];
+    while let Ok(n @ 1..) = from.read(&mut chunk).await {
+        let bytes = chunk.get(..n).unwrap_or_default();
+        if wire.silenced.load(SeqCst) != born {
+            continue;
+        }
+        if bytes.windows(5).any(|word| word == b"SSCAN") {
+            let page = wire.scans.fetch_add(1, SeqCst).saturating_add(1);
+            let due = wire
+                .hand_over
+                .lock()
+                .unwrap()
+                .take_if(|(at, _)| *at == page);
+            if let Some((_, run)) = due {
+                tokio::task::spawn_blocking(run).await.unwrap();
+            }
+        }
+        if to.write_all(bytes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A standalone connection that goes silent and stays open is replaced: the snapshot follows the store again and the
+/// writes arrive, each once (issue #369).
+#[tokio::test]
+async fn a_silent_standalone_connection_is_replaced() {
+    let server = Server::start("mute").await;
+    let wire = Arc::new(Wire::default());
+    let proxy = Proxy::start(server.port, Arc::clone(&wire)).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    server.cli(&["SADD", "held", "alice"]);
+    let add = [vec!["INCR".to_owned(), "count".to_owned()]];
+    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+
+    wire.silenced
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    server.cli(&["SADD", "held", "bob"]);
+    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let mut written = 1_u64;
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let read = store.members("held").await == Ok(Some(both.clone()));
+            let ok = store.transaction(&add).await == Ok(vec![None]);
+            written += u64::from(ok);
+            read && ok
+        },
+    )
+    .await;
+    assert!(followed, "the silent connection was never replaced");
+    assert_eq!(server.cli(&["GET", "count"]), written.to_string());
+}
+
+/// A cluster of three primaries with a replica each, every node behind a proxy that the clients are told to use.
+async fn proxied_cluster(tag: &str, wire: &Arc<Wire>) -> Vec<(Server, Proxy)> {
+    let mut nodes = Vec::new();
+    for i in 0..6 {
+        let (port, bus) = (free_port(), free_port().to_string());
+        let proxy = Proxy::start(port, Arc::clone(wire)).await;
+        let seen = proxy.port.to_string();
+        let server = Server::start_with(
+            &format!("{tag}{i}"),
+            port,
+            &[
+                "--cluster-enabled",
+                "yes",
+                "--cluster-announce-ip",
+                "127.0.0.1",
+                "--cluster-announce-port",
+                &seen,
+                "--cluster-announce-bus-port",
+                &bus,
+                "--cluster-port",
+                &bus,
+                "--cluster-config-file",
+                "/tmp/nodes.conf",
+                "--cluster-node-timeout",
+                "3000",
+            ],
+            &[],
+        )
+        .await;
+        nodes.push((server, proxy));
+    }
+    let addresses: Vec<String> = nodes.iter().map(|(server, _)| server.address()).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(addresses.iter().map(String::as_str));
+    create.extend(["--cluster-replicas", "1", "--cluster-yes"]);
+    // the proxies run on this runtime, and the nodes talk to each other through them
+    let first = nodes.first().unwrap().0.id.clone();
+    let port = nodes.first().unwrap().0.port.to_string();
+    let args: Vec<String> = create.iter().map(|a| (*a).to_owned()).collect();
+    let out = tokio::task::spawn_blocking(move || {
+        let mut all = vec!["exec", &first, "valkey-cli", "-p", &port];
+        all.extend(args.iter().map(String::as_str));
+        docker(&all)
+    })
+    .await
+    .unwrap();
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let ok = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            nodes.iter().all(|(server, _)| {
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                let role = server.cli(&["INFO", "replication"]);
+                info.contains("cluster_state:ok")
+                    && info.contains("cluster_known_nodes:6")
+                    && (role.contains("role:master") || role.contains("master_link_status:up"))
+            })
+        },
+    )
+    .await;
+    assert!(ok, "cluster not ok");
+    nodes
+}
+
+/// The container and the port of one node, for `valkey-cli`.
+struct Node {
+    container: String,
+    port: String,
+}
+
+fn cli_of(node: &Node, args: &[&str]) -> String {
+    let mut all = vec!["exec", &node.container, "valkey-cli", "-p", &node.port];
+    all.extend_from_slice(args);
+    docker(&all)
+}
+
+/// The nodes a hand-over of one slot is between.
+struct Parties {
+    slot: String,
+    from: Node,
+    from_id: String,
+    to: Node,
+    to_id: String,
+    standby: Node,
+}
+
+impl Parties {
+    fn of(nodes: &[(Server, Proxy)], slot: u16) -> Self {
+        let listing = nodes.first().unwrap().0.cli(&["CLUSTER", "NODES"]);
+        let rows: Vec<Vec<&str>> = listing
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let primary = |row: &[&str]| row.get(2).is_some_and(|flags| flags.contains("master"));
+        let owner = rows
+            .iter()
+            .find(|row| {
+                primary(row)
+                    && row.get(8).is_some_and(|range| {
+                        let (low, high) = range.split_once('-').unwrap();
+                        (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
+                    })
+            })
+            .unwrap();
+        let replica = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
+        let other = rows
+            .iter()
+            .find(|row| primary(row) && row.first() != owner.first())
+            .unwrap();
+        // the listing names each node by the port of its proxy
+        let node_of = |row: &[&str]| {
+            let address = row.get(1).unwrap().split('@').next().unwrap();
+            let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
+            let (server, _) = nodes.iter().find(|(_, proxy)| proxy.port == port).unwrap();
+            Node {
+                container: server.id.clone(),
+                port: server.port.to_string(),
+            }
+        };
+        let id_of = |row: &[&str]| (*row.first().unwrap()).to_owned();
+        Self {
+            slot: slot.to_string(),
+            from: node_of(owner),
+            from_id: id_of(owner),
+            to: node_of(other),
+            to_id: id_of(other),
+            standby: node_of(replica),
+        }
+    }
+
+    /// Ends a migration: both sides say that the target owns the slot.
+    fn finish(&self) {
+        for node in [&self.to, &self.from] {
+            cli_of(
+                node,
+                &["CLUSTER", "SETSLOT", &self.slot, "NODE", &self.to_id],
+            );
+        }
+    }
+
+    /// Moves every slot of the target to the third primary, and waits until every node says so.
+    async fn empty_target(&self, nodes: &[(Server, Proxy)]) {
+        for (server, _) in nodes {
+            server.cli(&["CONFIG", "SET", "cluster-allow-replica-migration", "no"]);
+        }
+        let listing = cli_of(&self.from, &["CLUSTER", "NODES"]);
+        let third = listing
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|row| {
+                row.get(2).is_some_and(|flags| flags.contains("master"))
+                    && ![&self.from_id, &self.to_id]
+                        .iter()
+                        .any(|id| row.first() == Some(&id.as_str()))
+            })
+            .and_then(|row| row.first().map(|id| (*id).to_owned()))
+            .unwrap();
+        let at = format!("127.0.0.1:{}", self.from.port);
+        let container = self.from.container.clone();
+        let (from, to) = (self.to_id.clone(), third);
+        // the nodes talk through the proxies, which run on this runtime
+        tokio::task::spawn_blocking(move || {
+            docker(&[
+                "exec",
+                &container,
+                "valkey-cli",
+                "--cluster",
+                "reshard",
+                &at,
+                "--cluster-from",
+                &from,
+                "--cluster-to",
+                &to,
+                "--cluster-slots",
+                "16384",
+                "--cluster-yes",
+            ])
+        })
+        .await
+        .unwrap();
+        let empty = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                nodes.iter().all(|(server, _)| {
+                    server
+                        .cli(&["CLUSTER", "NODES"])
+                        .lines()
+                        .find(|line| line.starts_with(&self.to_id))
+                        .is_some_and(|line| line.split_whitespace().count() == 8)
+                })
+            },
+        )
+        .await;
+        assert!(empty, "the target still owns slots");
+    }
+
+    /// The changes made before and after the end of an unfinished migration are read.
+    async fn follows_to_the_end(&self, store: &ValkeyStore, key: &str, mut all: HashSet<String>) {
+        for (member, finish) in [("during", false), ("after", true)] {
+            if finish {
+                self.finish();
+            }
+            self.add(key, member);
+            all.insert(member.to_owned());
+            let followed = wait_until(
+                Duration::from_millis(200),
+                Duration::from_secs(30),
+                async || store.members(key).await.ok().flatten().as_ref() == Some(&all),
+            )
+            .await;
+            assert!(followed, "the change {member} the end was not followed");
+        }
+    }
+
+    /// Adds a member as a client that follows redirects does.
+    fn add(&self, key: &str, member: &str) {
+        assert_eq!(cli_of(&self.from, &["-c", "SADD", key, member]), "1");
+    }
+
+    /// Blocks until the key is served elsewhere.
+    fn hand_over(&self, key: &str, change: Change) {
+        let Self {
+            slot,
+            from,
+            from_id,
+            to,
+            to_id,
+            standby,
+        } = self;
+        if change != Change::Failover {
+            cli_of(to, &["CLUSTER", "SETSLOT", slot, "IMPORTING", from_id]);
+            cli_of(from, &["CLUSTER", "SETSLOT", slot, "MIGRATING", to_id]);
+            cli_of(from, &["MIGRATE", "127.0.0.1", &to.port, key, "0", "60000"]);
+            if change == Change::Migration {
+                self.finish();
+            }
+            return;
+        }
+        cli_of(standby, &["CLUSTER", "FAILOVER"]);
+        // the proxies are not held up by this: it runs on a thread of the blocking pool
+        for _ in 0..600 {
+            if cli_of(from, &["INFO", "replication"]).contains("role:slave") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the replica was not promoted");
+    }
+}
+
+/// How the slot of a set changes server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Failover,
+    Migration,
+    /// A migration that moved the key and has not ended.
+    Unfinished,
+    /// The same, to a node that owns no slot, as one that was just added: it has no client of its own.
+    UnfinishedToEmpty,
+}
+
+/// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
+/// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
+/// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
+/// redirects, scans.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_whose_slot_changes_server_holds_every_member() {
+    struct Row {
+        tag: &'static str,
+        change: Change,
+        unnamed: bool,
+        extra: &'static str,
+    }
+    let row = |tag, change, unnamed, extra| Row {
+        tag,
+        change,
+        unnamed,
+        extra,
+    };
+    for Row {
+        tag,
+        change,
+        unnamed,
+        extra,
+    } in [
+        row("asked", Change::Unfinished, false, ""),
+        row("asked-empty", Change::UnfinishedToEmpty, false, ""),
+        row("failed", Change::Failover, false, ""),
+        row("moved", Change::Migration, false, ""),
+        row("nohost-failed", Change::Failover, true, ""),
+        row("nohost-moved", Change::Migration, true, ""),
+        row("nohost-plain", Change::Migration, true, ", atomic: false"),
+    ] {
+        let wire = Arc::new(Wire::default());
+        let nodes = proxied_cluster(tag, &wire).await;
+        if unnamed {
+            for (server, _) in &nodes {
+                server.cli(&[
+                    "CONFIG",
+                    "SET",
+                    "cluster-preferred-endpoint-type",
+                    "unknown-endpoint",
+                ]);
+            }
+        }
+        let key = default_key("", "big", semaffore_config::Layout::Set);
+        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+        cli_of(
+            &parties.from,
+            &[
+                "EVAL",
+                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+                "1",
+                &key,
+            ],
+        );
+        assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
+        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+        let seeds: Vec<String> = nodes
+            .iter()
+            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+            .collect();
+        if change == Change::UnfinishedToEmpty {
+            parties.empty_target(&nodes).await;
+        }
+        let store = connect(&seeds, extra, &GlideOptions::default()).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await);
+
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        *wire.hand_over.lock().unwrap() =
+            Some((3, Box::new(move || hand.hand_over(&moved, change))));
+
+        let mut read = None;
+        let complete = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(30),
+            async || {
+                read = store.members(&key).await.ok().flatten();
+                read.is_some()
+            },
+        )
+        .await;
+        assert!(complete, "{tag}: the set was never read");
+        assert!(
+            wire.hand_over.lock().unwrap().is_none(),
+            "{tag}: no hand-over"
+        );
+        let missing = all.difference(&read.unwrap()).count();
+        assert_eq!(missing, 0, "{tag}");
+        if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
+            parties.follows_to_the_end(&store, &key, all).await;
+        }
+    }
+}
+
+/// The connection to one node goes silent while the node stays primary: its client is replaced, and the snapshot
+/// follows the store again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_node_connection_is_replaced_in_a_cluster() {
+    let wire = Arc::new(Wire::default());
+    let nodes = proxied_cluster("hush", &wire).await;
+    let key = default_key("", "held", semaffore_config::Layout::Set);
+    let parties = Parties::of(&nodes, slot_of(&key));
+    cli_of(&parties.from, &["SADD", &key, "alice"]);
+    let seeds: Vec<String> = nodes
+        .iter()
+        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+        .collect();
+    let store = connect(&seeds, "", &GlideOptions::default()).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert_eq!(
+        store.members(&key).await,
+        Ok(Some(HashSet::from(["alice".to_owned()])))
+    );
+
+    wire.silenced
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    cli_of(&parties.from, &["SADD", &key, "bob"]);
+    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || store.members(&key).await == Ok(Some(both.clone())),
+    )
+    .await;
+    assert!(followed, "the silent node connection was never replaced");
 }
