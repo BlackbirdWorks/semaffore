@@ -69,6 +69,10 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly
       FUZZ_TARGET: ${{ matrix.target }}
       FUZZ_TIME: ${{ inputs.fuzztime }}
+      # AddressSanitizer keeps the stack of every allocation and a quarantine of freed memory; the deep rules of this
+      # target give ever new stacks, and they reach libFuzzer's 2 GiB limit with nothing leaked. The rules engine has
+      # no unsafe code.
+      ASAN_OPTIONS: ${{ matrix.target == 'jsonlogic_structured' && 'malloc_context_size=0:quarantine_size_mb=16' || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

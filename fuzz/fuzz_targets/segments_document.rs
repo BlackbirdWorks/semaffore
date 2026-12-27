@@ -203,6 +203,6 @@ fuzz_target!(|data: &[u8]| {
         builds_and_answers(&document.segments);
     }
     if let Some(marked) = marker::Marked::of(text) {
-        marked.check(&SegmentsDocument::from_yaml_noting(&marked.text));
+        marked.check("input", &SegmentsDocument::from_yaml_noting(&marked.text));
     }
 });
