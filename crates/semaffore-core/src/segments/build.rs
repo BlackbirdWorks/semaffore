@@ -2,6 +2,7 @@
 
 use crate::InProcess;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -44,6 +45,7 @@ pub struct CallBound {
     limit: Duration,
     waiter: Arc<dyn Waiter>,
     breaker: Option<BreakerTuning>,
+    concurrency: Option<NonZeroUsize>,
 }
 
 impl CallBound {
@@ -54,6 +56,7 @@ impl CallBound {
             limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
             waiter,
             breaker: Some(BreakerTuning::default()),
+            concurrency: None,
         }
     }
 
@@ -62,6 +65,25 @@ impl CallBound {
     pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
         self.breaker = breaker;
         self
+    }
+
+    /// The most lookup calls that run at once on one connection (`segments.resolver.default.concurrency.limit`); `None`,
+    /// the default, is no cap. A call over it is not queued: its lookups follow the `onError` of their segment.
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use semaffore_core::CallBound;
+    ///
+    /// let bound = CallBound::default().with_concurrency(NonZeroUsize::new(64));
+    /// ```
+    #[must_use]
+    pub const fn with_concurrency(mut self, limit: Option<NonZeroUsize>) -> Self {
+        self.concurrency = limit;
+        self
+    }
+
+    pub(super) const fn concurrency(&self) -> Option<NonZeroUsize> {
+        self.concurrency
     }
 
     pub(super) const fn breaker(&self) -> Option<BreakerTuning> {

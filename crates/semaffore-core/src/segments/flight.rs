@@ -8,7 +8,7 @@ use dashmap::mapref::entry::Entry;
 use semaffore_rules::SegmentState;
 use tokio::sync::watch;
 
-use super::breaker::Refusal;
+use super::Why;
 use super::meta::UnknownReason;
 use crate::poll;
 
@@ -20,8 +20,8 @@ pub(super) struct Told {
     pub(super) timed_out: bool,
     pub(super) class: Option<poll::Class>,
     pub(super) reason: Option<UnknownReason>,
-    /// The breaker's, as it was when it refused the call; `None` for a call that was let through.
-    pub(super) refusal: Option<Refusal>,
+    /// Why the store was not asked; `None` for a call that was let through.
+    pub(super) refusal: Option<Why>,
 }
 
 impl Told {
