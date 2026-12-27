@@ -778,6 +778,8 @@ impl ValkeyStore {
             None
         };
         let mut asking = false;
+        // the owner that answered `ASK`, while the scan runs on the node it named
+        let mut source = None;
         let mut scan = Scan::default();
         let mut server = None;
         loop {
@@ -819,6 +821,7 @@ impl ValkeyStore {
                 && owner.is_some()
                 && let Some(target) = asked_address(&reply)
             {
+                source = owner;
                 owner = self.endpoint.shards.named(&target);
                 asking = owner.is_some();
                 if owner.is_none() {
@@ -844,7 +847,9 @@ impl ValkeyStore {
             match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
-                    if unpinned && self.primary_changed(before.as_ref(), slot).await {
+                    if (asking && !self.still_away(key, source.as_deref()).await)
+                        || (unpinned && self.primary_changed(before.as_ref(), slot).await)
+                    {
                         self.endpoint.shards.doubt();
                         return Err(ScanEnd::Moved(StoreError::Unavailable));
                     }
@@ -852,6 +857,19 @@ impl ValkeyStore {
                 }
             }
         }
+    }
+
+    /// Does the source of an unfinished migration still send the key away? A key that went back to it while the target
+    /// was scanned leaves the target answering with an empty last page: a part of the set, or no set.
+    async fn still_away(&self, key: &str, source: Option<&Shard<GlideNode>>) -> bool {
+        let Some(source) = source else {
+            return false;
+        };
+        let words = [vec!["SSCAN", key, "0", "COUNT", "1"]];
+        let page = self
+            .scan_page(&words, Via::Node(source), false, false)
+            .await;
+        matches!(page, Ok(Ok((_, Some(reply)))) if Shards::is_redirect(&reply))
     }
 
     /// The primary of the slot as `client` says it, `None` when it cannot be read.

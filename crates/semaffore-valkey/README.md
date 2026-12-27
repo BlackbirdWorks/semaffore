@@ -31,6 +31,8 @@ flowchart TB
 - **Documented async lock exception**: `Endpoint::rebuild` takes an async lock only after a request hits no primary (never on a healthy connection); the client it constructs is lazy and background dialing is bounded by the connect timeout.
 - **Read-only replica awareness**: writes refused by a read-only replica surface as typed `StoreError::ReadOnly` (never retried, logged once, counted). Read-only endpoints (for example Global Datastore secondaries) are supported via `read_only_endpoint`.
 - **ACL fallback resilience**: when `HMGET`, `CLIENT ID`/`INFO`, `SET`, or `GET` (usage markers) are denied, logs once and degrades gracefully; when `MULTI`/`EXEC` is denied with `atomic` unset, falls back to plain calls and re-probes from 1 minute up to 15 minutes.
+- **Start check (`probe.rs`)**: asks what Semaphore's asks, including `SMISMEMBER` (also in the `MULTI` probe) for a snapshot set. `SCARD` and `SSCAN` of a held lookup set, which Semaphore does not ask at the start, are tried after the check passed: a refusal gives one warning for the connection and does not fail the check. The holder keeps sending `SCARD` when the set is due, as Semaphore's does.
+- **Scan on a migration target**: after a scan answered by the target of an unfinished slot migration, the source is asked once more, and unless it still redirects the scan is made again, so no partial or missing set is published. A key that goes back and leaves again within one scan is not detected.
 - **Safe observability**: errors and logs never carry keys, member IDs, or credentials. Dials emit `valkey.dial` root client spans (failure class only, never error text); commands record `valkey_command_duration_seconds` and `valkey_command_errors`.
 
 | Module | Responsibility |

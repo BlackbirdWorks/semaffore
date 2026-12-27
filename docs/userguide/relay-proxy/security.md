@@ -61,7 +61,7 @@ Do **not** set `maxConnections` on the ops listener, or health probes can queue 
 
 - **S3**: grant read-only access only (`s3:GetObject`, plus `s3:ListBucket` when using `prefix:` or start-up checks). Prefer IAM roles (`credentials.type: chain`, `webIdentity`, or `assumeRole`) over static keys.
 - **Valkey**: enable TLS (`tls.enable: true`) and ACLs. Note that `MULTI`/`EXEC` are in neither `@read` nor `@write`, and usage delivery markers need `GET` (without `GET`, markers turn off and counts can be double-counted):
-  - **Segments**: `SMISMEMBER` (`set`), `EXISTS` (`keys` or `missingKey: unknown`), `SSCAN` and `SCARD` (snapshots), `GET` (version key), optional `HMGET` (`:meta`), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO`.
+  - **Segments**: `SMISMEMBER` (`set`), `EXISTS` (`keys` or `missingKey: unknown`), `SSCAN` (snapshots), `GET` (version key), optional `HMGET` (`:meta`), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO`. Lookup sets held in memory (`lru.hold`, on by default) also use `SCARD` and `SSCAN`; both are optional there.
   - **Usage export**: `MULTI`, `EXEC`, `HINCRBY`, `EXPIREAT`, `ZADD`, `ZREMRANGEBYSCORE`, `PERSIST` (when `lastUsedRetention: 0s`), plus optional `SET` and `GET`.
   - **Connection**: `PING`, `INFO`, `CLIENT|SETINFO`, `CLIENT|SETNAME`, plus `CLUSTER SLOTS` and `ASKING` on a cluster, and `SELECT` when `db` is not `0`.
   - See [Valkey ACL permissions](s3-and-valkey.md#6-valkey-acl-permissions) for example `ACL SETUSER` commands.

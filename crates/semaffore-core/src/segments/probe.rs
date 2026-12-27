@@ -1,5 +1,7 @@
 //! What the start check of a connection asks of the store: the commands that the segments of the connection need (port
-//! of semaphore `redisproto.ProbeKeys`, `SnapshotProbes` and `PlanProbes`).
+//! of semaphore `redisproto.ProbeKeys`, `SnapshotProbes` and `PlanProbes`). As semaphore does, the set of a snapshot
+//! is probed as a lookup set too. Beyond semaphore, `SCARD` and `SSCAN` of a lookup set that is held in memory are
+//! tried, and a refusal of them is only warned about.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -24,6 +26,8 @@ pub struct ProbeSegment {
     pub missing: MissingKey,
     /// The segment is read as a snapshot.
     pub snapshot: bool,
+    /// A lookup set that is held whole in memory when it fits: it is counted (`SCARD`) and then scanned (`SSCAN`).
+    pub hold: bool,
     /// The declared version key, if any.
     pub version_key: Option<String>,
     /// The key of the metadata of the segment writer, when the segment follows it.
@@ -46,6 +50,9 @@ pub struct ProbePlan {
     pub sets: Vec<(String, bool)>,
     /// The member keys of the keys layout: `EXISTS key`.
     pub keys: Vec<String>,
+    /// The key of the first held lookup set (by name): `SCARD key`, then `SSCAN key 0 COUNT 1`. A refusal of these
+    /// two does not fail the check.
+    pub held: Option<String>,
     /// The snapshot reads.
     pub snapshots: Vec<SnapshotProbe>,
     /// The metadata key of the first segment (by name) that follows it: the `HMGET` of `probeMeta` reads it.
@@ -68,6 +75,7 @@ impl ProbePlan {
     ///     key: "seg:vip".to_owned(),
     ///     missing: MissingKey::NotMember,
     ///     snapshot: false,
+    ///     hold: true,
     ///     version_key: None,
     ///     meta_key: None,
     /// }]);
@@ -112,6 +120,10 @@ impl ProbePlan {
                 })
                 .collect(),
             keys,
+            held: ordered
+                .iter()
+                .find(|s| s.hold && !s.snapshot)
+                .map(|s| s.key.clone()),
             snapshots,
             meta_key: ordered.iter().find_map(|s| s.meta_key.clone()),
         }
