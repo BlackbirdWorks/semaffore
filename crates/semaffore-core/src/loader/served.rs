@@ -63,6 +63,30 @@ pub(super) struct Served {
 }
 
 impl Served {
+    /// Forget everything but the date, which is `/info`'s of the name and not content; gives the objects that content
+    /// was held of.
+    pub(super) fn forget(&mut self) -> impl Iterator<Item = ObjectId> {
+        let held = std::mem::take(self);
+        self.modified = held.modified;
+        let served = held.last.into_files();
+        let good = held.good.into_iter();
+        let good = good.flat_map(|good| good.flags.into_keys().chain(good.segments.into_keys()));
+        let taken = held.taken.into_iter().flatten().map(|copy| copy.id);
+        served
+            .chain(held.segment_ids.into_iter().flatten())
+            .chain(good)
+            .chain(taken)
+    }
+
+    /// Forget what was served and read, but for what was taken over and what each entry listed.
+    pub(super) fn forget_but_copies(&mut self) {
+        *self = Self {
+            taken: self.taken.take(),
+            listed: std::mem::take(&mut self.listed),
+            ..Self::default()
+        };
+    }
+
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();

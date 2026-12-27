@@ -15,7 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::{DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
+use crate::{CachedFlags, DatedBody, ObjectId, ReadFile, RebuiltSets, Refusal, ToldUnknown};
 mod ahead;
 mod build;
 mod check;
@@ -54,8 +54,7 @@ use crate::{
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
-pub(crate) use flags_entry::CachedFlags;
-use flags_entry::{FlagsEntry, ReadFile};
+use flags_entry::FlagsEntry;
 use last_served::{Commit, LastServed};
 use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
@@ -468,8 +467,7 @@ struct Good {
 
 impl Good {
     fn keyed(&self) -> bool {
-        self.flags.values().any(|cached| cached.keyed())
-            || self.segments.values().any(|copy| copy.keyed)
+        self.flags.values().any(CachedFlags::keyed) || self.segments.values().any(|copy| copy.keyed)
     }
 
     /// The build that used this content has API keys.

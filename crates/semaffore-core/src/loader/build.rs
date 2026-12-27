@@ -340,7 +340,7 @@ impl Loader {
         if let Some(entry) = self.sets.of_mut(name, def.file.as_ref())
             && entry.keyed()
         {
-            Self::empty(entry, &mut ids);
+            ids.extend(entry.forget());
         }
         if !of_name {
             // the segments kept of this file at a revocation were read under its keys too
@@ -367,7 +367,7 @@ impl Loader {
             .is_some_and(|(file, _)| !foreign(file.object()))
             && let Some(entry) = self.sets.held_mut(name)
         {
-            Self::empty(entry, &mut ids);
+            ids.extend(entry.forget());
         }
         // a build that waits for the gather was made from the same content
         self.pending.retain(|_, pending| {
@@ -399,19 +399,6 @@ impl Loader {
                 *kept = None;
             }
         }
-    }
-
-    /// Empty an entry, and say which objects it held content of.
-    fn empty(entry: &mut Served, ids: &mut BTreeSet<ObjectId>) {
-        let entry_now = std::mem::take(entry);
-        // the date stays: it is `/info`'s of the name, not content
-        entry.modified = entry_now.modified;
-        ids.extend(entry_now.last.files().cloned());
-        ids.extend(entry_now.segment_ids.into_iter().flatten());
-        if let Some(good) = entry_now.good {
-            ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
-        }
-        ids.extend(entry_now.taken.into_iter().flatten().map(|copy| copy.id));
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with

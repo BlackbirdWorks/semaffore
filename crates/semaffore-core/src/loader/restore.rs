@@ -20,7 +20,6 @@ use super::parsing::prepare_flags;
 use super::parsing::terms_of;
 use super::segments_key;
 use super::served::FileKey;
-use super::served::Served;
 use super::under_keys;
 use crate::BOOTSTRAP_CONNECTION;
 use crate::Content;
@@ -284,13 +283,7 @@ impl Loader {
             self.objects.forget_content(&id);
         }
         if let Some(entry) = self.sets.held_mut(name) {
-            let entry_taken = entry.taken.take();
-            let listed = std::mem::take(&mut entry.listed);
-            *entry = Served {
-                taken: entry_taken,
-                listed,
-                ..Served::default()
-            };
+            entry.forget_but_copies();
         }
     }
 

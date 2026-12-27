@@ -30,6 +30,10 @@ pub(super) struct Record {
     objects: Vec<ServedObject>,
 }
 
+fn within(wanted: &[ApiKey], held: &[ApiKey]) -> bool {
+    wanted.iter().all(|key| held.contains(key))
+}
+
 /// Whether the flag set file was ever served, and what.
 #[derive(Default)]
 pub(super) enum LastServed {
@@ -109,13 +113,20 @@ impl LastServed {
             .map_or(&[][..], |record| record.committed.as_slice());
         // both lists are configuration of the same flag set file, not input of a caller, so this comparison may end
         // early; it spares a long list the comparison of every key with every key in each pass
-        committed == keys
-            || (keys.iter().all(|key| committed.contains(key))
-                && committed.iter().all(|key| keys.contains(key)))
+        committed == keys || (within(keys, committed) && within(committed, keys))
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = &ObjectId> {
         self.record().into_iter().flat_map(|record| &record.files)
+    }
+
+    /// The files of the record, which goes.
+    pub(super) fn into_files(self) -> impl Iterator<Item = ObjectId> {
+        let record = match self {
+            Self::Never => None,
+            Self::Served(record) => Some(record),
+        };
+        record.into_iter().flat_map(|record| record.files)
     }
 
     pub(super) fn retain_files(&mut self, stays: impl FnMut(&ObjectId) -> bool) {

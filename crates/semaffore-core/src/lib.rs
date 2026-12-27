@@ -227,7 +227,105 @@ enum Refusal {
     KeySettings(String),
 }
 
-use loader::CachedFlags;
+/// Where and how a content was read.
+struct ReadFile {
+    /// Read, or served, under a definition with API keys.
+    keyed: bool,
+    version: Version,
+    /// The bytes, empty without a cache directory.
+    body: Arc<[u8]>,
+    modified: Option<jiff::Timestamp>,
+    digest: ContentDigest,
+    unknown: Option<UnknownFields>,
+}
+
+/// The content of a flag file that was read and valid: what flag sets are built from, and what stands in for the object
+/// while a later one is refused or unreadable.
+#[derive(Debug, Clone)]
+struct CachedFlags {
+    /// The content was read, or served, under a definition with API keys: a definition without keys never takes it.
+    keyed: bool,
+    /// The stamp of the object the content was read at: what a flag set that serves it is versioned by.
+    version: Version,
+    flags: Arc<FlagMap>,
+    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
+    rejected: usize,
+    queries: Arc<Queries>,
+    /// The bytes and date, for the cache directory (empty without one).
+    body: Arc<[u8]>,
+    modified: Option<jiff::Timestamp>,
+    digest: ContentDigest,
+    #[expect(
+        dead_code,
+        reason = "held so that the parse lives while this object refers to it"
+    )]
+    parse: Arc<Parse>,
+    unknown: Option<UnknownFields>,
+}
+
+impl CachedFlags {
+    /// `parsed` is what `parse` holds.
+    fn new(read: ReadFile, parsed: &Parsed, parse: Arc<Parse>) -> Self {
+        let (flags, queries) = (Arc::clone(&parsed.flags), Arc::clone(&parsed.queries));
+        Self {
+            keyed: read.keyed,
+            version: read.version,
+            flags,
+            rejected: parsed.rejected,
+            queries,
+            body: read.body,
+            modified: read.modified,
+            digest: read.digest,
+            parse,
+            unknown: read.unknown,
+        }
+    }
+
+    const fn keyed(&self) -> bool {
+        self.keyed
+    }
+
+    const fn mark_keyed(&mut self) {
+        self.keyed = true;
+    }
+
+    const fn version(&self) -> &Version {
+        &self.version
+    }
+
+    const fn flags(&self) -> &Arc<FlagMap> {
+        &self.flags
+    }
+
+    /// The flags, to put the ones of a later scheduled date in their place.
+    const fn flags_mut(&mut self) -> &mut Arc<FlagMap> {
+        &mut self.flags
+    }
+
+    const fn queries(&self) -> &Arc<Queries> {
+        &self.queries
+    }
+
+    const fn rejected(&self) -> usize {
+        self.rejected
+    }
+
+    const fn body(&self) -> &Arc<[u8]> {
+        &self.body
+    }
+
+    const fn modified(&self) -> Option<jiff::Timestamp> {
+        self.modified
+    }
+
+    const fn digest(&self) -> &ContentDigest {
+        &self.digest
+    }
+
+    const fn unknown(&self) -> Option<&UnknownFields> {
+        self.unknown.as_ref()
+    }
+}
 
 /// What the log has told of the unknown fields, for each kind: the count and the capped paths.
 type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
