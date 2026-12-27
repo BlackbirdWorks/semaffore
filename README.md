@@ -52,6 +52,9 @@ server:
       tls: {certFile: /etc/relay/tls.crt, keyFile: /etc/relay/tls.key}
 ```
 
+Before you run the relay, set `SEGMENTS_PASSWORD` and `USAGE_PASSWORD` in its environment to the passwords of the two
+Valkey servers. A variable that the file names and that is not set fails the start.
+
 In the bucket, `flagsets/checkout.yaml` (put a random key of your own in `apiKeys`):
 
 ```yaml

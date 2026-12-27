@@ -127,6 +127,13 @@ Requests, change streams, the data collector and the process:
 
 There is no Prometheus endpoint.
 
+## Readiness
+
+Beside the flag sources, `/readyz` waits at the start for two things, each at most until `startTimeout`:
+
+- the first dial of each segment store in use (`segments.waitForStores`, on by default);
+- with [in-process evaluation](in-process-evaluation.md) on, the first load of the snapshot segments written into rules.
+
 ## /info
 
 `GET /info` on the ops listener answers JSON. A field with nothing to report may be left out.
@@ -143,6 +150,7 @@ There is no Prometheus endpoint.
 | `rules` | `failures`, `overBudget`, `mostSteps`, `mostNodes`: see [rule limits](rule-limits.md). Left out while every rule is cheap. |
 | `config.flagSources` | The last pass and error, `passes`, `failures`, the `objects` read, `invalid` files and `invalidCount`, `incompleteSources`, `waitingFor`, `slowReads`, `contentChecksum` and, for each configured place, `sources`. |
 | `config.flagSets` | For each flag set: `name`, `file`, `state`, `problems`, `flags`, `apiKeys` (a count), `rejected` and `segments` (`static`, `dynamic`, `unresolved`, `unresolvedNames`, `conflicts`, `conflictCount`, `dynamicStates`). |
+| `config.objects` | For each flag set file, flag file and segments file: `name`, `kind`, `state`, `checksumHeld`, `checksumListed`, `flags`, `rejected`, `kept`. |
 | `config.segmentStores` | `name`, `kind`, `state` of each segment store, and `refusedWhileDialing`. |
 | `config.segmentBindings` | `snapshots` per connection, `live`, `heldMembers` and the cache `entries` of each lookup segment. |
 | `config.exporters` | `name`, `kind`, `state`, `lastError`, `lastErrorAt`, `flushFailures`, `queued`, `usageLost`, `usageDropped`, `readOnly`. |

@@ -17,6 +17,9 @@ its metadata `semaphore_in_process_refused`, when:
 
 Evaluate such a flag on the relay.
 
+With in-process evaluation on, `/readyz` answers 503 (`waiting-for-snapshot-segments`) until the first load of the
+snapshot segments written into rules is done, at most until `startTimeout`.
+
 | Setting of `server.inProcessEvaluation` | Default |
 | --- | --- |
 | `maxInlinedSegmentSize.ids` | 1000 |

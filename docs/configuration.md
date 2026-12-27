@@ -62,7 +62,7 @@ set's API keys in its [flag set file](flag-sets.md).
 
 ## Reading the tables
 
-- A duration is a text such as `100ms`, `60s` or `24h`; a size is a text such as `64KiB` or `16MiB`.
+- A duration is a text such as `100ms`, `60s` or `24h`, and above zero unless its row allows `0s`; a size is a text such as `64KiB` or `16MiB`.
 - `<name>` is a name you choose: lower case letters, digits and `-`, starting with a letter, at most 63 characters.
   `default` is reserved.
 - `[]` is each element of a list.
@@ -103,13 +103,13 @@ A key that is not on this page is refused. The exceptions are in [Ignored keys](
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `connections.<name>.bucket` | text | none | Required when flag, flag set or segments files are read from it. |
+| `connections.<name>.bucket` | text | required | The bucket. Every declared `s3` connection needs one, used or not. |
 | `connections.<name>.region` | text | required | AWS region. |
 | `connections.<name>.endpoint` | URL | AWS | Another S3 endpoint; `http` or `https`, no user name or password. |
 | `connections.<name>.pathStyle` | boolean | `false` | Path-style addressing. |
 | `connections.<name>.maxRequestsPerSecond` | number | `0` (no cap) | Request limit of the connection. Also for `file`. |
 | `connections.<name>.timeouts` | mapping | | Time bounds. |
-| `connections.<name>.timeouts.connect` | duration | `10s` | S3: connect. Valkey: connect, default `5s`. |
+| `connections.<name>.timeouts.connect` | duration | `10s` | S3: connect. |
 | `connections.<name>.timeouts.request` | duration | `30s` | S3: one attempt. |
 | `connections.<name>.retry` | mapping | | Retries. |
 | `connections.<name>.retry.maxAttempts` | 1 to 20 | `3` | S3: attempts of one request. |
@@ -124,7 +124,7 @@ A key that is not on this page is refused. The exceptions are in [Ignored keys](
 | `connections.<name>.credentials.secretAccessKey` | secret reference | | `static`: required. |
 | `connections.<name>.credentials.sessionToken` | secret reference | none | `static`. |
 | `connections.<name>.credentials.roleArn` | text | | `assumeRole` and `webIdentity`: required. |
-| `connections.<name>.credentials.sessionName` | text | none | `assumeRole` and `webIdentity`. |
+| `connections.<name>.credentials.sessionName` | text | `semaffore` | `assumeRole` and `webIdentity`. |
 | `connections.<name>.credentials.externalId` | secret reference | none | `assumeRole`. |
 | `connections.<name>.credentials.tokenFile` | path | | `webIdentity`: required. |
 | `connections.<name>.credentials.stsEndpoint` | URL | the region's | `assumeRole` and `webIdentity`. |
@@ -143,12 +143,13 @@ Segment members and usage counts. No flag files are read through Valkey.
 | `connections.<name>.db` | number, 0 or more | `0` | Database; not with more than one address. |
 | `connections.<name>.tls` | mapping | off | TLS to the server. |
 | `connections.<name>.tls.enable` | boolean | `false` | Turns TLS on. |
-| `connections.<name>.tls.caBundleFile` | path | system roots | CA certificates; needs `enable: true`. |
+| `connections.<name>.tls.caBundleFile` | path | none | PEM file of CA certificates, trusted as well as the system roots; needs `enable: true`. |
 | `connections.<name>.startup` | `wait`, `skip` | `skip` | `wait` fails the start when the server is not reachable within `startTimeout`. |
-| `connections.<name>.timeouts.io` | 1s to 1m | `1s` | Bound of a reply on the connection; at least `lookupTimeout`. |
-| `connections.<name>.lookupTimeout` | duration | `100ms` | Bound of one lookup. |
-| `connections.<name>.atomic` | boolean | `true` | One lookup call is one `MULTI`/`EXEC`. |
-| `connections.<name>.retry.attempts` | 0 to 10 | on | `0` turns the network retry off (only with `atomic: false` is there one). The number is not used. |
+| `connections.<name>.timeouts.connect` | duration | `5s` | Bound of a connect and of a reconnect. |
+| `connections.<name>.timeouts.io` | 1s to 1m | `1s`; `30s` for the usage exporter | Bound of a reply on the connection. A written value is at least `lookupTimeout`. |
+| `connections.<name>.lookupTimeout` | duration | `100ms` | Bound of one lookup; `segments.resolver.callTimeout` wins when it is shorter. |
+| `connections.<name>.atomic` | boolean | `true` | One lookup call is one `MULTI`/`EXEC`. Unset, a user that may not run them is served without; written `true`, that is an error. |
+| `connections.<name>.retry.attempts` | 0 to 10 | none | Without a `retry` block a failed lookup is not sent again. A block turns the network retry on, unless `attempts: 0`; it works only with `atomic: false`. The number is not used. |
 | `connections.<name>.retry.backoff` | at most 10s | | Checked, not used. |
 | `connections.<name>.keyPrefix` | text without spaces | `semaphore:segment:` | Start of the segment keys. |
 | `connections.<name>.forceSingleClient` | boolean | `false` | No cluster discovery; one address only. |
@@ -194,7 +195,7 @@ How segments are written: [segments](segments.md).
 | `segments.waitForStores` | boolean | `true` | `/readyz` waits for the first dial of each segment store in use, at most `startTimeout`. |
 | `segments.lru` | mapping | defaults | The answer cache of lookup segments; a segment's own `lru` wins. |
 | `segments.lru.maxEntries` | 1 or more | `10000` | Cached answers of a segment. |
-| `segments.lru.shards` | 1 or more | `16` | Locks of the cache. |
+| `segments.lru.shards` | 1 or more | `16` | Locks of the cache; at most 4096, and never more than `maxEntries`. |
 | `segments.lru.ttl` | duration | `30s` | Time a member is cached. |
 | `segments.lru.negativeTtl` | duration | `5s` | Time a non-member is cached. |
 | `segments.resolver` | mapping | defaults | How ids are looked up. |
