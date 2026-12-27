@@ -5207,3 +5207,129 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     .await;
     assert!(back, "{}", log.text());
 }
+
+/// The dial spans of a store, each as `name error.type` when it ends.
+#[derive(Debug, Default)]
+struct DialSpans(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl DialSpans {
+    fn ended(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+struct DialSpan {
+    name: &'static str,
+    class: String,
+    into: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Drop for DialSpan {
+    fn drop(&mut self) {
+        let ended = format!("{} {}", self.name, self.class);
+        self.into.lock().unwrap().push(ended);
+    }
+}
+
+impl semaffore_core::Span for DialSpan {
+    fn finish(&mut self, _: semaffore_core::SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, key: &'static str, value: semaffore_core::Attr) {
+        if let ("error.type", semaffore_core::Attr::Str(class)) = (key, value) {
+            self.class = class;
+        }
+    }
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {
+        "ok".clone_into(&mut self.class);
+    }
+}
+
+impl semaffore_core::Tracer for DialSpans {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &semaffore_core::ServerStart<'_>) -> Box<dyn semaffore_core::Span> {
+        unreachable!("a store serves no request")
+    }
+
+    fn background(&self, _: semaffore_core::Component, _: &str) -> Box<dyn semaffore_core::Span> {
+        unreachable!("no pass runs in this row")
+    }
+
+    fn dial(&self, name: &'static str) -> Option<Box<dyn semaffore_core::Span>> {
+        Some(Box::new(DialSpan {
+            name,
+            class: String::new(),
+            into: Arc::clone(&self.0),
+        }))
+    }
+}
+
+/// A file that is emptied before the first dial succeeded makes no client, and one warning names the setting; the
+/// login the check makes to name a refused one has its own dial span.
+#[tokio::test]
+async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span() {
+    const UNREAD: &str = "password: the secret cannot be read or is empty";
+    let log = capture_logs();
+    let row = Rotation::start("first-dial").await;
+    // the server does not take the password of the file yet
+    row.write_file();
+    let spans = Arc::new(DialSpans::default());
+    let options = GlideOptions {
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<DialSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let extra = format!(
+        ", username: relay, password: {{fromFile: \"{}\"}}",
+        row.file.path().display()
+    );
+    let store = connect(&[row.server.address()], &extra, &options).await;
+    let tried = async |more: usize| {
+        let from = spans.ended().len();
+        wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || spans.ended().len() >= from + more,
+        )
+        .await
+    };
+    assert!(tried(1).await, "no dial: {}", log.text());
+    assert_eq!(log.lines_with(UNREAD), 0, "{}", log.text());
+
+    std::fs::write(row.file.path(), "\n").unwrap();
+    assert!(tried(3).await, "the dials stopped: {}", log.text());
+    assert_eq!(log.lines_with(UNREAD), 1, "{}", log.text());
+
+    std::fs::write(row.file.path(), &row.old).unwrap();
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let set = default_key("", "s", semaffore_config::Layout::Set);
+    store.declare(&ProbePlan::of(&[seg("lookup", &set, false, None)]));
+    row.acl("resetpass");
+    row.acl(&format!(">{}", row.new));
+    row.drop_connections();
+    // the call that meets the dropped connection is told just that; the next ones are only not answered
+    assert!(!store.ping().await, "the dropped connection answered");
+    let before = spans.ended().len();
+    assert_eq!(store.probe().await, Check::Failed(Class::Auth, ""));
+    assert_eq!(
+        spans.ended().split_off(before),
+        ["valkey.dial auth"],
+        "{}",
+        log.text()
+    );
+    row.no_password_in(&log.text());
+}

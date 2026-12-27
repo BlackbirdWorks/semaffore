@@ -205,9 +205,19 @@ impl ValkeyStore {
         link.addresses.truncate(1);
         // the static way tells a refused login as a timeout
         link.read_only_endpoint = false;
-        match tokio::time::timeout(self.connect_timeout, Box::pin(link.standalone(false))).await {
-            Ok(Err(err)) if classify_check(&err) == Class::Auth => Class::Auth,
-            _ => class,
+        let span = connector::dial_span(self.tracer.as_ref(), link.addresses.first());
+        let made =
+            tokio::time::timeout(self.connect_timeout, Box::pin(link.standalone(false))).await;
+        let failed = match &made {
+            Ok(Ok(_)) => None,
+            Ok(Err(err)) => Some(classify_check(err)),
+            Err(_) => Some(Class::Timeout),
+        };
+        connector::end_span(span, failed);
+        if failed == Some(Class::Auth) {
+            Class::Auth
+        } else {
+            class
         }
     }
 
