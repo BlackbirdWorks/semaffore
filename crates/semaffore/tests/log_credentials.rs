@@ -4,11 +4,12 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::LogBuffer;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use semaffore_config::Connection;
@@ -17,7 +18,6 @@ use semaffore_s3::S3Source;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
 use tracing_subscriber::Layer;
-use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -40,48 +40,19 @@ fn decode(text: &str) -> String {
     .unwrap()
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Log {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
-
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
 /// What the relay's own filter at `trace` lets through, and (`everything`) what an unfiltered subscriber would have
 /// written, on one global subscriber (the clients log from threads of their own).
 struct Captured {
-    log: Log,
-    everything: Log,
+    log: LogBuffer,
+    everything: LogBuffer,
 }
 
 fn captured_both() -> &'static Captured {
     static LOG: OnceLock<Captured> = OnceLock::new();
     LOG.get_or_init(|| {
         let captured = Captured {
-            log: Log::default(),
-            everything: Log::default(),
+            log: LogBuffer::default(),
+            everything: LogBuffer::default(),
         };
         tracing_subscriber::registry()
             .with(
@@ -102,7 +73,7 @@ fn captured_both() -> &'static Captured {
 }
 
 /// The relay's own filter at `trace`.
-fn captured() -> &'static Log {
+fn captured() -> &'static LogBuffer {
     &captured_both().log
 }
 
@@ -159,7 +130,10 @@ fn partial_success_reply(text: &str) -> Vec<u8> {
 }
 
 /// Copy what a pipe of the child says into `sink` until it closes.
-fn drain<R: Read + Send + 'static>(mut pipe: R, mut sink: Log) -> std::thread::JoinHandle<()> {
+fn drain<R: Read + Send + 'static>(
+    mut pipe: R,
+    mut sink: LogBuffer,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut buf = [0_u8; 4096];
         while let Ok(n) = pipe.read(&mut buf) {
@@ -296,7 +270,7 @@ fn an_otlp_export_logs_no_header_value() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let out = Log::default();
+    let out = LogBuffer::default();
     let mut readers = Vec::new();
     if let Some(pipe) = child.stdout.take() {
         readers.push(drain(pipe, out.clone()));
@@ -343,7 +317,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let out = Log::default();
+    let out = LogBuffer::default();
     let mut readers = Vec::new();
     if let Some(pipe) = child.stdout.take() {
         readers.push(drain(pipe, out.clone()));

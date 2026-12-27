@@ -1,6 +1,8 @@
 //! Replays what semaphore says of the `client` block of a Valkey connection (`tools/golden/valkey_client`): every name,
 //! spelling and shape of value that it accepts is accepted here, and every one that it refuses is refused.
 
+use std::collections::BTreeSet;
+
 use semaffore_config::{Bootstrap, Overrides};
 use serde_json::Value;
 
@@ -52,6 +54,28 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
         && go.lines().all(|line| said(told, line, by_name))
 }
 
+/// The shape of semaphore's verdict: the start of each line's reason, whichever option it names.
+fn shape(go: &str) -> Vec<String> {
+    go.lines()
+        .map(|line| {
+            let reason = line
+                .split_once(": invalid client setting: ")
+                .map_or(line, |(_, reason)| reason);
+            // these two go on with the name of the option
+            for start in ["refused", "names the same field"] {
+                if reason.starts_with(start) {
+                    return start.to_owned();
+                }
+            }
+            reason
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic() || *c == ' ')
+                .take(30)
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
 fn the_client_block_is_read_as_semaphore_reads_it() {
     let rows: Vec<Value> = ROWS
@@ -61,7 +85,15 @@ fn the_client_block_is_read_as_semaphore_reads_it() {
         .collect();
     assert_eq!(rows.len(), ROWS.lines().count().saturating_sub(1));
     assert!(rows.len() > 1000, "{}", rows.len());
-    let differences: Vec<String> = rows
+    // one reading takes seconds under Miri and this crate has no `unsafe` code: there one row of each shape of
+    // verdict, and a spread sample of the others
+    let mut seen = BTreeSet::new();
+    let (mut walked, others): (Vec<&Value>, Vec<&Value>) = rows.iter().partition(|row| {
+        let go = row.get("go").and_then(Value::as_str).unwrap_or_default();
+        !cfg!(miri) || seen.insert(shape(go))
+    });
+    walked.extend(semaffore_testhelpers::sample(others, 20));
+    let differences: Vec<String> = walked
         .iter()
         .filter_map(|row| {
             let field = |name: &str| {
@@ -84,7 +116,7 @@ fn the_client_block_is_read_as_semaphore_reads_it() {
         differences.is_empty(),
         "{} of {} rows differ:\n{}",
         differences.len(),
-        rows.len(),
+        walked.len(),
         differences.join("\n")
     );
 }

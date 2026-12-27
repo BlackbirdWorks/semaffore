@@ -55,6 +55,10 @@ fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
 /// A check keeps the lines of so many repeated keys and only counts the rest, so a repeat past them is counted and
 /// not told by its line, whatever stands above it.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads over ten thousand lines, too slow for Miri; natively checked"
+)]
 fn the_repeated_keys_past_the_kept_ones_are_only_counted() {
     const KEPT: usize = 10_000;
     let cases = [
@@ -222,6 +226,10 @@ fn many_missing_fields_are_counted_and_the_rules_still_judged() {
 
 /// A file that lacks more fields than one reading supplies is told as read in part.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "300 incomplete sources, several minutes under Miri; the crate forbids unsafe code; natively checked"
+)]
 fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
     let text = format!(
         "version: 2\nflags:\n  sources:\n{}",

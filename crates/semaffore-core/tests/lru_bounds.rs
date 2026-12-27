@@ -1,50 +1,14 @@
 //! `lru.shards` and `lru.maxEntries` come from a document: a huge value must not make the relay allocate by it.
 //! semaphore has no bound and allocates `min(shards, maxEntries)` locks at once, so it dies the same way.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use semaffore_config::LruSettings;
-use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter,
-    Trace,
-};
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, TimerWaiter, Trace};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::Member;
-use semaffore_testhelpers::ManualTicker;
-
-/// Every id is in every set.
-struct All;
-
-impl Store for All {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            Ok(commands
-                .iter()
-                .map(|command| {
-                    Ok(match command {
-                        Command::Members { ids, .. } => Reply::Flags(vec![true; ids.len()]),
-                        Command::Exists { .. } => Reply::Exists(true),
-                    })
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 const HUGE: i64 = 1_000_000_000_000_000;
 
@@ -97,7 +61,10 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
         let definitions =
             semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
                 .map_or_else(|_| Vec::new(), |document| document.segments);
-        let store: Arc<dyn Store> = Arc::new(All);
+        let store: Arc<dyn Store> = Arc::new(SwitchStore {
+            member: |_| true,
+            ..SwitchStore::answering()
+        });
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), store)]),
             prefixes: BTreeMap::new(),

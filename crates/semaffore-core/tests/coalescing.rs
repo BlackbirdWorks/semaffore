@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use semaffore_core::{
     BoxFuture, CallBound, Class, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments,
@@ -13,7 +13,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::ManualTicker;
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 use tokio::sync::Semaphore;
 
 /// No span: the calls of these rows are not traced.
@@ -22,61 +22,16 @@ static OFF: Trace = Trace::off();
 const DOCUMENT: &str =
     "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
 
-/// A set that holds `alice`; a call answers only when the test lets it, and the calls are counted.
-struct Gated {
-    gate: Semaphore,
-    down: AtomicBool,
-    calls: AtomicUsize,
-}
-
-impl Store for Gated {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            let _open = self.gate.acquire().await;
-            if self.down.load(Ordering::SeqCst) {
-                return Err(StoreError::Unavailable);
-            }
-            Ok(commands
-                .iter()
-                .map(|command| {
-                    Ok(match command {
-                        Command::Members { ids, .. } => {
-                            Reply::Flags(ids.iter().map(|id| id == "alice").collect())
-                        }
-                        Command::Exists { .. } => Reply::Exists(true),
-                    })
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
-fn store() -> Arc<Gated> {
-    Arc::new(Gated {
-        gate: Semaphore::new(0),
-        down: AtomicBool::new(false),
-        calls: AtomicUsize::new(0),
+fn store() -> Arc<SwitchStore> {
+    Arc::new(SwitchStore {
+        returns_permit: true,
+        ..SwitchStore::gated()
     })
 }
 
-fn gated() -> (Arc<Gated>, Segments) {
+fn gated() -> (Arc<SwitchStore>, Segments) {
     let store = store();
-    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -262,7 +217,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 #[tokio::test]
 async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let (hung, healthy) = (store(), store());
-    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { Arc::<Gated>::clone(store) };
+    let dynamic = |store: &Arc<SwitchStore>| -> Arc<dyn Store> { Arc::<SwitchStore>::clone(store) };
     let setup = SegmentSetup {
         stores: BTreeMap::from([
             ("hung".to_owned(), dynamic(&hung)),
@@ -287,7 +242,7 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let mut second = pin!(segments.prefetch_traced(&healthy_ids, &OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
-    let calls = |store: &Gated| store.calls.load(Ordering::SeqCst);
+    let calls = |store: &SwitchStore| store.calls.load(Ordering::SeqCst);
     assert_eq!((calls(&hung), calls(&healthy)), (1, 1), "both are asked");
 
     healthy.gate.add_permits(1);

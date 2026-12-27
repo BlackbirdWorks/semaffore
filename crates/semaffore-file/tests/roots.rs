@@ -3,26 +3,16 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::FixedClock;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
-use semaffore_core::{
-    Clock, ObjectRecord, SetRecord, SnapshotCache as _, Source as _, SourceError,
-};
+use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache as _, Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
 use std::sync::Arc;
 
-/// A clock that stands still.
-struct At;
-
-impl Clock for At {
-    fn now(&self) -> jiff::Timestamp {
-        jiff::Timestamp::UNIX_EPOCH
-    }
-}
-
 fn state_dir(dir: &Path) -> StateDir {
-    StateDir::new(dir, Arc::new(At))
+    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
 #[derive(Debug, PartialEq, Eq)]

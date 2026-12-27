@@ -10,20 +10,9 @@ use serde_json::Value;
 const ROWS: &str = include_str!("fixtures/variation_rows.jsonl");
 const GAPS: &str = include_str!("fixtures/variation_gaps.jsonl");
 
-/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
-/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
-/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
-fn sample() -> Option<usize> {
-    let set = std::env::var("SEMAFFORE_SAMPLE")
-        .ok()
-        .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(300))
-        .filter(|rows| *rows > 0)
-}
-
 /// Every `step`th row, so that the sample spreads over the whole corpus.
 fn step(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+    semaffore_testhelpers::corpus_sample().map_or(1, |rows| total.div_ceil(rows).max(1))
 }
 
 fn read(input: &str) -> Option<Value> {
@@ -88,7 +77,10 @@ fn variation_rows_agree_with_the_go_relay() {
             _ => {}
         }
     }
-    assert!(sample().is_some() || count > 2000, "rows: {count}");
+    assert!(
+        semaffore_testhelpers::corpus_sample().is_some() || count > 2000,
+        "rows: {count}"
+    );
     assert!(
         fixed.is_empty(),
         "rows listed as gaps that agree now: {fixed:?}"

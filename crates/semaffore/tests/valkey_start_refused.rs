@@ -9,10 +9,12 @@
 pub mod from_bootstrap;
 #[path = "common/run_relay.rs"]
 pub mod run_relay;
+#[path = "common/valkey_docker.rs"]
+pub mod valkey_docker;
 
 use run_relay::run_relay;
+use semaffore_testhelpers::free_port;
 use std::path::Path;
-use std::process::Command as Process;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -21,53 +23,17 @@ use from_bootstrap::from_bootstrap;
 use semaffore_core::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
-// valkey 9.1
-const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
-
-fn docker(args: &[&str]) -> String {
-    let out = Process::new("docker").args(args).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-use semaffore_testhelpers::free_port;
-
 /// A Valkey container whose default user may do everything but `MULTI`, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
 impl Server {
     async fn start() -> Self {
-        let port = free_port();
-        let name = format!("semaffore-nomulti-{}-{port}", std::process::id());
-        let port_text = port.to_string();
-        let id = docker(&[
-            "run",
-            "--label",
-            &semaffore_testhelpers::containers::owned(),
-            "--rm",
-            "-d",
-            "--network",
-            "host",
-            "--name",
-            &name,
-            IMAGE,
-            "valkey-server",
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            &port_text,
-        ]);
-        assert!(!id.is_empty(), "docker run gave no container id");
-        let server = Self { id, port };
-        let ready = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || server.cli(&["PING"]).await == "PONG",
-        )
-        .await;
-        assert!(ready, "valkey not ready in 60 s");
+        let name = |port| format!("semaffore-nomulti-{}-{port}", std::process::id());
+        let (container, port) = valkey_docker::start(name, None).await;
+        let server = Self { container, port };
         // the default user, so the connection needs no credentials
         server
             .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
@@ -78,13 +44,11 @@ impl Server {
     /// Off the runtime: the relay of a row runs on the same one thread, and a blocking `docker exec` there stops it, so
     /// its dials and checks miss their bounds on a loaded machine.
     async fn cli(&self, args: &[&str]) -> String {
-        let all: Vec<String> = ["exec", &self.id, "valkey-cli", "-p", &self.port.to_string()]
-            .iter()
-            .chain(args)
-            .map(|arg| (*arg).to_owned())
-            .collect();
+        let (id, port) = (self.container.id().to_owned(), self.port);
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         tokio::task::spawn_blocking(move || {
-            docker(&all.iter().map(String::as_str).collect::<Vec<_>>())
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            valkey_docker::cli(&id, port, &args)
         })
         .await
         .unwrap()
@@ -100,12 +64,6 @@ impl Server {
             .filter_map(|line| line.split("rejected_calls=").nth(1))
             .filter_map(|rest| rest.split(',').next()?.parse::<u64>().ok())
             .sum()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        docker(&["rm", "-f", &self.id]);
     }
 }
 

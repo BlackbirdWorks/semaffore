@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::announced;
 use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
+    BoxFuture, Command, ConnStates, Due, MetaRead, Reply, SegmentSetup, Segments, Store,
     StoreError, Ticker, Trace,
 };
 use semaffore_rules::SegmentLookup;
@@ -31,16 +32,6 @@ fn shared<S: Store + 'static>(store: &Arc<S>) -> Arc<dyn Store> {
 
 fn key_of(name: &str) -> String {
     semaffore_core::meta_key("", name)
-}
-
-fn announced(version: i64) -> MetaRead {
-    MetaRead::Found(SdkMeta {
-        version: Some(version),
-        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
-        members: Some(1),
-        pending: false,
-        writer: semaffore_core::WriterHints::default(),
-    })
 }
 
 #[cfg(test)]

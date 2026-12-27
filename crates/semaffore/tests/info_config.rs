@@ -2,6 +2,7 @@
 //! (`fixtures/info_config`), and the counters behind it.
 
 #![cfg(test)]
+use semaffore_testhelpers::write_file;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -88,12 +89,6 @@ fn set_file(name: &str, key: &str, flags: &str) -> String {
     format!("name: {name}\napiKeys: [{secret}]\nflags:\n  - {flags}\n")
 }
 
-fn write(root: &Path, key: &str, text: &str) {
-    let path = root.join(key);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
 struct Relay {
     dir: tempfile::TempDir,
     status: Arc<Status>,
@@ -173,20 +168,20 @@ fn no_stores() -> SegmentSetup {
 impl Relay {
     async fn start(setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "f.yaml", FLAG_A);
+        write_file(dir.path(), "f.yaml", FLAG_A);
         let key = STANDARD.encode("key-one");
         let mut set = set_file("s", &key, "{key: f.yaml}");
         if let Some(segments) = &setup.segments {
-            write(dir.path(), "seg.yaml", segments);
+            write_file(dir.path(), "seg.yaml", segments);
             set = format!("{set}segments: [{{key: seg.yaml}}]\n");
         }
-        write(dir.path(), "flagsets/s.yaml", &set);
+        write_file(dir.path(), "flagsets/s.yaml", &set);
         let mut set_sources = vec![source("control", "flagsets/")];
         if setup.two {
-            write(dir.path(), "g.yaml", OTHER);
+            write_file(dir.path(), "g.yaml", OTHER);
             let key = STANDARD.encode("key-two");
             let text = set_file("t", &key, "{connection: second, key: g.yaml}");
-            write(dir.path(), "more/t.yaml", &text);
+            write_file(dir.path(), "more/t.yaml", &text);
             set_sources.push(source("second", "more/"));
         }
         let deny = Arc::new(AtomicBool::new(false));
@@ -434,7 +429,7 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let mut reloaded = Timestamp::UNIX_EPOCH;
     for (state, change, want) in steps {
         match change {
-            Some((key, Some(text))) => write(relay.dir.path(), key, text),
+            Some((key, Some(text))) => write_file(relay.dir.path(), key, text),
             Some((key, None)) => std::fs::remove_file(relay.dir.path().join(key)).unwrap(),
             None => {}
         }
@@ -616,8 +611,8 @@ struct Rotation {
 async fn change_and_compare(relay: &Relay, case: &Rotation) {
     let before = relay.config().await;
     assert_eq!(relay.status_of(&decoded(FIRST)).await, 200, "{}", case.name);
-    write(relay.dir.path(), "f.yaml", case.flags);
-    write(
+    write_file(relay.dir.path(), "f.yaml", case.flags);
+    write_file(
         relay.dir.path(),
         "flagsets/s.yaml",
         &set_file("s", case.key, "{key: f.yaml}"),
@@ -702,7 +697,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     .await;
     // "key-one"
     let key = decoded("a2V5LW9uZQ==");
-    write(
+    write_file(
         relay.dir.path(),
         "flagsets/s.yaml",
         &format!("name: s\napiKeys: [{key}, {key}]\nflags:\n  - {{key: f.yaml}}\n"),
@@ -747,7 +742,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
         (FLAG_A.to_owned(), "serving", "ready", 0),
     ];
     for (file, readiness, set_state, rejected) in states {
-        write(relay.dir.path(), "f.yaml", &file);
+        write_file(relay.dir.path(), "f.yaml", &file);
         relay.pass().await;
         let ready = reqwest::get(format!("{}/readyz", relay.base))
             .await
@@ -802,7 +797,7 @@ async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     // later than every stamp of the clock of the loader
     let late = Timestamp::from_second(4_000_000_000).unwrap();
     relay.status.count_ignored_reload(late);
-    write(relay.dir.path(), "f.yaml", FLAG_B);
+    write_file(relay.dir.path(), "f.yaml", FLAG_B);
     relay.pass().await;
     assert_eq!(relay.config().await["lastReload"]["outcome"], "applied");
 }
@@ -864,7 +859,7 @@ async fn a_rejected_reload_is_told_by_the_order_of_events_when_the_clock_moves_b
                     .status
                     .count_rejected_reload(Timestamp::from_second(at).unwrap()),
                 Event::Applied => {
-                    write(relay.dir.path(), "f.yaml", FLAG_B);
+                    write_file(relay.dir.path(), "f.yaml", FLAG_B);
                     relay.pass().await;
                 }
             }
@@ -898,13 +893,13 @@ async fn config_after(
     asked: &[&str],
 ) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "f.yaml", FLAG_A);
     for (file, segment) in files {
         let key = if *file == "x.yaml" { "a" } else { "b" };
         let text = format!(
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: {mode}, key: {key}}}\n"
         );
-        write(dir.path(), file, &text);
+        write_file(dir.path(), file, &text);
     }
     let mut set_sources = Vec::new();
     for (file, segments) in sets {
@@ -919,7 +914,7 @@ async fn config_after(
             set_file(name, &key, "{connection: control, key: f.yaml}"),
             named.join(", ")
         );
-        write(dir.path(), &format!("{file}.yaml"), &text);
+        write_file(dir.path(), &format!("{file}.yaml"), &text);
         if !set_sources
             .iter()
             .any(|(found, _): &(&str, SetSource)| *found == place)
@@ -1155,9 +1150,9 @@ fn segments_with(name: &str, member: &str) -> String {
 async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
     let logs = capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "f.yaml", FLAG_A);
-    write(dir.path(), "x.yaml", &segments_with("other", "a"));
-    write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+    write_file(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "x.yaml", &segments_with("other", "a"));
+    write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
     let text = format!(
         "{}segments: [{{connection: control, key: x.yaml}}, {{connection: control, key: y.yaml}}]\n",
         set_file(
@@ -1166,7 +1161,7 @@ async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
             "{connection: control, key: f.yaml}"
         )
     );
-    write(dir.path(), "flagsets/s.yaml", &text);
+    write_file(dir.path(), "flagsets/s.yaml", &text);
     let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets"]
         .into_iter()
         .map(|name| {
@@ -1222,7 +1217,7 @@ async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
             2,
         ),
     ] {
-        write(dir.path(), file, &text);
+        write_file(dir.path(), file, &text);
         steps.pass().await;
         steps.pass().await;
         let snapshot = registry.load();
@@ -1271,7 +1266,7 @@ async fn a_file_that_defines_a_name_twice_is_served_and_told() {
         })
         .await;
         if start == "reload" {
-            write(relay.dir.path(), "seg.yaml", &beta(&["u", "other"]));
+            write_file(relay.dir.path(), "seg.yaml", &beta(&["u", "other"]));
         }
         // more passes: the warn is not written again
         relay.pass().await;
@@ -1346,18 +1341,18 @@ async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again() {
     ] {
         let logs = capture_logs();
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "f.yaml", FLAG_A);
-        write(dir.path(), "x.yaml", &beta(&["u", "v"]));
-        write(dir.path(), "flagsets/s.yaml", &with);
+        write_file(dir.path(), "f.yaml", FLAG_A);
+        write_file(dir.path(), "x.yaml", &beta(&["u", "v"]));
+        write_file(dir.path(), "flagsets/s.yaml", &with);
         let (mut steps, _registry) = steps_over(dir.path());
         steps.pass().await;
         match gone {
-            Some(text) => write(dir.path(), "flagsets/s.yaml", &text),
+            Some(text) => write_file(dir.path(), "flagsets/s.yaml", &text),
             None => std::fs::remove_file(dir.path().join("flagsets/s.yaml")).unwrap(),
         }
         steps.pass().await;
         steps.pass().await;
-        write(dir.path(), "flagsets/s.yaml", &with);
+        write_file(dir.path(), "flagsets/s.yaml", &with);
         steps.pass().await;
         steps.pass().await;
         let told = logs.text();
@@ -1372,11 +1367,11 @@ async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again() {
 #[tokio::test]
 async fn files_under_a_prefix_define_in_the_order_of_their_keys() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "f.yaml", FLAG_A);
-    write(dir.path(), "seg/b.yaml", &segments_with("beta", "b"));
-    write(dir.path(), "seg/a.yaml", &segments_with("beta", "a"));
+    write_file(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "seg/b.yaml", &segments_with("beta", "b"));
+    write_file(dir.path(), "seg/a.yaml", &segments_with("beta", "a"));
     let text = listed("segments: [{connection: control, prefix: seg/}]\n");
-    write(dir.path(), "flagsets/s.yaml", &text);
+    write_file(dir.path(), "flagsets/s.yaml", &text);
     let (mut steps, registry) = steps_over(dir.path());
     steps.pass().await;
     let snapshot = registry.load();
@@ -1440,7 +1435,7 @@ fn listing_both(dir: &Path, count: usize) {
             &STANDARD.encode(format!("key-{at:02}")),
             "{connection: control, key: f.yaml}",
         );
-        write(
+        write_file(
             dir,
             &format!("flagsets/s{at:02}.yaml"),
             &format!(
@@ -1483,9 +1478,9 @@ async fn a_conflict_of_many_flag_sets_is_one_line() {
     for case in cases {
         let logs = capture_logs();
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "f.yaml", FLAG_A);
-        write(dir.path(), "x.yaml", &segments_with("beta", "a"));
-        write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+        write_file(dir.path(), "f.yaml", FLAG_A);
+        write_file(dir.path(), "x.yaml", &segments_with("beta", "a"));
+        write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
         let (mut steps, _registry) = steps_over(dir.path());
         let mut had = 0;
         for &count in case.counts {
@@ -1515,7 +1510,7 @@ async fn a_conflict_of_many_flag_sets_is_one_line() {
 async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
     let logs = capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "f.yaml", FLAG_A);
     let twice = |names: std::ops::Range<usize>| {
         let defined: Vec<String> = names
             .flat_map(|at| [at, at])
@@ -1528,13 +1523,13 @@ async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
     };
     // two flag sets, each with its own file: the second one's names are first in order
     for (set, names) in [("one", 30..45), ("two", 10..25)] {
-        write(dir.path(), &format!("{set}.yaml"), &twice(names));
+        write_file(dir.path(), &format!("{set}.yaml"), &twice(names));
         let text = set_file(
             set,
             &STANDARD.encode(format!("key-{set}")),
             "{connection: control, key: f.yaml}",
         );
-        write(
+        write_file(
             dir.path(),
             &format!("flagsets/{set}.yaml"),
             &format!("{text}segments: [{{connection: control, key: {set}.yaml}}]\n"),
@@ -1565,16 +1560,16 @@ async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
 #[tokio::test]
 async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "f.yaml", FLAG_A);
-    write(dir.path(), "x.yaml", &segments_with("other", "a"));
-    write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+    write_file(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "x.yaml", &segments_with("other", "a"));
+    write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
     let lists =
         "segments: [{connection: control, key: x.yaml}, {connection: control, key: y.yaml}]\n";
-    write(dir.path(), "flagsets/s.yaml", &listed(lists));
+    write_file(dir.path(), "flagsets/s.yaml", &listed(lists));
     let (mut steps, registry) = steps_over(dir.path());
     steps.pass().await;
-    write(dir.path(), "flagsets/s.yaml", "apiVersion: [\n");
-    write(dir.path(), "x.yaml", &segments_with("beta", "aaaaa"));
+    write_file(dir.path(), "flagsets/s.yaml", "apiVersion: [\n");
+    write_file(dir.path(), "x.yaml", &segments_with("beta", "aaaaa"));
     steps.pass().await;
     steps.pass().await;
     let snapshot = registry.load();

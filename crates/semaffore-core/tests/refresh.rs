@@ -1,10 +1,10 @@
 //! The gate of the checks that clients ask for (`server.configSync.minInterval`): rows on an injected clock and a
 //! waiter that is ticked by the test, no real time. The test plays the poll loop through `begin`, `end` and `asked`.
 
+use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{Elapsed, RefreshError, Refresher, Waiter};
@@ -30,32 +30,16 @@ fn until(done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
 
 const SECOND: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn advance(&self, by: Duration) {
-        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
-        self.0.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl Elapsed for TestClock {
-    fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.0.load(Ordering::SeqCst))
-    }
-}
-
 struct Rig {
     refresher: Refresher,
-    clock: Arc<TestClock>,
+    clock: Arc<ManualTicker>,
     waiter: Arc<ManualWaiter>,
 }
 
 fn rig(interval: Duration) -> Rig {
-    let clock = Arc::new(TestClock::default());
+    let clock = Arc::new(ManualTicker::default());
     let waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     Rig {
         refresher: Refresher::new(interval, clock_port, waiter_port),
@@ -305,12 +289,12 @@ fn places(
     interval: Duration,
 ) -> (
     Arc<semaffore_core::Places>,
-    Arc<TestClock>,
+    Arc<ManualTicker>,
     Arc<ManualWaiter>,
 ) {
-    let clock = Arc::new(TestClock::default());
+    let clock = Arc::new(ManualTicker::default());
     let waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     let places = Arc::new(semaffore_core::Places::new(
         2,
@@ -466,18 +450,18 @@ impl Waiter for Recording {
 struct Gate {
     places: Arc<semaffore_core::Places>,
     check: Arc<semaffore_core::BoundedCheck>,
-    clock: Arc<TestClock>,
+    clock: Arc<ManualTicker>,
     slots: Arc<Recording>,
     place_waits: Arc<Recording>,
     bound: Arc<Recording>,
 }
 
 fn gate(interval: Duration) -> Gate {
-    let clock = Arc::new(TestClock::default());
+    let clock = Arc::new(ManualTicker::default());
     let place_waits = Arc::new(Recording::default());
     let slots = Arc::new(Recording::default());
     let bound = Arc::new(Recording::default());
-    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let place_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&place_waits);
     let places = Arc::new(semaffore_core::Places::new(
         2,
@@ -837,7 +821,7 @@ fn set_yaml(name: &str) -> String {
 struct LoopRig {
     places: Arc<semaffore_core::Places>,
     sources: Vec<Arc<CountingSource>>,
-    clock: Arc<TestClock>,
+    clock: Arc<ManualTicker>,
     interval_waiter: Arc<ManualWaiter>,
     schedule_waiter: Arc<ManualWaiter>,
     stop: tokio::sync::watch::Sender<bool>,
@@ -863,10 +847,10 @@ fn start_loop(
             prefix: "sets/".to_owned(),
         });
     }
-    let clock = Arc::new(TestClock::default());
+    let clock = Arc::new(ManualTicker::default());
     let interval_waiter = Arc::new(ManualWaiter::new());
     let schedule_waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval_waiter);
     let schedule_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule_waiter);
     let places = Arc::new(semaffore_core::Places::new(

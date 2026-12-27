@@ -8,7 +8,11 @@
 pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "common/valkey_docker.rs"]
+pub mod valkey_docker;
 
+use semaffore_testhelpers::NoWait;
+use semaffore_testhelpers::free_port;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
 use std::sync::Arc;
@@ -17,9 +21,7 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{
-    BoxFuture, CallTimer, Flusher, Loader, PassTrace, Registry, Status, TimedCall, Waiter,
-};
+use semaffore_core::{CallTimer, Flusher, Loader, PassTrace, Registry, Status, TimedCall};
 use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
@@ -29,8 +31,6 @@ use tokio::net::{TcpListener, TcpStream};
 
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-// valkey 9.1
-const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 /// The API key of the flag set, base64 so that no secret-looking literal is in the file.
 const TENANT: &str = "dGVuYW50LWtleQ==";
 const FLAGS: &str = "alpha:\n  variations: {a: A, b: B}\n  defaultRule: {name: default, variation: a}\nbeta:\n  variations: {a: A, b: B}\n  defaultRule: {name: default, variation: b}\n";
@@ -49,25 +49,9 @@ const PUBLIC_LAST_KEY: &str = "semaphore:usage:v1:{@public}:last";
 const HOUR_EXPIRES: &str = "4103049600";
 const DAY_EXPIRES: &str = "4105036800";
 
-/// A waiter that never waits: the retry waits of the flusher are not what a row is about.
-struct NoWait;
-
-impl Waiter for NoWait {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-fn docker(args: &[&str]) -> String {
-    let out = Process::new("docker").args(args).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-use semaffore_testhelpers::free_port;
-
 /// A Valkey container, removed on drop.
 struct Server {
-    id: String,
+    container: valkey_docker::Container,
     port: u16,
 }
 
@@ -75,50 +59,15 @@ impl Server {
     async fn start(tag: &str, replica_of: Option<u16>) -> Self {
         // ahead of the logger of the Valkey client, which would take the place of the capture
         install_logs();
-        let port = free_port();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("semaffore-us-{}-{n}-{tag}", std::process::id());
-        let port_text = port.to_string();
-        let owner = semaffore_testhelpers::containers::owned();
-        let mut args = vec![
-            "run",
-            "--label",
-            &owner,
-            "--rm",
-            "-d",
-            "--network",
-            "host",
-            "--name",
-            &name,
-            IMAGE,
-            "valkey-server",
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            &port_text,
-        ];
-        let main = replica_of.map(|p| p.to_string());
-        if let Some(main) = &main {
-            args.extend_from_slice(&["--replicaof", "127.0.0.1", main]);
-        }
-        let id = docker(&args);
-        assert!(!id.is_empty(), "docker run gave no container id");
-        let server = Self { id, port };
-        let ready = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || server.cli(&["PING"]) == "PONG",
-        )
-        .await;
-        assert!(ready, "valkey not ready in 60 s");
-        server
+        let name = |_| format!("semaffore-us-{}-{n}-{tag}", std::process::id());
+        let (container, port) = valkey_docker::start(name, replica_of).await;
+
+        Self { container, port }
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        let port = self.port.to_string();
-        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
-        all.extend_from_slice(args);
-        docker(&all)
+        valkey_docker::cli(self.container.id(), self.port, args)
     }
 
     /// Calls the server has counted for a command (`INFO commandstats`).
@@ -159,12 +108,6 @@ impl Server {
         .iter()
         .map(|c| self.calls(c))
         .sum()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        docker(&["rm", "-f", &self.id]);
     }
 }
 
