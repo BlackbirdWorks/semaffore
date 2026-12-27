@@ -1,0 +1,320 @@
+//! The `server` block: the listeners, their TLS and the limits of the routes.
+
+use std::num::NonZeroUsize;
+
+use serde::Deserialize;
+
+use super::{Secret, written};
+use crate::error::ConfigError;
+use crate::ignored::Unread;
+use crate::scalar::{ByteSize, DelayOrZero, Duration};
+use crate::streaming::{Collector, InProcess, Streams};
+
+/// Listener role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    /// Client API (default).
+    #[serde(alias = "")]
+    Api,
+    /// Probes, metrics.
+    Ops,
+}
+
+/// Listener protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    /// HTTP/1.1.
+    Http1,
+    /// HTTP/2 cleartext.
+    H2c,
+    /// HTTP/2 over TLS.
+    H2,
+}
+
+/// Self-signed certificate hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct SelfSigned {
+    /// Hosts.
+    #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
+    pub hosts: Vec<String>,
+}
+
+/// TLS of a listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Tls {
+    /// Self-signed.
+    pub self_signed: Option<SelfSigned>,
+    /// Certificate file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
+    pub cert_file: Option<String>,
+    /// Key file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
+    pub key_file: Option<String>,
+    /// `1.2` or `1.3`.
+    pub min_version: Option<String>,
+    /// Certificate reference.
+    pub cert: Option<Secret>,
+    /// Key reference.
+    pub key: Option<Secret>,
+}
+
+/// One listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Listener {
+    /// TLS.
+    pub tls: Option<Tls>,
+    /// Name, `^[a-z][a-z0-9-]{0,62}$`.
+    #[serde(default, deserialize_with = "crate::rules::strict_string")]
+    pub name: String,
+    /// Address `host:port`.
+    pub address: Option<String>,
+    /// Role.
+    pub role: Option<Role>,
+    /// Protocols.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub protocols: Vec<Protocol>,
+    /// Most open connections, 0 or unset for no cap. semaphore has no such key and refuses a file that has it.
+    pub max_connections: Option<i64>,
+}
+
+/// Shutdown tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Shutdown {
+    /// Delay before the hard stop (may be `0`).
+    pub drain_delay: Option<DelayOrZero>,
+    /// Timeout.
+    pub timeout: Option<Duration>,
+}
+
+/// pprof settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Pprof {
+    /// On the ops listener.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Ops listener tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Ops {
+    /// pprof.
+    pub pprof: Option<Pprof>,
+}
+
+/// Body limit of the evaluation endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct EvaluationEndpoints {
+    /// Largest body.
+    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    pub max_body_size: Option<ByteSize>,
+}
+
+/// Config sync limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ConfigSync {
+    /// Shortest time between two syncs asked by clients.
+    pub min_interval: Option<Duration>,
+}
+
+/// The `server` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Server {
+    /// In-process evaluation: read and checked, not served yet.
+    #[serde(default)]
+    pub in_process_evaluation: InProcess,
+    /// The change streams.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub streams: Streams,
+    /// Is semaphore's `ofrepEventStream` written, `null` too? It is removed, and refused.
+    #[serde(default, deserialize_with = "written")]
+    pub(crate) ofrep_event_stream: bool,
+    /// Ignored: no such endpoint here.
+    #[serde(default)]
+    pub validate_flags: Unread,
+    /// Limits of a request of the data collector.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub collector: Collector,
+    /// Unix socket of the api.
+    pub unix_socket_path: Option<String>,
+    /// Octal mode of the socket (default `0660`).
+    pub unix_socket_mode: Option<String>,
+    /// Listeners.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub listeners: Vec<Listener>,
+    /// Shutdown.
+    pub shutdown: Option<Shutdown>,
+    /// Ops.
+    pub ops: Option<Ops>,
+    /// Evaluation endpoint limits.
+    pub evaluation: Option<EvaluationEndpoints>,
+    /// Config sync.
+    pub config_sync: Option<ConfigSync>,
+    /// Let clients move the clock of their evaluation (default true).
+    pub allow_context_date_time: Option<bool>,
+    /// Send the version headers (default true).
+    pub version_header: Option<bool>,
+    /// Hide the banner.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub hide_banner: bool,
+}
+
+/// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
+const MAX_SELF_SIGNED_HOSTS: usize = 32;
+
+/// The longest DNS name of a certificate (`maxHostNameLength`).
+const MAX_HOST_NAME_BYTES: usize = 253;
+
+/// A DNS name of labels of at most 63 letters, digits and hyphens, with an optional wildcard first label (`hostNameRE`).
+fn valid_host_name(host: &str) -> bool {
+    if host.len() > MAX_HOST_NAME_BYTES {
+        return false;
+    }
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    !name.is_empty()
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+impl Listener {
+    /// The most open connections of the listener; `None` for no cap (`maxConnections` unset, null or zero).
+    #[must_use]
+    pub fn connection_cap(&self) -> Option<NonZeroUsize> {
+        self.max_connections
+            .and_then(|max| usize::try_from(max).ok())
+            .and_then(NonZeroUsize::new)
+    }
+
+    /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
+    /// listener gives none), `h2c` is cleartext and refuses both. Every failure, a load takes the first; never a value.
+    pub(super) fn tls_faults(&self, base: &str) -> Vec<ConfigError> {
+        let mut found = Vec::new();
+        let with_h2 = self.protocols.contains(&Protocol::H2);
+        for (index, proto) in self.protocols.iter().enumerate() {
+            let path = format!("{base}.protocols[{index}]");
+            if let Some(first) = self.protocols.iter().position(|p| p == proto)
+                && first != index
+            {
+                found.push(ConfigError::invalid(
+                    path.clone(),
+                    format!("same protocol as protocols[{first}]"),
+                ));
+            }
+            if *proto == Protocol::H2c && (self.tls.is_some() || with_h2) {
+                found.push(ConfigError::invalid(
+                    path,
+                    "h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
+                ));
+            }
+        }
+        if let Some(tls) = &self.tls {
+            tls.faults(&format!("{base}.tls"), &mut found);
+        }
+        found
+    }
+}
+
+impl Tls {
+    fn faults(&self, base: &str, found: &mut Vec<ConfigError>) {
+        let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
+            || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        let refs = self.cert.as_ref().is_some_and(Secret::is_set)
+            || self.key.as_ref().is_some_and(Secret::is_set);
+        if files && refs {
+            found.push(ConfigError::invalid(
+                base,
+                "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
+            ));
+        }
+        let cert_file = self.cert_file.as_deref().is_some_and(|f| !f.is_empty());
+        let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        if cert_file != key_file {
+            let missing = if cert_file { "keyFile" } else { "certFile" };
+            found.push(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "certFile and keyFile go together",
+            ));
+        }
+        let cert = self.cert.as_ref().is_some_and(Secret::is_set);
+        let key = self.key.as_ref().is_some_and(Secret::is_set);
+        if cert != key {
+            let missing = if cert { "key" } else { "cert" };
+            found.push(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "cert and key go together",
+            ));
+        }
+        for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
+            if let Some(secret) = secret {
+                let path = format!("{base}.{name}");
+                found.extend(secret.check(&path).err());
+                if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
+                    found.push(ConfigError::invalid(
+                        path,
+                        "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
+                    ));
+                }
+            }
+        }
+        if let Some(self_signed) = &self.self_signed {
+            if files || refs {
+                found.push(ConfigError::invalid(
+                    format!("{base}.selfSigned"),
+                    "only without certFile, keyFile, cert and key",
+                ));
+            }
+            self_signed.faults(&format!("{base}.selfSigned.hosts"), found);
+        }
+        // `applyDefaults` (`defaults.go`) turns an empty minVersion into 1.2 before the check
+        if let Some(version) = self.min_version.as_deref().filter(|v| !v.is_empty())
+            && !matches!(version, "1.2" | "1.3")
+        {
+            found.push(ConfigError::invalid(
+                format!("{base}.minVersion"),
+                "expected one of: 1.2, 1.3",
+            ));
+        }
+    }
+}
+
+impl SelfSigned {
+    fn faults(&self, path: &str, found: &mut Vec<ConfigError>) {
+        if self.hosts.len() > MAX_SELF_SIGNED_HOSTS {
+            found.push(ConfigError::invalid(
+                path,
+                format!("expected at most {MAX_SELF_SIGNED_HOSTS} hosts"),
+            ));
+        }
+        for (index, host) in self.hosts.iter().enumerate() {
+            if host.parse::<std::net::IpAddr>().is_err() && !valid_host_name(host) {
+                found.push(ConfigError::invalid(
+                    format!("{path}[{index}]"),
+                    "expected a DNS name or an IP address",
+                ));
+            }
+        }
+    }
+}
