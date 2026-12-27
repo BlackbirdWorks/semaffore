@@ -4098,6 +4098,8 @@ struct Wire {
     /// Every integer reply is changed: an endpoint that gives another connection id each time.
     varying_ids: std::sync::atomic::AtomicBool,
     ids: std::sync::atomic::AtomicUsize,
+    /// `CLUSTER SLOTS` is never passed on: its connect waits for the slots with no end.
+    no_slots: std::sync::atomic::AtomicBool,
 }
 
 impl Wire {
@@ -4173,7 +4175,9 @@ async fn pump(
             // the latency of the stood-for server: an input of the test, not a wait of the test
             tokio::time::sleep(Duration::from_millis(held)).await;
         }
-        if wire.silenced.load(SeqCst) != born {
+        if wire.silenced.load(SeqCst) != born
+            || (wire.no_slots.load(SeqCst) && bytes.windows(5).any(|word| word == b"SLOTS"))
+        {
             continue;
         }
         if bytes.windows(5).any(|word| word == b"SSCAN") {
@@ -5126,41 +5130,47 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
     servers[owner].signal("unpause");
 }
 
-/// A connect that never returns (a cluster whose node is silent: the client waits for the slots with no bound) is given
-/// up, and a later one is made once the node answers (#370 review, Low 6).
+/// A connect that never returns (a cluster whose node never says the slots: the client waits for them with no bound)
+/// is given up, and a later one is made once the node says them (#370 review, Low 6).
 #[tokio::test]
 async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
+    use std::sync::atomic::Ordering::SeqCst;
     let log = capture_logs();
-    let server = {
-        let (port, bus) = (free_port(), free_port().to_string());
-        let args = [
-            "--cluster-enabled",
-            "yes",
-            "--cluster-announce-ip",
-            "127.0.0.1",
-            "--cluster-port",
-            &bus,
-            "--cluster-config-file",
-            "/tmp/nodes.conf",
-        ];
-        Server::start_with("hang", port, &args, &[]).await
-    };
+    let wire = Arc::new(Wire::default());
+    let (port, bus) = (free_port(), free_port().to_string());
+    let proxy = Proxy::start(port, Arc::clone(&wire)).await;
+    let announced = proxy.port.to_string();
+    let args = [
+        "--cluster-enabled",
+        "yes",
+        "--cluster-announce-ip",
+        "127.0.0.1",
+        "--cluster-announce-port",
+        &announced,
+        "--cluster-port",
+        &bus,
+        "--cluster-config-file",
+        "/tmp/nodes.conf",
+    ];
+    let server = Server::start_with("hang", port, &args, &[]).await;
     server.cli(&["CLUSTER", "ADDSLOTSRANGE", "0", "16383"]);
-    assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(30),
-            async || server
+    let ok = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            server
                 .cli(&["CLUSTER", "INFO"])
-                .contains("cluster_state:ok"),
-        )
-        .await
-    );
+                .contains("cluster_state:ok")
+        },
+    )
+    .await;
+    assert!(ok, "cluster not ok");
     let options = GlideOptions {
         cluster: true,
         ..GlideOptions::default()
     };
-    let store = connect(&[server.address()], ", timeouts: {connect: 1s}", &options).await;
+    let seed = format!("127.0.0.1:{}", proxy.port);
+    let store = connect(&[seed], ", timeouts: {connect: 1s}", &options).await;
     assert!(store.wait_up(Duration::from_secs(30)).await);
     // a call counts after half its bound: well under the client's own request timeout, which ends it
     let store = Arc::new(
@@ -5170,10 +5180,12 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
             .with_call_timeout(Duration::from_millis(100)),
     );
 
-    server.signal("pause");
+    // the connections made so far carry nothing more, and a new one is never told the slots
+    wire.no_slots.store(true, SeqCst);
+    wire.silenced.fetch_add(1, SeqCst);
     let given_up = wait_until(
         Duration::from_millis(200),
-        Duration::from_secs(60),
+        Duration::from_secs(30),
         async || {
             store.ping().await;
             log.lines_with("the valkey client could not be made again") > 0
@@ -5186,15 +5198,12 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
         log.text()
     );
 
-    server.signal("unpause");
-    assert!(
-        wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(60),
-            async || { store.ping().await }
-        )
-        .await,
-        "{}",
-        log.text()
-    );
+    wire.no_slots.store(false, SeqCst);
+    let back = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || store.ping().await,
+    )
+    .await;
+    assert!(back, "{}", log.text());
 }

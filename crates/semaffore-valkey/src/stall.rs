@@ -8,7 +8,7 @@
 //! `ConnWriteTimeout` and dials again.
 
 use futures::FutureExt;
-use glide::pipe;
+use glide::{GlideError, pipe};
 use semaffore_core::Class;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -173,12 +173,6 @@ async fn guarded(name: &str, work: impl Future<Output = ()>) {
     }
 }
 
-/// The new client, `None` when it is not made within `bound`: GLIDE bounds each connection, not the whole connect of a
-/// cluster, whose read of the slots waits for ever on a silent node.
-async fn within<T>(bound: Duration, connect: impl Future<Output = T>) -> Option<T> {
-    tokio::time::timeout(bound, connect).await.ok()
-}
-
 impl Remaker {
     /// Counts a call on `client` that was not answered, and makes the client again in a task of its own when there
     /// were enough; no call waits for it, and the calls under way keep the client they took. A call on a client that
@@ -298,12 +292,9 @@ impl Remaker {
         name: &str,
         old: &Arc<Client>,
     ) -> Option<Class> {
-        // the connect of a cluster is the question for the slots, the seeds and the nodes, as at the start
-        let bound = match **old {
-            Client::Cluster(_) => link.connect_timeout.saturating_mul(3),
-            Client::Standalone(_) => link.connect_timeout,
-        };
-        let made = within(bound, async {
+        // GLIDE bounds the making of a client itself: the connect timeout and half a second (`glide-core` 0.3.0
+        // `Client::new`)
+        let made: Result<Option<Client>, GlideError> = async {
             match **old {
                 Client::Cluster(_) => Box::pin(link.clone().cluster(false))
                     .await
@@ -320,18 +311,18 @@ impl Remaker {
                     made.map(|client| Some(Client::Standalone(client)))
                 }
             }
-        })
+        }
         .await;
         match made {
-            Some(Ok(Some(client))) => {
+            Ok(Some(client)) => {
                 endpoint.client.store(Arc::new(client));
                 // what was counted on the old client says nothing of this one
                 endpoint.stall.answered();
                 tracing::info!(connection = %name, "the valkey client was made again: calls had no answer");
                 None
             }
-            Some(Ok(None)) => None,
-            Some(Err(err)) => {
+            Ok(None) => None,
+            Err(err) => {
                 let class = classify_check(&err);
                 // only the relay's own text: it names the setting
                 let cause = if err.message() == PASSWORD_UNREAD {
@@ -342,10 +333,6 @@ impl Remaker {
                 tracing::warn!(connection = %name, error = %class.word(), cause, "the valkey client could not be made again");
                 Some(class)
             }
-            None => {
-                tracing::warn!(connection = %name, "the valkey client could not be made again");
-                Some(Class::Timeout)
-            }
         }
     }
 }
@@ -353,7 +340,7 @@ impl Remaker {
 // the rules are not reachable through the public API
 #[cfg(test)]
 mod tests {
-    use super::{Stall, within};
+    use super::Stall;
     use std::time::Duration;
     use tokio::time::Instant;
 
@@ -451,12 +438,6 @@ mod tests {
                 .collect();
             assert_eq!(got, case.want, "{}", case.name);
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_connect_that_never_returns_is_given_up() {
-        let got = within(BOUND, std::future::pending::<()>()).await;
-        assert_eq!(got, None);
     }
 
     #[test]
