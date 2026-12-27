@@ -6,11 +6,9 @@
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use semaffore_testhelpers::{free_port, read_json, scaled};
-
-const BOUND: Duration = Duration::from_secs(20);
+use semaffore_testhelpers::{free_port, read_json, test_timeout};
 
 const FLAGS: &str = r#"plain:
   variations: {on: in, off: out}
@@ -135,7 +133,7 @@ async fn check(case: Case) {
     let began = Instant::now();
     while state(port).await.as_deref() != Some(case.state) {
         assert!(
-            began.elapsed() < scaled(BOUND),
+            began.elapsed() < test_timeout(),
             "{}: state {:?}: {}",
             case.name,
             state(port).await,
@@ -166,7 +164,7 @@ async fn logged(log: &Path, name: &str, want: &str) {
             return;
         }
         assert!(
-            began.elapsed() < scaled(BOUND),
+            began.elapsed() < test_timeout(),
             "{name}: no {want:?} in {text}"
         );
         tokio::task::yield_now().await;
@@ -558,7 +556,7 @@ async fn answers(port: u16, name: &str, want: (u16, &str)) {
         {
             return;
         }
-        assert!(began.elapsed() < scaled(BOUND), "{name}: {got:?}");
+        assert!(began.elapsed() < test_timeout(), "{name}: {got:?}");
         tokio::task::yield_now().await;
     }
 }

@@ -192,9 +192,7 @@ fn is_lookup(words: &[String]) -> bool {
 /// The connection is made in the background: the rows start once the server has answered.
 async fn connected(store: Arc<ValkeyStore>) -> Arc<ValkeyStore> {
     assert!(
-        store
-            .wait_up(semaffore_testhelpers::scaled(Duration::from_secs(60)))
-            .await,
+        store.wait_up(semaffore_testhelpers::test_timeout()).await,
         "the fake server never answered"
     );
     store
@@ -927,16 +925,13 @@ async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
 
     fake.set(answering(slots_of(fake.port)));
     seed.set(answering(slots_of(fake.port)));
-    tokio::time::timeout(
-        semaffore_testhelpers::scaled(Duration::from_secs(60)),
-        async {
-            while notes.load(Ordering::SeqCst) == 0 {
-                // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
-                let _ = sink.export(&records, 0).await;
-                tokio::task::yield_now().await;
-            }
-        },
-    )
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), async {
+        while notes.load(Ordering::SeqCst) == 0 {
+            // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
+            let _ = sink.export(&records, 0).await;
+            tokio::task::yield_now().await;
+        }
+    })
     .await
     .unwrap();
     let _ = sink.export(&records, 0).await;
@@ -1121,7 +1116,7 @@ async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read() {
         };
         now.fetch_add(row.later, Ordering::SeqCst);
         // until the connection is back the read does not reach the server
-        let guard = semaffore_testhelpers::scaled(Duration::from_secs(60));
+        let guard = semaffore_testhelpers::test_timeout();
         let settled = tokio::time::timeout(guard, async {
             loop {
                 let settled = sink.settle(attempt).await;

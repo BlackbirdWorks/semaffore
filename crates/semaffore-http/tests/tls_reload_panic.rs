@@ -18,7 +18,6 @@ mod rows {
     use semaffore_testhelpers::{ManualWaiter, capture_logs, wait_until};
     use tokio::net::TcpListener;
 
-    const BOUND: Duration = Duration::from_secs(20);
     /// Past the time between two looks.
     const AN_INTERVAL: Duration = Duration::from_secs(31);
     const TOLD: &str = "a background task panicked; it goes on";
@@ -61,7 +60,7 @@ mod rows {
     }
 
     async fn until(what: &str, done: impl Fn() -> bool + Send + Sync) {
-        let done = wait_until(Duration::from_millis(5), BOUND, async || done()).await;
+        let done = wait_until(Duration::from_millis(5), async || done()).await;
         assert!(done, "{what}");
     }
 

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use semaffore_testhelpers::containers::{Process, output_within, owner_is_gone, process};
-use semaffore_testhelpers::scaled;
+use semaffore_testhelpers::test_timeout;
 
 #[test]
 fn only_an_owner_of_this_pid_space_that_no_longer_runs_is_gone() {
@@ -59,7 +59,7 @@ async fn a_command_that_fails_or_hangs_gives_nothing() {
         bound: Duration,
         want: Option<&'static str>,
     }
-    let long = scaled(Duration::from_secs(60));
+    let long = test_timeout();
     let case = |name, program, args, bound, want| Case {
         name,
         program,

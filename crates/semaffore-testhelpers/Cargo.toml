@@ -22,7 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
-tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "process"] }
+tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "process", "macros"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 

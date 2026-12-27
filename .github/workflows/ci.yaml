@@ -19,6 +19,8 @@ env:
   TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # The one guard against a hang of the tests: docs/dev/development.md, "Test timeouts".
+  TEST_TIMEOUT: 5m
 
 jobs:
   fmt:

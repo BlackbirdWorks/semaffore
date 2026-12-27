@@ -107,12 +107,8 @@ async fn a_line_logged_while_the_relay_runs_waits_for_no_reader() {
         .spawn()
         .unwrap();
     let done = dir.path().join("done");
-    let logged = semaffore_testhelpers::wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(60),
-        async || done.exists(),
-    )
-    .await;
+    let logged =
+        semaffore_testhelpers::wait_until(Duration::from_millis(20), async || done.exists()).await;
     // a child that waits for the reader never ends by itself
     child.kill().unwrap();
     child.wait().unwrap();

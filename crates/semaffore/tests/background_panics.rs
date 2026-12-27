@@ -13,15 +13,12 @@ use semaffore_core::{
     Status, Store, Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
 };
 use semaffore_eval::{Clock, Queries};
-use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, scaled};
+use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, test_timeout};
 use tokio::sync::watch;
-
-/// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
-const GUARD: Duration = Duration::from_secs(20);
 
 /// Yields until `done` holds, under a guard against a hang.
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let reached = tokio::time::timeout(scaled(Duration::from_secs(20)), async {
+    let reached = tokio::time::timeout(test_timeout(), async {
         while !done() {
             tokio::task::yield_now().await;
         }
@@ -137,7 +134,7 @@ async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     .await;
     stop.send_replace(true);
     assert!(matches!(
-        tokio::time::timeout(scaled(GUARD), lanes).await,
+        tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))
     ));
 }
@@ -173,7 +170,7 @@ async fn the_supervisor_follows_again_after_a_panic() {
     until("the new place is read", || b.0.load(Ordering::SeqCst) >= 1).await;
     stop.send_replace(true);
     assert!(matches!(
-        tokio::time::timeout(scaled(GUARD), lanes).await,
+        tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))
     ));
 }
@@ -382,7 +379,7 @@ impl Checked {
     async fn end(self) {
         self.stop.send_replace(true);
         assert!(matches!(
-            tokio::time::timeout(scaled(GUARD), self.lanes).await,
+            tokio::time::timeout(test_timeout(), self.lanes).await,
             Ok(Ok(()))
         ));
     }
@@ -504,7 +501,7 @@ async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
     until("the lane reads", || source.0.load(Ordering::SeqCst) >= 1).await;
     stop.send_replace(true);
     assert!(matches!(
-        tokio::time::timeout(scaled(GUARD), lanes).await,
+        tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))
     ));
     assert_eq!(log.lines_with("background task panicked"), 1);
