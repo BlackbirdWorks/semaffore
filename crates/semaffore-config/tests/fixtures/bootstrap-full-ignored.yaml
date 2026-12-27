@@ -7,7 +7,7 @@ server:
   hideBanner: false
   ops:
     pprof: {enabled: true}
-  ofrepEventStream: {baseUrl: "https://flags.example.com", inactivityDelaySec: 120}
+  streams: {sse: {enabled: true, publicUrl: "https://flags.example.com", inactivityDelaySec: 120}}
   validateFlags: {maxJsonBodySize: 2MiB, maxYamlBodySize: 128KiB, maxTomlBodySize: 128KiB}
 observability:
   logging: {level: info, format: json}

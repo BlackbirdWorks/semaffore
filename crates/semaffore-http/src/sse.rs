@@ -45,7 +45,7 @@ pub struct SseSettings {
     pub debug: bool,
 }
 
-/// The stream that bulk answers advertise (`server.ofrepEventStream`).
+/// The stream that bulk answers advertise (`server.streams.sse.publicUrl`).
 pub struct Advertised {
     url: String,
     inactivity_delay_sec: Option<u64>,

@@ -43,7 +43,8 @@ const UNMATCHED: &str = "/";
 pub enum Port {
     /// The main port, with the routes that it has only when they are on.
     Main {
-        /// Whether it serves the flag configuration of the in-process evaluation.
+        /// Whether it serves the routes of the in-process providers (the data collector, the flag change and the flag
+        /// configuration).
         configuration: bool,
         /// Whether it serves the change stream over SSE.
         sse: bool,

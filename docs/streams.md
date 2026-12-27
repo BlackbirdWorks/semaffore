@@ -1,7 +1,7 @@
 # Change streams
 
 The relay tells clients that the flags of their flag set changed, or that a scheduled date passed. It has two transports,
-both on by default:
+both off by default (`server.streams.sse.enabled: true` and `server.streams.websocket.enabled: true` turn them on):
 
 | Route | Message | For |
 | --- | --- | --- |
@@ -25,9 +25,11 @@ flagSets:
 server:
   listeners:
     - {name: api, address: "127.0.0.1:1031"}
-  ofrepEventStream:
-    # the address clients reach the relay at: bulk answers then hold `eventStreams`
-    baseUrl: http://127.0.0.1:1031
+  streams:
+    sse:
+      enabled: true
+      # optional: the address clients reach the relay at; bulk answers then hold `eventStreams`
+      publicUrl: http://127.0.0.1:1031
 ```
 
 `data/flagsets/web.yaml` (put a random key of your own in `apiKeys`):
@@ -55,14 +57,18 @@ curl -N -H "X-API-Key: $KEY" http://127.0.0.1:1031/stream/v1/sse/flag/change
 Change `defaultRule` in `data/flags/web.yaml`: within the poll interval the stream gets one event. A client that
 reconnects with `Last-Event-ID` gets an event at once when it is behind.
 
-## Switching a transport off
+## Turning a transport on
 
 ```yaml
 server:
-  streams: {sse: false, websocket: false}
+  streams:
+    sse: {enabled: true}
+    websocket: {enabled: true}
 ```
 
-A transport that is off has no route (404). With both off no stream task runs.
+A transport that is off (the default, also when its object is left out) has no route (404). With both off no stream task
+runs. `publicUrl` is refused unless `sse.enabled` is `true`. `inactivityDelaySec` beside it is the delay a client waits
+before it closes an idle stream.
 
 ## Browsers
 

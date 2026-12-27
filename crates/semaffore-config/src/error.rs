@@ -140,9 +140,8 @@ impl YamlError {
     /// [`YamlError::without_value`] for the value at `path`: the blocks of streams, in-process evaluation and the
     /// collector are held to semaphore's words for a value of another kind.
     pub(crate) fn told(path: &str, message: &str) -> String {
-        const BLOCKS: [&str; 4] = [
+        const BLOCKS: [&str; 3] = [
             "server.streams",
-            "server.ofrepEventStream",
             "server.inProcessEvaluation",
             "server.collector",
         ];
