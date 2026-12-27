@@ -134,6 +134,10 @@ release:
   header: |
     Change streams over SSE (`/stream/v1/sse/flag/change`) and WebSocket (`/stream/v1/ws/flag/change`) are both on by
     default. Switch them off with `server.streams.sse: false` and `server.streams.websocket: false`.
+
+    Binaries and images (linux amd64 and arm64) are built with profile-guided optimisation (fat LTO, one codegen unit,
+    mimalloc, baseline CPU of the architecture, glibc 2.36), each on a native runner of its architecture with a profile
+    gathered there from the training workload.
   # A rerun deletes the draft of the same name first (a REST lookup by tag never finds a draft, so without this a rerun
   # creates a second draft with the same tag).
   replace_existing_draft: true

@@ -13,11 +13,13 @@ name: Release
 # a repository setting) stops a run from any other ref before the job starts. Everything is also verified against the
 # signer identity `release.yaml@refs/heads/main`, so an artifact signed by a run on another ref fails the verification.
 # What a run publishes:
-#   - binaries built with a PGO profile (amd64 and arm64), gathered from the fixed training workload of
-#     bench/compare/train.py (.github/pgo-workload.yaml, run by `toolkit rust pgo`). The optimised amd64 binary answers
-#     that workload where it is built; the cross-built arm64 one answers it in its own job on an arm64 runner
-#     (`pgo-arm64-check`) before `release` puts it in place of the plain one. A target for which any of that fails ships
-#     the plain build and the run says so in a warning and in its summary,
+#   - binaries built with profile-guided optimisation (PGO), amd64 and arm64 alike: `build` runs once per architecture,
+#     each on a native runner of it, gathers that architecture's profile from the fixed training workload of
+#     bench/compare/train.py (.github/pgo-workload.yaml) with an instrumented binary and builds the shipped binary with
+#     it (`toolkit rust pgo profile` and `build`). Before it is uploaded, that binary is smoke tested on the same runner:
+#     it starts on a small file configuration, answers the health route and one evaluation, and stops on SIGTERM. There
+#     is no plain fallback: a failed PGO step or smoke test fails the run and nothing is published. The shipped binaries
+#     are not run against the workload; arm64 is not benchmarked either,
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
 #     keyless cosign signature of the checksums (checksums.txt.sigstore.json); it is created as a DRAFT and made public by
 #     the last job (`publish`) only after `verify` succeeded,
@@ -39,8 +41,8 @@ name: Release
 # signs and publishes, runs no cargo and no build script, and downloads what `build` uploaded.
 # Only the GITHUB_TOKEN is used: no other secret, no other registry, nothing is pushed to a branch.
 #
-# dry_run=true (the default) prints the tag it would create, builds the same artifacts (snapshot archives, the image for
-# both architectures, not pushed) and creates no tag and publishes NOTHING. It may run on any branch.
+# dry_run=true (the default) prints the tag it would create, builds the same artifacts (the profile-optimised binaries,
+# snapshot archives of them, the image for both architectures, not pushed) and creates no tag and publishes NOTHING. It may run on any branch.
 #
 # A run that failed is repeated by starting the workflow again on main. When the highest stable tag already points at
 # the commit being released (the failed run had created it), the new run uses that tag and creates nothing; a tag on
@@ -179,7 +181,7 @@ jobs:
   create-tag:
     name: create tag
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.create-tag == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.dry-run == 'false' && needs.plan.outputs.create-tag == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release # deployment branch rule: main only
@@ -213,25 +215,39 @@ jobs:
           fi
           toolkit release create-tag
 
-  # The arm64 profile takes two jobs: a profile is gathered by running the binary, so the training needs an arm64
-  # runner, but the instrumented binary has to be built on the same architecture as the optimised one (x86_64), or the
-  # symbol names differ and the profile matches nothing. The arm64 binary is cross-built with the profile in `build` and
-  # checked in `pgo-arm64-check`. A failure in any of these jobs never stops the release (the arm64 binary that ships is
-  # then the plain one, and the run says so).
-  pgo-arm64-instrument:
-    name: arm64 instrumented build
+  # One leg per architecture, each on a native runner: the profile is gathered on the architecture it is used on, and
+  # instrumented and optimised build share builder and host, so their symbol names agree. It runs on a dry run too.
+  # Compiles the third-party code (build scripts and procedural macros run here) with a read-only token: no
+  # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
+  build:
+    name: build ${{ matrix.arch }}
     needs: [plan]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    outputs:
-      pgo-failed: >-
-        ${{ steps.toolkit.outcome == 'failure' && 'install toolkit: failed, see the step log' || steps.report.outputs.failed }}
+    runs-on: ${{ matrix.runner }}
+    # above the sum of the step limits (140) with room for the tool installs, so that the report-only steps at the end
+    # run into their own limits, which `continue-on-error` covers, and not into this one, which it does not
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            tools: zig cargo-zigbuild cargo-about
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            tools: zig-aarch64 cargo-zigbuild-aarch64
     permissions:
       contents: read
+    env:
+      TRIPLE: ${{ matrix.arch }}-unknown-linux-gnu
+      # glibc 2.36 is the glibc of the distroless cc-debian12 base image (.goreleaser.yaml names the same targets)
+      TARGET: ${{ matrix.arch }}-unknown-linux-gnu.2.36
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The commit the run was dispatched on, fixed for the whole run (the plan's commit is the same one, asserted
+          # in the next step): never the tip of main, which may have moved since the dispatch.
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Assert the checkout is the planned commit
@@ -239,128 +255,157 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install the release tools
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: ${{ matrix.tools }}
+          dest: /home/runner/.cargo/bin
+      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+      # --target without a word. cargo-auditable is built from its crates.io source.
+      - name: Add the linux target, llvm-profdata and cargo-auditable
+        run: |
+          rustup toolchain install
+          rustup target add "$TRIPLE"
+          rustup component add llvm-tools-preview
+          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install toolkit
-        id: toolkit
-        continue-on-error: true
         uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
-      - name: Cross-build the instrumented binary
-        id: instrument
+      # puts the commit time into SOURCE_DATE_EPOCH for every later step
+      - name: Prepare the build environment
+        run: toolkit release prebuilt-env
+      - name: Gather the profile (instrumented build and training workload)
+        timeout-minutes: 45
+        env:
+          # The version the binaries report: the planned tag without the `v`.
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: >-
+          toolkit rust pgo profile --target "$TARGET" --package semaffore --builder zigbuild --auditable
+          --workload .github/pgo-workload.yaml --out "$RUNNER_TEMP/semaffore.profdata"
+      # Without --workload: the whole workload is not run here (the smoke test below starts the binary). The build still
+      # fails when the profile does not apply.
+      - name: Build the profile-optimised binary
+        timeout-minutes: 45
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: >-
+          toolkit rust pgo build --target "$TARGET" --package semaffore --builder zigbuild --auditable
+          --profile "$RUNNER_TEMP/semaffore.profdata" --out "prebuilt/$TRIPLE/semaffore"
+      - name: List the binary
+        run: |
+          ls -l "prebuilt/$TRIPLE/semaffore"
+          sha256sum "prebuilt/$TRIPLE/semaffore"
+      # The very file that is uploaded and published, on the architecture it is for. A smoke test, not a benchmark:
+      # it has to serve before anything can be released.
+      - name: Smoke test the binary (health, one evaluation, clean stop)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/smoke"
+          base="http://127.0.0.1:18016"
+          mkdir -p "$dir"
+          cat > "$dir/flags.yaml" <<'YAML'
+          smoke-flag:
+            variations: {enabled: true, disabled: false}
+            defaultRule: {name: default, variation: enabled}
+          YAML
+          cat > "$dir/bootstrap.yaml" <<YAML
+          version: 2
+          connections:
+            local: {type: file, path: $dir}
+          flags:
+            sources:
+              - {connection: local, key: flags.yaml}
+          server:
+            listeners:
+              - {name: api, address: "${base#http://}"}
+          YAML
+          SEMAPHORE_CONFIG="$dir/bootstrap.yaml" "prebuilt/$TRIPLE/semaffore" > "$dir/relay.log" 2>&1 &
+          relay=$!
+          # the log is printed whatever happens, and a relay that is still there is ended
+          trap 'kill -KILL "$relay" 2> /dev/null || true; cat "$dir/relay.log"' EXIT
+          # retried while the listener is not up (refused) and while /readyz answers 503
+          get() { curl --fail --silent --show-error --max-time 5 --retry 30 --retry-delay 1 --retry-connrefused "$@"; }
+          get --output /dev/null "$base/readyz"
+          health=$(get "$base/health")
+          echo "$health"
+          jq --exit-status '.initialized == true' <<< "$health"
+          answer=$(get --header 'Content-Type: application/json' --data '{"context":{"targetingKey":"smoke"}}' \
+            "$base/ofrep/v1/evaluate/flags/smoke-flag")
+          echo "$answer"
+          jq --exit-status '.key == "smoke-flag" and .value == true and .variant == "enabled"' <<< "$answer"
+          kill -TERM "$relay"
+          # a relay that does not stop runs into the step limit
+          wait "$relay" || { echo "::error::the relay did not stop cleanly (exit status $?)"; exit 1; }
+      - name: Upload the binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-${{ matrix.arch }}
+          path: prebuilt
+          retention-days: 3
+          if-no-files-found: error
+      - name: Write the third-party licence notice
+        if: matrix.arch == 'x86_64'
+        run: >-
+          cargo about generate -c release/about.toml --manifest-path crates/semaffore/Cargo.toml --locked
+          release/about.hbs -o release/THIRD_PARTY_LICENSES.txt
+      - name: Upload the licence notice
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licence-notice
+          path: release/THIRD_PARTY_LICENSES.txt
+          retention-days: 3
+          if-no-files-found: error
+      # A report only, x86_64 only, after everything that ships: it cannot change a binary. `release` waits for this
+      # job, so it can delay the publish.
+      - name: Build the plain binary for the comparison (report only)
+        id: plain
+        if: matrix.arch == 'x86_64'
         continue-on-error: true
         timeout-minutes: 30
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: cargo auditable zigbuild --release --locked --target "$TARGET" -p semaffore
+      - name: Measure plain against PGO (report only)
+        id: measure
+        if: steps.plain.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        # --log keeps the copy for the release notes
+        run: >-
+          toolkit step soft --log "$RUNNER_TEMP/pgo-numbers-x86_64.txt" --
+          toolkit rust pgo measure --plain "target/$TRIPLE/release/semaffore"
+          --optimised "prebuilt/$TRIPLE/semaffore" --workload .github/pgo-workload.yaml
+      - name: Say that there are no numbers, when measuring did not finish
+        if: matrix.arch == 'x86_64' && steps.measure.outcome != 'success'
         run: |
-          toolkit step soft -- toolkit tool install --manifest .github/tools.yaml --dest "$HOME/.cargo/bin" goreleaser zig cargo-zigbuild cargo-about
-          toolkit step soft -- rustup toolchain install
-          toolkit step soft -- rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
-          toolkit step soft -- cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
-          toolkit step soft -- toolkit rust pgo instrument --target aarch64-unknown-linux-gnu.2.36 --package semaffore \
-            --builder zigbuild --auditable --out "$RUNNER_TEMP/semaffore-instrumented"
-      - name: Upload the instrumented binary
-        id: upload
-        if: steps.instrument.outcome == 'success'
+          echo "- plain against PGO: not measured, the step did not finish (see the log)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the numbers for the release notes
+        if: ${{ !cancelled() && matrix.arch == 'x86_64' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pgo-instrumented-arm64
-          path: ${{ runner.temp }}/semaffore-instrumented
+          name: pgo-numbers-x86_64
+          path: ${{ runner.temp }}/pgo-numbers-x86_64.txt
           retention-days: 3
-          if-no-files-found: error
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() && steps.toolkit.outcome == 'success' }}
-        env:
-          INSTRUMENT: ${{ steps.instrument.outcome }}
-          INSTRUMENT_CAUSE: ${{ steps.instrument.outputs.cause }}
-          UPLOAD: ${{ steps.upload.outcome }}
-        run: |
-          toolkit step report \
-            --step "cross-build the instrumented binary=$INSTRUMENT=$INSTRUMENT_CAUSE" \
-            --step "upload the instrumented binary=$UPLOAD="
+          if-no-files-found: ignore
 
-  pgo-arm64:
-    name: arm64 profile
-    needs: [plan, pgo-arm64-instrument]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
-    outputs:
-      pgo-failed: >-
-        ${{ steps.toolkit.outcome == 'failure' && 'install toolkit: failed, see the step log' || steps.report.outputs.failed }}
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
-      - name: Install toolkit
-        id: toolkit
-        continue-on-error: true
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      - name: Download the instrumented binary
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pgo-instrumented-arm64
-          path: ${{ runner.temp }}/pgo-instrumented
-      - name: Gather the profile
-        id: profile
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          toolkit step soft -- rustup toolchain install
-          toolkit step soft -- toolkit rust pgo train --binary "$RUNNER_TEMP/pgo-instrumented/semaffore-instrumented" \
-            --raw-dir "$RUNNER_TEMP/arm64-raw" --workload .github/pgo-workload.yaml
-      - name: Upload the profile
-        id: upload
-        if: steps.profile.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pgo-profile-arm64
-          path: ${{ runner.temp }}/arm64-raw
-          retention-days: 3
-          if-no-files-found: error
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() && steps.toolkit.outcome == 'success' }}
-        env:
-          DOWNLOAD: ${{ steps.download.outcome }}
-          PROFILE: ${{ steps.profile.outcome }}
-          PROFILE_CAUSE: ${{ steps.profile.outputs.cause }}
-          UPLOAD: ${{ steps.upload.outcome }}
-        run: |
-          toolkit step report \
-            --step "download the instrumented binary=$DOWNLOAD=" \
-            --step "gather the profile=$PROFILE=$PROFILE_CAUSE" \
-            --step "upload the profile=$UPLOAD="
-
-  # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
+  # Dry run: packs the binaries of `build` as `release` does, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
   dry-run:
     name: dry run (snapshot build, no publish)
-    needs: [plan, pgo-arm64]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'true' }}
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.dry-run == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 135
-    outputs:
-      pgo-failed: ${{ steps.report.outputs.failed }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -375,22 +420,15 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
-      - name: Install the release tools
+      - name: Install GoReleaser (no compiler, no cargo)
         uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
           manifest: .github/tools.yaml
-          tools: goreleaser zig cargo-zigbuild cargo-about
+          tools: goreleaser
           dest: /home/runner/.cargo/bin
-      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
-      # --target without a word. cargo-auditable is built from its crates.io source.
-      - name: Add the linux targets and cargo-auditable
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
-          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -409,10 +447,27 @@ jobs:
         run: toolkit release prebuilt-env
       - name: Check the configuration
         run: goreleaser check
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilt-*
+          path: ${{ runner.temp }}/prebuilt
+          merge-multiple: true
+      - name: Download the licence notice
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licence-notice
+          path: ${{ runner.temp }}/licence
+      - name: Put the licence notice in place
+        env:
+          LICENCE: ${{ runner.temp }}/licence
+        run: cp "$LICENCE/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Run GoReleaser (snapshot, nothing is published)
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-        run: goreleaser release --snapshot --clean --skip=publish,sign
+          SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt
+          TOOLKIT_BINARY_NAME: semaffore
+        run: goreleaser release --snapshot --clean --skip=before,publish,sign
       - name: Check that the archive SBOMs list the crates of the binary
         run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
       # A snapshot image is only loaded into the daemon, without its attestation: it is scanned here with the same
@@ -438,63 +493,11 @@ jobs:
           out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
           toolkit release check-version --expected "$VERSION" --actual "$out" --prefix semaffore
-      - name: Download the arm64 profile
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pgo-profile-arm64
-          path: ${{ runner.temp }}/pgo-arm64
-      - name: Build with the profile, as a release does (the binaries are only listed)
-        id: pgo
-        continue-on-error: true
-        timeout-minutes: 60
-        env:
-          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          toolkit step soft -- toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out "$RUNNER_TEMP/dry-prebuilt"
-          toolkit step soft -- rustup component add llvm-tools-preview
-          toolkit step soft -- toolkit rust pgo ship --cross-raw-dir "$RUNNER_TEMP/pgo-arm64" \
-            --prebuilt "$RUNNER_TEMP/dry-prebuilt" --unchecked "$RUNNER_TEMP/dry-unchecked" --aside "$RUNNER_TEMP/pgo-plain" \
-            --native-target x86_64-unknown-linux-gnu.2.36 --cross-target aarch64-unknown-linux-gnu.2.36 \
-            --package semaffore --builder zigbuild --auditable --workload .github/pgo-workload.yaml
-      - name: Upload the optimised arm64 binary for its check
-        id: upload
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pgo-optimised-arm64
-          path: ${{ runner.temp }}/dry-unchecked
-          retention-days: 3
-          if-no-files-found: ignore
-      - name: Say that plain binaries ship, when the step above did not finish
-        if: steps.pgo.outcome != 'success'
-        run: >-
-          toolkit step report
-          --step "build with the profile=failure=the profile step did not finish: a binary it did not replace is the PLAIN build"
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() }}
-        env:
-          DOWNLOAD: ${{ steps.download.outcome }}
-          PGO: ${{ steps.pgo.outcome }}
-          PGO_CAUSE: ${{ steps.pgo.outputs.cause }}
-          UPLOAD: ${{ steps.upload.outcome }}
-        run: |
-          toolkit step report \
-            --step "download the arm64 profile=$DOWNLOAD=" \
-            --step "build with the profile=$PGO=$PGO_CAUSE" \
-            --step "upload the optimised arm64 binary=$UPLOAD="
       - name: List the artifacts
         run: |
           ls -lh dist/
           cat dist/checksums.txt
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
-          # amd64 in dry-prebuilt is the optimised binary (arm64 there is the plain one); dry-unchecked holds the
-          # optimised arm64 one. A directory is missing when its build failed, which the steps above already said.
-          find "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" -type f -name semaffore \
-            -exec ls -l {} + -exec sha256sum {} + || true
       - name: Upload the archives for inspection
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -505,281 +508,16 @@ jobs:
             dist/*.json
           retention-days: 3
           if-no-files-found: error
-      # A second snapshot, with the binaries the profile step left, imported as `release` imports them: the archive SBOMs
-      # of a real release are made of optimised binaries, and the first snapshot above holds plain ones. It comes after
-      # the upload, so the uploaded archives stay the reproducible plain ones. Nothing is published.
-      - name: Put the optimised arm64 binary beside the optimised amd64 one
-        # its summary line says what a release ships, which a dry run does not decide: it is dropped
-        run: GITHUB_STEP_SUMMARY=/dev/null toolkit rust pgo adopt --optimised "$RUNNER_TEMP/dry-unchecked" --prebuilt "$RUNNER_TEMP/dry-prebuilt" --name semaffore --triple aarch64-unknown-linux-gnu
-      - name: Pack the optimised binaries as a release does (nothing is published)
-        env:
-          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-          SEMAFFORE_PREBUILT: ${{ runner.temp }}/dry-prebuilt
-          TOOLKIT_BINARY_NAME: semaffore
-        run: goreleaser release --snapshot --clean --skip=before,publish,sign
-      - name: Check that the SBOMs of those archives list the crates of the binary
-        run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
-      - name: Say which binaries that check read
-        if: steps.report.outputs.failed == ''
-        run: echo "- SBOM check of the second snapshot passed on archives of the profile-optimised binaries" >> "$GITHUB_STEP_SUMMARY"
-      # A report only, after everything that ships: it cannot change a binary, and the job limit has room for its 15 minutes.
-      - name: Measure plain against PGO (report only)
-        id: measure
-        continue-on-error: true
-        timeout-minutes: 15
-        run: >-
-          toolkit rust pgo measure --plain "$RUNNER_TEMP/pgo-plain/x86_64-unknown-linux-gnu/semaffore-plain"
-          --optimised "$RUNNER_TEMP/dry-prebuilt/x86_64-unknown-linux-gnu/semaffore" --workload .github/pgo-workload.yaml
-      - name: Say that there are no numbers, when measuring did not finish
-        if: steps.measure.outcome == 'failure'
-        run: |
-          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
-
-  # Compiles the third-party code (build scripts and procedural macros run here) with a read-only token: no
-  # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
-  build:
-    name: build
-    needs: [plan, pgo-arm64]
-    # whatever became of the arm64 profile
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 135
-    outputs:
-      pgo-failed: ${{ steps.report.outputs.failed }}
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The commit the run was dispatched on, fixed for the whole run (the plan's commit is the same one, asserted
-          # in the next step): never the tip of main, which may have moved since the dispatch.
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
-      - name: Install the release tools
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: goreleaser zig cargo-zigbuild cargo-about
-          dest: /home/runner/.cargo/bin
-      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
-      # --target without a word. cargo-auditable is built from its crates.io source.
-      - name: Add the linux targets and cargo-auditable
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
-          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      # names toolkit as GoReleaser's build tool for imported binaries (.goreleaser.yaml) and puts the commit time into
-      # SOURCE_DATE_EPOCH for every later step
-      - name: Prepare the environment of GoReleaser
-        run: toolkit release prebuilt-env
-      - name: Build the binaries (nothing is archived, signed or published here)
-        env:
-          # The version the binaries report: the planned tag without the `v`.
-          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          # No tag exists yet (it is created after this job succeeded), so this is a snapshot build: only the binaries
-          # are taken from it.
-          goreleaser build --clean --snapshot
-          toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out prebuilt
-      - name: Download the arm64 profile
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pgo-profile-arm64
-          path: ${{ runner.temp }}/pgo-arm64
-      - name: Replace the plain binaries with profile-optimised ones
-        id: pgo
-        continue-on-error: true
-        timeout-minutes: 60
-        env:
-          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          toolkit step soft -- rustup component add llvm-tools-preview
-          toolkit step soft -- toolkit rust pgo ship --cross-raw-dir "$RUNNER_TEMP/pgo-arm64" \
-            --prebuilt prebuilt --unchecked "$RUNNER_TEMP/pgo-unchecked" --aside "$RUNNER_TEMP/pgo-plain" \
-            --native-target x86_64-unknown-linux-gnu.2.36 --cross-target aarch64-unknown-linux-gnu.2.36 \
-            --package semaffore --builder zigbuild --auditable --workload .github/pgo-workload.yaml
-      - name: Say that plain binaries ship, when the step above did not finish
-        if: steps.pgo.outcome != 'success'
-        run: >-
-          toolkit step report
-          --step "build with the profile=failure=the profile step did not finish: a binary it did not replace is the PLAIN build"
-      - name: Upload the optimised arm64 binary for its check
-        id: upload
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pgo-optimised-arm64
-          path: ${{ runner.temp }}/pgo-unchecked
-          retention-days: 3
-          if-no-files-found: ignore
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() }}
-        env:
-          DOWNLOAD: ${{ steps.download.outcome }}
-          PGO: ${{ steps.pgo.outcome }}
-          PGO_CAUSE: ${{ steps.pgo.outputs.cause }}
-          UPLOAD: ${{ steps.upload.outcome }}
-        run: |
-          toolkit step report \
-            --step "download the arm64 profile=$DOWNLOAD=" \
-            --step "build with the profile=$PGO=$PGO_CAUSE" \
-            --step "upload the optimised arm64 binary=$UPLOAD="
-      - name: Upload the binaries and the licence notice
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: prebuilt
-          path: |
-            prebuilt
-            release/THIRD_PARTY_LICENSES.txt
-          retention-days: 3
-          if-no-files-found: error
-      # A report only, after everything that ships: it cannot change a binary, and the job limit has room for its 15
-      # minutes. `release` waits for this job, so it can delay the publish by up to that.
-      - name: Measure plain against PGO (report only)
-        id: measure
-        continue-on-error: true
-        timeout-minutes: 15
-        # --log keeps the copy for the release notes
-        run: >-
-          toolkit step soft --log "$RUNNER_TEMP/pgo-numbers-x86_64.txt" --
-          toolkit rust pgo measure --plain "$RUNNER_TEMP/pgo-plain/x86_64-unknown-linux-gnu/semaffore-plain"
-          --optimised prebuilt/x86_64-unknown-linux-gnu/semaffore --workload .github/pgo-workload.yaml
-      - name: Say that there are no numbers, when measuring did not finish
-        if: steps.measure.outcome == 'failure'
-        run: |
-          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the numbers for the release notes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pgo-numbers-x86_64
-          path: ${{ runner.temp }}/pgo-numbers-x86_64.txt
-          retention-days: 3
-          if-no-files-found: ignore
-
-  # The optimised arm64 binary is cross-built, so nothing has run it yet: it has to answer the training workload on an
-  # arm64 runner. `release` reads the outcome of that step; anything but success (this job failed or was skipped) leaves
-  # the plain arm64 binary. It runs on a dry run too.
-  pgo-arm64-check:
-    name: arm64 optimised binary check
-    needs: [plan, build, dry-run]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.dry-run.result == 'success') }}
-    runs-on: ubuntu-24.04-arm
-    # room for the check (30) and the report after it (15): a job that times out loses the check's outcome
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    outputs:
-      outcome: ${{ steps.check.outcome }}
-      pgo-failed: >-
-        ${{ steps.toolkit.outcome == 'failure' && 'install toolkit: failed, see the step log' || steps.report.outputs.failed }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
-      - name: Install toolkit
-        id: toolkit
-        continue-on-error: true
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      - name: Download the optimised binary
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pgo-optimised-arm64
-          path: ${{ runner.temp }}/pgo-optimised
-      - name: Run the training workload against it
-        id: check
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          toolkit step soft -- rustup toolchain install
-          dir="$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu"
-          toolkit step soft -- toolkit rust pgo check --binary "$dir/semaffore" --workload .github/pgo-workload.yaml
-      - name: Say that the plain arm64 binary ships, when the check did not pass
-        if: steps.check.outcome != 'success' && steps.toolkit.outcome == 'success'
-        run: >-
-          toolkit step report
-          --step "run the training workload against it=failure=the optimised arm64 binary did not pass its check: a release ships the PLAIN build"
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() && steps.toolkit.outcome == 'success' }}
-        env:
-          DOWNLOAD: ${{ steps.download.outcome }}
-          CHECK: ${{ steps.check.outcome }}
-          CHECK_CAUSE: ${{ steps.check.outputs.cause }}
-        run: |
-          toolkit step report \
-            --step "download the optimised binary=$DOWNLOAD=" \
-            --step "run the training workload against it=$CHECK=$CHECK_CAUSE"
-      # A report only, after the check: it cannot change a binary, and the job limit has room for its 15 minutes.
-      # `release` waits for this job, so it can delay the publish by up to that.
-      - name: Measure plain against PGO (report only)
-        id: measure
-        if: steps.check.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 15
-        # --log keeps the copy for the release notes
-        run: >-
-          toolkit step soft --log "$RUNNER_TEMP/pgo-numbers-arm64.txt" --
-          toolkit rust pgo measure --plain "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore-plain"
-          --optimised "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore" --workload .github/pgo-workload.yaml
-      - name: Say that there are no numbers, when measuring did not finish
-        if: steps.measure.outcome == 'failure'
-        run: |
-          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the numbers for the release notes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pgo-numbers-arm64
-          path: ${{ runner.temp }}/pgo-numbers-arm64.txt
-          retention-days: 3
-          if-no-files-found: ignore
 
   # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
   # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's
   # `build` step is replaced by `toolkit release import-binary`; the `before` hook, cargo-about, ran in `build`).
   release:
     name: release
-    needs: [plan, build, create-tag, pgo-arm64-check]
-    # Whatever became of pgo-arm64-check: its result is not tested here, only what it says about the binary.
+    needs: [plan, build, create-tag]
     # create-tag is skipped only when the plan reused the tag that already exists on this commit (a repeated run);
     # otherwise it must have succeeded.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.create-tag.result == 'success' || (needs.create-tag.result == 'skipped' && needs.plan.outputs.create-tag == 'false')) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.dry-run == 'false' && (needs.create-tag.result == 'success' || (needs.create-tag.result == 'skipped' && needs.plan.outputs.create-tag == 'false')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release # deployment branch rule: main only
@@ -788,7 +526,6 @@ jobs:
       images: ${{ steps.images.outputs.images }}
       # id of the draft GitHub Release this run created; verify and publish use this id, never a lookup by tag
       release-id: ${{ steps.draft.outputs.release-id }}
-      pgo-failed: ${{ steps.report.outputs.failed }}
     # One job on purpose: GoReleaser pushes the images and creates the GitHub Release.
     permissions:
       contents: write # create the GitHub Release and upload its files
@@ -816,35 +553,15 @@ jobs:
       - name: Download the binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: prebuilt
+          pattern: prebuilt-*
           path: ${{ runner.temp }}/prebuilt
-      - name: Download the optimised arm64 binary
-        id: download
-        continue-on-error: true
+          merge-multiple: true
+      - name: Download the licence notice
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pgo-optimised-arm64
-          path: ${{ runner.temp }}/pgo-optimised
-      - name: Replace the plain arm64 binary, only when the optimised one passed its check
-        id: adopt
-        env:
-          CHECK: ${{ needs.pgo-arm64-check.outputs.outcome }}
-        run: |
-          toolkit step soft -- toolkit rust pgo adopt --optimised "$RUNNER_TEMP/pgo-optimised" \
-            --prebuilt "$RUNNER_TEMP/prebuilt/prebuilt" --name semaffore --triple aarch64-unknown-linux-gnu \
-            --require-outcome "$CHECK"
-      - name: Name the PGO steps that did not do their work
-        id: report
-        if: ${{ !cancelled() }}
-        env:
-          DOWNLOAD: ${{ steps.download.outcome }}
-          ADOPT: ${{ steps.adopt.outcome }}
-          ADOPT_CAUSE: ${{ steps.adopt.outputs.cause }}
-        run: |
-          toolkit step report \
-            --step "download the optimised arm64 binary=$DOWNLOAD=" \
-            --step "replace the plain arm64 binary=$ADOPT=$ADOPT_CAUSE"
-      # the numbers `build` and `pgo-arm64-check` measured; a platform without them has no rows, and nothing fails
+          name: licence-notice
+          path: ${{ runner.temp }}/licence
+      # the x86_64 numbers `build` measured; without them the notes have no rows, and nothing fails
       - name: Download the plain-against-PGO numbers
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -856,12 +573,12 @@ jobs:
         run: >-
           toolkit release notes-footer
           --title 'Plain against profile-guided build (training workload, shared runners, report only)'
-          --note 'Measured before publishing. A platform whose optimised binary was not adopted ships the plain one.'
+          --note 'Measured before publishing, x86_64 only.'
           --out "$RUNNER_TEMP/release-footer.md" "$RUNNER_TEMP/pgo-numbers/*.txt"
       - name: Put the licence notice in place
         env:
-          PREBUILT: ${{ runner.temp }}/prebuilt
-        run: cp "$PREBUILT/release/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
+          LICENCE: ${{ runner.temp }}/licence
+        run: cp "$LICENCE/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Install GoReleaser (no compiler, no cargo)
         uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
@@ -896,7 +613,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Several tags can point at HEAD (a stable tag on the commit of its -rc): pin the planned tag.
           GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
-          SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt/prebuilt
+          SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt
           TOOLKIT_BINARY_NAME: semaffore
         run: goreleaser release --clean --skip=before --release-footer="$RUNNER_TEMP/release-footer.md"
       # the GitHub Release is still a draft: a failure here stops the run before anything is made public
@@ -1168,7 +885,7 @@ jobs:
   # condition), so a green run always means the release is public (or a dry run built everything).
   outcome:
     name: outcome of the run
-    needs: [plan, pgo-arm64-instrument, pgo-arm64, dry-run, build, pgo-arm64-check, create-tag, release, images, verify, publish, cleanup-staging]
+    needs: [plan, dry-run, build, create-tag, release, images, verify, publish, cleanup-staging]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1193,29 +910,3 @@ jobs:
           R_PUBLISH: ${{ needs.publish.result }}
           R_CLEANUP: ${{ needs.cleanup-staging.result }}
         run: toolkit release outcome
-      # The toolkit guard reads job results only. These are the warnings the PGO steps of each job left
-      # (`toolkit step report`), usually empty; they never fail the run.
-      - name: Repeat the PGO warnings of the jobs
-        if: ${{ always() }}
-        env:
-          PGO_ARM64_INSTRUMENT: ${{ needs.pgo-arm64-instrument.outputs.pgo-failed }}
-          PGO_ARM64_PROFILE: ${{ needs.pgo-arm64.outputs.pgo-failed }}
-          PGO_BUILD: ${{ needs.build.outputs.pgo-failed }}
-          PGO_DRY_RUN: ${{ needs.dry-run.outputs.pgo-failed }}
-          PGO_ARM64_CHECK: ${{ needs.pgo-arm64-check.outputs.pgo-failed }}
-          PGO_RELEASE: ${{ needs.release.outputs.pgo-failed }}
-        run: |
-          toolkit step report \
-            --step "arm64 instrumented build=success=$PGO_ARM64_INSTRUMENT" \
-            --step "arm64 profile=success=$PGO_ARM64_PROFILE" \
-            --step "build=success=$PGO_BUILD" \
-            --step "dry run=success=$PGO_DRY_RUN" \
-            --step "arm64 optimised binary check=success=$PGO_ARM64_CHECK" \
-            --step "release=success=$PGO_RELEASE"
-      # A release ships a plain binary when PGO fails; a dry run is a proof, and it must not pass then. Here and not in
-      # the job that failed: every job still runs, the arm64 check included.
-      - name: Fail a dry run when a PGO step did not do its work
-        if: ${{ always() && needs.plan.outputs.dry-run == 'true' && format('{0}{1}{2}{3}', needs.pgo-arm64-instrument.outputs.pgo-failed, needs.pgo-arm64.outputs.pgo-failed, needs.dry-run.outputs.pgo-failed, needs.pgo-arm64-check.outputs.pgo-failed) != '' }}
-        run: |
-          echo "::error::a PGO step of this dry run did not do its work (see the PGO warnings): a release would ship a PLAIN binary, and the SBOM check of the second snapshot may have read one" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
