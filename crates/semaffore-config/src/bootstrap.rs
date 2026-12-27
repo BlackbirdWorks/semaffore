@@ -414,6 +414,21 @@ pub struct BreakerSettings {
     pub cooldown: Option<Duration>,
 }
 
+/// The cap on the lookup calls that run at once on one connection (`concurrency`).
+///
+/// ```
+/// let cap: semaffore_config::ConcurrencySettings = yaml_serde::from_str("{limit: 64}")?;
+/// assert_eq!(cap.limit, Some(64));
+/// # Ok::<(), yaml_serde::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ConcurrencySettings {
+    /// The most that run at once; 0 or unset is no cap.
+    pub limit: Option<i64>,
+}
+
 /// Tuning of the segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -421,6 +436,8 @@ pub struct BreakerSettings {
 pub struct SegmentTuning {
     /// The circuit breaker.
     pub breaker: Option<BreakerSettings>,
+    /// The cap on lookup calls, an addition over semaphore.
+    pub concurrency: Option<ConcurrencySettings>,
     /// Is semaphore's `breakerCooldown` written? It is removed, and refused.
     #[serde(default, deserialize_with = "written")]
     pub(crate) breaker_cooldown: bool,

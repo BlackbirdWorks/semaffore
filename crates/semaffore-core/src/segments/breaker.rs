@@ -159,6 +159,12 @@ impl Breaker {
         self.machine.load().state
     }
 
+    /// The refusal [`Breaker::admit`] would give at `now`, with nothing changed: no probe is taken.
+    pub(super) fn would_refuse(&self, now: Duration) -> Option<Refusal> {
+        let mut machine = **self.machine.load();
+        machine.allow(now, self.tuning).err()
+    }
+
     // one step of the machine; a step that changes nothing writes nothing
     fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> (R, Option<BreakerState>) {
         let mut current = self.machine.load_full();

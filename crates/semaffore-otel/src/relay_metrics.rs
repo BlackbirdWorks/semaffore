@@ -477,6 +477,7 @@ fn segments(meter: &Meter, registry: &Arc<Registry>) {
             .build();
     }
     events(meter, registry);
+    refusals(meter, registry);
     // semaphore `semaphore_segment_unsupported_format`
     let read = Arc::clone(registry);
     meter
@@ -556,6 +557,25 @@ fn events(meter: &Meter, registry: &Arc<Registry>) {
                             KeyValue::new("semaphore.segment.breaker.state", state),
                         ],
                     );
+                }
+            }
+        })
+        .build();
+}
+
+/// Lookups refused by the cap on the calls of their connection; a series shows from its first refusal on.
+fn refusals(meter: &Meter, registry: &Arc<Registry>) {
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_counter("semaffore.segment.concurrency.refused")
+        .with_unit("{lookup}")
+        .with_description(
+            "Lookups not sent to the store because the connection had its limit of calls out",
+        )
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                if counts.refused > 0 {
+                    observer.observe(counts.refused, &[KeyValue::new(CONNECTION, connection)]);
                 }
             }
         })

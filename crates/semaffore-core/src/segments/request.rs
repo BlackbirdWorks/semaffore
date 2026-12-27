@@ -1,9 +1,11 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
 use super::breaker;
+use super::call::Admitted;
+use super::gate::Gate;
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
-    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump,
+    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why, bump,
     flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
     spans::count_u64,
 };
@@ -27,6 +29,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::sync::OwnedSemaphorePermit;
 
 /// Up to this many answers are kept in a list and found by a scan, as semaphore's `smallBatch`: the few lookups of one
 /// flag cost no hashed collection.
@@ -324,7 +327,7 @@ pub(super) enum Slot {
 
 impl Prefetched {
     // once for each segment, however many of its ids were refused
-    fn note_refused(&mut self, name: &str, seg: &LookupSegment, why: breaker::Refusal) {
+    fn note_refused(&mut self, name: &str, seg: &LookupSegment, why: Why) {
         if self.refused.iter().any(|refused| refused.segment == name) {
             return;
         }
@@ -338,10 +341,16 @@ impl Prefetched {
 
 /// Why the store was not asked: the first refused segment with its breaker, and the names of all of them.
 fn describe_refused(span: &mut Child, refused: &[Refused]) {
-    let Some(first) = refused.first() else {
+    let opened: Vec<(&Refused, breaker::Refusal)> = refused
+        .iter()
+        .filter_map(|refused| match refused.why {
+            Why::Open(why) => Some((refused, why)),
+            Why::Capped(_) => None,
+        })
+        .collect();
+    let Some(&(first, why)) = opened.first() else {
         return;
     };
-    let why = &first.why;
     let millis = |d: Duration| Attr::Int(i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let text = |word: &str| Attr::Str(word.to_owned());
     span.set("semaphore.segment.name", text(&first.segment));
@@ -368,7 +377,73 @@ fn describe_refused(span: &mut Child, refused: &[Refused]) {
     }
     span.set(
         "semaphore.segment.breaker.segments",
-        Attr::Strs(refused.iter().map(|r| r.segment.clone()).collect()),
+        Attr::Strs(opened.iter().map(|(r, _)| r.segment.clone()).collect()),
+    );
+}
+
+/// The cap that refused, and the connection it is of: the first one. No segment, id or key.
+fn describe_capped(span: &mut Child, connection: &str, limit: usize) {
+    span.set(
+        "semaphore.segment.concurrency.limit",
+        Attr::Int(i64::try_from(limit).unwrap_or(i64::MAX)),
+    );
+    span.set(
+        "semaphore.segment.concurrency.connection",
+        Attr::Str(connection.to_owned()),
+    );
+}
+
+/// What [`Segments::admit`] is asked under.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asking {
+    now: Duration,
+    traced: bool,
+    /// Every place under the cap of the connection is taken.
+    full: bool,
+}
+
+/// The place of a call under `gate`: none with no cap; the limit when `full` was seen or every place is now taken.
+fn place(
+    gate: Option<&Gate>,
+    full: bool,
+    connection: &str,
+    now: Duration,
+) -> Result<Option<OwnedSemaphorePermit>, usize> {
+    let Some(gate) = gate else {
+        return Ok(None);
+    };
+    let place = if full {
+        gate.refuse(connection, now);
+        None
+    } else {
+        gate.enter(connection, now)
+    };
+    place.map(Some).ok_or_else(|| gate.limit())
+}
+
+/// One miss that is not sent: answered by the `onError` of its segment, as are those that wait for it.
+fn refuse(miss: &Miss, seg: &LookupSegment, why: Why, out: &mut Prefetched, traced: bool) {
+    // not a miss that goes to the store (semaphore counts it as short circuited)
+    out.tally.misses = out.tally.misses.saturating_sub(1);
+    out.tally.failed = true;
+    out.tally.note_class(poll::Class::Other);
+    if traced {
+        out.note_refused(&miss.segment, seg, why);
+    }
+    if let Some(lead) = &miss.lead {
+        lead.publish(Told {
+            failed: true,
+            class: Some(poll::Class::Other),
+            // the reasons of semaphore know no cap: its refusals have a counter of their own
+            reason: matches!(why, Why::Open(_)).then_some(UnknownReason::CircuitOpen),
+            refusal: Some(why),
+            ..Told::answered(SegmentState::Unknown)
+        });
+    }
+    out.answers.insert(
+        &miss.segment,
+        miss.raw,
+        after_call(resolve(seg.spec.on_error, SegmentState::Unknown), true),
     );
 }
 
@@ -446,18 +521,30 @@ impl Segments {
     fn describe(&self, span: &mut Child, out: &Prefetched, lookups: usize) {
         let tally = &out.tally;
         // one description: a breaker that refused is told before what a call of another segment met
-        let breaker = !out.refused.is_empty();
+        let breaker = out.refused.iter().any(|r| matches!(r.why, Why::Open(_)));
         if breaker {
             span.fail("segment breaker open");
             describe_refused(span, &out.refused);
         }
-        let result = if tally.timed_out {
+        let capped = out.refused.iter().find_map(|r| match r.why {
+            Why::Capped(limit) => Some((r.connection.as_str(), limit)),
+            Why::Open(_) => None,
+        });
+        if let Some((connection, limit)) = capped {
             if !breaker {
+                span.fail("segment lookup concurrency limit");
+            }
+            describe_capped(span, connection, limit);
+        }
+        // the status is told by now: what follows only names the result
+        let told = !out.refused.is_empty();
+        let result = if tally.timed_out {
+            if !told {
                 span.fail("timeout");
             }
             "timeout"
         } else if tally.failed {
-            if !breaker {
+            if !told {
                 span.fail("segment lookups failed");
             }
             "failed"
@@ -571,10 +658,27 @@ impl Segments {
             }
         }
         let mut calls = Vec::new();
-        for misses in by_connection.into_values() {
-            let (misses, permits) = self.admit(misses, now, out, trace.is_on());
-            if !misses.is_empty() {
-                calls.push(self.start(misses, permits, now, trace));
+        for (connection, misses) in by_connection {
+            let gate = self.gate(&misses);
+            // looked at first: a breaker asked under a full cap would turn half open for a probe that is never sent
+            let full = gate.is_some_and(Gate::full);
+            let asking = Asking {
+                now,
+                traced: trace.is_on(),
+                full,
+            };
+            let (misses, permits) = self.admit(misses, out, asking);
+            if misses.is_empty() {
+                continue;
+            }
+            // after the breakers: what an open one refuses takes no place under the cap
+            match place(gate, full, connection, now) {
+                Ok(place) => {
+                    let admitted = Admitted { permits, place };
+                    calls.push(self.start(misses, admitted, now, trace));
+                }
+                // the permits of the breakers drop with nothing recorded: a refusal here is no failure of the store
+                Err(limit) => self.refuse_capped(misses, limit, out, trace.is_on()),
             }
         }
         for got in join_all(calls).await {
@@ -604,6 +708,9 @@ impl Segments {
             }
             if let Some(reason) = told.reason {
                 seg.state.count_unknown(reason);
+            }
+            if matches!(told.refusal, Some(Why::Capped(_))) {
+                seg.state.count_refused();
             }
             if let Some(why) = told.refusal.filter(|_| trace.is_on()) {
                 out.note_refused(&miss.segment, seg, why);
@@ -744,13 +851,12 @@ impl Segments {
     }
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
-    /// `onError` and are not sent.
+    /// `onError` and are not sent. Under a full cap nothing is sent: a breaker only says whether it refuses.
     pub(super) fn admit<'w>(
         &self,
         misses: Vec<Miss<'w>>,
-        now: Duration,
         out: &mut Prefetched,
-        traced: bool,
+        asking: Asking,
     ) -> (Vec<Miss<'w>>, Vec<Permit>) {
         let mut permits: Vec<Permit> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
@@ -762,7 +868,10 @@ impl Segments {
                 self.revive(seg);
                 let (generation, refusal, entered) =
                     seg.breaker.as_ref().map_or((None, None, None), |b| {
-                        let (admitted, entered) = b.admit(now);
+                        if asking.full {
+                            return (None, b.would_refuse(asking.now), None);
+                        }
+                        let (admitted, entered) = b.admit(asking.now);
                         (admitted.ok(), admitted.err(), entered)
                     });
                 if let Some(entered) = entered {
@@ -784,30 +893,29 @@ impl Segments {
                 admitted.push(miss);
                 continue;
             }
-            // not a miss that goes to the store (semaphore counts it as short circuited)
-            out.tally.misses = out.tally.misses.saturating_sub(1);
-            out.tally.failed = true;
-            out.tally.note_class(poll::Class::Other);
             seg.state.count_unknown(UnknownReason::CircuitOpen);
-            if let Some(why) = refusal.filter(|_| traced) {
-                out.note_refused(name, seg, why);
+            if let Some(why) = refusal {
+                refuse(&miss, seg, Why::Open(why), out, asking.traced);
             }
-            if let Some(lead) = &miss.lead {
-                lead.publish(Told {
-                    failed: true,
-                    class: Some(poll::Class::Other),
-                    reason: Some(UnknownReason::CircuitOpen),
-                    refusal,
-                    ..Told::answered(SegmentState::Unknown)
-                });
-            }
-            out.answers.insert(
-                &miss.segment,
-                miss.raw,
-                after_call(resolve(seg.spec.on_error, SegmentState::Unknown), true),
-            );
         }
         (admitted, permits)
+    }
+
+    /// The cap of the connection of these misses; `None` with no cap, or with no miss.
+    fn gate(&self, misses: &[Miss]) -> Option<&Gate> {
+        let limit = self.call.concurrency()?;
+        let seg = misses.first().and_then(|m| self.lookups.get(&m.segment))?;
+        Some(seg.state.cap(limit))
+    }
+
+    /// Answer the misses of a connection that has `limit` calls out by their `onError`: the store is not asked.
+    fn refuse_capped(&self, misses: Vec<Miss>, limit: usize, out: &mut Prefetched, traced: bool) {
+        for miss in misses {
+            if let Some(seg) = self.lookups.get(&miss.segment) {
+                seg.state.count_refused();
+                refuse(&miss, seg, Why::Capped(limit), out, traced);
+            }
+        }
     }
 
     /// The commands of a call: a set segment is one `SMISMEMBER` per 1000 ids (and an `EXISTS` of its key first when a
@@ -979,7 +1087,7 @@ mod tests {
             lead.publish(Told {
                 failed: true,
                 reason: Some(UnknownReason::CircuitOpen),
-                refusal: Some(why),
+                refusal: Some(Why::Open(why)),
                 ..Told::answered(SegmentState::Unknown)
             });
             round.await;
@@ -989,6 +1097,6 @@ mod tests {
             .iter()
             .map(|r| (r.segment.as_str(), r.why))
             .collect();
-        assert_eq!(told, [("s", why)]);
+        assert_eq!(told, [("s", Why::Open(why))]);
     }
 }

@@ -344,6 +344,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
 | `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`) |
+| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency`; not counted in `semaffore.segment.unknown` |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
 
 A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
@@ -432,6 +433,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The circuit breaker settings are a sub-object, `segments.resolver.default.breaker` (`enabled`, `failures`,
   `cooldown`), in place of semaphore's `breakerFailures`, `breakerCooldown` and `noBreaker`. A file that uses one of the
   old keys is refused, and the refusal names the replacement. Decided by the maintainer on 2026-12-26.
+- `segments.resolver.default.concurrency` is an addition of this relay: `limit` caps the lookup calls that run at once
+  on one segment connection (0 or unset: no cap). A call over it does not wait: its lookups follow `onError` with
+  `STORE_ERROR`. Lookups that share a running call take no place, and a refusal does not count for the breaker.
+  One warn line says when refusals begin; one info line when a call is let through 10 s or more after the last one.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
