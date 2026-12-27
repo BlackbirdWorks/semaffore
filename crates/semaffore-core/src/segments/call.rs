@@ -4,8 +4,8 @@
 //! One task for each store call, at most one for a `(segment, id)` of one generation, and none for a cache hit.
 //!
 //! [`ConnStates`](super::ConnStates) owns the tasks, so that a stop waits for them and ends what outlives its bound. Each ends at the call bound, so the
-//! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. There is no count limit,
-//! as in semaphore (its `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
+//! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. By default there is no count
+//! limit, as in semaphore; `segments.resolver.default.concurrency` sets one for each connection (semaphore's `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -95,6 +95,11 @@ impl Segments {
                 lead: miss.lead,
             });
         }
+        // the misses are of one connection: the state of any of their segments is its state
+        let counted = store
+            .as_ref()
+            .and_then(|_| asked.first())
+            .map(|asked| Arc::clone(&asked.segment));
         let call = Call {
             store,
             commands,
@@ -109,9 +114,6 @@ impl Segments {
         };
         // a panic is logged and leaves the lookups without an answer, as a stop that ends the call does
         let end = self.states.end.clone();
-        // the misses are of one connection: the state of any of their segments is its state
-        let asked = call.store.as_ref().and_then(|_| call.asked.first());
-        let counted = asked.map(|asked| Arc::clone(&asked.segment));
         let run = async move {
             let ended = guarded("segment lookup", end.run_until_cancelled(call.run())).await;
             if ended.is_none()

@@ -9,10 +9,11 @@ use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_core::{
     Attr, BoxFuture, BreakerTuning, CallBound, Command, ConnStates, ConnectionCounts, Parent,
-    Prefetched, Reply, SegmentSetup, Segments, Span, SpanEnd, SpanKind, Store, StoreError,
+    Prefetched, Reply, SegmentSetup, Segments, Span, SpanEnd, SpanKind, Store, StoreError, Ticker,
     TimerWaiter, Trace, connection_counts,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -103,6 +104,7 @@ struct Rig {
     states: ConnStates,
     setup: SegmentSetup,
     segments: Arc<Segments>,
+    clock: Arc<ManualTicker>,
 }
 
 impl Rig {
@@ -129,13 +131,15 @@ fn rig_with(limit: usize, breaker: Option<BreakerTuning>) -> Rig {
     let call = CallBound::new(None, Arc::new(TimerWaiter))
         .with_concurrency(NonZeroUsize::new(limit))
         .with_breaker(breaker);
+    let clock = Arc::new(ManualTicker::default());
+    let ticker: Arc<dyn Ticker> = Arc::<ManualTicker>::clone(&clock);
     let setup = SegmentSetup {
         stores: BTreeMap::from([
             ("c".to_owned(), Arc::clone(&dynamic)),
             ("d".to_owned(), dynamic),
         ]),
         prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
+        clock: ticker,
         lru: None,
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
@@ -148,6 +152,7 @@ fn rig_with(limit: usize, breaker: Option<BreakerTuning>) -> Rig {
         states,
         setup,
         segments,
+        clock,
     }
 }
 
@@ -331,6 +336,63 @@ async fn a_refusal_is_no_failure_for_the_breaker() {
     rig.states.calls_ended().await;
     rig.store.open.store(true, Ordering::SeqCst);
     assert_eq!(ask(&rig.segments, "s", "e").await, OTHER);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_cap_takes_no_probe_from_a_breaker() {
+    struct Case {
+        name: &'static str,
+        advance: Duration,
+        /// Refused by the cap, then the changes of the breakers to closed, open and half open.
+        want: (u64, [u64; 3]),
+    }
+
+    let cooldown = Duration::from_secs(5);
+    let rig = rig_with(1, Some(BreakerTuning::new(Some(1), Some(cooldown))));
+    rig.store.open.store(true, Ordering::SeqCst);
+    rig.store.fails.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&rig.segments, "s", "a").await, REFUSED, "it opens");
+    rig.states.calls_ended().await;
+    rig.store.fails.store(false, Ordering::SeqCst);
+    rig.store.open.store(false, Ordering::SeqCst);
+    leave(&rig, "t", "alice").await;
+    rig.store.began(2).await;
+
+    let cases = [
+        Case {
+            name: "open: the breaker refuses, not the cap",
+            advance: Duration::ZERO,
+            want: (0, [0, 1, 0]),
+        },
+        Case {
+            name: "a due probe: the cap refuses, and the breaker stays open",
+            advance: cooldown,
+            want: (1, [0, 1, 0]),
+        },
+    ];
+    let changes = || {
+        let mut counts = [0; 3];
+        for (slot, (_, n)) in counts.iter_mut().zip(rig.counts("c").transitions()) {
+            *slot = n;
+        }
+        (rig.refused(), counts)
+    };
+    for case in cases {
+        rig.clock.advance(case.advance);
+        assert_eq!(ask(&rig.segments, "s", "b").await, REFUSED, "{}", case.name);
+        assert_eq!(
+            (rig.store.calls(), changes()),
+            (2, case.want),
+            "{}",
+            case.name
+        );
+    }
+
+    rig.store.gate.add_permits(1);
+    rig.states.calls_ended().await;
+    rig.store.open.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&rig.segments, "s", "c").await, OTHER, "the probe");
+    assert_eq!(changes(), (1, [1, 1, 1]));
 }
 
 /// What the `segmentLookups` span was told.

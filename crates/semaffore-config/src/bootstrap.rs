@@ -415,6 +415,12 @@ pub struct BreakerSettings {
 }
 
 /// The cap on the lookup calls that run at once on one connection (`concurrency`).
+///
+/// ```
+/// let cap: semaffore_config::ConcurrencySettings = yaml_serde::from_str("{limit: 64}")?;
+/// assert_eq!(cap.limit, Some(64));
+/// # Ok::<(), yaml_serde::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]

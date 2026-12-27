@@ -2,6 +2,7 @@
 
 use super::breaker;
 use super::call::Admitted;
+use super::gate::Gate;
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
     Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why, bump,
@@ -392,6 +393,34 @@ fn describe_capped(span: &mut Child, connection: &str, limit: usize) {
     );
 }
 
+/// What [`Segments::admit`] is asked under.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asking {
+    now: Duration,
+    traced: bool,
+    /// Every place under the cap of the connection is taken.
+    full: bool,
+}
+
+/// The place of a call under `gate`: none with no cap; the limit when `full` was seen or every place is now taken.
+fn place(
+    gate: Option<&Gate>,
+    full: bool,
+    connection: &str,
+    now: Duration,
+) -> Result<Option<OwnedSemaphorePermit>, usize> {
+    let Some(gate) = gate else {
+        return Ok(None);
+    };
+    let place = if full {
+        gate.refuse(connection, now);
+        None
+    } else {
+        gate.enter(connection, now)
+    };
+    place.map(Some).ok_or_else(|| gate.limit())
+}
+
 /// One miss that is not sent: answered by the `onError` of its segment, as are those that wait for it.
 fn refuse(miss: &Miss, seg: &LookupSegment, why: Why, out: &mut Prefetched, traced: bool) {
     // not a miss that goes to the store (semaphore counts it as short circuited)
@@ -630,18 +659,26 @@ impl Segments {
         }
         let mut calls = Vec::new();
         for (connection, misses) in by_connection {
-            let (mut misses, permits) = self.admit(misses, now, out, trace.is_on());
+            let gate = self.gate(&misses);
+            // looked at first: a breaker asked under a full cap would turn half open for a probe that is never sent
+            let full = gate.is_some_and(Gate::full);
+            let asking = Asking {
+                now,
+                traced: trace.is_on(),
+                full,
+            };
+            let (misses, permits) = self.admit(misses, out, asking);
+            if misses.is_empty() {
+                continue;
+            }
             // after the breakers: what an open one refuses takes no place under the cap
-            match self.place(connection, &misses, now) {
-                Ok(place) if !misses.is_empty() => {
+            match place(gate, full, connection, now) {
+                Ok(place) => {
                     let admitted = Admitted { permits, place };
                     calls.push(self.start(misses, admitted, now, trace));
                 }
-                Ok(_) => {}
                 // the permits of the breakers drop with nothing recorded: a refusal here is no failure of the store
-                Err(limit) => {
-                    self.refuse_capped(std::mem::take(&mut misses), limit, out, trace.is_on());
-                }
+                Err(limit) => self.refuse_capped(misses, limit, out, trace.is_on()),
             }
         }
         for got in join_all(calls).await {
@@ -814,13 +851,12 @@ impl Segments {
     }
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
-    /// `onError` and are not sent.
+    /// `onError` and are not sent. Under a full cap nothing is sent: a breaker only says whether it refuses.
     pub(super) fn admit<'w>(
         &self,
         misses: Vec<Miss<'w>>,
-        now: Duration,
         out: &mut Prefetched,
-        traced: bool,
+        asking: Asking,
     ) -> (Vec<Miss<'w>>, Vec<Permit>) {
         let mut permits: Vec<Permit> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
@@ -832,7 +868,10 @@ impl Segments {
                 self.revive(seg);
                 let (generation, refusal, entered) =
                     seg.breaker.as_ref().map_or((None, None, None), |b| {
-                        let (admitted, entered) = b.admit(now);
+                        if asking.full {
+                            return (None, b.would_refuse(asking.now), None);
+                        }
+                        let (admitted, entered) = b.admit(asking.now);
                         (admitted.ok(), admitted.err(), entered)
                     });
                 if let Some(entered) = entered {
@@ -856,28 +895,17 @@ impl Segments {
             }
             seg.state.count_unknown(UnknownReason::CircuitOpen);
             if let Some(why) = refusal {
-                refuse(&miss, seg, Why::Open(why), out, traced);
+                refuse(&miss, seg, Why::Open(why), out, asking.traced);
             }
         }
         (admitted, permits)
     }
 
-    /// The place of the call of these misses under the cap of their connection: none with no cap, or with nothing to
-    /// send; the limit when every place is taken.
-    fn place(
-        &self,
-        connection: &str,
-        misses: &[Miss],
-        now: Duration,
-    ) -> Result<Option<OwnedSemaphorePermit>, usize> {
-        let Some(limit) = self.call.concurrency() else {
-            return Ok(None);
-        };
-        let Some(seg) = misses.first().and_then(|m| self.lookups.get(&m.segment)) else {
-            return Ok(None);
-        };
-        let place = seg.state.cap(limit).enter(connection, now);
-        place.map(Some).ok_or_else(|| limit.get())
+    /// The cap of the connection of these misses; `None` with no cap, or with no miss.
+    fn gate(&self, misses: &[Miss]) -> Option<&Gate> {
+        let limit = self.call.concurrency()?;
+        let seg = misses.first().and_then(|m| self.lookups.get(&m.segment))?;
+        Some(seg.state.cap(limit))
     }
 
     /// Answer the misses of a connection that has `limit` calls out by their `onError`: the store is not asked.
