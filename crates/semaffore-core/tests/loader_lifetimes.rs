@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use semaffore_core::{
@@ -22,13 +22,19 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Files by key.
+/// Files by key, and how the store fails for some of them.
 #[derive(Default)]
-struct Files(Mutex<BTreeMap<String, String>>);
+struct Files {
+    held: Mutex<BTreeMap<String, String>>,
+    /// Keys whose reads are not started: they never end.
+    unstarted: Mutex<BTreeSet<String>>,
+    /// Keys that cannot be listed.
+    unlisted: Mutex<BTreeSet<String>>,
+}
 
 impl Files {
     fn put(&self, key: &str, body: &str) {
-        lock(&self.0).insert(key.to_owned(), body.to_owned());
+        lock(&self.held).insert(key.to_owned(), body.to_owned());
     }
 }
 
@@ -36,7 +42,10 @@ struct Shared(Arc<Files>);
 
 impl Source for Shared {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        let found: Vec<ObjectInfo> = lock(&self.0.0)
+        if lock(&self.0.unlisted).contains(prefix) {
+            return Box::pin(async { Err(SourceError::failed("unreachable")) });
+        }
+        let found: Vec<ObjectInfo> = lock(&self.0.held)
             .iter()
             .filter(|(key, _)| key.starts_with(prefix))
             .map(|(key, body)| ObjectInfo {
@@ -50,7 +59,10 @@ impl Source for Shared {
     }
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        let found = lock(&self.0.0).get(key).map(|body| Object {
+        if lock(&self.0.unstarted).contains(key) {
+            return Box::pin(async { Err(SourceError::NotStarted) });
+        }
+        let found = lock(&self.0.held).get(key).map(|body| Object {
             key: key.to_owned(),
             version: Version::new(body.clone()),
             body: body.clone().into_bytes(),
@@ -139,5 +151,41 @@ async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
             file.file == "c/sets/a.yaml" && file.reason.starts_with("flags c/flags/shared.yaml: ")
         });
         assert!(refused, "pass {pass}: {:?}", report.place.invalid);
+    }
+}
+
+/// A read that never ended is remembered while a flag set names the file, and no longer: a flag set that names it later,
+/// when the store cannot list it, is served without it like any other file that is not given.
+#[tokio::test]
+async fn an_unfinished_read_is_forgotten_when_no_flag_set_names_the_file() {
+    let files = Arc::new(Files::default());
+    files.put(
+        "sets/a.yaml",
+        "public: true\nflags:\n  - {key: flags/other.yaml}\n  - {key: flags/shared.yaml}\n",
+    );
+    files.put("flags/shared.yaml", ON);
+    files.put("flags/other.yaml", OTHER);
+    files.put("flags/third.yaml", THIRD);
+    lock(&files.unstarted).insert("flags/shared.yaml".to_owned());
+    let (mut relay, registry, _status) = relay(&files);
+    relay.pass().await;
+    assert_eq!(served(&registry, "a"), Vec::<String>::new());
+
+    files.put(
+        "sets/a.yaml",
+        "public: true\nflags:\n  - {key: flags/other.yaml}\n",
+    );
+    relay.pass().await;
+    assert_eq!(served(&registry, "a"), ["other"]);
+
+    lock(&files.unlisted).insert("flags/shared.yaml".to_owned());
+    files.put(
+        "sets/b.yaml",
+        "public: true\nflags:\n  - {key: flags/third.yaml}\n  - {key: flags/shared.yaml}\n",
+    );
+    for pass in 1..=2 {
+        relay.pass().await;
+
+        assert_eq!(served(&registry, "b"), ["third"], "pass {pass}");
     }
 }

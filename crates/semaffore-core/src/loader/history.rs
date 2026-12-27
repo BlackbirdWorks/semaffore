@@ -93,10 +93,15 @@ impl History {
         self.0.get(id) == Some(&Mark::Unfinished)
     }
 
-    /// The end of a full pass: an ended mark of a file it did not look at goes. An unfinished one stays.
-    pub(super) fn retain_named(&mut self, named: &BTreeSet<ObjectId>) {
+    /// The end of a full pass: the mark of a file it did not look at goes. An unfinished one stays while `named` says
+    /// that a flag set still names the file: the pass need not have looked at it.
+    pub(super) fn retain_named(
+        &mut self,
+        looked_at: &BTreeSet<ObjectId>,
+        named: impl Fn(&ObjectId) -> bool,
+    ) {
         self.0
-            .retain(|id, mark| *mark == Mark::Unfinished || named.contains(id));
+            .retain(|id, mark| looked_at.contains(id) || (*mark == Mark::Unfinished && named(id)));
     }
 
     /// A complete listing of `prefix` no longer names them: they are not asked for again, so nothing else ends their

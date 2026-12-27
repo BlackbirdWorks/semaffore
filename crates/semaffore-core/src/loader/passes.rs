@@ -184,6 +184,38 @@ impl UnreadConnections {
     }
 }
 
+/// The files that the entries of the flag sets name, by key or by prefix.
+struct NamedFiles<'a> {
+    keys: BTreeSet<(&'a str, &'a str)>,
+    prefixes: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> NamedFiles<'a> {
+    fn of(defs: &'a [SetDef]) -> Self {
+        let mut keys = BTreeSet::new();
+        let mut prefixes = Vec::new();
+        for def in defs {
+            for entry in def.entries.iter().chain(&def.segment_entries) {
+                let connection = entry.connection.as_deref().unwrap_or(&def.connection);
+                if let Some(key) = entry.key.as_deref() {
+                    keys.insert((connection, key));
+                } else {
+                    prefixes.push((connection, entry.prefix.as_deref().unwrap_or_default()));
+                }
+            }
+        }
+        Self { keys, prefixes }
+    }
+
+    fn holds(&self, (connection, key): &ObjectId) -> bool {
+        self.keys.contains(&(connection.as_str(), key.as_str()))
+            || self
+                .prefixes
+                .iter()
+                .any(|(of, prefix)| of == connection && key.starts_with(prefix))
+    }
+}
+
 /// What lives for one pass: made anew by `Loader::begin_pass`, read by `/info` and the lane until the next one.
 pub(super) struct PassState {
     /// The problems of the pass by the name of the file.
@@ -415,7 +447,7 @@ impl Loader {
     }
 
     /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
-    pub(super) fn forget_untouched(&mut self) {
+    pub(super) fn forget_untouched(&mut self, defs: &[SetDef]) {
         let mut touched = std::mem::take(&mut self.pass.touched);
         touched.extend(
             self.restored_records
@@ -425,7 +457,10 @@ impl Loader {
         );
         let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
         touched.extend(taken.flatten().map(|copy| copy.id.clone()));
-        self.reads.history.retain_named(&touched);
+        let named = NamedFiles::of(defs);
+        self.reads
+            .history
+            .retain_named(&touched, |id| named.holds(id));
         let set_files = &self.set_files;
         self.objects
             .retain_touched(&touched, |id| set_files.contains_key(id));
@@ -700,7 +735,7 @@ impl Loader {
         self.forget_sets(&names);
         self.drop_unlisted_builds();
         self.forget_files(&defs);
-        self.forget_untouched();
+        self.forget_untouched(&defs);
         Self::refresh_segments(states.iter()).await;
         let served = by_name(&states);
         let flags = served.values().map(|s| s.flags.len()).sum();
