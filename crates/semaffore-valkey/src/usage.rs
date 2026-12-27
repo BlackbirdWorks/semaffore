@@ -159,6 +159,8 @@ pub struct ValkeyUsageSink {
     markers: Mutex<MarkerState>,
     /// True until the retentions note is written (Go `Engine.announce`).
     announce: AtomicBool,
+    /// The deadline of the last flush that tried the note: all chunks of one flush have the same one.
+    announced_by: Mutex<Option<tokio::time::Instant>>,
 }
 
 /// One transaction whose answer was lost: the key and id of its marker and when it was sent (Go `attempt`).
@@ -257,6 +259,7 @@ impl ValkeyUsageSink {
             attempts: Mutex::new(HashMap::new()),
             markers: Mutex::new(MarkerState::default()),
             announce: AtomicBool::new(true),
+            announced_by: Mutex::new(None),
         }
     }
 
@@ -405,6 +408,30 @@ impl ValkeyUsageSink {
         }
     }
 
+    /// [`Self::announce`] inside a flush that ends at `deadline`: once in that flush, and for no more than half of the
+    /// time it has left, so that a note that gets no answer leaves the chunks the rest. Dropped at that point the note
+    /// stays due: the flag is not left cleared by a write that never ended.
+    async fn announce_by(&self, deadline: tokio::time::Instant, now: i64) {
+        let tried = self
+            .announced_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(deadline);
+        if tried == Some(deadline) {
+            return;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let share = deadline
+            .checked_sub(left.checked_div(2).unwrap_or_default())
+            .unwrap_or(deadline);
+        if tokio::time::timeout_at(share, self.announce(now))
+            .await
+            .is_err()
+        {
+            self.announce.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// A marker for chunk `index` of `flag_set`: a unique id on a key of its own; chunk 0 keeps the key of an unchunked
     /// set, the others add `-<index>` (Go `newMarker`).
     fn new_marker(&self, flag_set: &str, index: usize) -> Marker {
@@ -503,61 +530,16 @@ impl UsageSink for ValkeyUsageSink {
         records: &'a [UsageRecord],
         index: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
-        Box::pin(async move {
-            let Some(first) = records.first() else {
-                return Ok(());
-            };
-            let now = (self.now)();
-            self.announce(now).await;
-            let mut marker = self
-                .marker_due(now)
-                .then(|| self.new_marker(&first.flag_set, index));
-            let mut built = self.commands(&first.flag_set, records, now, marker.as_ref());
-            let mut result = self.store.transaction(&built.ops).await;
-            if marker.is_some()
-                && matches!(&result, Err(WriteError::Refused { code, command })
-                    if code == "NOPERM" && command.as_deref() == Some("set"))
-            {
-                self.note_marker(false, true, now);
-                marker = None;
-                built = self.commands(&first.flag_set, records, now, None);
-                result = self.store.transaction(&built.ops).await;
-            }
-            match result {
-                Ok(replies) => {
-                    let mut refused = replies;
-                    // a marker refused at run time (Go `markerDenied`): the counts are in, the marker is not
-                    if marker.is_some() {
-                        let denied = refused
-                            .last()
-                            .is_some_and(|r| r.as_deref() == Some("NOPERM"));
-                        self.note_marker(false, denied, now);
-                        if denied {
-                            refused.pop();
-                        }
-                    }
-                    let lost = lost_uses(&built, &refused);
-                    if refused.iter().any(Option::is_some) {
-                        tracing::warn!(
-                            refused = refused.iter().flatten().count(),
-                            lost,
-                            "the usage store applied a transaction but refused some of its commands"
-                        );
-                    }
-                    if lost > 0 {
-                        Err(UsageError::PartlyRefused(lost))
-                    } else {
-                        Ok(())
-                    }
-                }
-                Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
-                Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
-                Err(WriteError::Owed) => Err(UsageError::Unavailable),
-                Err(WriteError::Lost) => Err(marker.map_or(UsageError::Unavailable, |marker| {
-                    UsageError::Lost(self.open_attempt(marker, now))
-                })),
-            }
-        })
+        Box::pin(self.write(records, index, None))
+    }
+
+    fn export_by<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(self.write(records, index, Some(deadline)))
     }
 
     fn abandon(&self, attempt: AttemptId) {
@@ -605,6 +587,71 @@ impl UsageSink for ValkeyUsageSink {
 }
 
 impl ValkeyUsageSink {
+    /// One chunk as one transaction, waited for no longer than `deadline`.
+    async fn write(
+        &self,
+        records: &[UsageRecord],
+        index: usize,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), UsageError> {
+        let Some(first) = records.first() else {
+            return Ok(());
+        };
+        let now = (self.now)();
+        match deadline {
+            Some(at) => self.announce_by(at, now).await,
+            None => self.announce(now).await,
+        }
+        let mut marker = self
+            .marker_due(now)
+            .then(|| self.new_marker(&first.flag_set, index));
+        let mut built = self.commands(&first.flag_set, records, now, marker.as_ref());
+        let mut result = self.store.transaction_by(&built.ops, deadline).await;
+        if marker.is_some()
+            && matches!(&result, Err(WriteError::Refused { code, command })
+                if code == "NOPERM" && command.as_deref() == Some("set"))
+        {
+            self.note_marker(false, true, now);
+            marker = None;
+            built = self.commands(&first.flag_set, records, now, None);
+            result = self.store.transaction_by(&built.ops, deadline).await;
+        }
+        match result {
+            Ok(replies) => {
+                let mut refused = replies;
+                // a marker refused at run time (Go `markerDenied`): the counts are in, the marker is not
+                if marker.is_some() {
+                    let denied = refused
+                        .last()
+                        .is_some_and(|r| r.as_deref() == Some("NOPERM"));
+                    self.note_marker(false, denied, now);
+                    if denied {
+                        refused.pop();
+                    }
+                }
+                let lost = lost_uses(&built, &refused);
+                if refused.iter().any(Option::is_some) {
+                    tracing::warn!(
+                        refused = refused.iter().flatten().count(),
+                        lost,
+                        "the usage store applied a transaction but refused some of its commands"
+                    );
+                }
+                if lost > 0 {
+                    Err(UsageError::PartlyRefused(lost))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
+            Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
+            Err(WriteError::Owed) => Err(UsageError::Unavailable),
+            Err(WriteError::Lost) => Err(marker.map_or(UsageError::Unavailable, |marker| {
+                UsageError::Lost(self.open_attempt(marker, now))
+            })),
+        }
+    }
+
     fn close(&self, attempt: AttemptId) {
         self.attempts
             .lock()
