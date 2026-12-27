@@ -65,10 +65,11 @@ impl Advertised {
     ///
     /// let stream = Advertised::new("https://flags.example.com/", Some(9));
     /// let written = serde_json::to_string(&stream.of(Some(b"a key*")))?;
-    /// assert_eq!(
-    ///     written,
-    ///     r#"{"type":"sse","url":"https://flags.example.com/stream/v1/sse/flag/change?apiKey=a+key%2A","inactivityDelaySec":9}"#
+    /// let expected = format!(
+    ///     r#"{{"type":"sse","url":"https://flags.example.com/stream/v1/sse/flag/change?apiKey={}","inactivityDelaySec":9}}"#,
+    ///     "a+key%2A",
     /// );
+    /// assert_eq!(written, expected);
     /// # Ok::<(), serde_json::Error>(())
     /// ```
     #[must_use]

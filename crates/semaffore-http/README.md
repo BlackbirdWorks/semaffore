@@ -1,0 +1,61 @@
+# semaffore-http
+
+Axum HTTP/HTTPS server adapter serving OFREP, health probes, `/info`, key authentication, opt-in SSE/WebSocket change streams, opt-in in-process flag routes, and opt-in data collector ingestion.
+
+## Dependency boundary
+
+- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-rules`, `semaffore-stream`, `axum`, `arc-swap`, `dashmap`, `lru`, `rustls`, `tokio-rustls`, `aws-lc-rs`, `tokio` (`fs`, `io-util`, `macros`, `net`, `rt`, `sync`, `time`), `tokio-tungstenite`.
+- **Depended on by**: `semaffore`.
+- **Excludes**: S3, Valkey, AWS SDK, and OpenTelemetry exporters (interacts through `semaffore-core`'s `Registry` and tracing port).
+
+## Architecture diagram
+
+```mermaid
+flowchart TB
+  Client["API clients (OFREP / streams / in-process / collector)"] --> Listen["listen/ (TCP, TLS reload, maxConnections, handshake guard)"]
+  OpsClient["Ops callers (probes / /info)"] --> Listen
+  Listen --> MW["Middleware (panic catch, traced.rs / spanattr.rs, access.rs, cors.rs)"]
+  MW --> Auth["auth.rs (X-API-Key / Bearer / ?apiKey=, fixed 401 texts)"]
+  Auth --> Ofrep["ofrep.rs (single & bulk, etag.rs, pretag.rs, configsync.rs)"]
+  Auth --> Streams["sse.rs, ws.rs, streams.rs (opt-in)"]
+  Auth --> InProc["flag_routes.rs (opt-in)"]
+  Auth --> Collect["collect.rs (opt-in, bounded buffers)"]
+  MW --> Ops["server.rs, config_info.rs, otel_info.rs (ops listener)"]
+  Ofrep --> Core["semaffore-core Registry & semaffore-eval"]
+  Streams --> Hub["semaffore-stream"]
+  InProc --> Core
+  Collect --> Core
+```
+
+## Architecture decisions & module map
+
+- **Separate API and Ops listeners**: ops serves probes and `/info` without API keys, rejects cross-site browser requests (`Sec-Fetch-Site: cross-site`) with `403`, and should never share `maxConnections` with `api`.
+- **Connection & TLS admission (`listen/`)**: `maxConnections` leaves extra connections queued in the kernel; on TLS listeners at capacity, handshakes aged 3 seconds or more close oldest-first so silent clients cannot pin slots. `tls.rs` reloads `certFile`/`keyFile` when files change.
+- **Panic catching & fixed `401` bodies**: handler panics are caught, logged, and returned as `500`. `401` responses use fixed JSON messages without echoing keys, distinguishing missing/malformed headers from unknown, disabled-colliding, or admin keys.
+- **Opt-in routes (`main` / after `v0.3.0`)**: only OFREP and probes register by default; `server.inProcessEvaluation: true` mounts `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector`, and `server.streams.{sse,websocket}.enabled: true` mount the change streams.
+- **Bounded collector memory (`collect.rs`)**: enforces `maxBodySize` per request and per flag set, `4 * maxBodySize` globally for read buffers, and `maxBodySize` decoding at once (returning `503` when read buffers fill; `<45 * maxBodySize` worst-case transient memory derived from types). No event exporter exists yet, so accepted events are validated and dropped (`{"ingestedContentCount":0}`).
+- **Sharded `pretag` memo**: documented exception using a bounded sharded-lock LRU (`pretag.rs`) for bulk ETag pre-tagging without holding locks across `.await`.
+- **Hygiene in access logs & spans**: `access.rs` logs route templates only (no raw path, query, key, targeting key, flag key, or client address). `spanattr.rs` enforces the opt-in allowlist, 8 values/header, and 256 bytes/value cap.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/server.rs`, `src/server/cors.rs` | Router construction, probe routes, panic catching, CORS |
+| `src/listen.rs`, `src/listen/`, `src/tls.rs` | TCP/TLS listeners, `body`, `guarded`, `handshake` eviction, `limits`, live cert reload |
+| `src/ofrep.rs`, `src/etag.rs`, `src/pretag.rs`, `src/configsync.rs`, `src/request.rs`, `src/cleanpath.rs` | OFREP single/bulk routes, `ETag`/`If-None-Match`, bulk memo, `configSync`, body/path helpers |
+| `src/sse.rs`, `src/ws.rs`, `src/streams.rs` | Opt-in SSE and WebSocket change streams backed by `semaffore-stream` |
+| `src/flag_routes.rs`, `src/collect.rs` | Opt-in in-process flag routes and bounded data collector |
+| `src/auth.rs`, `src/access.rs`, `src/traced.rs`, `src/spanattr.rs` | API key auth, route-template access log, server spans, opt-in span attributes |
+| `src/config_info.rs`, `src/otel_info.rs` | `/info` JSON rendering for config and OpenTelemetry state |
+
+## Differences from Semaphore
+
+- **Default routes (`main` / after `v0.3.0`)**: OFREP and probes only; SSE, WebSocket, `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector` are opt-in (on `v0.3.0`, streams are on by default and `/v1/data/collector` + `/v1/flag/change` are always served).
+- **Removed routes**: no `/v1/allflags`, deprecated `/ws/v1/flag/change`, Prometheus `/metrics`, admin API, or `pprof`.
+- **Collector backpressure & JSON depth**: returns `503` based on bounded read buffers (`maxInFlightSize` ignored) and rejects JSON nested deeper than ~125 levels (vs. 10,000 in Semaphore).
+- **Listener cap & HTTP/2 stalls**: adds `maxConnections`; resets stalled HTTP/2 streams with `CANCEL` (vs. `INTERNAL_ERROR`) and closes HTTP/2 connections carrying a change stream after a 10s write stall.
+- **Access log**: omits `remote_ip`, `host`, raw `request`, `user_agent`, and `request_id`; non-standard methods log as `_OTHER`.
+
+## Testing & links
+
+- Integration & property tests: `tests/bulk_yields.rs`, `tests/collector.rs`, `tests/configsync.rs`, `tests/connections.rs`, `tests/etag.rs`, `tests/flag_key.rs`, `tests/flag_routes.rs`, `tests/fuzz_headers.rs`, `tests/fuzz_props.rs`, `tests/info_sources.rs`, `tests/inprocess_segments.rs`, `tests/limits.rs`, `tests/panic_catch.rs`, `tests/paths.rs`, `tests/pretag.rs`, `tests/refusal.rs`, `tests/request_body.rs`, `tests/request_numbers.rs`, `tests/sse.rs`, `tests/stream_gate.rs`, `tests/stream_listener.rs`, `tests/tls.rs`, `tests/tls_reload_panic.rs`, `tests/unasked.rs`, `tests/unread_body.rs`, `tests/ws.rs`, `tests/ws_socket.rs` (access logging is tested in `semaffore/tests/access_log.rs`).
+- Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

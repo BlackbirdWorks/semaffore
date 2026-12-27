@@ -1,0 +1,330 @@
+# Secret scan for the whole tree (CI job "secrets", `task secrets-check`).
+# Rule: no secret-looking literal anywhere, fake ones included. Tests decode
+# secret-looking values from base64; docs use placeholders.
+title = "semaffore secret scan"
+
+# Run with --max-decode-depth=0 (CI and `task secrets-check` do): GitHub secret scanning does not decode base64, and the
+# tests keep their fake values base64-encoded on purpose (encoded in tests). Decoding them again here would defeat that.
+
+[extend]
+useDefault = true
+
+# Password inside a URL: scheme://user:password@host
+[[rules]]
+id = "generic-url-password"
+description = "Password literal in a connection URL (the secret is `:password@`, so one-character passwords count)"
+regex = '''(?i)[a-z][a-z0-9+.-]*://[^\s/:@"'`<>${}*]*(:[^\s/@"'`<>${}*\\%]+@)'''
+secretGroup = 1
+keywords = ["://"]
+
+# Secret names come in two tiers. STRONG names end in a password word (`password`, `dbPassword`, `secret`, `canarySecret`, `requirepass`):
+# any literal that is not a placeholder is a secret. GENERIC names only contain a secret word (`token`, `apiKeyOne`, `passwordHeader`,
+# `tokenURL`): their literal counts when it has the shape of a secret, that is it is not a plain word, a URL without credentials
+# or a path (see the value allowlist at the end). Allowlists never look at names, only at values.
+
+# Quoted literal assigned to a STRONG name (any file type; in Go the right-hand side must be a string literal, so
+# `password := cfg.Password` or `Secret: os.Getenv("X")` never match).
+[[rules]]
+id = "generic-quoted-strong"
+description = "Password-named key assigned a quoted literal"
+regex = '''(?i)["']?[a-z0-9_.-]*(?:password|passwd|passphrase|secret)["']?\s*(?::=|[:=]|=>)\s*[ru]?["'`]([^"'`<>${}()+\s\\]{3,})["'`]'''
+secretGroup = 1
+keywords = ["password", "passwd", "passphrase", "secret"]
+
+# Quoted literal assigned to a GENERIC name.
+[[rules]]
+id = "generic-quoted-generic"
+description = "Token or key named key assigned a quoted literal of secret shape"
+regex = '''(?i)["']?[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|credential)[a-z0-9_]*["']?\s*(?::=|[:=]|=>)\s*[ru]?["'`]([^"'`<>${}()+\s\\]{3,})["'`]'''
+secretGroup = 1
+keywords = ["password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "private_key", "private-key", "access_key", "access-key", "credential"]
+
+# Unquoted YAML/TOML/env/Markdown assignment: password: literal
+[[rules]]
+id = "generic-unquoted-strong"
+description = "Password-named key assigned an unquoted literal"
+path = '''(?i)\.(ya?ml|toml|env[^/]*|sh|md|txt|conf|ini)$|(^|/)\.env'''
+regex = '''(?im)^\s*(?:export\s+)?[a-z0-9_.-]*(?:password|passwd|passphrase|secret)\s*[:=]\s*([A-Za-z0-9][^\s"'`<>${}#,;()]*)\s*$'''
+secretGroup = 1
+keywords = ["password", "passwd", "passphrase", "secret"]
+
+[[rules]]
+id = "generic-unquoted-generic"
+description = "Token or key named key assigned an unquoted literal of secret shape"
+path = '''(?i)\.(ya?ml|toml|env[^/]*|sh|md|txt|conf|ini)$|(^|/)\.env'''
+regex = '''(?im)^\s*(?:export\s+)?[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|credential)[a-z0-9_]*\s*[:=]\s*([A-Za-z0-9][^\s"'`<>${}#,;()]*)\s*$'''
+secretGroup = 1
+keywords = ["password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "private_key", "private-key", "access_key", "access-key", "credential"]
+
+# The same inside a Go raw string (an embedded YAML document): only the `key: value` form at the start of a line, never a Go assignment.
+[[rules]]
+id = "generic-unquoted-strong-go"
+description = "Password-named YAML key with an unquoted literal inside a Go raw string"
+path = '''\.go$'''
+regex = '''(?im)^\s*[a-z0-9_.-]*(?:password|passwd|passphrase|secret)\s*:\s*([A-Za-z0-9][A-Za-z0-9_./+=-]*)\s*$'''
+secretGroup = 1
+keywords = ["password", "passwd", "passphrase", "secret"]
+
+[[rules]]
+id = "generic-unquoted-generic-go"
+description = "Token or key named YAML key with an unquoted literal of secret shape inside a Go raw string"
+path = '''\.go$'''
+regex = '''(?im)^\s*[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|credential)[a-z0-9_]*\s*:\s*([A-Za-z0-9][A-Za-z0-9_./+=-]*)\s*$'''
+secretGroup = 1
+keywords = ["password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "private_key", "private-key", "access_key", "access-key", "credential"]
+
+# The `name: API_TOKEN` / `value: literal` pair of a workflow step, a Kubernetes container or a compose environment list.
+[[rules]]
+id = "generic-name-value-pair"
+description = "Secret-named name: entry followed by a literal value: entry"
+path = '''(?i)\.(ya?ml)$'''
+regex = '''(?im)^[ \t]*-?[ \t]*name:[ \t]*["']?[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|credential)[a-z0-9_.-]*["']?[ \t]*\n[ \t]*value:[ \t]*["']?([A-Za-z0-9][^\s"'`<>${}#]*)'''
+secretGroup = 1
+keywords = ["name:"]
+
+# A UUID in a list of API keys: YAML block list, YAML or JSON flow list, Go []string. API keys of the product are plain UUID strings.
+[[rules]]
+id = "generic-uuid-key-list-block"
+description = "UUID item in a YAML block list under an API-key-named key"
+regex = '''(?im)^[ \t]*["']?[a-z0-9_.-]*(?:api|admin)[_-]?keys?[a-z0-9_]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n(?:[ \t]*(?:-[^\n]*|#[^\n]*)?\n)*?[ \t]*-[ \t]*["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'''
+secretGroup = 1
+keywords = ["key"]
+
+[[rules]]
+id = "generic-uuid-key-list-flow"
+description = "UUID in a flow list or Go slice under an API-key-named key"
+regex = '''(?i)["']?[a-z0-9_.-]*(?:api|admin)[_-]?keys?[a-z0-9_]*["']?\s*(?::=|[:=])\s*(?:\[\]string)?[\[{][^\]}]*?["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'''
+secretGroup = 1
+keywords = ["key"]
+
+# Authorization header with a literal credential
+[[rules]]
+id = "generic-auth-header"
+description = "Authorization header with a literal Bearer/Basic credential"
+regex = '''(?i)authorization["']?\s*[:,=]?\s*["']?(?:bearer|basic|token)\s+([A-Za-z0-9._~+/=-]{8,})'''
+secretGroup = 1
+keywords = ["authorization"]
+
+# Quoted "Bearer <literal>" (Go and JSON strings, docs snippets).
+[[rules]]
+id = "generic-bearer-literal"
+description = "Quoted Bearer credential literal"
+regex = '''(?i)["'`]bearer\s+([^"'`\s<>${}%=]{4,})["'`]'''
+secretGroup = 1
+keywords = ["bearer"]
+
+# AWS access key ids, also the short fake spellings the default rule skips (it wants the exact 20-character form).
+[[rules]]
+id = "generic-aws-key-id"
+description = "AWS access key id prefix followed by key material"
+regex = '''\b((?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{4,})'''
+secretGroup = 1
+keywords = ["akia", "asia", "agpa", "aida", "aroa"]
+
+# GitHub token prefixes, any length (the default rule wants exactly 36 characters).
+[[rules]]
+id = "generic-github-token-prefix"
+description = "GitHub token prefix followed by token material"
+regex = '''\b(gh[pousr]_[A-Za-z0-9_-]{4,})'''
+secretGroup = 1
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+
+# PEM private key block header, with or without a body.
+[[rules]]
+id = "generic-private-key-header"
+description = "PEM private key block"
+regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''
+keywords = ["private key"]
+
+# Secret-named URL query parameter with a literal value: ?token=abc&sig=def
+[[rules]]
+id = "generic-query-strong"
+description = "Password or signature query parameter with a literal value"
+regex = '''(?i)[?&;]((?:[a-z0-9_.-]*(?:signature|password|passwd|secret|sig)[a-z0-9_.-]*))=([A-Za-z0-9%._~+/-]{3,})'''
+secretGroup = 2
+keywords = ["signature=", "secret=", "password=", "passwd=", "sig="]
+
+[[rules]]
+id = "generic-query-generic"
+description = "Token or key query parameter with a literal value of secret shape"
+regex = '''(?i)[?&;]((?:[a-z0-9_.-]*(?:token|api[_-]?key|apikey|credential)[a-z0-9_.-]*))=([A-Za-z0-9%._~+/-]{3,})'''
+secretGroup = 2
+keywords = ["token=", "key=", "credential="]
+
+# Name=value pair inside a string: libpq DSN `host=x password=lit`, `--password=lit`, `POSTGRES_PASSWORD=lit`.
+[[rules]]
+id = "generic-inline-strong"
+description = "Password-named name=value pair with a literal value (DSN, flag, environment entry)"
+regex = '''(?i)(?:^|[\s"'`;,])[a-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret)=([^\s"'`<>${}%&;()\\]+)'''
+secretGroup = 1
+keywords = ["password=", "passwd=", "pwd=", "passphrase=", "secret="]
+
+[[rules]]
+id = "generic-inline-generic"
+description = "Token or key named name=value pair with a literal value of secret shape"
+regex = '''(?i)(?:^|[\s"'`;,])[a-z0-9_.-]*(?:token|api[_-]?key|apikey|access[_-]?key|credential)[a-z0-9_]*=([^\s"'`<>${}%&;()\\]+)'''
+secretGroup = 1
+keywords = ["token=", "key=", "key_id=", "credential="]
+
+# Environment setter called with a secret-like variable name and a literal: t.Setenv("AWS_SECRET_ACCESS_KEY", "lit").
+[[rules]]
+id = "generic-env-setter-strong"
+description = "Environment variable with a password-like name set to a literal"
+regex = '''(?i)\w*env\w*\(\s*(?:[a-z0-9_.]+\s*,\s*)?["'`][a-z0-9_.-]*(?:password|passwd|secret)["'`]\s*,\s*["'`]([^"'`<>${}\s%\\]{3,})["'`]'''
+secretGroup = 1
+keywords = ["env"]
+
+[[rules]]
+id = "generic-env-setter-generic"
+description = "Environment variable with a token- or key-like name set to a literal of secret shape"
+regex = '''(?i)\w*env\w*\(\s*(?:[a-z0-9_.]+\s*,\s*)?["'`][a-z0-9_.-]*(?:token|api[_-]?key|apikey|access[_-]?key|key[_-]?id|credential)[a-z0-9_]*["'`]\s*,\s*["'`]([^"'`<>${}\s%\\]{3,})["'`]'''
+secretGroup = 1
+keywords = ["env"]
+
+# requirepass: `--requirepass lit`, `requirepass lit` at the start of a config line, `CONFIG SET requirepass lit`.
+[[rules]]
+id = "generic-requirepass"
+description = "Redis/Valkey requirepass with a literal password"
+regex = '''(?i)(?:--requirepass|^[ \t]*requirepass|config\s+set\s+requirepass)[ \t=:]+["'`]?([^\s"'`<>${}(),%]+)'''
+secretGroup = 1
+keywords = ["requirepass"]
+
+# requirepass as a separate quoted argument: "--requirepass", "lit"
+[[rules]]
+id = "generic-requirepass-arg"
+description = "Redis/Valkey requirepass argument followed by a quoted literal"
+regex = '''(?i)requirepass["'`]?\s*[,=:]\s*["'`]([^\s"'`<>${}(),%]+)["'`]'''
+secretGroup = 1
+keywords = ["requirepass"]
+
+# Valkey/Redis ACL password: `user app on >lit ~* +@all`, `ACL SETUSER app >lit`, `resetpass >lit`.
+[[rules]]
+id = "generic-acl-password"
+description = "Valkey/Redis ACL rule with a literal >password"
+regex = '''(?i)(?:\b(?:on|off|resetpass)|setuser\s+[^\s"'`]+)\s+>([^\s"'`<>${}(),%]{2,})'''
+secretGroup = 1
+keywords = [">"]
+
+# connection.NewSecret("literal"): a secret value written into the source.
+[[rules]]
+id = "generic-newsecret-literal"
+description = "NewSecret called with a string literal"
+regex = '''\bNewSecret\(\s*["'`]([^"'`]{1,})["'`]\s*[,)]'''
+secretGroup = 1
+keywords = ["newsecret("]
+
+# Allowlists look at VALUES only, never at the name of a variable.
+[[allowlists]]
+description = "values that are markers, not secrets"
+regexTarget = "secret"
+# Whole values only, case-sensitive, exactly the spellings the tree uses (no `(?i)`): `[REDACTED]` and `[redacted]` are the
+# markers the product prints in place of a redacted value, `change-me` is the documented placeholder password of the examples.
+regexes = [
+  '''^(?:\[REDACTED\]|\[redacted\]|change-me)$''',
+]
+
+# YAML booleans and GitHub Actions permission levels (`id-token: write`) as whole values.
+[[allowlists]]
+description = "marker words as whole values"
+targetRules = ["generic-unquoted-strong", "generic-unquoted-strong-go", "generic-quoted-strong"]
+regexTarget = "secret"
+regexes = ['''^(read|write|none|true|false|null)$''']
+
+# A placeholder or a plain word is not the shape of a secret. Applies to the GENERIC rules only (names like `token`, `apiKey`,
+# `tokenURL`, `secretName`); under a password name every literal counts. Placeholders (`<x>`, `${X}`) never reach this list: the
+# rules do not capture them. A hyphenated multi-word value, a long run of letters, a path with a long segment and a URL with a
+# query or fragment are all treated as secrets.
+[[allowlists]]
+description = "values without the shape of a secret, for token- and key-named rules"
+targetRules = [
+  "generic-name-value-pair", "generic-quoted-generic", "generic-unquoted-generic", "generic-unquoted-generic-go",
+  "generic-query-generic", "generic-inline-generic", "generic-env-setter-generic",
+]
+regexTarget = "secret"
+regexes = [
+  # One lower-case word of at most 12 letters, optionally with a short file extension (`tls.key`), or one capitalised or upper-case
+  # word of at most 12 letters (`Bearer`, or a marker such as `REDACTED`).
+  '''^[a-z]{1,12}(?:\.[a-z]{1,4})?$''',
+  '''^[A-Z][a-z]{0,11}$''',
+  '''^[A-Z]{1,12}$''',
+  # Names of fields, headers and environment variables, by their spelling: camelCase or PascalCase (`accessKeyId`, `ApiKeyAuth`),
+  # UPPER_SNAKE (`GH_TOKEN`), Title-Case or UPPER words joined by hyphens, at most four words (`X-Api-Key`, `PRIVATE-TOKEN`).
+  # Lower-case hyphenated words (`correct-horse-battery`, `valid-api-key`) are not names and count as secrets.
+  '''^[A-Za-z][a-z]*(?:[A-Z][a-z]*){1,4}$''',
+  '''^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){1,4}$''',
+  '''^[A-Z][A-Za-z]{0,9}(?:-[A-Z][A-Za-z]{0,9}){1,3}$''',
+  # An absolute path whose segments are at most 20 characters long.
+  '''^(?:/[A-Za-z0-9_.{}-]{0,20})+/?$''',
+  # Fewer than three letters or digits (a probe such as `apiKey==` or `apiKey=a`, not a credential).
+  '''^[^A-Za-z0-9]*[A-Za-z0-9]{0,2}[^A-Za-z0-9]*$''',
+  # An http(s) URL without user info, query or fragment whose path segments are at most 20 characters long.
+  '''^https?://[^\s@/?#]*(?:/[^\s@/?#]{0,20})*/?$''',
+]
+
+# go.mod and go.sum are skipped by path, for every rule, by the built-in allowlist this config inherits through `useDefault`; that
+# cannot be narrowed here. `toolkit check gosum .` (CI job "secrets", `task secrets-check`) therefore requires every
+# go.sum line to have the shape `<module> <version> h1:<hash>`, so nothing else can hide in those files.
+
+# Evaluation-context identifiers: a user id or targeting key, not a credential. The default generic-api-key rule matches
+# them because of the word "key" in the field name. Exactly these two names; any other name holding a UUID is caught.
+[[allowlists]]
+description = "UUID targeting keys and user keys"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''(?i)\b(?:targetingKey|userKey)\b["']?\s*[:=]+\s*["'`]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}''',
+]
+
+# Public conformance values of the cross-language OpenFeature provider suites (Go, .NET, Java, JavaScript, Python
+# harnesses and the shared store files all name the same values). They protect nothing: the relay of the suite is local.
+[[allowlists]]
+description = "shared public test values of the provider conformance suites"
+targetRules = ["generic-quoted-generic", "generic-unquoted-generic", "generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  '''^(?:authorized_token|invalid[_-]api[_-]key|invalid_token)$''',
+]
+
+[[allowlists]]
+description = "scenario API key placeholder in provider_tests harnesses"
+condition = "AND"
+targetRules = ["generic-quoted-generic", "generic-unquoted-generic", "generic-api-key"]
+paths = ['''(^|/)provider_tests/''']
+regexTarget = "secret"
+regexes = [
+  '''^__SCENARIO_API_KEY__$''',
+]
+
+# Recorded Go bootstrap golden vectors produced by tools/golden/bootstrap/refresh.sh (verified by CI job `vectors`).
+# Never hand-edit those files; only these exact scrubbed/recorded synthetic markers are allowlisted.
+[[allowlists]]
+description = "scrubbed userinfo marker in recorded bootstrap golden vectors"
+condition = "AND"
+targetRules = ["generic-url-password"]
+paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
+regexTarget = "secret"
+regexes = ['''^:x@$''']
+
+[[allowlists]]
+description = "recorded Go bootstrap test UUID in golden vectors"
+condition = "AND"
+targetRules = ["generic-uuid-key-list-flow"]
+paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
+regexTarget = "secret"
+regexes = ['''^7d9f1e0c-6a43-4c2e-9d57-0f6b3f0f1a11$''']
+
+[[allowlists]]
+description = "recorded Go bootstrap query marker in go-test-0895"
+condition = "AND"
+targetRules = ["generic-query-strong"]
+paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
+regexTarget = "secret"
+regexes = ['''^token-m-14$''']
+
+[[allowlists]]
+description = "non-string mutation row names in recorded bootstrap golden vectors"
+condition = "AND"
+targetRules = ["generic-inline-strong", "generic-inline-generic"]
+paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
+regexTarget = "secret"
+regexes = ['''^(?:0|-1|21|1\.5|4294967296|99999999999|\[\])$''']

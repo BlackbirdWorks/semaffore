@@ -1,0 +1,109 @@
+# Flag usage & collector
+
+Semaffore supports **Valkey usage export** (counting evaluations performed by the relay) and validates incoming requests on `POST /v1/data/collector` from GO Feature Flag providers.
+
+::: warning Only native SDK today: Go (in Semaphore)
+To read Valkey flag usage counters from your control plane or reporting service, **the only native SDK today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)** (`github.com/blackbirdworks/semaphore/sdk/v1/usage`). **A Rust SDK will be added later.** Semaffore does not expose an HTTP usage-read API on the ops listener.
+:::
+
+## Valkey usage exporter
+
+Configure one `kind: valkey` exporter in `exporters:`. Semaffore serves the first Valkey exporter by name; other exporter kinds (such as `s3`, `webhook`, `kafka`, `file`) and any additional exporters are ignored with a startup warning.
+
+```yaml
+exporters:
+  usage:
+    kind: valkey
+    connection: audiences
+    eventType: usage
+    keyPrefix: "semaphore:usage"       # default; `:v1:` is appended automatically
+    flushInterval: 10s
+    maxEventInMemory: 100000
+    hourlyBuckets: true
+    hourlyRetention: 168h
+    dailyRetention: 720h
+    lastUsedRetention: 0s
+    drainTimeout: 10s
+```
+
+### Valkey key layout
+
+Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`}` are forbidden in `keyPrefix`). Counts are grouped per flag set with a `{tenant}` hash tag so each tenant's keys stay in one cluster slot:
+
+| Key pattern | Type | Contents |
+| --- | --- | --- |
+| `<prefix>:v1:{tenant}:h:YYYY-MM-DDTHH` | Hash | Hourly count per flag key (UTC). |
+| `<prefix>:v1:{tenant}:d:YYYY-MM-DD` | Hash | Daily count per flag key (UTC). |
+| `<prefix>:v1:{tenant}:last` | Sorted set | Last-used Unix timestamp (seconds) per flag key. |
+| `<prefix>:v1:{tenant}:m:<instance>` | String/marker | Delivery deduplication marker for one exporter instance. |
+| `<prefix>:v1:retention` | String | JSON note of configured retentions (no hash tag). |
+
+### Notes on retries and ignored keys
+
+- `readConnection`, `maxBytes`, `blockTimeout`, and `overflowPolicy` (other than `dropNewest`) are ignored with a startup warning.
+- Track usage exporter health with OpenTelemetry metrics (`semaffore.usage.queued`, `semaffore.usage.lost`, `semaffore.usage.dropped`) and `/info`.
+- A flag set whose write runs out a whole flush is sent after the other flag sets until it is written.
+- Evaluations executed in-process by GO Feature Flag providers are **not** included in relay usage counts.
+
+## Read usage counts with the Semaphore Go SDK
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+
+	"github.com/blackbirdworks/semaphore/sdk/v1/usage"
+	usagestore "github.com/blackbirdworks/semaphore/sdk/v1/usage/adapters/valkeystore"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client, err := valkey.NewClient(valkey.ClientOption{
+		InitAddress:  []string{"127.0.0.1:6379"},
+		DisableCache: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	store, err := usagestore.New(client)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	totals, err := usage.New(store).FlagsFrom(
+		ctx,
+		time.Now().UTC().Add(-time.Hour),
+		usage.FlagSet{Name: "checkout"},
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, total := range totals {
+		fmt.Printf("%s: %d\n", total.Flag.Key, total.Count)
+	}
+}
+```
+
+For full reader options and key-prefix settings (`usagestore.WithKeyPrefix(...)`), see the [Semaphore usage SDK documentation](https://semaphore.blackbirdworks.dev/tracking/reading-usage).
+
+## Data collector (`POST /v1/data/collector`)
+
+GO Feature Flag providers send batched evaluation and tracking events to `POST /v1/data/collector`. On `main` and releases after `v0.3.0`, this route is **off by default** (`404`) and turns on with `server.inProcessEvaluation: true`. Because Semaffore has no event exporter yet:
+
+- Requests are authenticated by flag set API key, decoded, and validated against `server.collector.maxBodySize` (default `16 MiB`) and `server.collector.maxEvents` (default `20000`).
+- Validated events are dropped and Semaffore responds with `{"ingestedContentCount":0}`.
+- With OpenTelemetry metrics enabled, `semaffore.collector.events` counts events by `outcome`.
+- Concurrent read buffers are capped (`maxBodySize` per flag set, `4 * maxBodySize` globally); excess requests receive `503 Service Unavailable`. Lower `server.collector.maxBodySize` on memory-constrained pods (`16 MiB` can use significantly more memory during decoding).
+- `server.collector.maxInFlightSize` is validated as in Semaphore but not applied (logged as ignored at startup).
+- Events nested deeper than ~125 JSON levels return `400`.
+
+Next: [Check files (`semaffore check`)](../tooling/check.md).

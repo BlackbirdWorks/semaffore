@@ -1,0 +1,22 @@
+{
+  "name": "semaffore-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "mermaid": "^13.0.0",
+    "vitepress": "^1.6.4",
+    "vitepress-plugin-mermaid": "^2.0.17"
+  },
+  "overrides": {
+    "katex": "^0.19.1",
+    "vite": "^7.3.8",
+    "vitepress-plugin-mermaid": {
+      "mermaid": "$mermaid"
+    }
+  }
+}
