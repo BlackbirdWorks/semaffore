@@ -128,8 +128,8 @@ impl Drop for Rig {
 }
 
 async fn wait_for(what: &str, diag: impl Fn() -> String, ready: impl AsyncFnMut() -> bool) {
-    let became = wait_until(Duration::from_millis(200), Duration::from_secs(90), ready).await;
-    assert!(became, "{what} not ready in 90 s\n{}", diag());
+    let became = wait_until(Duration::from_millis(200), ready).await;
+    assert!(became, "{what} not ready within TEST_TIMEOUT\n{}", diag());
 }
 
 const FLAGS: &str = r#"bool-flag:
@@ -4451,14 +4451,10 @@ impl Behind {
         value: &str,
     ) -> (u16, Value) {
         let mut got = (0, Value::Null);
-        let met = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(90),
-            async || {
-                got = self.flag_f(side, key).await;
-                got.1 == value
-            },
-        )
+        let met = wait_until(Duration::from_millis(200), async || {
+            got = self.flag_f(side, key).await;
+            got.1 == value
+        })
         .await;
         assert!(met, "{what}: {got:?}, want {value}");
         got
@@ -4600,27 +4596,23 @@ impl Behind {
         });
         let url = format!("http://127.0.0.1:{}/info", side.ops);
         let mut got = (Vec::new(), Value::Null);
-        let met = wait_until(
-            Duration::from_millis(200),
-            Duration::from_secs(90),
-            async || {
-                let answers = self.defined_answers(side).await;
-                let info = match self.http.get(&url).send().await {
-                    Ok(reply) => serde_json::from_str(&reply.text().await.unwrap_or_default())
-                        .unwrap_or_default(),
-                    Err(_) => Value::Null,
-                };
-                got = (answers, conflicts_of(&info));
-                let members: Vec<bool> = got
-                    .0
-                    .iter()
-                    .map(|(_, body)| body.contains(r#""value":true"#))
-                    .collect();
-                got.0.iter().all(|(status, _)| *status == 200)
-                    && members == state.members
-                    && got.1 == want_info
-            },
-        )
+        let met = wait_until(Duration::from_millis(200), async || {
+            let answers = self.defined_answers(side).await;
+            let info = match self.http.get(&url).send().await {
+                Ok(reply) => serde_json::from_str(&reply.text().await.unwrap_or_default())
+                    .unwrap_or_default(),
+                Err(_) => Value::Null,
+            };
+            got = (answers, conflicts_of(&info));
+            let members: Vec<bool> = got
+                .0
+                .iter()
+                .map(|(_, body)| body.contains(r#""value":true"#))
+                .collect();
+            got.0.iter().all(|(status, _)| *status == 200)
+                && members == state.members
+                && got.1 == want_info
+        })
         .await;
         assert!(met, "{what}: {got:?}, want {:?} {want_info}", state.members);
         got
@@ -4702,14 +4694,10 @@ async fn both_relays_take_the_first_definition_of_a_segment_name() {
             behind.put_segments(after.files).await;
             let second = behind.defined(&side, &what, after).await;
             let mut line = Value::Null;
-            let told = wait_until(
-                Duration::from_millis(200),
-                Duration::from_secs(90),
-                async || {
-                    line = defined_twice_line(&side_log(&side));
-                    !line.is_null()
-                },
-            )
+            let told = wait_until(Duration::from_millis(200), async || {
+                line = defined_twice_line(&side_log(&side));
+                !line.is_null()
+            })
             .await;
             assert!(told, "{what}: no warning");
             behind.halt(&side);

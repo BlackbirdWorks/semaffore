@@ -10,13 +10,10 @@ use std::time::Duration;
 use rustix::process::{Pid, test_kill_process};
 use tokio::io::AsyncReadExt;
 
-use crate::scaled;
+use crate::test_timeout;
 
 /// The label that names the owner of a test container.
 pub const OWNER_LABEL: &str = "semaffore.test.owner";
-
-/// How long the sweep waits for one `docker` command, before [`scaled`].
-const SWEEP_BOUND: Duration = Duration::from_secs(30);
 
 /// What can be told of a process by its pid.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +29,7 @@ pub enum Process {
 /// The `--label` value of `docker run` that names this process as the owner of the container. The first call of a
 /// process removes the containers whose owner is gone.
 ///
-/// That removal blocks the caller, for at most [`scaled`] 30 seconds per `docker` command; it is skipped when
+/// That removal blocks the caller, for at most [`test_timeout`] per `docker` command; it is skipped when
 /// `docker` fails or does not answer in time.
 ///
 /// ```no_run
@@ -189,7 +186,7 @@ fn sweep() {
     let format = format!("{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}");
     let filter = format!("label={OWNER_LABEL}");
     let list = ["ps", "-a", "--filter", &filter, "--format", &format];
-    let Some(listed) = output_within("docker", &list, scaled(SWEEP_BOUND)) else {
+    let Some(listed) = output_within("docker", &list, test_timeout()) else {
         tracing::warn!(
             "did not look for test containers of a killed run: docker did not list them"
         );
@@ -209,7 +206,7 @@ fn sweep() {
     // another suite may remove the same ones at the same time
     let remove = [&["rm", "-f", "-v"], gone.as_slice()].concat();
     let count = gone.len();
-    if output_within("docker", &remove, scaled(SWEEP_BOUND)).is_some() {
+    if output_within("docker", &remove, test_timeout()).is_some() {
         tracing::warn!(count, "removed test containers of a killed run");
     } else {
         tracing::warn!(count, "did not remove test containers of a killed run");

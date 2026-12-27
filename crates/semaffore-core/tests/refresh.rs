@@ -21,7 +21,7 @@ fn until(done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
     let mut done = done;
     async move {
         let started = std::time::Instant::now();
-        let bound = semaffore_testhelpers::scaled(Duration::from_secs(10));
+        let bound = semaffore_testhelpers::test_timeout();
         while !done().await {
             assert!(started.elapsed() < bound, "still not so: {at}");
             tokio::task::yield_now().await;
@@ -290,7 +290,7 @@ async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
             tokio::task::yield_now().await;
         }
     };
-    let bound = semaffore_testhelpers::scaled(Duration::from_secs(30));
+    let bound = semaffore_testhelpers::test_timeout();
     tokio::time::timeout(bound, passes).await.unwrap();
     for call in calls {
         assert!(call.await.unwrap());

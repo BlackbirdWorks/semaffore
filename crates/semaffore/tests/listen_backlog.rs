@@ -9,13 +9,11 @@ mod rows {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use semaffore::app::listen_queue;
-    use semaffore_testhelpers::{free_port, scaled};
+    use semaffore_testhelpers::{free_port, test_timeout};
 
-    /// The bound of one wait, before the factor of a sanitized build.
-    const BOUND: Duration = Duration::from_secs(20);
     /// Well above the 128 of `TcpListener::bind`, and below the usual limit of 1024 open files. The 1024 the relay
     /// asked for once is told apart by the queue the kernel reports.
     const MANY: usize = 300;
@@ -72,7 +70,7 @@ mod rows {
                 .contains("ops listening")
             {
                 assert!(
-                    started.elapsed() < scaled(BOUND),
+                    started.elapsed() < test_timeout(),
                     "no start: {}",
                     std::fs::read_to_string(&log).unwrap_or_default()
                 );
@@ -90,12 +88,12 @@ mod rows {
                 let address: SocketAddr = ["127.0.0.1", "[::1]"]
                     .iter()
                     .filter_map(|ip| format!("{ip}:{port}").parse().ok())
-                    .find(|address| TcpStream::connect_timeout(address, scaled(BOUND)).is_ok())
+                    .find(|address| TcpStream::connect_timeout(address, test_timeout()).is_ok())
                     .expect("the listener takes a connection");
                 let mut waiting = Vec::new();
                 let mut refused = None;
                 while waiting.len() + 1 < count {
-                    match TcpStream::connect_timeout(&address, scaled(BOUND)) {
+                    match TcpStream::connect_timeout(&address, test_timeout()) {
                         Ok(stream) => waiting.push(stream),
                         Err(error) => {
                             refused = Some(error);
@@ -112,7 +110,7 @@ mod rows {
                 // the listener still serves once it goes on
                 let mut stream = TcpStream::connect(address).expect("connect");
                 stream
-                    .set_read_timeout(Some(scaled(BOUND)))
+                    .set_read_timeout(Some(test_timeout()))
                     .expect("timeout");
                 stream
                     .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")

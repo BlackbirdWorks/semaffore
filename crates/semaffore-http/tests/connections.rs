@@ -65,11 +65,9 @@ mod rows {
         }
 
         async fn becomes_open(&self, want: usize) -> bool {
-            wait_until(
-                Duration::from_millis(1),
-                Duration::from_secs(20),
-                async || self.connections.open() == want,
-            )
+            wait_until(Duration::from_millis(1), async || {
+                self.connections.open() == want
+            })
             .await
         }
 

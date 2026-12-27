@@ -263,7 +263,7 @@ async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
             .unwrap();
         let ended = async || !exporter.get_finished_spans().unwrap().is_empty();
         assert!(
-            wait_until(Duration::from_millis(20), Duration::from_secs(30), ended).await,
+            wait_until(Duration::from_millis(20), ended).await,
             "{}",
             case.name
         );
@@ -328,14 +328,7 @@ async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
             .iter()
             .any(|span| span.name == "segments transaction recheck")
     };
-    assert!(
-        wait_until(
-            Duration::from_millis(20),
-            Duration::from_secs(30),
-            rechecked
-        )
-        .await
-    );
+    assert!(wait_until(Duration::from_millis(20), rechecked).await);
     let spans = exporter.get_finished_spans().unwrap();
     let span = spans
         .iter()

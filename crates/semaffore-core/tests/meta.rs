@@ -432,7 +432,7 @@ async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
         async move { segments.refresh().await }
     });
     let pulling = async || store.set_reads() == 1;
-    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(10), pulling).await);
+    assert!(wait_until(Duration::from_millis(1), pulling).await);
     store.put_meta(META, MetaRead::Unsupported(Some(2)));
     segments.follow_meta().await;
     store.let_go();

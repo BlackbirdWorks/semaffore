@@ -1,5 +1,7 @@
 //! Restored segment providers and the segments of a restored flag set.
 
+use semaffore_testhelpers::within_test_timeout;
+
 use super::*;
 
 /// The provider of the flag set `a`.
@@ -35,20 +37,23 @@ async fn restart_providers(
         None,
     ));
     // the lanes list only after every place was restored
-    let asked = tokio::time::timeout(GUARD, listed.changed()).await;
-    assert!(matches!(asked, Ok(Ok(()))), "no place was listed");
+    let asked = within_test_timeout("a place is listed", listed.changed()).await;
+    assert!(asked.is_ok(), "no place was listed");
     let restored = provider(&registry);
     files.held.send_replace(false);
     let want = u64::try_from(places).unwrap_or_default();
     let mut seen = status.subscribe();
-    let looked = tokio::time::timeout(GUARD, seen.wait_for(|passes| *passes >= want))
-        .await
-        .is_ok_and(|waited| waited.is_ok());
+    let looked = within_test_timeout(
+        "every place is looked at",
+        seen.wait_for(|passes| *passes >= want),
+    )
+    .await
+    .is_ok();
     assert!(looked, "not every place was looked at");
     let serving = provider(&registry);
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
-    assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+    let joined = within_test_timeout("the loop ends", task).await;
+    assert!(joined.is_ok(), "the loop is joined");
     (restored, serving)
 }
 

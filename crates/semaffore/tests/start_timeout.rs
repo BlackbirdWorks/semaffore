@@ -95,14 +95,10 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
         .unwrap();
     // a far ceiling, not an assertion of speed: a start that never ends must fail here and leave no process
     let mut status = None;
-    let ended = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(120),
-        async || {
-            status = relay.try_wait().unwrap();
-            status.is_some()
-        },
-    )
+    let ended = wait_until(Duration::from_millis(20), async || {
+        status = relay.try_wait().unwrap();
+        status.is_some()
+    })
     .await;
     let waited = started.elapsed();
     if !ended {
@@ -133,14 +129,10 @@ async fn run_to_its_end(silent: &Silent, access: &str) -> (Option<i32>, String) 
             .unwrap(),
     );
     let mut status = None;
-    let ended = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(120),
-        async || {
-            status = relay.0.try_wait().unwrap();
-            status.is_some()
-        },
-    )
+    let ended = wait_until(Duration::from_millis(20), async || {
+        status = relay.0.try_wait().unwrap();
+        status.is_some()
+    })
     .await;
     assert!(ended, "the relay did not end");
     let code = status.and_then(|status| status.code());
@@ -300,14 +292,10 @@ async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
             .unwrap(),
     );
     let client = reqwest::Client::new();
-    let started = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(120),
-        async || {
-            let answer = client.get(format!("http://{api}/startupz")).send().await;
-            answer.is_ok_and(|answer| answer.status() == 200)
-        },
-    )
+    let started = wait_until(Duration::from_millis(20), async || {
+        let answer = client.get(format!("http://{api}/startupz")).send().await;
+        answer.is_ok_and(|answer| answer.status() == 200)
+    })
     .await;
     assert!(started, "/startupz never answered 200");
     let ready = client
@@ -500,19 +488,15 @@ async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_t
     let client = reqwest::Client::new();
     let mut body = String::new();
     let mut exited = None;
-    let ended = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(120),
-        async || {
-            exited = relay.0.try_wait().unwrap();
-            let Ok(answer) = client.get(format!("http://{api}/readyz")).send().await else {
-                return exited.is_some();
-            };
-            let ready = answer.status() == 200;
-            body = answer.text().await.unwrap_or_default();
-            ready || exited.is_some()
-        },
-    )
+    let ended = wait_until(Duration::from_millis(20), async || {
+        exited = relay.0.try_wait().unwrap();
+        let Ok(answer) = client.get(format!("http://{api}/readyz")).send().await else {
+            return exited.is_some();
+        };
+        let ready = answer.status() == 200;
+        body = answer.text().await.unwrap_or_default();
+        ready || exited.is_some()
+    })
     .await;
     assert!(ended && exited.is_none(), "{exited:?} {body}");
     assert_eq!(body, r#"{"state":"degraded","ready":true}"#);

@@ -312,7 +312,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
                 .any(|line| line.contains("held segment sets"))
         };
         assert!(
-            wait_until(Duration::from_millis(1), Duration::from_secs(10), told).await,
+            wait_until(Duration::from_millis(1), told).await,
             "{}",
             case.name
         );
@@ -404,15 +404,11 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
             .await;
         }
     });
-    let done = wait_until(
-        Duration::from_millis(1),
-        Duration::from_secs(10),
-        async || {
-            waiter.tick();
-            passes.idle().await;
-            handles.iter().all(|handle| !handle.0.needs_probe("a"))
-        },
-    )
+    let done = wait_until(Duration::from_millis(1), async || {
+        waiter.tick();
+        passes.idle().await;
+        handles.iter().all(|handle| !handle.0.needs_probe("a"))
+    })
     .await;
     assert!(done, "{}", log.text());
     assert_eq!(store.init_plans().len(), 4);
