@@ -14,9 +14,9 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
-    ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT,
-    ValkeyStore, Via, backoff,
+    Address, Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES,
+    REVIVE_GAP, ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards,
+    TIMED_OUT, ValkeyStore, Via, backoff,
     errors::{classify, is_no_primary},
     reply_error,
     shards::primary_of,
@@ -157,6 +157,18 @@ impl ValkeyStore {
         inline: bool,
         via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
+        self.run_probed(pipeline, inline, via, 0).await
+    }
+
+    /// [`Self::run_mode`] of a pipeline whose first `probes` commands only name the server: a refusal of one is no
+    /// failure of the call.
+    async fn run_probed(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        via: Via<'_>,
+        probes: usize,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready().await?;
         let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
             timer,
@@ -169,9 +181,8 @@ impl ValkeyStore {
         if let Some(timed) = &mut timed {
             // an error reply of one command of a pipeline is a failure too, as it is for the span
             timed.failed = result.as_ref().map_or(true, |values| {
-                values.iter().any(|value| {
-                    matches!(value, ValkeyValue::ServerError(_))
-                        && !(resent && Shards::is_redirect(value))
+                values.iter().enumerate().any(|(at, value)| {
+                    failed_reply(at, value, probes) && !(resent && Shards::is_redirect(value))
                 })
             });
         }
@@ -271,10 +282,11 @@ impl ValkeyStore {
 
     /// Ends the status of a client span by the replies: an error reply of one command fails it (the text of the
     /// error is not recorded), as valkey-go's client span does for a command that answered with an error.
-    fn settle(span: &mut Child, values: &[ValkeyValue]) {
+    fn settle(span: &mut Child, values: &[ValkeyValue], probes: usize) {
         if values
             .iter()
-            .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+            .enumerate()
+            .any(|(at, value)| failed_reply(at, value, probes))
         {
             set_class(span, "store");
             span.fail("a command answered with an error");
@@ -301,7 +313,7 @@ impl ValkeyStore {
         match first {
             Ok(Ok(values)) => {
                 call.ended = true;
-                Self::settle(&mut call.span, &values);
+                Self::settle(&mut call.span, &values, 0);
                 Ok(values)
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
@@ -319,7 +331,7 @@ impl ValkeyStore {
                 match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await {
                     Ok(Ok(values)) => {
                         plain.ended = true;
-                        Self::settle(&mut plain.span, &values);
+                        Self::settle(&mut plain.span, &values, 0);
                         Ok(values)
                     }
                     Ok(Err(err)) => {
@@ -679,6 +691,7 @@ impl ValkeyStore {
         &self,
         commands: &[Vec<&str>],
         atomic: bool,
+        probes: usize,
         send: impl Future<Output = Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>>,
     ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
         let trace = self.pass_trace.current_segments();
@@ -687,7 +700,7 @@ impl ValkeyStore {
         match &answer {
             Ok(Ok(values)) => {
                 call.ended = true;
-                Self::settle(&mut call.span, values);
+                Self::settle(&mut call.span, values, probes);
             }
             Ok(Err(_)) => call.failed(FAILED, "the call failed"),
             Err(_) => call.failed(TIMED_OUT, "the call timed out"),
@@ -721,6 +734,9 @@ impl ValkeyStore {
     /// the second check only, which misses a key moved by a migration that has not ended. The transaction is used
     /// whatever `atomic` says: it is also how the cluster client learns of a redirect here (a pipeline without one
     /// gets `MOVED` back until the client's own slot check).
+    ///
+    /// A first page answered with `ASK` (the key has moved in a migration that has not ended) starts the scan on the
+    /// named node, with `ASKING` in front of each page; with no client of that node the cluster client scans.
     async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
         self.phases
             .ready()
@@ -729,19 +745,19 @@ impl ValkeyStore {
         let client = self.endpoint.client.load_full();
         let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
         let cluster = matches!(*client, Client::Cluster(_));
-        let owner = if cluster && primary {
+        let mut owner = if cluster && primary {
             self.scan_owner(key, &client, again).await
         } else {
             None
         };
-        let unpinned = cluster && primary && owner.is_none();
+        let mut unpinned = cluster && primary && owner.is_none();
         let slot = slot_of(key);
-        let before = if unpinned {
+        let mut before = if unpinned {
             primary_of(&client, slot, self.io_timeout).await
         } else {
             None
         };
-        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let mut asking = false;
         let mut scan = Scan::default();
         let mut server = None;
         loop {
@@ -749,7 +765,8 @@ impl ValkeyStore {
             let cursor = scan.cursor().to_string();
             let count = SCAN_COUNT.to_string();
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
-            let page = self.scan_page(&words, via, unpinned).await;
+            let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+            let page = self.scan_page(&words, via, unpinned, asking).await;
             let lost = |err: StoreError| {
                 if owner.is_some() {
                     self.endpoint.shards.doubt();
@@ -777,6 +794,19 @@ impl ValkeyStore {
             };
             self.note(true);
             let reply = reply.ok_or(ScanEnd::Failed(StoreError::Protocol))?;
+            if first
+                && !asking
+                && owner.is_some()
+                && let Some(target) = asked_address(&reply)
+            {
+                owner = self.endpoint.shards.named(&target);
+                asking = owner.is_some();
+                if owner.is_none() {
+                    unpinned = true;
+                    before = primary_of(&client, slot, self.io_timeout).await;
+                }
+                continue;
+            }
             if Shards::is_redirect(&reply) {
                 self.endpoint.shards.doubt();
                 return Err(ScanEnd::Moved(StoreError::Protocol));
@@ -815,6 +845,7 @@ impl ValkeyStore {
         words: &[Vec<&str>],
         via: Via<'_>,
         unpinned: bool,
+        asking: bool,
     ) -> Result<Result<Page, GlideError>, Elapsed> {
         let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
         loop {
@@ -832,16 +863,24 @@ impl ValkeyStore {
             if ask_run {
                 pipeline.cmd("INFO").arg("server");
             }
+            // it holds for the one command after it, on the same connection
+            if asking {
+                pipeline.cmd("ASKING");
+            }
             let mut scan = pipeline.cmd("SSCAN");
             for word in words.iter().flatten().skip(1) {
                 scan = scan.arg(*word);
             }
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, via));
-            let values = match self.reported(words, atomic, send).await {
+            let probes = usize::from(ask_id).saturating_add(usize::from(ask_run));
+            let send = tokio::time::timeout(
+                self.io_timeout,
+                self.run_probed(&pipeline, true, via, probes),
+            );
+            let values = match self.reported(words, atomic, probes, send).await {
                 Ok(Ok(values)) => values,
                 // the transaction, or `INFO` in it, is refused: the page is asked again without
                 Ok(Err(err)) if atomic && Failure::is_denied(&err) => {
-                    self.run_id_refused.store(true, Ordering::Relaxed);
+                    self.refuse(&self.run_id_refused, "INFO or MULTI");
                     continue;
                 }
                 Ok(Err(err)) => return Ok(Err(err)),
@@ -849,18 +888,47 @@ impl ValkeyStore {
             };
             let mut values = values.into_iter();
             let id = if ask_id {
-                asked(values.next(), &self.client_id_refused)
+                self.asked(values.next(), &self.client_id_refused, "CLIENT ID")
             } else {
                 None
             };
             let run = if ask_run {
-                asked(values.next(), &self.run_id_refused)
+                self.asked(values.next(), &self.run_id_refused, "INFO")
                     .as_ref()
                     .and_then(run_id)
             } else {
                 None
             };
+            if asking {
+                values.next();
+            }
             return Ok(Ok(((id, run), values.next())));
+        }
+    }
+
+    /// Stops a command that only names the server from being asked, and says so the first time.
+    fn refuse(&self, refused: &AtomicBool, command: &'static str) {
+        if !refused.swap(true, Ordering::Relaxed) {
+            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is not asked again");
+        }
+    }
+
+    /// The reply of a command that names the server; `None` for an error. Only a refusal of the command (`NOPERM`, not
+    /// known) stops it being asked: a passing error such as `BUSY` says nothing of the user.
+    fn asked(
+        &self,
+        value: Option<ValkeyValue>,
+        refused: &AtomicBool,
+        command: &'static str,
+    ) -> Option<ValkeyValue> {
+        match value {
+            Some(value @ ValkeyValue::ServerError(_)) => {
+                if denied(&value) {
+                    self.refuse(refused, command);
+                }
+                None
+            }
+            other => other,
         }
     }
 
@@ -892,21 +960,29 @@ impl ValkeyStore {
     }
 }
 
-/// The reply of a command that names the server; `None` for an error. Only a refusal of the command (`NOPERM`, not
-/// known) stops it being asked: a passing error such as `BUSY` says nothing of the user.
-fn asked(value: Option<ValkeyValue>, refused: &AtomicBool) -> Option<ValkeyValue> {
-    match value {
-        Some(ValkeyValue::ServerError(err)) => {
-            if matches!(
-                ServerReply::of(err.err_code(), err.details()),
-                ServerReply::Denied
-            ) {
-                refused.store(true, Ordering::Relaxed);
-            }
-            None
-        }
-        other => other,
+/// Is the reply a `NOPERM`, or of a command the server does not know?
+fn denied(value: &ValkeyValue) -> bool {
+    matches!(value, ValkeyValue::ServerError(err)
+        if matches!(ServerReply::of(err.err_code(), err.details()), ServerReply::Denied))
+}
+
+/// Does the reply at this place make the call a failed one? The first `probes` only name the server, and the page was
+/// read when one of those is refused.
+fn failed_reply(at: usize, value: &ValkeyValue, probes: usize) -> bool {
+    matches!(value, ValkeyValue::ServerError(_)) && !(at < probes && denied(value))
+}
+
+/// The node an `ASK` answer names, in the words of `CLUSTER SLOTS`.
+fn asked_address(reply: &ValkeyValue) -> Option<Address> {
+    let ValkeyValue::ServerError(err) = reply else {
+        return None;
+    };
+    if err.err_code() != "ASK" {
+        return None;
     }
+    let (_, address) = err.details()?.split_once(' ')?;
+    let (host, port) = address.trim().rsplit_once(':')?;
+    Some((host.to_owned(), port.parse().ok()?))
 }
 
 /// The `run_id` line of `INFO server`: new at each start of a server process.
@@ -1014,7 +1090,7 @@ impl Store for ValkeyStore {
             pipeline.cmd("SCARD").arg(key);
             let words = [vec!["SCARD", key]];
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
-            match self.reported(&words, false, send).await {
+            match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     match values.into_iter().next() {
@@ -1060,7 +1136,7 @@ impl Store for ValkeyStore {
                 self.io_timeout,
                 self.run_mode(&pipeline, true, Via::Cluster),
             );
-            match self.reported(&words, false, send).await {
+            match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
                     Ok(values.iter().map(decode_meta).collect())
@@ -1113,7 +1189,7 @@ impl Store for ValkeyStore {
                 self.io_timeout,
                 self.run_mode(&pipeline, true, Via::Cluster),
             );
-            match self.reported(&words, false, send).await {
+            match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
                     let (gets, hashes) = values.split_at(versions.len());
@@ -1144,7 +1220,7 @@ impl Store for ValkeyStore {
             pipeline.cmd("GET").arg(key);
             let words = [vec!["GET", key]];
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
-            match self.reported(&words, false, send).await {
+            match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     values.first().map_or(Ok(None), decode_version)

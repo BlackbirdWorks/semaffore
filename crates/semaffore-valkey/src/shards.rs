@@ -305,6 +305,11 @@ impl Shards {
         }
     }
 
+    /// The shard of the primary at this address; `None` for one that owns no slot, or has no client.
+    pub(super) fn named(&self, address: &Address) -> Option<Arc<Shard<GlideNode>>> {
+        self.table.load().as_ref()?.shards.get(address).cloned()
+    }
+
     /// The shard of the primary that owns the slot.
     pub(super) fn owner(&self, slot: u16) -> Option<Arc<Shard<GlideNode>>> {
         let table = self.table.load();

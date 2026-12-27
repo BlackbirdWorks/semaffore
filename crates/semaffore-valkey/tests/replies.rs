@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Parent, Reply,
-    SegmentSetup, Segments, Settlement, Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker,
-    Trace, UsageError, UsageLedger, UsageRecord, UsageSink,
+    Attr, Awaited, Command, Component, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Parent,
+    Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd, SpanKind, Store,
+    StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -67,6 +67,8 @@ struct Script {
     runs: Queue,
     /// What `CLUSTER SLOTS` answers once two `SSCAN`s have arrived.
     slots_after: Option<String>,
+    /// The command of this name is refused when it is queued in `MULTI`.
+    refused_queued: Option<&'static str>,
     /// The cursors the `SSCAN`s asked.
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
@@ -313,6 +315,16 @@ fn hello(cluster: bool) -> String {
     )
 }
 
+/// The refusal of a command that is queued in `MULTI`, if the row has one for it.
+fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<String> {
+    if script.refused_queued == Some(name) {
+        return Some(format!(
+            "-NOPERM no permissions to run the '{name}' command\r\n"
+        ));
+    }
+    script.queued.clone().filter(|_| lookup)
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
@@ -396,8 +408,8 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 }
                 _ => match (&mut queued, is_lookup(&words)) {
                     (Some(items), lookup) => {
-                        let refusal = script.queued.as_ref().filter(|_| lookup);
-                        queue(items, words, refusal, &mut aborted)
+                        let refusal = refused_when_queued(&script, &name, lookup);
+                        queue(items, words, refusal.as_ref(), &mut aborted)
                     }
                     (None, true) if scripted(&script, &words) => {
                         script.element.unwrap_or_else(|| usual(&words))
@@ -425,20 +437,29 @@ async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
 }
 
 async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
+    store_at_with(ports, TIMEOUTS, extra, &GlideOptions::default()).await
+}
+
+async fn store_at_with(
+    ports: &[u16],
+    timeouts: &str,
+    extra: &str,
+    options: &GlideOptions,
+) -> Arc<ValkeyStore> {
     let addresses = ports
         .iter()
         .map(|port| format!("\"127.0.0.1:{port}\""))
         .collect::<Vec<_>>()
         .join(", ");
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
     Arc::new(
-        ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+        ValkeyStore::connect_with("v", conn, options, &|_| None)
             .await
             .unwrap(),
     )
@@ -1709,6 +1730,7 @@ fn page(cursor: &str, member: &str) -> String {
 }
 
 const MOVED: &str = "-MOVED 1 127.0.0.1:1\r\n";
+const ASK: &str = "-ASK 1 127.0.0.1:1\r\n";
 const SAME_ID: &[&str] = &[":7\r\n"; 8];
 
 /// One row of [`a_scan_never_takes_a_cursor_to_another_server`].
@@ -1846,6 +1868,31 @@ fn scans_that_tell_more() -> Vec<ScanRow> {
             want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
         ScanRow {
+            name: "asked at the first page, for a node with no client",
+            cluster: true,
+            unnamed: false,
+            handed_over: false,
+            ids: SAME_ID,
+            runs: &[],
+            pages: vec![ASK.to_owned(), page("5", "ada"), page("0", "bob")],
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "0", "5"]),
+        },
+        ScanRow {
+            name: "asked at the second page",
+            cluster: true,
+            unnamed: false,
+            handed_over: false,
+            ids: SAME_ID,
+            runs: &[],
+            pages: vec![
+                page("5", "lost"),
+                ASK.to_owned(),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
+        },
+        ScanRow {
             name: "a slot range with no host is scanned by the cluster client",
             cluster: true,
             unnamed: true,
@@ -1935,5 +1982,211 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
             "{}",
             row.name
         );
+    }
+}
+
+/// One row of [`a_refused_probe_command_is_no_failed_call`].
+struct Refusal {
+    name: &'static str,
+    /// The one slot range names no host, so the cluster client scans, in a transaction.
+    unnamed: bool,
+    id: Option<&'static str>,
+    run: Option<&'static str>,
+    multi: bool,
+    queued: Option<&'static str>,
+    pages: Vec<String>,
+    /// The cursors of two scans, what the timer was told of their calls, and the refusals logged.
+    want: (&'static [&'static str], &'static [bool], usize),
+}
+
+/// A user that may not run a command that only names the server still reads the page: with one server's client the
+/// call is not a failed one, and the refusal is logged once. In a transaction the refusal aborts the page, which is a
+/// failed call, once: the page is asked again without, and no later scan of the store asks (issue #368).
+#[tokio::test]
+async fn a_refused_probe_command_is_no_failed_call() {
+    const NO: &str = "-NOPERM no\r\n";
+    const NO_MULTI: &str = "-NOPERM no permissions to run the 'multi' command\r\n";
+    let two = || vec![page("0", "ada"), page("0", "ada")];
+    let row = |name, pages, want| Refusal {
+        name,
+        unnamed: false,
+        id: None,
+        run: None,
+        multi: false,
+        queued: None,
+        pages,
+        want,
+    };
+    let rows = [
+        Refusal {
+            id: Some(NO),
+            ..row("CLIENT ID", two(), (&["0", "0"], &[false, false], 1))
+        },
+        Refusal {
+            run: Some(NO),
+            ..row("INFO", two(), (&["0", "0"], &[false, false], 1))
+        },
+        Refusal {
+            unnamed: true,
+            queued: Some("INFO"),
+            ..row(
+                "INFO in a transaction",
+                two(),
+                (&["0", "0"], &[true, false, false], 1),
+            )
+        },
+        Refusal {
+            unnamed: true,
+            multi: true,
+            // the refused `MULTI` leaves the `SSCAN` to run on its own
+            ..row(
+                "MULTI",
+                vec![page("9", "lost"), page("0", "ada"), page("0", "ada")],
+                (&["0", "0", "0"], &[true, false, false], 1),
+            )
+        },
+    ];
+    for case in rows {
+        let log = semaffore_testhelpers::capture_logs();
+        let fake = Fake::start_as(case.unnamed).await;
+        let cursors = Arc::new(Mutex::new(Vec::new()));
+        let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
+        let slots = format!(
+            "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+            fake.port,
+            "0".repeat(40)
+        );
+        fake.set(Script {
+            slots: case.unnamed.then_some(slots),
+            ids: queue(case.id.into_iter().map(str::to_owned).collect()),
+            runs: queue(case.run.into_iter().map(str::to_owned).collect()),
+            raw: case.multi.then(|| ("MULTI", NO_MULTI.as_bytes().to_vec())),
+            refused_queued: case.queued,
+            pages: queue(case.pages),
+            cursors: Arc::clone(&cursors),
+            ..Script::default()
+        });
+        let told = Arc::new(Told::default());
+        let options = GlideOptions {
+            cluster: case.unnamed,
+            ..GlideOptions::default()
+        };
+        options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+        let client = if case.unnamed {
+            connected(store_in_cluster_of(fake.port, TIMEOUTS, "", &options).await).await
+        } else {
+            connected(store_at_with(&[fake.port], TIMEOUTS, "", &options).await).await
+        };
+        told.0.lock().unwrap().clear();
+        for _ in 0..2 {
+            assert_eq!(
+                client.members("k").await,
+                Ok(Some(found(&["ada"]))),
+                "{}",
+                case.name
+            );
+        }
+        let sent = cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let failed = told.0.lock().unwrap().clone();
+        assert_eq!(
+            (
+                sent.iter().map(String::as_str).collect::<Vec<_>>(),
+                failed.as_slice(),
+                log.lines_with("is not allowed to this user")
+            ),
+            (case.want.0.to_vec(), case.want.1, case.want.2),
+            "{}: {}",
+            case.name,
+            log.text()
+        );
+    }
+}
+
+/// A tracer that panics when the dial of a new client begins, once armed.
+#[derive(Debug, Default)]
+struct PanicsOnDial(std::sync::atomic::AtomicBool);
+
+impl Tracer for PanicsOnDial {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn dial(&self, _: &'static str) -> Option<Box<dyn Span>> {
+        assert!(!self.0.load(Ordering::SeqCst), "the dial tracer panics");
+        None
+    }
+}
+
+/// A span that records nothing.
+struct NoSpan;
+
+impl Span for NoSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, _: &'static str, _: Attr) {}
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
+/// The tasks that make a silent client again log a panic of theirs.
+#[tokio::test]
+async fn a_panic_while_a_client_is_made_again_is_logged() {
+    // the lookup timeout is what ends the wait for a node that never answers
+    const SHORT: &str = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1m}";
+    for (name, cluster) in [("standalone", false), ("one node of a cluster", true)] {
+        let log = semaffore_testhelpers::capture_logs();
+        let fake = Fake::start_as(cluster).await;
+        fake.set(Script {
+            mute: true,
+            ..Script::default()
+        });
+        let tracer = Arc::new(PanicsOnDial::default());
+        let options = GlideOptions {
+            cluster,
+            dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<PanicsOnDial>::clone(
+                &tracer,
+            ))),
+            ..GlideOptions::default()
+        };
+        let client = if cluster {
+            connected(store_in_cluster_of(fake.port, SHORT, "", &options).await).await
+        } else {
+            connected(store_at_with(&[fake.port], SHORT, "", &options).await).await
+        };
+        tracer.0.store(true, Ordering::SeqCst);
+        let commands = [Command::Exists {
+            key: "k".to_owned(),
+        }];
+        let mut logged = 0;
+        // each call waits out its bound, which paces the loop
+        for _ in 0..40 {
+            drop(client.round_trip(&commands).await);
+            logged = log.lines_with("making the valkey client again panicked");
+            if logged > 0 {
+                break;
+            }
+        }
+        assert!(logged > 0, "{name}: {}", log.text());
     }
 }

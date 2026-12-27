@@ -7,7 +7,9 @@
 //! the promoted replica. semaphore's library (`valkey-go`) closes a connection whose ping is not answered in
 //! `ConnWriteTimeout` and dials again.
 
+use futures::FutureExt;
 use semaffore_core::Class;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -120,6 +122,13 @@ pub(super) struct Remaker {
     pub(super) tracer: Option<DialTracer>,
 }
 
+/// A panic while a client is made again is logged; the old client stays, and later calls try again.
+async fn guarded(name: &str, work: impl Future<Output = ()>) {
+    if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+        tracing::error!(connection = %name, "making the valkey client again panicked: the old one stays");
+    }
+}
+
 /// The new client, `None` when it is not made within `bound`: GLIDE bounds each connection, not the whole connect of a
 /// cluster, whose read of the slots waits for ever on a silent node.
 async fn within<T>(bound: Duration, connect: impl Future<Output = T>) -> Option<T> {
@@ -150,9 +159,13 @@ impl Remaker {
         let name = self.name.clone();
         let old = Arc::clone(client);
         self.task.keep(runtime.spawn(async move {
-            let span = dial_span(tracer.as_ref(), link.addresses.first());
-            let class = Self::make(&endpoint, &link, &name, &old).await;
-            end_span(span, class);
+            let connection = name.clone();
+            guarded(&connection, async move {
+                let span = dial_span(tracer.as_ref(), link.addresses.first());
+                let class = Self::make(&endpoint, &link, &name, &old).await;
+                end_span(span, class);
+            })
+            .await;
             drop(claim);
         }));
     }
@@ -181,9 +194,13 @@ impl Remaker {
         let link = self.link.clone();
         let name = self.name.clone();
         node.remake.keep(runtime.spawn(async move {
-            let span = dial_span(tracer.as_ref(), Some(&made.address));
-            let class = Self::make_node(&made, &link, &name).await;
-            end_span(span, class);
+            let connection = name.clone();
+            guarded(&connection, async move {
+                let span = dial_span(tracer.as_ref(), Some(&made.address));
+                let class = Self::make_node(&made, &link, &name).await;
+                end_span(span, class);
+            })
+            .await;
             drop(claim);
         }));
     }

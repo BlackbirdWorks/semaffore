@@ -4332,8 +4332,98 @@ impl Parties {
         }
     }
 
-    /// Blocks until the slot of `key` has changed server.
-    fn hand_over(&self, key: &str, migrate: bool) {
+    /// Ends a migration: both sides say that the target owns the slot.
+    fn finish(&self) {
+        for node in [&self.to, &self.from] {
+            cli_of(
+                node,
+                &["CLUSTER", "SETSLOT", &self.slot, "NODE", &self.to_id],
+            );
+        }
+    }
+
+    /// Moves every slot of the target to the third primary, and waits until every node says so.
+    async fn empty_target(&self, nodes: &[(Server, Proxy)]) {
+        for (server, _) in nodes {
+            server.cli(&["CONFIG", "SET", "cluster-allow-replica-migration", "no"]);
+        }
+        let listing = cli_of(&self.from, &["CLUSTER", "NODES"]);
+        let third = listing
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|row| {
+                row.get(2).is_some_and(|flags| flags.contains("master"))
+                    && ![&self.from_id, &self.to_id]
+                        .iter()
+                        .any(|id| row.first() == Some(&id.as_str()))
+            })
+            .and_then(|row| row.first().map(|id| (*id).to_owned()))
+            .unwrap();
+        let at = format!("127.0.0.1:{}", self.from.port);
+        let container = self.from.container.clone();
+        let (from, to) = (self.to_id.clone(), third);
+        // the nodes talk through the proxies, which run on this runtime
+        tokio::task::spawn_blocking(move || {
+            docker(&[
+                "exec",
+                &container,
+                "valkey-cli",
+                "--cluster",
+                "reshard",
+                &at,
+                "--cluster-from",
+                &from,
+                "--cluster-to",
+                &to,
+                "--cluster-slots",
+                "16384",
+                "--cluster-yes",
+            ])
+        })
+        .await
+        .unwrap();
+        let empty = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                nodes.iter().all(|(server, _)| {
+                    server
+                        .cli(&["CLUSTER", "NODES"])
+                        .lines()
+                        .find(|line| line.starts_with(&self.to_id))
+                        .is_some_and(|line| line.split_whitespace().count() == 8)
+                })
+            },
+        )
+        .await;
+        assert!(empty, "the target still owns slots");
+    }
+
+    /// The changes made before and after the end of an unfinished migration are read.
+    async fn follows_to_the_end(&self, store: &ValkeyStore, key: &str, mut all: HashSet<String>) {
+        for (member, finish) in [("during", false), ("after", true)] {
+            if finish {
+                self.finish();
+            }
+            self.add(key, member);
+            all.insert(member.to_owned());
+            let followed = wait_until(
+                Duration::from_millis(200),
+                Duration::from_secs(30),
+                async || store.members(key).await.ok().flatten().as_ref() == Some(&all),
+            )
+            .await;
+            assert!(followed, "the change {member} the end was not followed");
+        }
+    }
+
+    /// Adds a member as a client that follows redirects does.
+    fn add(&self, key: &str, member: &str) {
+        assert_eq!(cli_of(&self.from, &["-c", "SADD", key, member]), "1");
+    }
+
+    /// Blocks until the key is served elsewhere.
+    fn hand_over(&self, key: &str, change: Change) {
         let Self {
             slot,
             from,
@@ -4342,12 +4432,13 @@ impl Parties {
             to_id,
             standby,
         } = self;
-        if migrate {
+        if change != Change::Failover {
             cli_of(to, &["CLUSTER", "SETSLOT", slot, "IMPORTING", from_id]);
             cli_of(from, &["CLUSTER", "SETSLOT", slot, "MIGRATING", to_id]);
             cli_of(from, &["MIGRATE", "127.0.0.1", &to.port, key, "0", "60000"]);
-            cli_of(to, &["CLUSTER", "SETSLOT", slot, "NODE", to_id]);
-            cli_of(from, &["CLUSTER", "SETSLOT", slot, "NODE", to_id]);
+            if change == Change::Migration {
+                self.finish();
+            }
             return;
         }
         cli_of(standby, &["CLUSTER", "FAILOVER"]);
@@ -4362,34 +4453,48 @@ impl Parties {
     }
 }
 
+/// How the slot of a set changes server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Failover,
+    Migration,
+    /// A migration that moved the key and has not ended.
+    Unfinished,
+    /// The same, to a node that owns no slot, as one that was just added: it has no client of its own.
+    UnfinishedToEmpty,
+}
+
 /// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
-/// misses a member (issue #368). Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
+/// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
+/// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
 /// redirects, scans.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scan_whose_slot_changes_server_holds_every_member() {
     struct Row {
         tag: &'static str,
-        migrate: bool,
+        change: Change,
         unnamed: bool,
         extra: &'static str,
     }
-    let row = |tag, migrate, unnamed, extra| Row {
+    let row = |tag, change, unnamed, extra| Row {
         tag,
-        migrate,
+        change,
         unnamed,
         extra,
     };
     for Row {
         tag,
-        migrate,
+        change,
         unnamed,
         extra,
     } in [
-        row("failed", false, false, ""),
-        row("moved", true, false, ""),
-        row("nohost-failed", false, true, ""),
-        row("nohost-moved", true, true, ""),
-        row("nohost-plain", true, true, ", atomic: false"),
+        row("asked", Change::Unfinished, false, ""),
+        row("asked-empty", Change::UnfinishedToEmpty, false, ""),
+        row("failed", Change::Failover, false, ""),
+        row("moved", Change::Migration, false, ""),
+        row("nohost-failed", Change::Failover, true, ""),
+        row("nohost-moved", Change::Migration, true, ""),
+        row("nohost-plain", Change::Migration, true, ", atomic: false"),
     ] {
         let wire = Arc::new(Wire::default());
         let nodes = proxied_cluster(tag, &wire).await;
@@ -4404,7 +4509,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
             }
         }
         let key = default_key("", "big", semaffore_config::Layout::Set);
-        let parties = Parties::of(&nodes, slot_of(&key));
+        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
         cli_of(
             &parties.from,
             &[
@@ -4420,12 +4525,15 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
             .iter()
             .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
             .collect();
+        if change == Change::UnfinishedToEmpty {
+            parties.empty_target(&nodes).await;
+        }
         let store = connect(&seeds, extra, &GlideOptions::default()).await;
         assert!(store.wait_up(Duration::from_secs(30)).await);
 
-        let moved = key.clone();
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
         *wire.hand_over.lock().unwrap() =
-            Some((3, Box::new(move || parties.hand_over(&moved, migrate))));
+            Some((3, Box::new(move || hand.hand_over(&moved, change))));
 
         let mut read = None;
         let complete = wait_until(
@@ -4444,6 +4552,9 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         );
         let missing = all.difference(&read.unwrap()).count();
         assert_eq!(missing, 0, "{tag}");
+        if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
+            parties.follows_to_the_end(&store, &key, all).await;
+        }
     }
 }
 
