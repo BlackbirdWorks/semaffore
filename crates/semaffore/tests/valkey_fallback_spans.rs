@@ -4,7 +4,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
-use std::process::Command as Process;
+#[path = "common/valkey_docker.rs"]
+pub mod valkey_docker;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,14 +16,6 @@ use semaffore_core::{Class, Command, Component, PassTrace, Store, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualWaiter, free_port, wait_until};
 use semaffore_valkey::{DialTracer, GlideOptions, RetryWaiter, ValkeyStore};
-
-// valkey 9.1
-const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
-
-fn docker(args: &[&str]) -> String {
-    let out = Process::new("docker").args(args).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
 
 /// A Valkey container whose default user may not run `MULTI` or `EXEC`, removed on drop.
 struct Server {
@@ -37,35 +30,9 @@ impl Server {
 
     /// With `refuse` the default user may not run `MULTI` or `EXEC`.
     async fn start_as(refuse: bool) -> Self {
-        let port = free_port();
-        let name = format!("semaffore-fbspan-{}-{port}", std::process::id());
-        let port_text = port.to_string();
-        let id = docker(&[
-            "run",
-            "--label",
-            &semaffore_testhelpers::containers::owned(),
-            "--rm",
-            "-d",
-            "--network",
-            "host",
-            "--name",
-            &name,
-            IMAGE,
-            "valkey-server",
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            &port_text,
-        ]);
-        assert!(!id.is_empty(), "docker run gave no container id");
+        let name = |port| format!("semaffore-fbspan-{}-{port}", std::process::id());
+        let (id, port) = valkey_docker::start(name, None).await;
         let server = Self { id, port };
-        let ready = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || server.cli(&["PING"]) == "PONG",
-        )
-        .await;
-        assert!(ready, "valkey not ready in 60 s");
         if refuse {
             server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
         }
@@ -73,16 +40,13 @@ impl Server {
     }
 
     fn cli(&self, args: &[&str]) -> String {
-        let port = self.port.to_string();
-        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
-        all.extend_from_slice(args);
-        docker(&all)
+        valkey_docker::cli(&self.id, self.port, args)
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        docker(&["rm", "-f", &self.id]);
+        valkey_docker::docker(&["rm", "-f", &self.id]);
     }
 }
 
