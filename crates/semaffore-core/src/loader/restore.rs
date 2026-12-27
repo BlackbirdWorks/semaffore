@@ -1,6 +1,7 @@
 //! What a lane brings back from the cache directory and takes over from a place that was removed.
 
 use super::CachedFlags;
+use super::Commit;
 use super::Copied;
 use super::EntryIdentity;
 use super::FlagFile;
@@ -8,6 +9,7 @@ use super::Good;
 use super::Loader;
 use super::ObjectId;
 use super::Provider;
+use super::ReadFile;
 use super::RebuiltSets;
 use super::SegmentCopy;
 use super::SetDef;
@@ -18,7 +20,6 @@ use super::parsing::prepare_flags;
 use super::parsing::terms_of;
 use super::segments_key;
 use super::served::FileKey;
-use super::served::Served;
 use super::under_keys;
 use crate::BOOTSTRAP_CONNECTION;
 use crate::Content;
@@ -153,7 +154,7 @@ impl Loader {
                     // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
                     // that reads the same files again changes nothing
                     let held = self.sets.held(&record.name);
-                    let objects = held.and_then(|e| e.objects.clone());
+                    let objects = held.and_then(|e| e.last.objects().cloned());
                     let objects = objects.unwrap_or_default();
                     entries.push(LaneEntry { objects, ..entry });
                 }
@@ -211,24 +212,28 @@ impl Loader {
             if self.sets.state(&entry.name).is_some() {
                 continue;
             }
-            // the place number inside this lane, as `discover` gives it to the definitions
-            let held = self
-                .sets
-                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
-            held.place = Some(0);
-            held.modified = date.or(held.modified);
-            held.files = entry.files.iter().map(|copy| copy.id.clone()).collect();
-            if entry.file.is_some() {
-                held.taken = Some(entry.files);
-            }
-            held.objects = Some(entry.objects);
+            let files = entry.files.iter().map(|copy| copy.id.clone()).collect();
             // content that was never committed under its keys stays so in the place that takes it over
-            held.committed = if entry.content == Content::Carried {
+            let committed = if entry.content == Content::Carried {
                 Vec::new()
             } else {
                 state.api_keys.clone()
             };
-            held.state = Some(state);
+            let held = self
+                .sets
+                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
+            held.modified = date.or(held.modified);
+            if entry.file.is_some() {
+                held.taken = Some(entry.files);
+            }
+            // the place number inside this lane, as `discover` gives it to the definitions
+            held.last.commit(Commit {
+                place: 0,
+                state,
+                committed,
+                files,
+                objects: entry.objects,
+            });
         }
     }
 
@@ -247,27 +252,23 @@ impl Loader {
             .filter_map(|o| o.modified)
             .chain(record.modified)
             .max();
-        // the place number inside this lane, as `discover` gives it to the definitions
-        let held = self.sets.hold(&record.name, key.clone());
-        held.place = Some(0);
-        held.modified = date.or(held.modified);
-        let files = rebuilt.flag_files.iter().filter_map(|(id, cached)| {
-            let digest = cached.digest.as_ref()?;
-            Some(ServedObject::flags(
-                &id.0,
-                &id.1,
-                digest,
-                (cached.flags.len(), cached.rejected),
-            ))
+        let files = rebuilt.flag_files.iter().map(|(id, cached)| {
+            let counts = (cached.flags().len(), cached.rejected());
+            ServedObject::flags(&id.0, &id.1, cached.digest(), counts)
         });
         let segments = self.segment_objects(&record.name);
         let objects = files.chain(segments).collect();
         let held = self.sets.hold(&record.name, key);
-        held.objects = Some(objects);
+        held.modified = date.or(held.modified);
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
-        held.files = ids.collect();
-        held.committed.clone_from(&state.api_keys);
-        held.state = Some(state);
+        // the place number inside this lane, as `discover` gives it to the definitions
+        held.last.commit(Commit {
+            place: 0,
+            committed: state.api_keys.clone(),
+            state,
+            files: ids.collect(),
+            objects,
+        });
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
     }
@@ -282,13 +283,7 @@ impl Loader {
             self.objects.forget_content(&id);
         }
         if let Some(entry) = self.sets.held_mut(name) {
-            let entry_taken = entry.taken.take();
-            let listed = std::mem::take(&mut entry.listed);
-            *entry = Served {
-                taken: entry_taken,
-                listed,
-                ..Served::default()
-            };
+            entry.forget_but_copies();
         }
     }
 
@@ -306,7 +301,7 @@ impl Loader {
         for name in &names {
             self.forget_copy(name);
         }
-        self.published = None;
+        self.publishing.forget_published();
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.
@@ -355,8 +350,8 @@ impl Loader {
             })
             .map(|(id, cached)| ObjectInfo {
                 key: id.1.clone(),
-                version: cached.version.clone(),
-                modified: cached.modified.and_then(|at| {
+                version: cached.version().clone(),
+                modified: cached.modified().and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
                     std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
@@ -460,32 +455,21 @@ impl Loader {
             })
             .await
             .ok()?;
-            let left_out = parsed.rejected;
-            rejected = rejected.saturating_add(left_out);
+            rejected = rejected.saturating_add(parsed.rejected);
             let flags = Arc::clone(&parsed.flags);
             let queries = Arc::clone(&parsed.queries);
             let digest = ContentDigest::of(&object.body);
             let parse = self.registry.parses().keep(digest.clone(), Ok(parsed));
-            let version = Version::new("restored");
-            flag_files.push((
-                id,
-                CachedFlags {
-                    keyed: !record.api_keys.is_empty(),
-                    version: version.clone(),
-                    content: version,
-                    good: true,
-                    flags: Arc::clone(&flags),
-                    rejected: left_out,
-                    queries: Arc::clone(&queries),
-                    refused: None,
-                    body: Arc::clone(&object.body),
-                    modified: object.modified,
-                    digest: Some(digest),
-                    parse: Some(parse),
-                    refusal: None,
-                    unknown: None,
-                },
-            ));
+            let read = ReadFile {
+                keyed: !record.api_keys.is_empty(),
+                version: Version::new("restored"),
+                body: Arc::clone(&object.body),
+                modified: object.modified,
+                digest,
+                unknown: None,
+            };
+            let parsed = parse.as_ref().as_ref().ok()?;
+            flag_files.push((id, CachedFlags::new(read, parsed, Arc::clone(&parse))));
             parts.push((flags, queries));
         }
         if self.refused_at_restore(record, &definitions) {

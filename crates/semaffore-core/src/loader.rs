@@ -15,19 +15,23 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::{CachedFlags, DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
+use crate::{CachedFlags, DatedBody, ObjectId, ReadFile, RebuiltSets, Refusal, ToldUnknown};
 mod ahead;
 mod build;
 mod check;
 pub use check::{Finding, Severity};
 mod cut;
 mod files;
+mod flags_entry;
+mod history;
+mod last_served;
 mod listing;
 mod objects;
 mod offload;
 mod parsing;
 mod passes;
 mod prefetch;
+mod set_file;
 
 /// The first wait of the start retry, and its cap.
 const START_RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -41,15 +45,16 @@ mod slow;
 
 use crate::{
     BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed,
-    lanes::Listing, lanes::Missed, poll::TimerWaiter, poll::Waiter, refresh::PlaceMap,
-    report::UnknownSummary, report::UnreadFiles, round::Round, segments::SegmentSetup,
-    source::Object, source::ObjectInfo, source::Source, source::SourceError, source::Version,
-    state::FlagMap, state::FlagSetState, state::Registry, state::SegmentsHandle, state::Status,
-    trace::SharedTracer, trace::SpanLink,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter, poll::Waiter,
+    refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
+    segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
+    source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
+    state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
+use flags_entry::FlagsEntry;
+use last_served::{Commit, LastServed};
 use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
 use listing::MAX_PREFIX_KEYS;
@@ -67,10 +72,9 @@ use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
-use problems::Telling;
+use problems::Told;
 use problems::told_as;
-use publish::Builds;
-use publish::Published;
+use publish::Publishing;
 use restore::Unlisted;
 use semaffore_config::ApiKey;
 use semaffore_config::Entry;
@@ -82,6 +86,7 @@ use semaffore_config::require_yaml;
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use served::Sets;
+use set_file::SetFiles;
 use sha1::Digest;
 use sha1::Sha1;
 use sha2::Sha256;
@@ -432,23 +437,24 @@ impl Loader {
     }
 }
 
-/// What stands for a flag set file that is not read again: a file, or nothing.
-struct HeldSet(Option<Arc<SetFile>>);
-
-#[derive(Debug, Clone)]
-struct CachedSetFile {
-    /// The listed version that this answers for; none after its claims were given up, so that it is read again.
-    version: Option<Version>,
+/// What one flag set file gave a discovery.
+struct SetAnswer {
+    /// The definition that stands for the file, none when there is none.
     file: Option<Arc<SetFile>>,
-    refused: Option<Version>,
-    /// The checksum of the last good content.
-    digest: Option<ContentDigest>,
-    /// The content now, when it is refused for its API keys only.
-    claims_only: Option<Arc<SetFile>>,
-    /// Refused for `apiKeys` or `public`: it claims nothing and nothing of it is served, old content included.
-    revoked: bool,
-    /// The date the read gave of the last good content.
-    modified: Option<jiff::Timestamp>,
+    /// How the read went.
+    read: SetRead,
+    /// Why the source could not give the file, when it could not.
+    unread: Option<UnreadFiles>,
+}
+
+impl SetAnswer {
+    const fn new(file: Option<Arc<SetFile>>, read: SetRead) -> Self {
+        Self {
+            file,
+            read,
+            unread: None,
+        }
+    }
 }
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
@@ -475,23 +481,20 @@ struct Good {
 
 impl Good {
     fn keyed(&self) -> bool {
-        self.flags.values().any(|cached| cached.keyed)
-            || self.segments.values().any(|copy| copy.keyed)
+        self.flags.values().any(CachedFlags::keyed) || self.segments.values().any(|copy| copy.keyed)
     }
 
     /// The build that used this content has API keys.
     fn mark_keyed(&mut self) {
-        self.flags
-            .values_mut()
-            .for_each(|cached| cached.keyed = true);
+        self.flags.values_mut().for_each(CachedFlags::mark_keyed);
         self.segments
             .values_mut()
             .for_each(|copy| copy.keyed = true);
     }
 
     fn unknown(&self) -> Vec<UnknownFields> {
-        let flags = self.flags.values().map(|cached| &cached.unknown);
-        let segments = self.segments.values().map(|copy| &copy.unknown);
+        let flags = self.flags.values().map(CachedFlags::unknown);
+        let segments = self.segments.values().map(|copy| copy.unknown.as_ref());
         flags.chain(segments).flatten().cloned().collect()
     }
 }
@@ -579,7 +582,7 @@ enum Copied {
 impl Copied {
     const fn keyed(&self) -> bool {
         match self {
-            Self::Flags(cached) => cached.keyed,
+            Self::Flags(cached) => cached.keyed(),
             Self::Segments(copy) => copy.keyed,
         }
     }
@@ -766,6 +769,7 @@ type Namers = Arc<Mutex<BTreeMap<(String, String), usize>>>;
 
 /// Loads flag sets and publishes them.
 pub struct Loader {
+    // what one pass makes is in `pass`; every other field lives across passes
     cfg: LoaderConfig,
     // the most flag set files a pass takes from one place
     max_objects: usize,
@@ -773,21 +777,18 @@ pub struct Loader {
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    set_files: HashMap<ObjectId, CachedSetFile>,
+    set_files: SetFiles,
     // the prefixes and keys that the last pass of every place named, each with its connection
     named_places: BTreeSet<(String, String)>,
     // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
     namers: Namers,
-    // what the last listing that worked named at each place: `set_files` holds nothing else
-    place_files: HashMap<usize, BTreeSet<ObjectId>>,
     // the flag files, segments files and refusals of the objects
     objects: ObjectCache,
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
+    // not in `pass`: a place that was listed once stays read
     spec_read: Vec<bool>,
-    /// An entry of a flag set was listed since the last answer of the lane ([`LaneOut::listed`]).
-    listed_entry: Listed,
-    announced: HashMap<String, String>,
+    // not in `pass`: counted over the life of the loader
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
     // the parses that run on the blocking threads; they outlive a pass that is dropped
@@ -795,60 +796,46 @@ pub struct Loader {
     flags_parsing: Parsing<Parsed>,
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
-    // what a lane published after its last good listing
-    published: Option<Published>,
     // the cache directory, until the run takes it
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
     recording: bool,
-    // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
-    revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, restore::RestoredDef>,
-    // undefined segments that a warning was logged for: (flag set, flag, segment)
-    warned_undefined: BTreeMap<String, BTreeSet<(String, String)>>,
-    // the flag sets that were last told to have rejected definitions, with how many
-    told_rejected: BTreeMap<String, usize>,
-    // flag set and connection that an error was logged for
-    told_unusable: BTreeSet<(String, String)>,
+    // not in `pass`: a line is not told again while what it says lasts
+    told: Told,
+    // not in `pass`: a count over the life of the loader
     problem_events: usize,
-    telling: Box<Telling>,
     pass: PassState,
-    // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
-    touched: BTreeSet<ObjectId>,
     // what a pass that the request limit cut keeps for the next one
+    // not in `pass`: what a cut pass keeps is for the next one
     round: Round,
+    // not in `pass`: what earlier passes saw of the folders
     folders: prefetch::Folders,
     /// What the public flag sets of the running pass name.
+    // not in `pass`: replaced whole once discovery has named the flag sets
     public_names: PublicNames,
     // the reads that have a time bound of their own
+    // not in `pass`: a read may outlast its pass
     reads: slow::Reads,
     // what a `check` waits on when the request limit of a connection refuses it
     check_waiter: Arc<dyn Waiter>,
-    // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
-    reached: BTreeSet<String>,
-    // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
-    unconfirmed: BTreeSet<String>,
     /// What this pass could not read of a connection, for the line of the pass.
+    // not in `pass`: what was told of a connection is remembered until it answers
     unread: Box<UnreadConnections>,
     // the start bound over the first pass
+    // not in `pass`: it knows whether the first pass of the start has begun
     starting: cut::Starting,
     /// `startTimeout`, when the start is bounded by it.
     start_timeout: Option<Duration>,
     /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
     read_once: bool,
-    /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
-    missed: Missed,
     // when the pass that runs started, none without a clock
+    // not in `pass`: taken before the pass begins, while the schedules are advanced
     started: Option<jiff::Timestamp>,
     /// What the span of the next pass links to: the checks that asked for it.
+    // not in `pass`: asked between passes, taken by the next one
     causes: Vec<SpanLink>,
-    /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
-    changed_sets: usize,
-    // the flag set files the last pass of a lane listed
-    found_set_files: Option<BTreeSet<(String, String)>>,
-    // whether the last pass listed the flag set files of the place
-    listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
     /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
@@ -858,41 +845,18 @@ pub struct Loader {
     unclaimed: Unlisted,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
-    told_listing: Vec<ListingFailure>,
-    // the never-read places whose flag set files could not be read, as last told: place, code and reason
-    told_unread: Vec<(String, &'static str, String)>,
-    // set when the last flag set file read failed in the store (not: refused content, not: missing)
-    set_read: SetRead,
-    /// The first flag set file of the last discovery that the source could not give.
-    set_failure: Option<UnreadFiles>,
-    /// The flag set files that a flag set was served from when this discovery began.
-    served_from: BTreeSet<ObjectId>,
     /// The flag set files that lost a claim at the last merge, from any place: nothing is served from them.
     lost_files: Arc<BTreeSet<String>>,
-    /// `set_failure` of a place whose flag set files the source could give none of.
-    unread_files: Option<UnreadFiles>,
     // the entry of each flag set file: what was served of it and what stays known
     sets: Sets,
-    // the builds that are not served yet, by token, and the tokens of the last pass
-    pending: Builds,
-    live: BTreeSet<u64>,
-    last_token: u64,
+    publishing: Publishing,
     // the files of the served provider whose commands the stores were told, by flag set
     declared: HashMap<String, String>,
-    /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
-    /// `degraded`), or a key that could not be listed and was read.
-    refusal_failures: usize,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
     // what the in-process providers are refused, for the line of an applied change
     in_process: Option<Arc<InProcess>>,
-    // set on the loader of a lane: it hands what it serves to the gather instead of storing it
-    lane: Option<LaneLink>,
-    // what the last pass of a lane ended with, until the lane takes it to deliver it
-    outbox: Option<LaneOut>,
     reload: Option<watch::Receiver<ReloadedPlaces>>,
-    /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
-    collapsed: BTreeMap<String, Vec<(String, Problem)>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -962,15 +926,12 @@ impl Loader {
             sources,
             registry,
             status,
-            set_files: HashMap::new(),
-            place_files: HashMap::new(),
+            set_files: SetFiles::default(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
             objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
-            listed_entry: Listed::Nothing,
-            announced: HashMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
             set_parsing: Offload::new(),
@@ -979,23 +940,15 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
-            published: None,
             cache: None,
             recording: false,
-            revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
-            listing: Listing::Read,
-            found_set_files: None,
-            warned_undefined: BTreeMap::new(),
-            told_rejected: BTreeMap::new(),
-            told_unusable: BTreeSet::new(),
+            told: Told::default(),
             problem_events: 0,
-            telling: Box::default(),
             pass: PassState::default(),
-            touched: BTreeSet::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
             public_names: PublicNames::default(),
@@ -1004,33 +957,17 @@ impl Loader {
             starting: cut::Starting::default(),
             start_timeout: None,
             read_once: false,
-            reached: BTreeSet::new(),
-            unconfirmed: BTreeSet::new(),
             unread: Box::default(),
-            missed: Missed::Entries,
             started: None,
             causes: Vec::new(),
-            changed_sets: 0,
             clock: None,
-            told_listing: Vec::new(),
-            told_unread: Vec::new(),
-            set_read: SetRead::Fine,
-            set_failure: None,
-            served_from: BTreeSet::new(),
             lost_files: Arc::default(),
-            unread_files: None,
             sets: Sets::default(),
-            pending: Builds::default(),
-            live: BTreeSet::new(),
-            last_token: 0,
+            publishing: Publishing::default(),
             declared: HashMap::new(),
-            refusal_failures: 0,
             place_map: None,
             in_process: None,
-            lane: None,
-            outbox: None,
             reload: None,
-            collapsed: BTreeMap::new(),
         }
     }
 
@@ -1112,7 +1049,7 @@ impl Loader {
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
-        lane.lane = Some(LaneLink::new(key, place));
+        lane.publishing.follow(LaneLink::new(key, place));
         lane.recording = self.recording;
         lane
     }
@@ -1299,17 +1236,18 @@ impl Loader {
     /// change is not read again, and the last good content stands in for a file that cannot be read.
     pub(crate) fn redefine(&mut self, default: DefaultSet) {
         if let Some(place) = self.lane_place() {
-            self.lane = Some(LaneLink::new(LaneKey::Default(default.clone()), place));
+            self.publishing
+                .follow(LaneLink::new(LaneKey::Default(default.clone()), place));
         }
         self.cfg.default_set = Some(default);
         // made for the definition before: a cut pass must not take it for the last full read
-        self.published = None;
+        self.publishing.forget_published();
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
     #[must_use]
     pub fn lane_key(&self) -> Option<&LaneKey> {
-        self.lane.as_ref().map(LaneLink::key)
+        self.publishing.lane().map(LaneLink::key)
     }
 
     /// Tell `map` where each flag set lives after every pass.

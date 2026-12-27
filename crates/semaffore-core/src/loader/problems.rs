@@ -1,14 +1,15 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
+use super::set_file::Refused;
 use super::{
-    CachedSetFile, Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
-    SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
+    Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
+    SetAnswer, SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
     listing::refused_entries, unusable_reason, without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
     report::InvalidFile, report::PlaceReport, source::MAX_SET_FILE_BYTES, source::ObjectInfo,
-    source::SourceError, source::Version,
+    source::SourceError,
 };
 use semaffore_config::ConfigError;
 use semaffore_config::ReadFault;
@@ -16,6 +17,7 @@ use semaffore_config::SetFile;
 use semaffore_eval::FindingKind;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
@@ -271,20 +273,135 @@ pub(super) const fn invalid(reason: String) -> (ProblemKind, String) {
 
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
 #[derive(Debug, Default)]
-pub(super) struct Telling {
+struct Telling {
     // the keys of the problems that were told
-    pub(super) told: BTreeSet<String>,
+    told: BTreeSet<String>,
     // the keys of the problems of entries that could not be listed, as the last partial pass found them
-    pub(super) unlisted: BTreeSet<String>,
+    unlisted: BTreeSet<String>,
     // problems that one complete pass has seen and no log has told yet: told when the next complete pass finds them
-    pub(super) settling: BTreeSet<String>,
+    settling: BTreeSet<String>,
     // the files of flag sets that fall back to their last good content and were told
     // (by file, with the label of the flag set file that names it)
-    pub(super) failing_files: BTreeMap<String, String>,
+    failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
-    pub(super) last_more: usize,
+    last_more: usize,
     // the labels of the flag set files that are held whole in this pass
-    pub(super) held_sets: BTreeSet<String>,
+    held_sets: BTreeSet<String>,
+}
+
+/// A never-read place as told: place, code and reason.
+type UnreadPlace = (String, &'static str, String);
+
+/// A segment that a flag names and no document defines: (flag, segment).
+type Undefined = (String, String);
+
+#[derive(Default)]
+pub(super) struct Told {
+    /// The undefined segments that a warning was logged for, by flag set.
+    undefined: BTreeMap<String, BTreeSet<Undefined>>,
+    /// The flag sets that were last told to have rejected definitions, with how many.
+    rejected: BTreeMap<String, usize>,
+    /// Flag set and connection that an error was logged for.
+    unusable: BTreeSet<(String, String)>,
+    /// The version each flag set was last told to be loaded with.
+    loaded: HashMap<String, String>,
+    /// The problems that were told (boxed: the loader is held by value in the futures of its callers).
+    problems: Box<Telling>,
+    /// The listings that failed, as last told.
+    listing: Vec<ListingFailure>,
+    /// The never-read places whose flag set files could not be read, as last told: place, code and reason.
+    unread_places: Vec<UnreadPlace>,
+}
+
+impl Told {
+    /// Keep the listings that failed now; true when they are not the ones told last.
+    pub(super) fn listing_changed(&mut self, now: &[ListingFailure]) -> bool {
+        let changed = self.listing != now;
+        if changed {
+            now.clone_into(&mut self.listing);
+        }
+        changed
+    }
+
+    /// The places of `now` to tell of: all of them when they are not the ones told last, else none. They are kept.
+    pub(super) fn unread_places_changed(&mut self, now: Vec<UnreadPlace>) -> &[UnreadPlace] {
+        if self.unread_places == now {
+            return &[];
+        }
+        self.unread_places = now;
+        &self.unread_places
+    }
+
+    /// The flag set files that are held whole in this pass, by label.
+    pub(super) fn hold_whole(&mut self, labels: BTreeSet<String>) {
+        self.problems.held_sets = labels;
+    }
+
+    /// `set` was told to be loaded with `version`.
+    pub(super) fn note_loaded(&mut self, set: &str, version: &str) {
+        self.loaded.insert(set.to_owned(), version.to_owned());
+    }
+
+    /// Whether `set` was told to be loaded with exactly `version`.
+    pub(super) fn has_loaded(&self, set: &str, version: &str) -> bool {
+        self.loaded.get(set).is_some_and(|told| told == version)
+    }
+
+    /// The versions of the flag sets that are not named now are forgotten: by the live names only, unlike
+    /// [`Told::retain`].
+    pub(super) fn retain_loaded(&mut self, live: impl Fn(&str) -> bool) {
+        self.loaded.retain(|set, _| live(set));
+    }
+
+    /// What is kept of the flag sets that left is forgotten.
+    pub(super) fn retain(&mut self, mut stays: impl FnMut(&str) -> bool) {
+        self.undefined.retain(|set, _| stays(set));
+        self.rejected.retain(|set, _| stays(set));
+        self.unusable.retain(|(set, _)| stays(set));
+    }
+
+    /// Keep what the build of `set` found, and give what was not told before. Only what this build found is kept, so a
+    /// problem that was fixed is told again when it comes back.
+    pub(super) fn found_undefined(
+        &mut self,
+        set: &str,
+        found: BTreeSet<Undefined>,
+    ) -> Vec<Undefined> {
+        let before = self.undefined.remove(set).unwrap_or_default();
+        let new = found.difference(&before).cloned().collect();
+        if !found.is_empty() {
+            self.undefined.insert(set.to_owned(), found);
+        }
+        new
+    }
+
+    /// The number of definitions of `set` that are rejected now.
+    pub(super) fn rejected(&mut self, set: &str, count: usize) {
+        if count > 0 {
+            self.rejected.insert(set.to_owned(), count);
+        } else {
+            self.rejected.remove(set);
+        }
+    }
+
+    /// True the first time that `set` is told to need `connection`, which the relay cannot use.
+    pub(super) fn unusable(&mut self, set: &str, connection: &str) -> bool {
+        self.unusable
+            .insert((set.to_owned(), connection.to_owned()))
+    }
+
+    /// `set` is served: a connection that it cannot use later is told again.
+    pub(super) fn usable(&mut self, set: &str) {
+        self.unusable.retain(|(of, _)| of != set);
+    }
+
+    pub(super) const fn all_undefined(&self) -> &BTreeMap<String, BTreeSet<Undefined>> {
+        &self.undefined
+    }
+
+    pub(super) const fn all_rejected(&self) -> &BTreeMap<String, usize> {
+        &self.rejected
+    }
 }
 
 /// What is wrong with an object that a flag set needs. A problem is told once while it lasts.
@@ -466,54 +583,29 @@ impl Loader {
         info: &ObjectInfo,
         previous: Option<Arc<SetFile>>,
         failures: &mut usize,
-    ) -> Option<Arc<SetFile>> {
+    ) -> SetAnswer {
         let first = self
             .set_files
             .get(&id)
-            .is_none_or(|c| c.refused.as_ref() != Some(&info.version));
+            .is_none_or(|c| c.refused_read() != Some(&info.version));
         if first {
             *failures = failures.saturating_add(1);
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         }
         let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
         let kept = previous.is_some();
-        self.objects.refuse(&id, reason.clone());
+        self.objects.refuse_set(&id, reason.clone());
         let shown = self.serves_from(&id);
         self.note_set(&id, ProblemKind::Oversized, reason, shown);
-        if kept {
-            self.set_read = SetRead::Held;
-        }
-        self.keep_refused(
-            id,
-            &info.version,
-            previous.clone(),
-            (info.version.clone(), None, false),
-        );
-        previous
-    }
-
-    /// Remember that the listed flag set file was refused; the last good content and its checksum stay.
-    pub(super) fn keep_refused(
-        &mut self,
-        id: ObjectId,
-        listed: &Version,
-        file: Option<Arc<SetFile>>,
-        (refused, claims_only, revoked): (Version, Option<Arc<SetFile>>, bool),
-    ) {
-        let digest = self.set_files.get(&id).and_then(|c| c.digest.clone());
-        let modified = self.set_files.get(&id).and_then(|c| c.modified);
-        self.set_files.insert(
-            id,
-            CachedSetFile {
-                version: Some(listed.clone()),
-                file,
-                claims_only,
-                revoked,
-                refused: Some(refused),
-                digest,
-                modified,
-            },
-        );
+        let read = if kept { SetRead::Held } else { SetRead::Fine };
+        let now = Refused {
+            read: info.version.clone(),
+            last_good: previous.clone(),
+            claims_only: None,
+            revoked: false,
+        };
+        self.set_files.read_refused(id, info.version.clone(), now);
+        SetAnswer::new(previous, read)
     }
 
     pub(super) fn judge_read_error(
@@ -523,7 +615,7 @@ impl Loader {
     ) -> (ProblemKind, String) {
         if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
-            (self.pass.incomplete, self.missed) = (true, Missed::Place);
+            (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
         }
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
@@ -559,7 +651,7 @@ impl Loader {
 
     /// The set source at `index` could not list its flag set files.
     pub(super) fn note_place_failure(&mut self, index: usize, err: &SourceError) {
-        self.listing = Listing::Failed;
+        self.pass.listing = Listing::Failed;
         let place = self
             .cfg
             .set_sources
@@ -607,7 +699,7 @@ impl Loader {
         if entry {
             self.pass.unlisted_entries.push(place.clone());
         } else {
-            self.missed = Missed::Place;
+            self.pass.missed = Missed::Place;
         }
         self.pass.unlisted.push(place);
         self.pass
@@ -629,10 +721,7 @@ impl Loader {
         lacks.segments = true;
         let id = (connection.to_owned(), "type".to_owned());
         let reason = unusable_reason(connection, &kind);
-        if self
-            .told_unusable
-            .insert((set.to_owned(), connection.to_owned()))
-        {
+        if self.told.unusable(set, connection) {
             tracing::error!(flag_set = %set, connection = %connection, kind = %kind, "a flag set needs a connection of a type this relay cannot use: it is not served");
         }
         let kept = self.sets.state(set).is_some();
@@ -750,7 +839,7 @@ impl Loader {
     /// Tell of the listings that failed, when they changed. A place that was never read is an error, any other a
     /// warning (semaphore `noteIncomplete`).
     pub(super) fn tell_listing_failures(&mut self) {
-        if self.pass.listing_failures != self.told_listing {
+        if self.told.listing_changed(&self.pass.listing_failures) {
             // the two lists are filled together
             for (place, (_, text)) in self.pass.unlisted.iter().zip(&self.pass.listing_failures) {
                 if self.never_read(&place.source) {
@@ -759,7 +848,6 @@ impl Loader {
                     tracing::warn!(source = %place.source, reason = place.code, detail = %text, "{NOT_LISTED}");
                 }
             }
-            self.told_listing.clone_from(&self.pass.listing_failures);
         }
         self.tell_never_read_files();
     }
@@ -781,16 +869,13 @@ impl Loader {
             .zip(&self.spec_read)
             .filter(|(_, read)| !**read)
             .filter_map(|(spec, _)| {
-                let files = self.unread_files.as_ref()?;
+                let files = self.pass.unread_files.as_ref()?;
                 let source = format!("{}/{}", spec.connection, spec.prefix);
                 Some((source, files.code, files.reason.clone()))
             })
             .collect();
-        if unread != self.told_unread {
-            for (source, code, reason) in &unread {
-                tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
-            }
-            self.told_unread = unread;
+        for (source, code, reason) in self.told.unread_places_changed(unread) {
+            tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
         }
     }
 
@@ -808,18 +893,18 @@ impl Loader {
             return;
         }
         // every entry was listed
-        self.telling.unlisted.clear();
+        self.told.problems.unlisted.clear();
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
         let mut fresh: Vec<(String, String)> = Vec::new();
         for (file, problem) in &self.pass.problems {
             let key = problem.key(file);
-            if self.telling.told.contains(&key) {
+            if self.told.problems.told.contains(&key) {
                 next.insert(key);
                 continue;
             }
             if problem.settles() {
-                let seen = self.telling.settling.contains(&key);
+                let seen = self.told.problems.settling.contains(&key);
                 settling.insert(key.clone());
                 if !seen {
                     continue;
@@ -828,7 +913,7 @@ impl Loader {
             fresh.push((file.clone(), key));
         }
         // an invalid file that has another problem for one pass keeps its marker, so its recovery is told
-        for key in &self.telling.told {
+        for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
             if kind != ProblemKind::Invalid.word() && kind != ProblemKind::InvalidKeys.word() {
@@ -854,7 +939,7 @@ impl Loader {
                 tell(&file, problem);
             }
         }
-        if more > 0 && more != self.telling.last_more {
+        if more > 0 && more != self.told.problems.last_more {
             tracing::warn!(
                 more,
                 named = next.len(),
@@ -862,8 +947,8 @@ impl Loader {
                 "{MSG_MORE_NOT_USABLE}"
             );
         }
-        self.telling.last_more = more;
-        for key in &self.telling.told {
+        self.told.problems.last_more = more;
+        for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
             if kind != ProblemKind::Invalid.word()
@@ -879,15 +964,16 @@ impl Loader {
                 tracing::info!(file = %file, "{MSG_SET_VALID}");
             }
         }
-        self.telling.told = next;
-        self.telling.settling = settling;
+        self.told.problems.told = next;
+        self.told.problems.settling = settling;
         self.tell_recovered_files();
     }
 
     /// A file of a flag set that fell back to its last good content and is not failing any more.
     fn tell_recovered_files(&mut self) {
         let told_files: BTreeSet<&str> = self
-            .telling
+            .told
+            .problems
             .told
             .iter()
             .filter_map(|key| key.split('\0').next())
@@ -899,19 +985,19 @@ impl Loader {
             .filter(|(file, problem)| problem.child && told_files.contains(file.as_str()))
             .filter_map(|(file, problem)| Some((file.clone(), problem.owner.clone()?)))
             .collect();
-        for (file, owner) in &self.telling.failing_files {
+        for (file, owner) in &self.told.problems.failing_files {
             if now.contains_key(file) {
                 continue;
             }
             // semaphore, `noteRecoveredFiles`: a flag set file that is not usable (held whole) has no details of its
             // files, so a file that was failing stays failing until a version reads it or drops it
-            if self.telling.held_sets.contains(owner) {
+            if self.told.problems.held_sets.contains(owner) {
                 now.insert(file.clone(), owner.clone());
                 continue;
             }
             tracing::info!(file = %file, "{MSG_FILE_RECOVERED}");
         }
-        self.telling.failing_files = now;
+        self.told.problems.failing_files = now;
     }
 
     /// semaphore `polling`, `lane.failed` and the end of a good pass: a pass that could not read all of its places is
@@ -963,23 +1049,25 @@ impl Loader {
             .iter()
             .filter_map(|file| Some(self.pass.problems.get(file)?.key(file)))
             .collect();
-        for key in self.telling.unlisted.difference(&now) {
-            self.telling.told.remove(key);
-            self.telling.settling.remove(key);
+        for key in self.told.problems.unlisted.difference(&now) {
+            self.told.problems.told.remove(key);
+            self.told.problems.settling.remove(key);
         }
-        self.telling.unlisted = now;
+        self.told.problems.unlisted = now;
         for file in &self.pass.unlisted_problems {
             let Some(problem) = self.pass.problems.get(file) else {
                 continue;
             };
             let key = problem.key(file);
-            if self.telling.told.contains(&key) || self.telling.told.len() >= MAX_PROBLEMS {
+            if self.told.problems.told.contains(&key)
+                || self.told.problems.told.len() >= MAX_PROBLEMS
+            {
                 continue;
             }
-            if (problem.settles() || throttled) && self.telling.settling.insert(key.clone()) {
+            if (problem.settles() || throttled) && self.told.problems.settling.insert(key.clone()) {
                 continue;
             }
-            self.telling.told.insert(key);
+            self.told.problems.told.insert(key);
             tell(file, problem);
         }
     }
@@ -1041,7 +1129,7 @@ impl Loader {
             .filter(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| (file.clone(), problem.clone()))
             .collect::<Vec<_>>();
-        self.collapsed.insert(def.label.clone(), dropped);
+        self.pass.collapsed.insert(def.label.clone(), dropped);
         self.pass
             .problems
             .retain(|file, _| !file.starts_with(&prefix));
@@ -1134,7 +1222,7 @@ impl Loader {
             invalid: invalid.into_values().collect(),
             incomplete: self.pass.unlisted.clone(),
             incomplete_entries: self.pass.unlisted_entries.clone(),
-            unread_files: self.unread_files.clone(),
+            unread_files: self.pass.unread_files.clone(),
             unread_connections: self.unread.trouble().collect(),
             // the merge of the places says these
             ..PlaceReport::default()

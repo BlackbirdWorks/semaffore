@@ -1,8 +1,11 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
+use super::history::ReadEnd;
+use super::set_file::CachedSetFile;
 use super::{
     Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
 };
+use crate::report::UnreadFiles;
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
     source::ObjectInfo, source::SourceError, source::Version,
@@ -132,7 +135,7 @@ impl Loader {
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let first = held.first().filter(|_| entry.key.is_some());
         if self.key_reads(connection, first, false).await {
-            self.refusal_failures = self.refusal_failures.saturating_add(1);
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
         } else {
             let prefix_of = entry.prefix.as_ref().map(|_| err);
             self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
@@ -189,8 +192,8 @@ impl Loader {
         else {
             return false;
         };
-        self.listing = Listing::Failed;
-        (self.pass.incomplete, self.missed) = (true, Missed::Place);
+        self.pass.listing = Listing::Failed;
+        (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
         self.pass.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -274,7 +277,7 @@ impl Loader {
         prefix: &str,
         exact: bool,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
-        if exact && self.unconfirmed.contains(connection) {
+        if exact && self.pass.unconfirmed.contains(connection) {
             let found = vec![unseen(prefix)];
             self.round.keep(connection, prefix, exact, &found);
             return Ok(found);
@@ -294,7 +297,7 @@ impl Loader {
             .get(connection)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
-        let reached = self.reached.contains(connection);
+        let reached = self.pass.reached.contains(connection);
         let request = async {
             if exact && reached {
                 source.head_in_reached(prefix).await
@@ -334,7 +337,7 @@ impl Loader {
         };
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
             let id = (connection.to_owned(), prefix.to_owned());
-            self.reads.note_read(&id, Some(&SourceError::StartCut));
+            self.reads.history.read(&id, ReadEnd::Unfinished);
             self.starting.was_cut(id);
         }
         // a key the store did not describe is read next, and that read says why; it is no success of the connection
@@ -342,13 +345,13 @@ impl Loader {
         let outcome = match outcome {
             Err(SourceError::Unseen { down }) => {
                 if down {
-                    self.unconfirmed.insert(connection.to_owned());
+                    self.pass.unconfirmed.insert(connection.to_owned());
                 }
                 Ok(vec![unseen(prefix)])
             }
             answered => {
                 if answered.is_ok() {
-                    self.reached.insert(connection.to_owned());
+                    self.pass.reached.insert(connection.to_owned());
                 }
                 answered
             }
@@ -444,7 +447,9 @@ impl Loader {
         if let (None, Some(prefix)) = (key, prefix)
             && keys <= self.bound_of(connection, prefix)
         {
-            self.reads.forget_unlisted(connection, prefix, &found);
+            self.reads
+                .history
+                .forget_unlisted(connection, prefix, &found);
         }
         if key.is_none() {
             found.retain(|o| is_listed(&o.key));
@@ -463,15 +468,15 @@ impl Loader {
             return (info.version.clone(), modified_of(info));
         }
         let read = self.set_files.get(id);
-        let version = read.and_then(|c| c.version.clone());
-        let modified = read.and_then(|c| c.modified);
+        let version = read.and_then(|c| c.listed().cloned());
+        let modified = read.and_then(CachedSetFile::modified);
         (version.unwrap_or_else(|| info.version.clone()), modified)
     }
 
     /// The flag set files a listing of the place found.
     pub(super) fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
         self.forget_set_files(place, connection, listed);
-        self.found_set_files = Some(
+        self.pass.found_set_files = Some(
             listed
                 .iter()
                 .map(|info| (connection.to_owned(), info.key.clone()))
@@ -518,8 +523,7 @@ impl Loader {
                 cached: false,
             });
         }
-        self.unread_files = None;
-        self.served_from = self.sets.served_from();
+        self.pass.served_from = self.sets.served_from();
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
@@ -536,20 +540,21 @@ impl Loader {
                     let mut any = false;
                     let mut any_read = false;
                     let mut names_read: HashMap<ObjectId, String> = HashMap::new();
-                    self.set_failure = None;
+                    let mut unread: Option<UnreadFiles> = None;
                     let taken_over = self.sets.taken_over();
                     self.queue_set_files(&spec.connection, &objects);
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
-                        let file = self.set_file(&spec, info, failures).await;
-                        any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
+                        let answer = self.set_file(&spec, info, failures).await;
+                        unread = unread.or(answer.unread);
+                        any_read |= !matches!(answer.read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(
-                            file.is_none(),
+                            answer.file.is_none(),
                             &spec.connection,
                             &info.key,
                             &taken_over,
                         ));
-                        if let Some(file) = file {
+                        if let Some(file) = answer.file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
@@ -565,7 +570,7 @@ impl Loader {
                                 modified,
                                 label: label(&read),
                                 file: Some(read.clone()),
-                                standing: Standing::from(self.set_read),
+                                standing: Standing::from(answer.read),
                                 place: index,
                                 cached: false,
                             });
@@ -573,7 +578,7 @@ impl Loader {
                     }
                     self.forget_renamed(&names_read);
                     if any && !any_read {
-                        self.unread_files = self.set_failure.take();
+                        self.pass.unread_files = unread;
                     }
                     // as semaphore: a place whose flag set files the store could give none of is not read yet
                     if (!any || any_read)
@@ -650,12 +655,6 @@ impl Loader {
         connection: &str,
         listed: &[ObjectInfo],
     ) {
-        let ids = listed
-            .iter()
-            .map(|info| (connection.to_owned(), info.key.clone()));
-        self.place_files.insert(place, ids.collect());
-        let named = &self.place_files;
-        self.set_files
-            .retain(|id, _| named.values().any(|files| files.contains(id)));
+        self.set_files.place_listed(place, connection, listed);
     }
 }

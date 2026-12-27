@@ -29,7 +29,7 @@ impl Loader {
         (failures, build): (&mut usize, &mut BuildState),
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let late = self.reads.take_late(&id, owner.keyed);
         if let Some(read) = self.read_segments(&id)
             && !late
@@ -46,7 +46,7 @@ impl Loader {
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
         if !late
             && self.objects.segments_refused(&id) == Some(&info.version)
-            && let Some(reason) = self.objects.refusal(&id).cloned()
+            && let Some(reason) = self.objects.segments_refusal(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             build.lacks.segments |= !kept;
@@ -72,7 +72,7 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 if matches!(err, SourceError::TooLarge | SourceError::Denied) {
-                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::segments(&id), problem, kept);
@@ -106,7 +106,7 @@ impl Loader {
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
-                self.refusal_failures = self.refusal_failures.saturating_add(1);
+                self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 self.objects
                     .refuse_segments(&id, object.version, reason.clone());
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
@@ -137,7 +137,8 @@ impl Loader {
 
     pub(super) fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
         let held = self.good_of(owner)?.flags.get(id);
-        held.filter(|cached| owner.may_take(cached.keyed)).cloned()
+        held.filter(|cached| owner.may_take(cached.keyed()))
+            .cloned()
     }
 
     pub(super) fn good_segments(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<SegmentCopy> {
@@ -147,7 +148,7 @@ impl Loader {
 
     /// The segment providers of the builds that are served and of the ones that are not.
     pub(super) fn providers_held(&self) -> usize {
-        let own = self.pending.values().filter(|pending| {
+        let own = self.publishing.builds().values().filter(|pending| {
             let kept = self.sets.segments(&pending.name);
             let made = pending.made.segments.as_ref();
             made.is_some_and(|made| kept.is_none_or(|kept| kept.files != made.files))
@@ -167,7 +168,7 @@ impl Loader {
         lacks: &mut Lacks,
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), key.to_owned());
-        self.touched.insert(id.clone());
+        self.pass.touched.insert(id.clone());
         let previous = self.good_segments(owner, &id);
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, Child::segments(&id), problem, previous.is_some());
@@ -219,7 +220,7 @@ impl Loader {
 
     /// The last build of the flag set that is not served.
     pub(super) fn unkept(&self, set: &str) -> Option<&Pending> {
-        self.pending.of(set).next_back()
+        self.publishing.builds().of(set).next_back()
     }
 
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
@@ -235,7 +236,7 @@ impl Loader {
             None
         } else {
             let file = def.file.as_ref()?;
-            Some(self.revoked_names.get(file)?.get(&def.name)?.clone()?)
+            Some(self.set_files.kept(file, &def.name)?.clone())
         };
         let provider = match &own {
             Some(own) => own.provider.clone(),
@@ -254,11 +255,9 @@ impl Loader {
         let mine = self.sets.of(&def.name, def.file.as_ref());
         let listed = mine.and_then(|e| e.segment_ids.as_ref());
         if let Some(ids) = ids.or(listed) {
-            self.touched.extend(ids.iter().cloned());
+            self.pass.touched.extend(ids.iter().cloned());
         }
-        let served = mine
-            .and_then(|e| e.state.as_ref())
-            .filter(|_| own.is_none());
+        let served = mine.and_then(|e| e.last.state()).filter(|_| own.is_none());
         let served = served.filter(|s| def.may_take(!s.api_keys.is_empty()));
         if let Some(record) = served.and_then(|s| s.record.clone()) {
             // the served record has the segments files of every entry, also of the ones listed above
@@ -383,7 +382,7 @@ impl Loader {
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
                     let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
                     if self.key_reads(&connection, read.as_ref(), true).await {
-                        self.refusal_failures = self.refusal_failures.saturating_add(1);
+                        self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                     } else {
                         let kept = self.held_of(def).is_some();
                         let prefix_of = entry.prefix.as_ref().map(|_| &err);
