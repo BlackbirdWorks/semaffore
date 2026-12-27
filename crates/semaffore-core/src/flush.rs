@@ -891,7 +891,7 @@ impl Flusher {
             let had_the_flush = flag_set == Some(first);
             let sent = self.send(&chunk.records, chunk.index, waiter, pass).await;
             let done = matches!(sent, Sent::Done);
-            self.judge_slow(flag_set, done, !written, pass);
+            self.judge_slow(flag_set, done, had_the_flush && !written, pass);
             written |= done;
             match sent {
                 Sent::Done => self.release(&chunk.records),
