@@ -35,10 +35,14 @@ struct Store {
     hung: Mutex<BTreeSet<String>>,
     /// Keys that cannot be listed or read.
     broken: Mutex<BTreeSet<String>>,
+    /// Keys whose read is denied.
+    denied: Mutex<BTreeSet<String>>,
     /// Keys whose `HeadObject` never ends.
     hung_heads: Mutex<BTreeSet<String>>,
     /// Keys whose read takes this long.
     slow: Mutex<BTreeMap<String, Duration>>,
+    /// Keys whose next read, and that one only, takes this long.
+    slow_once: Mutex<BTreeMap<String, Duration>>,
     /// The listings of the flag set files, with their instants.
     lists: Mutex<Vec<Instant>>,
     /// The listings of the flag file `f/000.yaml`, with their instants: a `flags` block that names it asks for it
@@ -153,13 +157,17 @@ impl Source for Store {
             if hung {
                 std::future::pending::<()>().await;
             }
-            let delay = locked(&self.slow).get(key).copied();
+            let once = locked(&self.slow_once).remove(key);
+            let delay = once.or_else(|| locked(&self.slow).get(key).copied());
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
             self.up()?;
             if locked(&self.broken).contains(key) {
                 return Err(SourceError::failed("broken"));
+            }
+            if locked(&self.denied).contains(key) {
+                return Err(SourceError::Denied);
             }
             let text = locked(&self.files)
                 .get(key)
@@ -923,27 +931,28 @@ async fn a_head_object_cut_at_the_deadline_keeps_the_flags_block_back() {
     let relay = Relay::start_from(source, START, Vec::new(), Some(block));
     tokio::time::sleep(Duration::from_secs(70)).await;
     assert_eq!((relay.flags(), relay.ready()), (vec![], true));
-    // a later pass gives up the `HeadObject` and reads the key: a read that fails is no content
+    // a later pass gives up the `HeadObject` and reads the key: that read ends in a failure, and the file is left
+    // out as one whose first read failed
     locked(&store.broken).insert("f/001.yaml".to_owned());
     tokio::time::sleep(Duration::from_secs(400)).await;
-    assert_eq!((relay.flags(), relay.ready()), (vec![], true));
+    assert_eq!((relay.flags(), relay.ready()), (vec![1], true));
     locked(&store.broken).clear();
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!((relay.flags(), relay.ready()), (vec![2], true));
 }
 
-/// A named key that cannot be listed says nothing of its content: a flag file that was never read keeps its flag set
-/// back then too. A listing that says the file is missing ends that.
+/// A named key that cannot be listed says nothing of its content: a flag file whose read has not ended keeps its
+/// flag set back then too. The end of that read in a failure ends the hold, also when no pass takes the answer, and so
+/// does a listing that says the file is missing.
 #[tokio::test(start_paused = true)]
-async fn a_left_flag_file_that_cannot_be_listed_is_still_unread() {
+async fn a_left_flag_file_that_cannot_be_listed_is_unread_until_its_read_ends() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-    for (name, deleted_first, flags) in [
-        ("never listed again", false, [1].as_slice()),
-        (
-            "missing before it cannot be listed",
-            true,
-            [1, 2].as_slice(),
-        ),
+    // another file of the set changes: served only when the set is not held
+    let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
+                   two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    for (name, deleted_first) in [
+        ("never listed again", false),
+        ("missing before it cannot be listed", true),
     ] {
         let store = Store::with_sets(2);
         let set = locked(&store.files).get("sets/s000.yaml").cloned();
@@ -953,24 +962,52 @@ async fn a_left_flag_file_that_cannot_be_listed_is_still_unread() {
         locked(&store.slow).insert("g/000.yaml".to_owned(), Duration::from_secs(35));
         let relay = Relay::start(Arc::<Store>::clone(&store), START);
         tokio::time::sleep(Duration::from_secs(20)).await;
-        // the read that was left ends with a failure
         if deleted_first {
             locked(&store.files).remove("g/000.yaml");
             tokio::time::sleep(Duration::from_secs(300)).await;
             assert_eq!(relay.flags(), [1, 1], "{name}: while missing");
+            locked(&store.broken).insert("g/000.yaml".to_owned());
+            locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+        } else {
+            locked(&store.broken).insert("g/000.yaml".to_owned());
+            locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            // the read still runs
+            assert_eq!(relay.flags(), [1], "{name}: while the read runs");
         }
-        locked(&store.broken).insert("g/000.yaml".to_owned());
-        // another file of the set changes: served only when the set is whole again
-        let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
-                       two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-        locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
         tokio::time::sleep(Duration::from_secs(600)).await;
-        assert_eq!(
-            (relay.flags(), relay.ready()),
-            (flags.to_vec(), true),
-            "{name}"
-        );
+        assert_eq!((relay.flags(), relay.ready()), (vec![1, 2], true), "{name}");
     }
+}
+
+/// A new file whose first read passes its bound and whose reads then are denied holds its flag set back only until
+/// that first read ends: it is then left out as one whose first read failed, and is told as a problem.
+#[tokio::test(start_paused = true)]
+async fn a_slow_new_file_that_is_then_denied_does_not_keep_its_flag_set_back() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
+                   three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let logs = capture_logs();
+    let store = Store::with_sets(1);
+    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
+    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+    let relay = Relay::start(Arc::<Store>::clone(&store), START);
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(relay.flags(), [1]);
+    let takes = Duration::from_secs(35);
+    locked(&store.slow_once).insert("g/000.yaml".to_owned(), takes);
+    locked(&store.denied).insert("g/000.yaml".to_owned());
+    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    // the slow read was made
+    assert!(locked(&store.slow_once).is_empty());
+    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(relay.flags(), [2]);
+    let logs = logs.text();
+    assert!(logs.contains("g/000.yaml"), "{logs}");
+    assert!(logs.contains("denied"), "{logs}");
 }
 
 /// A read that the start leaves behind is told as any read past its bound, once.

@@ -91,6 +91,11 @@ impl Flight {
         self.state.load(Ordering::Acquire) == DONE
     }
 
+    /// Ended without content.
+    fn failed(&self) -> bool {
+        self.ended() && !self.good.load(Ordering::Acquire)
+    }
+
     /// The pass does not wait for this read any more. False when it has ended.
     fn abandon(&self, status: &Status) -> bool {
         status.slow_read_started();
@@ -251,26 +256,26 @@ impl Reads {
         false
     }
 
-    /// Whether a pass went on without `id` and nothing was read of it since. A flag set that names such a file, and
-    /// holds no copy of it, is not whole.
+    /// Whether a read of `id` that a pass went on without, or could not make, has not ended yet. A flag set that names
+    /// such a file, and holds no copy of it, is not whole.
     pub(super) fn never_read(&self, id: &ObjectId) -> bool {
         self.never_read.contains(id)
     }
 
     /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
-    /// read. Content, or that there is none, is an answer and ends the mark. A read that has not finished (still
-    /// running, cut at the start deadline, or not started) begins one. A failed read says nothing.
+    /// read. A read that has not finished (still running, cut at the start deadline, or not started) begins the mark.
+    /// A read that ended, in content or in any failure, ends it: a file that failed is then as one whose first read
+    /// failed.
     pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
         match failed {
-            None | Some(SourceError::NotFound | SourceError::Empty) => {
-                self.never_read.remove(id);
-            }
             Some(
                 SourceError::StillRunning(_) | SourceError::StartCut | SourceError::NotStarted,
             ) => {
                 self.never_read.insert(id.clone());
             }
-            Some(_) => {}
+            _ => {
+                self.never_read.remove(id);
+            }
         }
     }
 
@@ -307,6 +312,10 @@ impl Reads {
         self.answered_at_start = AnsweredAtStart::default();
         self.drop_ahead();
         self.refused = false;
+        // a left read that failed has ended its mark, also when no pass takes its answer (a key that cannot be listed)
+        let flights = &self.flights;
+        self.never_read
+            .retain(|id| !flights.get(id).is_some_and(Flight::failed));
         // an answer that was read ahead and never asked for is of the pass that started it
         self.flights
             .retain(|_, flight| !(flight.ahead && flight.ended()));

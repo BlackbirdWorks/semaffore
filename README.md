@@ -470,9 +470,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   that is shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time
   left for the files that come after it. A flag set is not served without a file that was never read: while the store
   has given no content for a flag file whose read a pass left running (in the start or later), could not start (every
-  reader busy) or cut at the start deadline (its `HeadObject` too), the flag set that names it is held back (a read
-  that fails is no content; an answer that the object is missing or empty ends the wait, as does a complete listing of
-  its prefix that no longer names it). A flag file that was read before serves its last good content while it is slow.
+  reader busy) or cut at the start deadline (its `HeadObject` too), the flag set that names it is held back until a
+  read of the file has ended. A read that ends without content ends the wait: an answer that the object is missing or
+  empty, or any failure (denied, too large, throttled, a store error), after which the file is as one whose first read
+  failed. A complete listing of its prefix that no longer names it ends the wait too. A flag file that was read before serves its last good content while it is slow.
   A flag file whose first read fails outright is left out of its flag set, as in semaphore; a flag set that holds no
   copy of a segments file it names is held back. The `HeadObject` of a named key is given up after that
   quarter too (or the read bound), and the key is then read. The `flags` block leaves no read early and waits for each

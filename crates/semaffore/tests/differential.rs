@@ -2592,6 +2592,40 @@ async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Opti
         .unwrap_or_else(|_| panic!("{what}: the socket stays open"))
 }
 
+/// The request for the SSE stream of `key`, with no key for a public flag set.
+fn subscription(http: &reqwest::Client, base: &str, key: &str) -> reqwest::RequestBuilder {
+    let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
+    if key.is_empty() {
+        request
+    } else {
+        request.header("X-API-Key", key)
+    }
+}
+
+/// An SSE stream, past its first two blocks, and a socket of each relay.
+async fn subscribed(
+    http: &reqwest::Client,
+    (bases, ports): (&[String; 2], [u16; 2]),
+    key: &str,
+    what: &str,
+) -> (Vec<Blocks>, Vec<WebSocket>) {
+    let mut streams = Vec::new();
+    let mut sockets = Vec::new();
+    for (base, port) in bases.iter().zip(ports) {
+        let answer = subscription(http, base, key).send().await.unwrap();
+        assert!(answer.status().is_success(), "{what}: {}", answer.status());
+        let mut blocks = Blocks {
+            response: answer,
+            held: String::new(),
+        };
+        blocks.next(what).await;
+        blocks.next(what).await;
+        streams.push(blocks);
+        sockets.push(web_socket(port, key, None).await.expect("connected"));
+    }
+    (streams, sockets)
+}
+
 /// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
 /// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
 #[tokio::test]
@@ -2644,53 +2678,57 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         ("removed flag set", third.as_str()),
         ("withdrawn public set", ""),
     ] {
-        let mut streams = Vec::new();
-        let mut sockets = Vec::new();
-        for (base, port) in bases.iter().zip(ports) {
-            let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
-            let request = if key.is_empty() {
-                request
-            } else {
-                request.header("X-API-Key", key)
-            };
-            let answer = request.send().await.unwrap();
-            assert!(answer.status().is_success(), "{what}: {}", answer.status());
-            let mut blocks = Blocks {
-                response: answer,
-                held: String::new(),
-            };
-            blocks.next(what).await;
-            blocks.next(what).await;
-            streams.push(blocks);
-            sockets.push(web_socket(port, key, None).await.expect("connected"));
-        }
-        match what {
-            "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
-            "removed flag set" => {
-                std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+        let mut attempt = 1;
+        loop {
+            let (streams, sockets) = subscribed(&http, (&bases, ports), key, what).await;
+            match what {
+                "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
+                "removed flag set" => {
+                    std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+                }
+                _ => set("open", &format!("apiKeys: [{third}]\n")),
             }
-            _ => set("open", &format!("apiKeys: [{third}]\n")),
+            let mut told = Vec::new();
+            for (blocks, socket) in streams.into_iter().zip(sockets) {
+                told.push((
+                    rest_of(blocks, what).await,
+                    rest_of_socket(socket, what).await,
+                ));
+            }
+            let [(go_events, (go_texts, go_code)), (events, (texts, code))] = &told[..] else {
+                panic!("{what}: two relays");
+            };
+            assert_eq!((events, texts), (go_events, go_texts), "{what}");
+            assert_eq!(*code, Some(1001), "{what}: the close code");
+            // semaphore `threadSafeConn.Close` sends the close frame only when no write is in progress, and it pings
+            // every second: a Go socket that met a ping ends with no code, and the withdrawal is made once more
+            if go_code.is_some() || attempt == CLOSE_ATTEMPTS {
+                assert_eq!(code, go_code, "{what}: the close code");
+                break;
+            }
+            attempt += 1;
+            match what {
+                "removed key" => set("diff", &format!("apiKeys: [{tenant}, {second}]\n")),
+                "removed flag set" => set("gone", &format!("apiKeys: [{third}]\n")),
+                _ => set("open", "public: true\n"),
+            }
+            for base in &bases {
+                wait_for(
+                    &format!("{what}: again at {base}"),
+                    String::new,
+                    async || {
+                        let answer = subscription(&http, base, key).send().await;
+                        answer.is_ok_and(|answer| answer.status().is_success())
+                    },
+                )
+                .await;
+            }
         }
-        let mut told = Vec::new();
-        for (blocks, socket) in streams.into_iter().zip(sockets) {
-            told.push((
-                rest_of(blocks, what).await,
-                rest_of_socket(socket, what).await,
-            ));
-        }
-        let [(go_events, (go_texts, go_code)), (events, (texts, code))] = &told[..] else {
-            panic!("{what}: two relays");
-        };
-        assert_eq!((events, texts), (go_events, go_texts), "{what}");
-        assert_eq!(*code, Some(1001), "{what}: the close code");
-        // semaphore `threadSafeConn.Close`: the close frame is sent only when no write is in progress, and a ping is
-        // written every second; a Go socket that meets one ends with no code
-        assert!(
-            matches!(go_code, None | Some(1001)),
-            "{what}: the close code of the Go relay: {go_code:?}"
-        );
     }
 }
+
+/// How often a withdrawal is made until the Go relay has sent its close frame.
+const CLOSE_ATTEMPTS: u32 = 5;
 
 #[expect(
     clippy::too_many_lines,
@@ -4600,6 +4638,13 @@ async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
         .unwrap();
     let mut round = 1;
     claim_settle(&http, root, ports, &mut round).await;
+    // every set of the test is served before the changes
+    for port in ports {
+        for key in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"] {
+            let answer = claim_answer(&http, port, key).await;
+            assert_eq!(answer, (200, Some(1)), "{key} on port {port}");
+        }
+    }
 
     claim_file(
         root,
