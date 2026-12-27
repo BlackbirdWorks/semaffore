@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use super::{Id, Node, ReadError, Reader, Tree, Values, node_tag, path_text};
 use crate::error::{ConfigError, YamlError};
 use crate::shown_key;
-use crate::streaming::{Collector, EventStream, InProcess, Streams};
+use crate::streaming::{Collector, InProcess, Streams};
 
 type Read = fn(&Tree, Id) -> Result<(), ReadError>;
 
@@ -28,20 +28,21 @@ const fn leaf(read: Read) -> Block {
     }
 }
 
+static SSE: Block = leaf(|tree, id| Streams::read_sse(reader(tree, id)));
+static WEBSOCKET: Block = leaf(|tree, id| Streams::read_websocket(reader(tree, id)));
 static STREAMS: Block = Block {
+    nested: &[("sse", &SSE), ("websocket", &WEBSOCKET)],
     texts: Some("allowedOrigins"),
     ..leaf(read::<Streams>)
 };
-static EVENT_STREAM: Block = leaf(read::<EventStream>);
 static COLLECTOR: Block = leaf(read::<Collector>);
 static SEGMENT: Block = leaf(|tree, id| InProcess::read_segment_size(reader(tree, id)));
 static IN_PROCESS: Block = Block {
     nested: &[("maxInlinedSegmentSize", &SEGMENT)],
     ..leaf(read::<InProcess>)
 };
-const BLOCKS: [(&str, &Block); 4] = [
+const BLOCKS: [(&str, &Block); 3] = [
     ("streams", &STREAMS),
-    ("ofrepEventStream", &EVENT_STREAM),
     ("inProcessEvaluation", &IN_PROCESS),
     ("collector", &COLLECTOR),
 ];

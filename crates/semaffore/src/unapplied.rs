@@ -6,17 +6,35 @@ use semaffore_config::IgnoredKey;
 const SHOWN: usize = 200;
 
 /// Logs the ignored keys in one `warn` line, sorted, by path, never by value; nothing when there are none.
+///
+/// A `server.collector` that is not applied because in-process evaluation is off has a line of its own, and so have the
+/// settings of `server.streams` while no stream is on.
 pub fn warn(ignored: &[IgnoredKey]) {
-    if ignored.is_empty() {
+    if ignored.contains(&IgnoredKey::CollectorOff) {
+        tracing::warn!(
+            "server.collector is not applied: the data collector is served only with server.inProcessEvaluation"
+        );
+    }
+    if ignored.contains(&IgnoredKey::StreamsOff) {
+        tracing::warn!(
+            "server.streams is not applied: no change stream is on (server.streams.sse.enabled, server.streams.websocket.enabled)"
+        );
+    }
+    let mut keys: Vec<String> = ignored
+        .iter()
+        .filter(|key| !matches!(key, IgnoredKey::CollectorOff | IgnoredKey::StreamsOff))
+        .map(ToString::to_string)
+        .collect();
+    if keys.is_empty() {
         return;
     }
-    let mut keys: Vec<String> = ignored.iter().map(ToString::to_string).collect();
+    let total = keys.len();
     keys.sort_unstable();
-    let more = keys.len().saturating_sub(SHOWN);
+    let more = total.saturating_sub(SHOWN);
     keys.truncate(SHOWN);
     tracing::warn!(
         keys = %keys.join(","),
-        total = ignored.len(),
+        total,
         more,
         "bootstrap keys not supported by this relay are ignored"
     );

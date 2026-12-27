@@ -18,7 +18,7 @@ use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
-use crate::streaming::{Collector, EventStream, InProcess, Streams};
+use crate::streaming::{Collector, InProcess, Streams};
 use crate::{ANY_KEYS, ENRICHMENT, shown_key, shown_name};
 
 /// The only schema version of the bootstrap file.
@@ -637,12 +637,12 @@ pub struct Server {
     /// In-process evaluation: read and checked, not served yet.
     #[serde(default)]
     pub in_process_evaluation: InProcess,
-    /// Change streams: read and checked, not served yet.
+    /// The change streams.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub streams: Streams,
-    /// Advertised change stream: read and checked, not served yet.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub ofrep_event_stream: EventStream,
+    /// Is semaphore's `ofrepEventStream` written, `null` too? It is removed, and refused.
+    #[serde(default, deserialize_with = "written")]
+    pub(crate) ofrep_event_stream: bool,
     /// Ignored: no such endpoint here.
     #[serde(default)]
     pub validate_flags: Unread,
@@ -1110,7 +1110,7 @@ pub struct Bootstrap {
 /// ";
 /// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
 /// assert_eq!(bootstrap.written.connections, bootstrap.connections);
-/// assert_eq!(bootstrap.written.base_url, None);
+/// assert_eq!(bootstrap.written.public_url, None);
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -1119,8 +1119,8 @@ pub struct Written {
     pub connections: BTreeMap<String, Connection>,
     /// `server.streams.allowedOrigins`.
     pub allowed_origins: Vec<String>,
-    /// `server.ofrepEventStream.baseUrl`.
-    pub base_url: Option<String>,
+    /// `server.streams.sse.publicUrl`.
+    pub public_url: Option<String>,
 }
 
 // the URL settings are as written: they can hold a user name and a password
@@ -1129,7 +1129,7 @@ impl std::fmt::Debug for Written {
         f.debug_struct("Written")
             .field("connections", &self.connections)
             .field("allowed_origins", &self.allowed_origins.len())
-            .field("base_url", &self.base_url.is_some())
+            .field("public_url", &self.public_url.is_some())
             .finish()
     }
 }
@@ -1265,7 +1265,7 @@ impl Bootstrap {
         self.written = Written {
             connections: self.connections.clone(),
             allowed_origins: self.server.streams.allowed_origins().to_vec(),
-            base_url: self.server.ofrep_event_stream.base_url().map(str::to_owned),
+            public_url: self.server.streams.public_url().map(str::to_owned),
         };
         self.urls_as_read();
         self.ignored = IgnoredKey::collect(tree, self);
@@ -1520,7 +1520,6 @@ impl Bootstrap {
             }
         }
         self.server.streams.as_read();
-        self.server.ofrep_event_stream.as_read();
     }
 
     /// `HasFlagSources`: the file names a place to read flags from. semaphore's `Load` refuses a file without one.

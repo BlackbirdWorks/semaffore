@@ -224,7 +224,10 @@ impl Telemetry {
     /// Give the HTTP surface what `/info` says of OpenTelemetry, and export the counts that it keeps.
     pub(super) fn attach(&self, settings: &mut Settings) {
         settings.open_telemetry = Some(Arc::new(self.info.clone()));
-        if let Some(metrics) = &self.metrics {
+        // the data collector is there with in-process evaluation alone, and so are its counts
+        if let Some(metrics) = &self.metrics
+            && settings.in_process.is_some()
+        {
             metrics.observe_events(Arc::clone(&settings.events));
         }
     }
