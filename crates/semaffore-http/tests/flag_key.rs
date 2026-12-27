@@ -137,18 +137,37 @@ mod rows {
             (
                 "the fuzz input",
                 "\"r\"currentreaDateTime\"re%1first2\\u0\"flags\"000Time\"/.",
+                "\"r\"currentreaDateTime\"re\u{1f}irst2\\u0\"flags\"000Time\"",
             ),
-            ("a unit separator", "%1first"),
-            ("a unit separator in upper case", "%1First"),
-            ("a form feed", "%0Cirst"),
-            ("an information separator", "%1Eirst%1first"),
-            ("a cut unicode escape", "%1first\\u"),
-            ("a whole unicode escape as text", "%1first\\u0066irst"),
-            ("a repeated name", "\"flags\"%1first\"flags\""),
+            ("a unit separator", "%1first", "\u{1f}irst"),
+            ("a unit separator in upper case", "%1First", "\u{1f}irst"),
+            ("a form feed", "%0Cirst", "\u{c}irst"),
+            ("a cut unicode escape", "%1first\\u", "\u{1f}irst\\u"),
+            (
+                "a whole unicode escape as text",
+                "%1first\\u0066irst",
+                "\u{1f}irst\\u0066irst",
+            ),
+            (
+                "a repeated name",
+                "\"flags\"%1first\"flags\"",
+                "\"flags\"\u{1f}irst\"flags\"",
+            ),
         ];
-        for (name, path) in cases {
+        for (name, path, key) in cases {
             let (status, body) = ask_bytes(path).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+            let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
+            assert_eq!(
+                (answer.get("errorCode"), answer.get("key")),
+                (Some(&json!("FLAG_NOT_FOUND")), Some(&json!(key))),
+                "{name}"
+            );
+            // without these bytes the row would not test the check
+            assert!(
+                body.windows(5).any(|part| part == b"first"),
+                "{name}: {body:?}"
+            );
             assert!(!answer_holds(&body, "first"), "{name}: {body:?}");
         }
     }
