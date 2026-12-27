@@ -1759,3 +1759,11 @@ async fn a_served_keyed_set_that_turns_public_does_not_wait_for_a_slow_file() {
     bounded_pass(&mut rig, &bound).await;
     assert_eq!(flags_of_x(&rig), Some(1), "served without the slow file");
 }
+
+/// semaphore `Readiness.state`: what could not be listed is looked at before whether anything is served, so a relay
+/// with nothing to serve for a denied listing says `degraded` and not `empty`.
+#[tokio::test]
+async fn a_denied_listing_with_nothing_served_is_degraded() {
+    let (_, readiness) = first_pass_of(100, &["[{key: denied/x.yaml}]"]).await;
+    assert_eq!(readiness, Readiness::Ready("degraded"));
+}
