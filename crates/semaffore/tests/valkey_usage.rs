@@ -484,15 +484,11 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
     let log = capture_logs();
     let primary = Server::start("primary", None).await;
     let replica = Server::start("replica", Some(primary.port)).await;
-    let synced = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || {
-            replica
-                .cli(&["INFO", "replication"])
-                .contains("master_link_status:up")
-        },
-    )
+    let synced = wait_until(Duration::from_millis(100), async || {
+        replica
+            .cli(&["INFO", "replication"])
+            .contains("master_link_status:up")
+    })
     .await;
     assert!(synced, "replica did not sync");
     let relay = Relay::start(replica.port, AT).await;
@@ -1041,14 +1037,10 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         assert_eq!(got, with_held, "{}", case.name);
         // the background work of the segments is traced by the running relay, not only by its parts
         let mut missing = Vec::new();
-        let _ = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || {
-                missing = not_exported(&exported);
-                missing.is_empty()
-            },
-        )
+        let _ = wait_until(Duration::from_millis(100), async || {
+            missing = not_exported(&exported);
+            missing.is_empty()
+        })
         .await;
         assert_eq!(missing, Vec::<&str>::new(), "{}", case.name);
         if case.restart {
@@ -1090,22 +1082,18 @@ async fn info_when(
 ) -> serde_json::Value {
     let mut got = serde_json::Value::Null;
     let http = reqwest::Client::new();
-    let _ = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        async || {
-            if let Ok(answer) = http
-                .get(format!("http://127.0.0.1:{ops}/info"))
-                .send()
-                .await
-                && let Ok(body) = answer.text().await
-                && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
-            {
-                got = part(&info);
-            }
-            got == *want
-        },
-    )
+    let _ = wait_until(Duration::from_millis(100), async || {
+        if let Ok(answer) = http
+            .get(format!("http://127.0.0.1:{ops}/info"))
+            .send()
+            .await
+            && let Ok(body) = answer.text().await
+            && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
+        {
+            got = part(&info);
+        }
+        got == *want
+    })
     .await;
     got
 }

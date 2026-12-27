@@ -4,7 +4,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore::app::spawn_flusher;
@@ -13,7 +12,7 @@ use semaffore_core::{
     UsageRecord, UsageSink, Waiter,
 };
 use semaffore_http::config_info;
-use semaffore_testhelpers::{ManualWaiter, capture_logs, scaled};
+use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout};
 use tokio::sync::watch;
 
 /// Panics in its first write, takes the next ones and keeps the flags of what it took.
@@ -74,7 +73,7 @@ fn exporter(last_error: &str, written: Option<i64>) -> serde_json::Value {
 
 /// Yields until `done` holds, under a guard against a hang.
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let reached = tokio::time::timeout(scaled(Duration::from_secs(20)), async {
+    let reached = tokio::time::timeout(test_timeout(), async {
         while !done() {
             tokio::task::yield_now().await;
         }

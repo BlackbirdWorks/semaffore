@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use semaffore::signals::{Drain, StopSignals, spawn_signals};
 use semaffore_core::{BoxFuture, Status, Waiter};
-use semaffore_testhelpers::{capture_logs, scaled};
+use semaffore_testhelpers::{capture_logs, test_timeout};
 use tokio::sync::{mpsc, watch};
 
 /// Signals sent by the row.
@@ -31,7 +31,7 @@ impl Waiter for PanickingWaiter {
 }
 
 async fn told(what: &str, flag: &mut watch::Receiver<bool>) {
-    let told = tokio::time::timeout(scaled(Duration::from_secs(20)), flag.wait_for(|on| *on))
+    let told = tokio::time::timeout(test_timeout(), flag.wait_for(|on| *on))
         .await
         .is_ok_and(|seen| seen.is_ok());
     assert!(told, "{what}");

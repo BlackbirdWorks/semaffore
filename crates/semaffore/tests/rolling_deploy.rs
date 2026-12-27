@@ -19,27 +19,19 @@ use http_body_util::{BodyExt as _, Full, StreamBody};
 use hyper::body::Frame;
 use hyper::{Request, Response, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
+use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
-/// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
-const BOUND: Duration = Duration::from_secs(20);
-/// Long enough for [`AFTER`] requests of every worker, which take milliseconds.
-const DRAIN: Duration = Duration::from_secs(4);
-/// The most a drain delay is scaled to: the request held across it must end within the read limit of the relay (30 s),
-/// which does not scale.
-const DRAIN_CEILING: Duration = Duration::from_secs(20);
-/// The drain delay of a connection that asks only after it: never scaled, far inside the 5 s a stop gives it and the
+/// The drain delay of a relay under load: long enough for [`AFTER`] requests of every worker on a slow machine, and no
+/// longer, as the request held across it must end within the read limit of the relay (30 s).
+const LOAD_DRAIN: Duration = Duration::from_secs(20);
+/// The drain delay of a connection that asks only after it: far inside the 5 s a stop gives it and the
 /// 10 s header limit.
 const UNASKED_DRAIN: Duration = Duration::from_secs(1);
 
-/// The drain delay of a relay under load.
-fn load_drain() -> Duration {
-    scaled(DRAIN).min(DRAIN_CEILING)
-}
 /// The requests each worker still sends after it learnt that the relay is not ready.
 const AFTER: usize = 25;
 const WORKERS: usize = 4;
@@ -69,7 +61,10 @@ impl Relay {
                 "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflags:\n  sources:\n    - {{connection: control, key: s.yaml}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"{protocols}}}\n  shutdown: {{drainDelay: {}s, timeout: {}s}}\n",
                 dir.path().display(),
                 drain.as_secs(),
-                scaled(BOUND).as_secs(),
+                // within what the relay takes
+                test_timeout()
+                    .clamp(Duration::from_secs(1), Duration::from_mins(10))
+                    .as_secs(),
             ),
         )
         .unwrap();
@@ -96,7 +91,7 @@ impl Relay {
             log,
             _dir: dir,
         };
-        let ready = wait_until(Duration::from_millis(20), BOUND, async || {
+        let ready = wait_until(Duration::from_millis(20), async || {
             readiness(port).await == Some(StatusCode::OK)
         })
         .await;
@@ -121,7 +116,7 @@ impl Relay {
 
     /// The listener is closed: a connection is refused.
     async fn closed(&self) {
-        let closed = wait_until(Duration::from_millis(5), BOUND, async || {
+        let closed = wait_until(Duration::from_millis(5), async || {
             TcpStream::connect(("127.0.0.1", self.port)).await.is_err()
         })
         .await;
@@ -130,7 +125,7 @@ impl Relay {
 
     /// The exit is clean and no request was cut.
     async fn ended_cleanly(mut self) {
-        let status = tokio::time::timeout(scaled(BOUND), self.child.wait())
+        let status = tokio::time::timeout(test_timeout(), self.child.wait())
             .await
             .expect("the relay ends")
             .unwrap();
@@ -255,13 +250,13 @@ impl Balancer {
 
     /// Wait for `workers` under way, send SIGTERM, and tell them once `/readyz` answers 503 on a new connection.
     async fn terminate(&self, relay: &Relay, workers: usize) {
-        let under_way = wait_until(Duration::from_millis(1), BOUND, async || {
+        let under_way = wait_until(Duration::from_millis(1), async || {
             self.started.load(Ordering::SeqCst) == workers
         })
         .await;
         assert!(under_way, "{}", relay.output());
         relay.terminate().await;
-        let not_ready = wait_until(Duration::from_millis(5), BOUND, async || {
+        let not_ready = wait_until(Duration::from_millis(5), async || {
             readiness(relay.port).await == Some(StatusCode::SERVICE_UNAVAILABLE)
         })
         .await;
@@ -308,7 +303,7 @@ impl Load<'_> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http1_load_fails_no_request() {
-    let relay = Relay::start("", load_drain()).await;
+    let relay = Relay::start("", LOAD_DRAIN).await;
     let port = relay.port;
     let balancer = Arc::new(Balancer::default());
     let mut keep_alive = JoinSet::new();
@@ -352,7 +347,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
     assert_eq!(in_flight.await.unwrap().unwrap(), StatusCode::OK);
     idle.push(slow);
     for client in idle {
-        let ended = tokio::time::timeout(scaled(BOUND), client.connection).await;
+        let ended = tokio::time::timeout(test_timeout(), client.connection).await;
         ended.expect("closed by the relay").unwrap().unwrap();
     }
     relay.ended_cleanly().await;
@@ -360,7 +355,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
-    let relay = Relay::start(", protocols: [h2c]", load_drain()).await;
+    let relay = Relay::start(", protocols: [h2c]", LOAD_DRAIN).await;
     let port = relay.port;
     let balancer = Arc::new(Balancer::default());
     let mut shared = JoinSet::new();
@@ -402,7 +397,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
     }
     relay.closed().await;
     // the GOAWAY: the connection takes no new stream, while the one in flight goes on
-    let refused = wait_until(Duration::from_millis(5), BOUND, async || {
+    let refused = wait_until(Duration::from_millis(5), async || {
         client.evaluate().await.is_err()
     })
     .await;
@@ -410,7 +405,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
     release.send(()).unwrap();
     assert_eq!(in_flight.await.unwrap().unwrap(), StatusCode::OK);
     drop((client, long_lived));
-    let ended = tokio::time::timeout(scaled(BOUND), connection).await;
+    let ended = tokio::time::timeout(test_timeout(), connection).await;
     ended.expect("closed by the relay").unwrap().unwrap();
     relay.ended_cleanly().await;
 }

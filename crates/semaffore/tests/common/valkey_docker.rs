@@ -91,19 +91,15 @@ pub async fn start_at(name: &str, port: u16, replica_of: Option<u16>) -> (Contai
     assert!(!id.is_empty(), "docker run gave no container id");
     // owns the container from here: a panic below removes it
     let container = Container(id);
-    let ready = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        async || {
-            // off the runtime, which a blocking `docker exec` would stop
-            let id = container.id().to_owned();
-            tokio::task::spawn_blocking(move || cli(&id, port, &["PING"]))
-                .await
-                .unwrap()
-                == "PONG"
-        },
-    )
+    let ready = wait_until(Duration::from_millis(100), async || {
+        // off the runtime, which a blocking `docker exec` would stop
+        let id = container.id().to_owned();
+        tokio::task::spawn_blocking(move || cli(&id, port, &["PING"]))
+            .await
+            .unwrap()
+            == "PONG"
+    })
     .await;
-    assert!(ready, "valkey not ready in 60 s");
+    assert!(ready, "valkey not ready within TEST_TIMEOUT");
     (container, port)
 }
