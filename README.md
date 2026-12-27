@@ -115,8 +115,9 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
 - A log line can be dropped when standard error is not read fast enough (see [Logs](docs/operations.md#logs)); semaphore waits instead.
 - semaphore also writes the line of the flags refused to in-process providers when a snapshot segment gets other
   members. This relay makes those forms when a provider asks, and writes the line after a change of the files only.
-- A file that was slow once, was removed and comes back is not told to be read "again": the relay forgets what it said
-  of a file that no flag set names; semaphore remembers it.
+- semaffore forgets what it said of a slow file once the file is removed (the listing of its prefix no longer gives it,
+  or no flag set names it); semaphore remembers it. A file of that name that comes back is not told to be read "again",
+  and one that is slow once more has the warning of the time bound written once more.
 - The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see [Logs](docs/operations.md#logs)).
 - The circuit breaker settings are a sub-object, `segments.resolver.default.breaker` (`enabled`, `failures`,
   `cooldown`), in place of semaphore's `breakerFailures`, `breakerCooldown` and `noBreaker`. A file that uses one of the

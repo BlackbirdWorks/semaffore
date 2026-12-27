@@ -4,10 +4,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    ObjectId,
-    source::{ObjectInfo, SourceError},
-};
+use crate::{ObjectId, source::SourceError};
 
 /// How one read left a pass.
 #[derive(Clone, Copy)]
@@ -110,12 +107,8 @@ impl History {
         &mut self,
         connection: &str,
         prefix: &str,
-        listed: &[ObjectInfo],
+        listed: &BTreeSet<&str>,
     ) {
-        if self.0.is_empty() {
-            return;
-        }
-        let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
         self.0.retain(|(of, key), _| {
             of != connection || !key.starts_with(prefix) || listed.contains(key.as_str())
         });

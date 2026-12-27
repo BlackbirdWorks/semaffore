@@ -10745,3 +10745,66 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
     assert_eq!(logs.lines_with("is read again"), 0);
     rig.stopped().await;
 }
+
+/// The same for files that a flag set names by their prefix, as dated files in a bucket: the prefix still covers the
+/// name of a removed file, but its listing no longer gives it.
+#[tokio::test]
+async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
+    const FILES: usize = 200;
+    let logs = capture_logs();
+    let a = Double::new(BY_PREFIX, ONE);
+    a.put("p/base.yaml", ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    rig.tick_until("the flag set x", || rig.serves("x") == Some(1))
+        .await;
+
+    // one flag of its own for each file
+    let file = |n: usize| {
+        (
+            format!("p/slow-{n:03}.yaml"),
+            ONE.replace("one:", &format!("k{n}:")),
+        )
+    };
+    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/slow-");
+    for (parked, n) in (1_u64..).zip(0..FILES) {
+        let (key, text) = file(n);
+        a.put(&key, &text);
+        rig.schedule.tick();
+        a.parked_at(parked).await;
+        let passes = rig.status.passes();
+        reads.tick();
+        rig.passes(passes.saturating_add(1)).await;
+        a.files().remove(&key);
+        a.slow_gate.add_permits(1);
+        // the answer that no pass asks for is dropped after a few passes, and the listing after that forgets the file
+        for _ in 0..8 {
+            let passes = rig.status.passes();
+            rig.schedule.tick();
+            rig.passes(passes.saturating_add(1)).await;
+        }
+    }
+    assert_eq!(
+        logs.lines_with("the read of an object reached its time bound"),
+        FILES
+    );
+
+    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    for (key, text) in (0..FILES).map(file) {
+        a.put(&key, &text);
+    }
+    rig.tick_until("every file is back", || {
+        rig.serves("x") == Some(FILES.saturating_add(1))
+    })
+    .await;
+    assert_eq!(logs.lines_with("is read again"), 0);
+    rig.stopped().await;
+}

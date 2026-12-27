@@ -1603,7 +1603,7 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
         for n in added.clone() {
             let key = STANDARD.encode(format!("key-{n:04}"));
             let text = set_file(&name(n), &key, "{key: f.yaml}");
-            write(
+            write_file(
                 relay.dir.path(),
                 &format!("flagsets/{}.yaml", name(n)),
                 &text,
