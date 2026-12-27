@@ -312,8 +312,8 @@ Off by default. See [change streams](streams.md) and [stream limits](stream-limi
 | `server.streams.maxConnections` | 0 or more | `10000` | Open streams of the relay; `0` is no cap. |
 | `server.streams.maxConnectionsPerKey` | 0 or more | half of the cap | Open streams of one API key; `0` is no limit. |
 | `server.streams.maxAnonymousConnections` | 0 or more | a quarter of the cap | Open streams without a key; `0` is no limit. |
-| `server.streams.reconnectMin` | duration | `1s` | Lower end of the reconnect window. |
-| `server.streams.reconnectMax` | at most 10m | `15s` | Upper end of the window. |
+| `server.streams.reconnectMin` | duration or `0s` | `1s` | Lower end of the reconnect window; at most `reconnectMax`, unless that is `0s`. |
+| `server.streams.reconnectMax` | at most 10m, or `0s` | `15s` | Upper end of the window. `0s` sends clients no reconnect hint; a refused stream then says `Retry-After: 1`. |
 | `server.streams.allowedOrigins` | list of URLs or `*` | the relay's own origin | Browser origins that may open a WebSocket. |
 
 ## Observability
@@ -364,8 +364,8 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `connections.<name>.pipelining`, `connections.<name>.blockingPipeline` | The Valkey client pipelines by itself. |
 | `connections.<name>.flagFiles`, `connections.<name>.flagFiles[].key`, `connections.<name>.flagFiles[].prefix` | No flag files are read through Valkey. |
 
-`maxRequestsPerSecond` of a `valkey` connection is ignored too. An exporter of a kind other than `valkey`, and every
-exporter after the first by name, is ignored whole.
+`maxRequestsPerSecond` of a `valkey` connection is ignored too. An exporter of a kind other than `valkey` is ignored
+whole. Every `valkey` exporter is checked, but only the first by name is used.
 
 ## Refused keys
 
@@ -379,7 +379,7 @@ The start fails and says so.
 | `segments.resolver.default.noBreaker` | `segments.resolver.default.breaker.enabled`, with the opposite value. |
 | `server.unixSocketPath`, `server.unixSocketMode` | A listener in `server.listeners`. |
 | `connections.<name>.sentinel`, `connections.<name>.sentinel.addresses`, `connections.<name>.sentinel.masterName`, `connections.<name>.sentinel.username`, `connections.<name>.sentinel.password` | The endpoint in `addresses`. |
-| `connections.<name>.tls.serverName` | A name in the server certificate that matches the address. |
+| `connections.<name>.tls.serverName` | Refused with `tls.enable: true` only: a name in the server certificate that matches the address. |
 | `connections.<name>.caBundleFile` | The CA in the system roots. |
 | `exporters.<name>.rollUp` | Nothing: remove it. |
 

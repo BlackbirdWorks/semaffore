@@ -1430,6 +1430,7 @@ pub struct Status {
     restoring: AtomicBool,
     ended_at_bound: AtomicBool,
     deadline_over: AtomicBool,
+    timeout_elapsed: AtomicBool,
     slow_reads: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
     bound_hook: OnceLock<BoundHook>,
@@ -1510,6 +1511,7 @@ impl Default for Status {
             restoring: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
             deadline_over: AtomicBool::new(false),
+            timeout_elapsed: AtomicBool::new(false),
             slow_reads: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
             bound_hook: OnceLock::new(),
@@ -1841,6 +1843,32 @@ impl Status {
     #[must_use]
     pub fn start_deadline_passed(&self) -> bool {
         self.deadline_over.load(Ordering::Acquire) || self.ended_at_bound()
+    }
+
+    /// `startTimeout` has passed since the start, whether or not the start deadline fell: a connection that is waited
+    /// for holds that deadline back ([`Status::pass_start_deadline`]).
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// let status = Status::new();
+    /// status.elapse_start_timeout();
+    /// assert!(status.start_timeout_elapsed() && !status.start_deadline_passed());
+    /// ```
+    pub fn elapse_start_timeout(&self) {
+        self.timeout_elapsed.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Status::elapse_start_timeout`] was called.
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// assert!(!Status::new().start_timeout_elapsed());
+    /// ```
+    #[must_use]
+    pub fn start_timeout_elapsed(&self) -> bool {
+        self.timeout_elapsed.load(Ordering::Acquire)
     }
 
     /// The reads of flag set files and flag files that reached their time bound and still run.

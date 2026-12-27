@@ -23,8 +23,9 @@ pub(super) struct Starting {
 }
 
 impl Starting {
-    pub(super) fn begin(&mut self, status: &Status) {
-        self.on = !self.begun && !status.start_deadline_passed();
+    /// `waits`: the start still waits for the place, so a later pass is one of the start too.
+    pub(super) fn begin(&mut self, status: &Status, waits: bool) {
+        self.on = (!self.begun || waits) && !status.start_deadline_passed();
         self.begun = true;
         self.answered.clear();
         self.cut.clear();

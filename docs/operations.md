@@ -148,7 +148,7 @@ Beside the flag sources, `/readyz` waits at the start for two things, each at mo
 | `connections` | `name`, `open`, `max` of each listener with a connection limit. |
 | `streams` | Counts of open, refused and closed change streams. |
 | `rules` | `failures`, `overBudget`, `mostSteps`, `mostNodes`: see [rule limits](rule-limits.md). Left out while every rule is cheap. |
-| `config.flagSources` | The last pass and error, `passes`, `failures`, the `objects` read, `invalid` files and `invalidCount`, `incompleteSources`, `waitingFor`, `slowReads`, `contentChecksum` and, for each configured place, `sources`. |
+| `config.flagSources` | The last pass and error, `passes`, `failures`, the `objects` read, `invalid` files and `invalidCount`, `incompleteSources`, `waitingFor`, `slowReads`, `contentChecksum`, `lastErrorAt`, `startTimedOut`, `restoredUnconfirmed`, `startClaimMoves`, `generation`, `passesSeen`, the counts `flagSets` and `flags`, and, for each configured place, `sources`. |
 | `config.flagSets` | For each flag set: `name`, `file`, `state`, `problems`, `flags`, `apiKeys` (a count), `rejected` and `segments` (`static`, `dynamic`, `unresolved`, `unresolvedNames`, `conflicts`, `conflictCount`, `dynamicStates`). |
 | `config.objects` | For each flag set file, flag file and segments file: `name`, `kind`, `state`, `checksumHeld`, `checksumListed`, `flags`, `rejected`, `kept`. |
 | `config.segmentStores` | `name`, `kind`, `state` of each segment store, and `refusedWhileDialing`. |
@@ -157,8 +157,8 @@ Beside the flag sources, `/readyz` waits at the start for two things, each at mo
 | `config.requestLimits` | `connection`, `maxPerSecond`, `refused`. |
 | `config.reloads`, `lastReload`, `lastApplied`, `lastRejected`, `pendingRestart` | Reloads of the bootstrap file, and the settings that wait for a restart. |
 | `config.staleness` | `lastConfirmed`, `lastSuccessfulReload`, `ageSeconds`. |
-| `config.unknownFields`, `withdrawn`, `public`, `disabledAdminKeys` | Ignored keys of the files, what was withdrawn, the public flag sets, admin keys also used by a flag set. |
-| `config.state` | The `cacheDir` copy. |
+| `config.unknownFields`, `withdrawn`, `public`, `disabledAdminKeys` | Unknown fields of the files (`kind`, `fields`, `count`), flag sets withdrawn (`name`, `generation`), the public flag sets (`sets`, `flags`, `present`), the number of admin keys that are disabled. |
+| `config.state` | The `cacheDir` copy: `enabled`, `saves`, `saveErrors`, `lastSaveError`, `keptFlags`. |
 | `config.generation`, `config.snapshot` | Counters of what is served. |
 | `config.droppedLogLines` | Log lines dropped by a full queue. |
 

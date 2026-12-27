@@ -31,6 +31,12 @@ A rollback has no such order: the new relay stops serving the set as soon as it 
 Entries of `apiKeys` that are not written as text, or are blank, refuse the file too: quote a key that reads as a number,
 a boolean or a date, and remove empty entries.
 
+A flag set that has never been served is served whole or not at all: it waits for every file it names until that file's
+first read has ended: by an answer, a failure, or the relay's own time limit. A segments file of which no copy is held
+still keeps its flag set back. A flag set that is already served keeps moving: a new file whose first read has not ended
+is left out until it reads, as semaphore leaves it out, and every other change of the set goes live. The start retries
+and the other details are in [Known differences](../README.md#known-differences).
+
 A flag set file says who may read its flag set:
 
 ```yaml

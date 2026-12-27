@@ -188,11 +188,18 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         key: &str,
-        missed: Option<ProblemKind>,
+        (missed, lacks): (Option<ProblemKind>, &mut Lacks),
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
         let previous = self.good_flags(owner, &file_id);
+        if previous.is_none() {
+            if missed.is_none() {
+                // the listing answered: there is no such object
+                self.reads.note_read(&file_id, Some(&SourceError::NotFound));
+            }
+            lacks.unread |= self.reads.never_read(&file_id);
+        }
         let problem = missed.map_or_else(
             || (ProblemKind::Missing, "the object does not exist".to_owned()),
             |kind| (kind, "the object could not be listed".to_owned()),
@@ -505,7 +512,10 @@ impl Loader {
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
-                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, missed) {
+                let lacks = &mut build.lacks;
+                if let Some(cached) =
+                    self.missing_flag_file(&owner, &connection, key, (missed, lacks))
+                {
                     versions.push(Self::version_line(def, &connection, key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), key.to_owned()), cached, &mut build);
@@ -525,6 +535,9 @@ impl Loader {
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
+                } else {
+                    let id = (connection.clone(), info.key.clone());
+                    build.lacks.unread |= self.reads.never_read(&id);
                 }
             }
         }
@@ -719,7 +732,7 @@ impl Loader {
         self.sets.stand(&def.name, def.file.as_ref());
         let mut carried = false;
         if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-            carried = entry.carries(&def.api_keys);
+            carried = !entry.committed_under(&def.api_keys);
             entry.state = Some(held.clone());
         }
         serve_state(def, held, entries);
