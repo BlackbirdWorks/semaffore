@@ -123,7 +123,7 @@ impl Loader {
         key: &str,
         cached: &CachedFlags,
     ) -> String {
-        let content = cached.content.as_str();
+        let content = cached.version().as_str();
         if def.file.is_none() {
             format!("{connection}/{key}:{content}")
         } else {
@@ -430,7 +430,7 @@ impl Loader {
             let good = good.get_or_insert_default();
             match content {
                 Copied::Flags(cached) => {
-                    if let Some(unknown) = cached.unknown.clone() {
+                    if let Some(unknown) = cached.unknown().cloned() {
                         self.objects.offer_unknown(&id, unknown);
                     }
                     good.flags
@@ -517,7 +517,7 @@ impl Loader {
                     self.missing_flag_file(&owner, &connection, key, (missed, lacks))
                 {
                     versions.push(Self::version_line(def, &connection, key, &cached));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
                     self.record_flags((connection.clone(), key.to_owned()), cached, &mut build);
                 }
             }
@@ -530,10 +530,10 @@ impl Loader {
                         build.fresh = build.fresh.saturating_add(1);
                     }
                     if info.modified.is_none() {
-                        build.modified = build.modified.max(cached.modified);
+                        build.modified = build.modified.max(cached.modified());
                     }
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
                     self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
                 } else {
                     let id = (connection.clone(), info.key.clone());
@@ -600,14 +600,14 @@ impl Loader {
     }
 
     pub(super) fn record_flags(&self, id: ObjectId, cached: CachedFlags, build: &mut BuildState) {
-        build.rejected = build.rejected.saturating_add(cached.rejected);
+        build.rejected = build.rejected.saturating_add(cached.rejected());
         if self.recording {
             build.records.push(ObjectRecord {
                 segments: false,
                 connection: id.0.clone(),
                 key: id.1.clone(),
-                body: Arc::clone(&cached.body),
-                modified: cached.modified,
+                body: Arc::clone(cached.body()),
+                modified: cached.modified(),
             });
         }
         build.made.content.flags.insert(id, cached);

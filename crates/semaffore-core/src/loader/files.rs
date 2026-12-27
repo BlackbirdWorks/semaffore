@@ -3,11 +3,13 @@
 use super::CachedFlags;
 use super::Child;
 use super::DatedBody;
+use super::FlagsEntry;
 use super::HeldSet;
 use super::KeptSegments;
 use super::Loader;
 use super::ObjectId;
 use super::Owner;
+use super::ReadFile;
 use super::Refusal;
 use super::RefusedSet;
 use super::SetDef;
@@ -42,7 +44,6 @@ use crate::source::Version;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
-use semaffore_eval::Queries;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -518,10 +519,10 @@ impl Loader {
         if let Some(cached) = self
             .objects
             .flags(&id)
-            .filter(|c| !late && c.version == info.version && owner.may_take(c.keyed))
+            .filter(|c| !late && *c.version() == info.version && owner.may_take(c.keyed()))
         {
             let Some(reason) = self.objects.refusal(&id).cloned() else {
-                return cached.good.then(|| (cached.clone(), true));
+                return cached.content().map(|content| (content.clone(), true));
             };
             // a refused object is not read again until it changes
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
@@ -561,31 +562,22 @@ impl Loader {
                 self.objects.put_unknown(&id, unknown.clone());
                 let body = self.kept_body(&object.body);
                 self.objects.accept(&id);
-                let cached = CachedFlags {
+                let read = ReadFile {
                     keyed: read_under_keys,
-                    version: object.version.clone(),
-                    content: object.version,
-                    good: true,
-                    flags: Arc::clone(&parsed.flags),
-                    rejected: parsed.rejected,
-                    queries: Arc::clone(&parsed.queries),
-                    refused: None,
+                    version: object.version,
                     body,
                     modified,
-                    digest: Some(digest),
-                    parse: Some(parse),
-                    refusal: None,
+                    digest,
                     unknown: Some(unknown),
                 };
+                let cached = CachedFlags::new(read, parsed, Arc::clone(&parse));
                 self.objects.put_flags(&id, cached.clone());
                 Some((cached, true))
             }
             Err(reason) => {
                 let reason = reason.to_string();
-                let first = self
-                    .objects
-                    .flags(&id)
-                    .is_none_or(|c| c.refused.as_ref() != Some(&object.version));
+                let first = self.objects.flags(&id).and_then(FlagsEntry::refused_read)
+                    != Some(&object.version);
                 if first {
                     *failures = failures.saturating_add(1);
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
@@ -618,7 +610,8 @@ impl Loader {
         let before = self
             .objects
             .flags(id)
-            .map_or_else(Arc::default, |held| Arc::clone(&held.flags));
+            .and_then(FlagsEntry::content)
+            .map_or_else(Arc::default, |held| Arc::clone(held.flags()));
         let (object, parse) = self
             .flags_parsing
             .run(parse_of, move || {
@@ -645,26 +638,8 @@ impl Loader {
         read: Version,
         refusal: Arc<Parse>,
     ) {
-        self.objects.put_flags(
-            id,
-            CachedFlags {
-                // nothing is held of refused content
-                keyed: false,
-                version: listed.clone(),
-                content: listed.clone(),
-                good: false,
-                flags: Arc::new(BTreeMap::new()),
-                rejected: 0,
-                queries: Arc::new(Queries::default()),
-                refused: Some(read),
-                body: Arc::default(),
-                modified: None,
-                digest: None,
-                parse: None,
-                refusal: Some(refusal),
-                unknown: None,
-            },
-        );
+        let refused = FlagsEntry::refused(listed.clone(), read, refusal);
+        self.objects.put_refused_flags(id, refused);
     }
 
     /// The restored definition that stands in for a flag set file the place cannot give. The problem of such a file

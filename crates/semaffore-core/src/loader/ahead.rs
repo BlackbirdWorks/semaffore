@@ -125,7 +125,7 @@ impl Loader {
                     let version = if segments {
                         self.objects.segments(&id).map(|read| read.0.clone())
                     } else {
-                        self.objects.flags(&id).map(|held| held.version.clone())
+                        self.objects.flags(&id).map(|held| held.version().clone())
                     };
                     let refused =
                         segments && self.objects.segments_refused(&id) == Some(&info.version);

@@ -15,13 +15,14 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::{CachedFlags, DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
+use crate::{DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
 mod ahead;
 mod build;
 mod check;
 pub use check::{Finding, Severity};
 mod cut;
 mod files;
+mod flags_entry;
 mod history;
 mod listing;
 mod objects;
@@ -52,6 +53,8 @@ use crate::{
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
+pub(crate) use flags_entry::CachedFlags;
+use flags_entry::{FlagsEntry, ReadFile};
 use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
 use listing::MAX_PREFIX_KEYS;
@@ -462,23 +465,21 @@ struct Good {
 
 impl Good {
     fn keyed(&self) -> bool {
-        self.flags.values().any(|cached| cached.keyed)
+        self.flags.values().any(|cached| cached.keyed())
             || self.segments.values().any(|copy| copy.keyed)
     }
 
     /// The build that used this content has API keys.
     fn mark_keyed(&mut self) {
-        self.flags
-            .values_mut()
-            .for_each(|cached| cached.keyed = true);
+        self.flags.values_mut().for_each(CachedFlags::mark_keyed);
         self.segments
             .values_mut()
             .for_each(|copy| copy.keyed = true);
     }
 
     fn unknown(&self) -> Vec<UnknownFields> {
-        let flags = self.flags.values().map(|cached| &cached.unknown);
-        let segments = self.segments.values().map(|copy| &copy.unknown);
+        let flags = self.flags.values().map(CachedFlags::unknown);
+        let segments = self.segments.values().map(|copy| copy.unknown.as_ref());
         flags.chain(segments).flatten().cloned().collect()
     }
 }
@@ -566,7 +567,7 @@ enum Copied {
 impl Copied {
     const fn keyed(&self) -> bool {
         match self {
-            Self::Flags(cached) => cached.keyed,
+            Self::Flags(cached) => cached.keyed(),
             Self::Segments(copy) => copy.keyed,
         }
     }

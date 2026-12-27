@@ -227,6 +227,8 @@ enum Refusal {
     KeySettings(String),
 }
 
+use loader::CachedFlags;
+
 /// What the log has told of the unknown fields, for each kind: the count and the capped paths.
 type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
 
@@ -243,42 +245,6 @@ type ObjectId = (String, String);
 
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
-
-#[derive(Debug, Clone)]
-struct CachedFlags {
-    /// The content was read, or served, under a definition with API keys: a definition without keys never takes it.
-    keyed: bool,
-    /// The stamp of the object the entry stands for.
-    version: Version,
-    /// The stamp of the object the good content was read at: what a flag set that serves this content is versioned by,
-    /// also while the listed object is refused or unreadable and the content stands in for it.
-    content: Version,
-    /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
-    good: bool,
-    flags: Arc<FlagMap>,
-    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
-    rejected: usize,
-    queries: Arc<Queries>,
-    refused: Option<Version>,
-    /// The bytes and date of the good content, for the cache directory (empty without one).
-    body: Arc<[u8]>,
-    modified: Option<jiff::Timestamp>,
-    /// The checksum of the good content.
-    digest: Option<ContentDigest>,
-    /// The parses this object refers to: of its good content, and of the content it was refused for.
-    #[expect(
-        dead_code,
-        reason = "held so that the parse lives while this object refers to it"
-    )]
-    parse: Option<Arc<Parse>>,
-    #[expect(
-        dead_code,
-        reason = "held so that a refused content is not parsed again for another object"
-    )]
-    refusal: Option<Arc<Parse>>,
-    /// The unknown fields of the good content.
-    unknown: Option<UnknownFields>,
-}
 
 /// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is
 /// published), and the table is no part of what makes two flag sets equal. A flag set that is

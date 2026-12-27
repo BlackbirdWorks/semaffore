@@ -182,13 +182,9 @@ impl Loader {
 
     /// The files of a build of `def`: its flag files, its flag set file and its segments files.
     pub(super) fn built_objects(&self, def: &SetDef, content: &Good) -> Vec<ServedObject> {
-        let flags = content.flags.iter().filter_map(|(id, cached)| {
-            Some(ServedObject::flags(
-                &id.0,
-                &id.1,
-                cached.digest.as_ref()?,
-                (cached.flags.len(), cached.rejected),
-            ))
+        let flags = content.flags.iter().map(|(id, cached)| {
+            let counts = (cached.flags().len(), cached.rejected());
+            ServedObject::flags(&id.0, &id.1, cached.digest(), counts)
         });
         let set = def.file.as_ref().and_then(|id| {
             let digest = self.set_files.get(id)?.digest()?;
@@ -552,14 +548,9 @@ impl Loader {
     }
 
     pub(super) fn copies(good: &Good) -> Vec<FileCopy> {
-        let flags = good.flags.iter().map(|(id, cached)| {
-            let mut cached = cached.clone();
-            cached.version = cached.content.clone();
-            cached.refused = None;
-            FileCopy {
-                id: id.clone(),
-                content: Copied::Flags(cached),
-            }
+        let flags = good.flags.iter().map(|(id, cached)| FileCopy {
+            id: id.clone(),
+            content: Copied::Flags(cached.clone()),
         });
         let segments = good.segments.iter().map(|(id, copy)| FileCopy {
             id: id.clone(),

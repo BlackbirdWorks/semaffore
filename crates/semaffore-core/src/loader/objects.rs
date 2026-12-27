@@ -1,7 +1,7 @@
 //! What is kept of each object that was read: flag files, segments files and why one was refused, in one cache.
 
-use super::{ReadSegments, UnknownFields};
-use crate::{CachedFlags, ContentDigest, DatedBody, ObjectId, source::Version};
+use super::{CachedFlags, FlagsEntry, ReadSegments, UnknownFields};
+use crate::{ContentDigest, DatedBody, ObjectId, source::Version};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
@@ -9,8 +9,8 @@ use std::collections::HashMap;
 /// own place.
 #[derive(Debug, Default)]
 struct ObjectEntry {
-    /// The content as a flag file.
-    flags: Option<CachedFlags>,
+    /// The content as a flag file, or that it was refused.
+    flags: Option<FlagsEntry>,
     /// The content as a segments file.
     segments: SegmentsEntry,
     /// The unknown fields of the content the object was last read valid with.
@@ -47,21 +47,28 @@ impl ObjectCache {
         self.0.entry(id.clone()).or_default()
     }
 
-    pub(super) fn flags(&self, id: &ObjectId) -> Option<&CachedFlags> {
+    pub(super) fn flags(&self, id: &ObjectId) -> Option<&FlagsEntry> {
         self.0.get(id)?.flags.as_ref()
     }
 
     pub(super) fn put_flags(&mut self, id: &ObjectId, cached: CachedFlags) {
-        self.entry(id).flags = Some(cached);
+        self.entry(id).flags = Some(FlagsEntry::Content(cached));
+    }
+
+    /// Keep that the content of the object was refused, in place of what was held of it.
+    pub(super) fn put_refused_flags(&mut self, id: &ObjectId, refused: FlagsEntry) {
+        self.entry(id).flags = Some(refused);
     }
 
     /// As [`ObjectCache::put_flags`], unless the object has an entry already.
     pub(super) fn offer_flags(&mut self, id: &ObjectId, cached: CachedFlags) {
-        self.entry(id).flags.get_or_insert(cached);
+        let flags = &mut self.entry(id).flags;
+        flags.get_or_insert(FlagsEntry::Content(cached));
     }
 
     pub(super) fn flags_mut(&mut self) -> impl Iterator<Item = &mut CachedFlags> {
-        self.0.values_mut().filter_map(|entry| entry.flags.as_mut())
+        let held = self.0.values_mut().filter_map(|entry| entry.flags.as_mut());
+        held.filter_map(FlagsEntry::content_mut)
     }
 
     pub(super) fn flag_ids(&self) -> impl Iterator<Item = &ObjectId> {

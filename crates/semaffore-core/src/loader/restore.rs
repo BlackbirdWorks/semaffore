@@ -8,6 +8,7 @@ use super::Good;
 use super::Loader;
 use super::ObjectId;
 use super::Provider;
+use super::ReadFile;
 use super::RebuiltSets;
 use super::SegmentCopy;
 use super::SetDef;
@@ -251,14 +252,9 @@ impl Loader {
         let held = self.sets.hold(&record.name, key.clone());
         held.place = Some(0);
         held.modified = date.or(held.modified);
-        let files = rebuilt.flag_files.iter().filter_map(|(id, cached)| {
-            let digest = cached.digest.as_ref()?;
-            Some(ServedObject::flags(
-                &id.0,
-                &id.1,
-                digest,
-                (cached.flags.len(), cached.rejected),
-            ))
+        let files = rebuilt.flag_files.iter().map(|(id, cached)| {
+            let counts = (cached.flags().len(), cached.rejected());
+            ServedObject::flags(&id.0, &id.1, cached.digest(), counts)
         });
         let segments = self.segment_objects(&record.name);
         let objects = files.chain(segments).collect();
@@ -355,8 +351,8 @@ impl Loader {
             })
             .map(|(id, cached)| ObjectInfo {
                 key: id.1.clone(),
-                version: cached.version.clone(),
-                modified: cached.modified.and_then(|at| {
+                version: cached.version().clone(),
+                modified: cached.modified().and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
                     std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
@@ -460,32 +456,21 @@ impl Loader {
             })
             .await
             .ok()?;
-            let left_out = parsed.rejected;
-            rejected = rejected.saturating_add(left_out);
+            rejected = rejected.saturating_add(parsed.rejected);
             let flags = Arc::clone(&parsed.flags);
             let queries = Arc::clone(&parsed.queries);
             let digest = ContentDigest::of(&object.body);
             let parse = self.registry.parses().keep(digest.clone(), Ok(parsed));
-            let version = Version::new("restored");
-            flag_files.push((
-                id,
-                CachedFlags {
-                    keyed: !record.api_keys.is_empty(),
-                    version: version.clone(),
-                    content: version,
-                    good: true,
-                    flags: Arc::clone(&flags),
-                    rejected: left_out,
-                    queries: Arc::clone(&queries),
-                    refused: None,
-                    body: Arc::clone(&object.body),
-                    modified: object.modified,
-                    digest: Some(digest),
-                    parse: Some(parse),
-                    refusal: None,
-                    unknown: None,
-                },
-            ));
+            let read = ReadFile {
+                keyed: !record.api_keys.is_empty(),
+                version: Version::new("restored"),
+                body: Arc::clone(&object.body),
+                modified: object.modified,
+                digest,
+                unknown: None,
+            };
+            let parsed = parse.as_ref().as_ref().ok()?;
+            flag_files.push((id, CachedFlags::new(read, parsed, Arc::clone(&parse))));
             parts.push((flags, queries));
         }
         if self.refused_at_restore(record, &definitions) {

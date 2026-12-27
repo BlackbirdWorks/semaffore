@@ -548,17 +548,17 @@ impl Loader {
         // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
         let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
         for cached in self.objects.flags_mut().chain(served) {
-            let address = Arc::as_ptr(&cached.flags).addr();
+            let address = Arc::as_ptr(cached.flags()).addr();
             if let Some((_, ready)) = advanced.get(&address) {
-                cached.flags = Arc::clone(ready);
+                *cached.flags_mut() = Arc::clone(ready);
                 continue;
             }
-            if !cached.flags.values().any(|flag| flag.is_behind(now)) {
+            if !cached.flags().values().any(|flag| flag.is_behind(now)) {
                 continue;
             }
-            let held = Arc::clone(&cached.flags);
+            let held = Arc::clone(cached.flags());
             let ready = offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
-            let old = std::mem::replace(&mut cached.flags, Arc::clone(&ready));
+            let old = std::mem::replace(cached.flags_mut(), Arc::clone(&ready));
             advanced.insert(address, (old, ready));
         }
     }

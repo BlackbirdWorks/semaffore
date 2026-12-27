@@ -137,7 +137,8 @@ impl Loader {
 
     pub(super) fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
         let held = self.good_of(owner)?.flags.get(id);
-        held.filter(|cached| owner.may_take(cached.keyed)).cloned()
+        held.filter(|cached| owner.may_take(cached.keyed()))
+            .cloned()
     }
 
     pub(super) fn good_segments(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<SegmentCopy> {
