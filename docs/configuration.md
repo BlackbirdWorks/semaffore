@@ -329,7 +329,7 @@ Metrics and traces are sent over OTLP when an endpoint or exporter is set, here 
 | `observability.logging.format` | `json`, `text` | `json` | Form of the lines. |
 | `observability.tracing` | mapping | | |
 | `observability.tracing.otlpEndpoint` | URL or `host:port` | none | Collector of traces and metrics; wins over the variables. |
-| `observability.tracing.serviceName` | text | `semaffore` | Service name. |
+| `observability.tracing.serviceName` | text | `OTEL_SERVICE_NAME`, then `service.name` of `OTEL_RESOURCE_ATTRIBUTES`, then `semaffore` | Service name. |
 | `observability.tracing.sampler` | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, `parentbased_traceidratio` | `OTEL_TRACES_SAMPLER`, then `parentbased_always_on` | Trace sampler. |
 | `observability.tracing.skipPaths` | list of paths | none | Paths that start no span; a `*` at the end is a prefix. |
 | `observability.tracing.trustedCaller` | boolean | `false` | Trust the trace context of the caller. |
@@ -393,7 +393,8 @@ The start fails and says so.
 ## Environment variables
 
 A variable that is set and not empty wins over the file. A variable that is empty counts as not set. A value that
-cannot be used fails the start. The running relay reads no `SEMAFFORE_*` variable.
+cannot be used fails the start, with one exception: a cache directory that cannot be used is logged and the relay
+runs without one. The running relay reads no `SEMAFFORE_*` variable.
 
 | Variable | Wins over | Values |
 |---|---|---|
