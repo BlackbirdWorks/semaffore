@@ -360,7 +360,7 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `server.collector.maxInFlightSize` | `maxBodySize` bounds the memory here. |
 | `observability.metrics`, `observability.metrics.enabled`, `observability.metrics.legacyNames`, `observability.metrics.perFlagLabels`, `observability.metrics.perSegmentLabels`, `observability.metrics.maxSegmentLabels` | There is no Prometheus endpoint. `maxSegmentLabels` is still checked (it needs `perSegmentLabels: true`). |
 | `segments.resolver.maxOverdue`, `segments.resolver.shutdownGrace` | Not used; `maxOverdue` must be 1 or more. |
-| `exporters.<name>.readConnection`, `exporters.<name>.maxBytes`, `exporters.<name>.blockTimeout`, `exporters.<name>.overflowPolicy` | No read route and no byte queue. Bounds are still checked: `maxBytes` at most 1GiB, `blockTimeout` at most 10s. |
+| `exporters.<name>.readConnection`, `exporters.<name>.maxBytes`, `exporters.<name>.blockTimeout`, `exporters.<name>.overflowPolicy` | No read route and no byte queue. The name in `readConnection` must still be a declared connection, and bounds are still checked: `maxBytes` at most 1GiB, `blockTimeout` at most 10s. |
 | `connections.<name>.pipelining`, `connections.<name>.blockingPipeline` | The Valkey client pipelines by itself. |
 | `connections.<name>.flagFiles`, `connections.<name>.flagFiles[].key`, `connections.<name>.flagFiles[].prefix` | No flag files are read through Valkey. |
 
