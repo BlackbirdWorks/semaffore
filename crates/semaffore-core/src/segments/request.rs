@@ -4,7 +4,7 @@ use super::breaker;
 use super::call::Admitted;
 use super::gate::Gate;
 use super::{
-    Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
+    Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
     Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why, bump,
     flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
     spans::count_u64,
@@ -48,7 +48,19 @@ impl Answers {
                 .iter()
                 .find(|(of, name, _)| of == id && name == segment)
                 .map(|(_, _, answer)| answer),
-            Self::Many(map) => map.get(id)?.get(segment),
+            Self::Many { ids, .. } => ids.get(id)?.get(segment),
+        }
+    }
+
+    /// Room for `pairs` answers: a hashed table is sized once instead of growing while it is filled.
+    pub(super) fn sized(pairs: usize) -> Self {
+        if pairs > SMALL_BATCH {
+            Self::Many {
+                ids: HashMap::new(),
+                expected: pairs,
+            }
+        } else {
+            Self::Few(Vec::with_capacity(pairs))
         }
     }
 
@@ -63,20 +75,26 @@ impl Answers {
                 } else if list.len() < SMALL_BATCH {
                     list.push((id.to_owned(), segment.to_owned(), answer));
                 } else {
-                    let mut map: HashMap<String, HashMap<String, SegmentAnswer>> = HashMap::new();
+                    let mut ids: HashMap<String, NameMap<SegmentAnswer>> = HashMap::new();
                     for (of, name, answer) in list.drain(..) {
-                        map.entry(of).or_default().insert(name, answer);
+                        ids.entry(of).or_default().insert(name, answer);
                     }
-                    *self = Self::Many(map);
+                    *self = Self::Many { ids, expected: 0 };
                     self.insert(segment, id, answer);
                 }
             }
-            Self::Many(map) => {
-                if let Some(segments) = map.get_mut(id) {
+            Self::Many { ids, expected } => {
+                if let Some(segments) = ids.get_mut(id) {
                     segments.insert(segment.to_owned(), answer);
                 } else {
-                    let segments = HashMap::from([(segment.to_owned(), answer)]);
-                    map.insert(id.to_owned(), segments);
+                    // a request with one targeting key, the usual one, asks every pair of its first id
+                    let room = if ids.is_empty() { *expected } else { 0 };
+                    let mut segments = NameMap::with_capacity_and_hasher(
+                        room,
+                        foldhash::fast::RandomState::default(),
+                    );
+                    segments.insert(segment.to_owned(), answer);
+                    ids.insert(id.to_owned(), segments);
                 }
             }
         }
@@ -89,8 +107,8 @@ impl Answers {
                     self.insert(&segment, &id, answer);
                 }
             }
-            Self::Many(map) => {
-                for (id, segments) in map {
+            Self::Many { ids, .. } => {
+                for (id, segments) in ids {
                     for (segment, answer) in segments {
                         self.insert(&segment, &id, answer);
                     }
@@ -102,7 +120,7 @@ impl Answers {
     pub(super) fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
         let (few, many) = match self {
             Self::Few(list) => (Some(list), None),
-            Self::Many(map) => (None, Some(map)),
+            Self::Many { ids, .. } => (None, Some(ids)),
         };
         few.into_iter()
             .flatten()
@@ -110,7 +128,7 @@ impl Answers {
             .chain(
                 many.into_iter()
                     .flat_map(HashMap::values)
-                    .flat_map(HashMap::values),
+                    .flat_map(|names| names.values()),
             )
     }
 }
@@ -477,9 +495,11 @@ impl Segments {
             return self.prefetch_traced(&wanted, trace).await;
         }
         // many flags name the same term, and many segments the same attribute: each attribute is read once
-        let mut seen: HashSet<&SegmentTerm> = HashSet::new();
-        let mut subjects = HashMap::new();
-        let mut named = Vec::new();
+        // the terms and their paths are from the flags, not from the request: the faster hasher
+        let mut seen: HashSet<&SegmentTerm, foldhash::fast::RandomState> =
+            HashSet::with_capacity_and_hasher(terms.len(), foldhash::fast::RandomState::default());
+        let mut subjects: HashMap<_, _, foldhash::fast::RandomState> = HashMap::default();
+        let mut named = Vec::with_capacity(terms.len());
         for term in terms {
             if seen.insert(term) && self.defines(&term.name) {
                 subjects
@@ -489,12 +509,14 @@ impl Segments {
             }
         }
         // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
-        let mut asked = HashSet::new();
-        let mut wanted: Vec<(&str, &str)> = Vec::new();
+        // with one attribute the pairs are as distinct as the terms. The ids are from the request: the standard hasher
+        let several = subjects.len() > 1;
+        let mut asked = HashSet::with_capacity(if several { named.len() } else { 0 });
+        let mut wanted: Vec<(&str, &str)> = Vec::with_capacity(named.len());
         for term in named {
             if let Some(Some(id)) = subjects.get(&term.path) {
                 let pair = (term.name.as_str(), id.as_ref());
-                if asked.insert(pair) {
+                if !several || asked.insert(pair) {
                     wanted.push(pair);
                 }
             }
@@ -565,7 +587,10 @@ impl Segments {
     }
 
     pub(super) async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
-        let mut out = Prefetched::default();
+        let mut out = Prefetched {
+            answers: Answers::sized(wanted.len()),
+            ..Prefetched::default()
+        };
         let mut misses = Vec::new();
         let now = self.clock.elapsed();
         for &(name, raw) in wanted {
