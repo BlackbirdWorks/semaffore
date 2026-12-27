@@ -69,6 +69,7 @@ impl Drop for Ending {
 }
 
 struct Flight {
+    set_file: bool,
     /// Started ahead of the pass asking for it, and not asked for yet: it is waited for as a read that starts then.
     ahead: bool,
     /// Closed once the read has run for its time bound, counted from its start: reads that hang together delay a pass
@@ -88,6 +89,11 @@ impl Flight {
     /// before the task has returned.
     fn ended(&self) -> bool {
         self.state.load(Ordering::Acquire) == DONE
+    }
+
+    /// Ended without content.
+    fn failed(&self) -> bool {
+        self.ended() && !self.good.load(Ordering::Acquire)
     }
 
     /// The pass does not wait for this read any more. False when it has ended.
@@ -113,11 +119,32 @@ fn answer_of(joined: Option<Joined>) -> Outcome {
         .unwrap_or_else(|| Err(SourceError::failed("the read panicked")))
 }
 
+/// Which kinds of files a pass of the start has read.
+#[derive(Default)]
+struct AnsweredAtStart {
+    sets: bool,
+    named: bool,
+}
+
+impl AnsweredAtStart {
+    const fn of(&mut self, set_file: bool) -> &mut bool {
+        if set_file {
+            &mut self.sets
+        } else {
+            &mut self.named
+        }
+    }
+}
+
 /// The reads of one loader that run on tasks of their own.
 #[derive(Default)]
 pub(super) struct Reads {
     // none: every read is waited for
     bound: Option<(Arc<dyn Waiter>, Duration)>,
+    // `startTimeout`, in a pass of the start: a read is then expired after a part of it at the latest
+    start_timeout: Option<Duration>,
+    // whether a flag set file (first) and a flag file or segments file (second) of this pass of the start answered
+    answered_at_start: AnsweredAtStart,
     // how long one read may take from its start, waited for or not (semaphore `startRead`: the pass timeout)
     limit: Duration,
     flights: HashMap<ObjectId, Flight>,
@@ -134,6 +161,12 @@ pub(super) struct Reads {
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
+    // a read of them ended a pass without an answer, and the store has given none since: it matters where no copy is
+    // held
+    never_read: BTreeSet<ObjectId>,
+    // the ones of them whose read has since ended without content (a failure, or the time limit of a read): they are
+    // not marked again until a read gives content. Only objects that the last full pass looked at, or newer ones
+    gave_none: BTreeSet<ObjectId>,
 }
 
 /// What one read is asked with.
@@ -143,6 +176,8 @@ pub(super) struct Ask<'a> {
     pub limit: u64,
     /// The asker may take what was read under API keys.
     pub keyed: bool,
+    /// The object is a flag set file.
+    pub set_file: bool,
     /// A read that is started now is one under API keys: no public flag set names the object.
     pub under_keys: bool,
 }
@@ -171,10 +206,19 @@ impl Reads {
         self.bound.clone()
     }
 
+    /// The read of `id` that an earlier pass left, running or ended.
+    fn left_flight(&self, id: &ObjectId) -> Option<&Flight> {
+        self.flights.get(id).filter(|flight| !flight.ahead)
+    }
+
+    /// Whether a pass left a read of `id` and none took its answer yet.
+    pub(super) fn left(&self, id: &ObjectId) -> bool {
+        self.left_flight(id).is_some()
+    }
+
     /// Whether a read of `id` that an earlier pass left still runs.
     pub(super) fn running(&self, id: &ObjectId) -> bool {
-        let left = self.flights.get(id).filter(|flight| !flight.ahead);
-        left.is_some_and(|flight| !flight.ended())
+        self.left_flight(id).is_some_and(|flight| !flight.ended())
     }
 
     /// The same bound for another loader.
@@ -211,14 +255,101 @@ impl Reads {
         if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
             return true;
         }
+        if flight.failed() {
+            self.ended_without_content(id);
+        }
         self.flights.remove(id);
         false
     }
 
+    /// Whether a read of `id` that a pass went on without, or could not make, has not ended yet. A flag set that names
+    /// such a file, and holds no copy of it, is not whole.
+    pub(super) fn never_read(&self, id: &ObjectId) -> bool {
+        self.never_read.contains(id)
+    }
+
+    /// What the read of one object ended a pass with, `None` for content: the one place that marks an object as never
+    /// read. A read that has not finished (still running, cut at the start deadline, or not started) begins the mark.
+    /// A read that ended, in content or in any failure, ends it: a file that failed is then as one whose first read
+    /// failed. That holds for the reads after it too: once an object ended without content, marked or not, a later
+    /// read of it that has not finished does not mark it, so that a file that never answers delays its flag set by one
+    /// time limit only. A cut at the start deadline is no end of a read, and a refusal of the request limit is no read
+    /// at all.
+    pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
+        match failed {
+            Some(
+                SourceError::StillRunning(_) | SourceError::StartCut | SourceError::NotStarted,
+            ) => {
+                if !self.gave_none.contains(id) {
+                    self.never_read.insert(id.clone());
+                }
+            }
+            // it has content, or it is gone: nothing of the reads before is remembered
+            None | Some(SourceError::NotFound) => {
+                self.never_read.remove(id);
+                self.gave_none.remove(id);
+            }
+            // the store was not asked: the mark stands as it is
+            Some(SourceError::Throttled) => {}
+            Some(_) => {
+                self.never_read.remove(id);
+                self.gave_none.insert(id.clone());
+            }
+        }
+    }
+
+    fn ended_without_content(&mut self, id: &ObjectId) {
+        if self.never_read.remove(id) {
+            self.gave_none.insert(id.clone());
+        }
+    }
+
+    /// The end of a full pass: what it did not look at is named by no flag set any more.
+    pub(super) fn retain_named(&mut self, named: &BTreeSet<ObjectId>) {
+        self.gave_none.retain(|id| named.contains(id));
+    }
+
+    /// A complete listing of `prefix` no longer names them: they are not asked for again, so nothing else ends their
+    /// mark.
+    pub(super) fn forget_unlisted(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        listed: &[ObjectInfo],
+    ) {
+        if self.never_read.is_empty() && self.gave_none.is_empty() {
+            return;
+        }
+        let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
+        let stays = |(of, key): &ObjectId| {
+            of != connection || !key.starts_with(prefix) || listed.contains(key.as_str())
+        };
+        self.never_read.retain(stays);
+        self.gave_none.retain(stays);
+    }
+
+    fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
+        if self.told.insert(id.clone()) {
+            tracing::warn!(
+                object = %label(id),
+                bound = ?bound,
+                "flag source: the read of an object reached its time bound, the last good version stays"
+            );
+        }
+    }
+
     /// The start of a pass.
-    pub(super) fn pass_began(&mut self) {
+    pub(super) fn pass_began(&mut self, start_timeout: Option<Duration>) {
+        self.start_timeout = start_timeout;
+        self.answered_at_start = AnsweredAtStart::default();
         self.drop_ahead();
         self.refused = false;
+        // a left read that failed has ended its mark, also when no pass takes its answer (a key that cannot be listed)
+        let failed = self.flights.iter().filter(|(_, flight)| flight.failed());
+        let failed: Vec<ObjectId> = failed.map(|(id, _)| id.clone()).collect();
+        for id in &failed {
+            self.ended_without_content(id);
+        }
         // an answer that was read ahead and never asked for is of the pass that started it
         self.flights
             .retain(|_, flight| !(flight.ahead && flight.ended()));
@@ -283,7 +414,12 @@ impl Reads {
         };
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let expired = Arc::new(Semaphore::new(0));
-        let (closer, bound) = (Arc::clone(&expired), self.bound.clone());
+        let closer = Arc::clone(&expired);
+        let start_bound = self.start_bound(ask.set_file);
+        let bound = self
+            .bound
+            .clone()
+            .map(|(waiter, bound)| (waiter, start_bound.map_or(bound, |start| bound.min(start))));
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
@@ -327,6 +463,7 @@ impl Reads {
         );
         // kept before any wait, so that a pass that is dropped leaves it for the next one
         let flight = Flight {
+            set_file: ask.set_file,
             ahead: false,
             expired,
             task,
@@ -343,6 +480,14 @@ impl Reads {
     pub(super) fn refused(&mut self) {
         self.refused = true;
         self.drop_ahead();
+    }
+
+    /// How long a pass of the start waits for one read before it goes on without it. A flag set file may hang for
+    /// half of the start and a file it names for a quarter after that, so that the pass still ends before the start.
+    pub(super) fn start_bound(&self, set_file: bool) -> Option<Duration> {
+        let part = if set_file { 2 } else { 4 };
+        self.start_timeout
+            .and_then(|timeout| timeout.checked_div(part))
     }
 
     /// Forget what waits to be read ahead.
@@ -375,6 +520,7 @@ impl Reads {
                 limit: want.limit,
                 keyed: want.keyed,
                 under_keys: want.under_keys,
+                set_file: want.set_file,
             };
             self.start(&ask, Arc::clone(&want.source), status);
             if let Some(flight) = self.flights.get_mut(&id) {
@@ -397,8 +543,41 @@ impl Reads {
         }
     }
 
-    /// The answer of a read that was started ahead, for a pass of the start: it waits to the start deadline and not to
-    /// the bound of one read. None when `ask` has no such read that it may take.
+    /// Wait for the read of `id` in a pass of the start. None when the pass goes on without it: it is past its bound
+    /// while another read of its kind answered, so the other flag sets need not wait for it. With no other answer there
+    /// is nothing to go on with, and it is waited for to the start deadline.
+    async fn wait_at_start(&mut self, id: &ObjectId, status: &Arc<Status>) -> Option<Outcome> {
+        let freed = Arc::clone(&self.freed);
+        let flight = self.flights.get(id)?;
+        let (expired, set_file) = (Arc::clone(&flight.expired), flight.set_file);
+        loop {
+            let others = self.start_timeout.is_some()
+                && expired.is_closed()
+                && (*self.answered_at_start.of(set_file)
+                    || self.flights.iter().any(|(other, flight)| {
+                        other != id
+                            && flight.set_file == set_file
+                            && flight.ended()
+                            && flight.good.load(Ordering::Acquire)
+                    }));
+            let flight = self.flights.get_mut(id)?;
+            if others && flight.abandon(status) {
+                flight.ahead = false;
+                return None;
+            }
+            tokio::select! {
+                biased;
+                answer = &mut flight.task => return Some(answer_of(Some(answer))),
+                () = freed.notified() => {}
+                // no permit is ever added: this ends when the read closes it
+                _ = expired.acquire(), if !expired.is_closed() => {}
+            }
+            self.fill(status);
+        }
+    }
+
+    /// The answer of a read that was started ahead, for a pass of the start: it waits to the start deadline at most,
+    /// and not to the bound of one read. None when `ask` has no such read that it may take.
     pub(super) async fn take_ahead_at_start(
         &mut self,
         ask: &Ask<'_>,
@@ -414,9 +593,23 @@ impl Reads {
             let joined = self.wait_for(&ask.id, status).await;
             Some(answer_of(joined))
         } else {
-            let waited = async { answer_of(self.wait_for(&ask.id, status).await) };
-            Some(super::cut::until_bound(status, waited).await)
+            let waited = async { Ok(self.wait_at_start(&ask.id, status).await) };
+            match super::cut::until_bound(status, waited).await {
+                Ok(Some(answer)) => Some(answer),
+                // left running: the pass that its end wakes takes the answer
+                Ok(None) => {
+                    let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
+                    let start = self.start_bound(ask.set_file);
+                    let bound = start.map_or(bound, |start| bound.min(start));
+                    self.tell_slow(&ask.id, bound);
+                    return Some((Err(SourceError::StillRunning(bound)), under_keys));
+                }
+                Err(cut) => Some(Err(cut)),
+            }
         };
+        if matches!(answer, Some(Ok(_))) {
+            *self.answered_at_start.of(ask.set_file) = true;
+        }
         if let Some(flight) = self.flights.remove(&ask.id) {
             flight.task.abort();
         }
@@ -448,6 +641,9 @@ impl Reads {
         if let Some(flight) = self.flights.get(&ask.id).filter(|f| !f.ahead) {
             if !flight.ended() && flight.abandon(status) {
                 return (Err(SourceError::StillRunning(bound)), under_keys);
+            }
+            if flight.failed() {
+                self.ended_without_content(&ask.id);
             }
             if let Some(mut flight) = self.flights.remove(&ask.id) {
                 let answer = (&mut flight.task).await;
@@ -489,13 +685,7 @@ impl Reads {
         let answer = match answer {
             Some(answer) => Some(answer),
             None if self.flights.get(&ask.id).is_some_and(|f| f.abandon(status)) => {
-                if self.told.insert(ask.id.clone()) {
-                    tracing::warn!(
-                        object = %label(&ask.id),
-                        bound = ?bound,
-                        "flag source: the read of an object reached its time bound, the last good version stays"
-                    );
-                }
+                self.tell_slow(&ask.id, bound);
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             None => self.wait_for(&ask.id, status).await,

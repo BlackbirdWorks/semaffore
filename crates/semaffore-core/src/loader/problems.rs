@@ -1002,7 +1002,12 @@ impl Loader {
         let never_served = self.sets.state(&def.name).is_none();
         let listing = build.lacks.unlisted;
         let unlisted = listing != NotListed::No && self.held_of(def).is_none();
+        // A flag set that has never been served is served whole or not at all: it waits for every file it names to be
+        // read once. A flag set that is already served keeps moving: a new file whose first read has not ended is left
+        // out until it reads, as semaphore leaves it out, and every other change of the set goes live.
+        let unread = build.lacks.unread && never_served;
         if build.lacks.segments
+            || unread
             || unlisted
             || (none_fresh && never_served)
             || (build.lacks.flag_file && (never_served || !had_problem))
@@ -1011,6 +1016,7 @@ impl Loader {
         }
         // semaphore keeps the whole last good version while a prefix cannot be listed, whatever the last listing named
         build.lacks.segments
+            || unread
             || build.lacks.flag_file
             || listing == NotListed::Prefix
             || none_fresh

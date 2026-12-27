@@ -2816,8 +2816,42 @@ async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Opti
         .unwrap_or_else(|_| panic!("{what}: the socket stays open"))
 }
 
+/// The request for the SSE stream of `key`, with no key for a public flag set.
+fn subscription(http: &reqwest::Client, base: &str, key: &str) -> reqwest::RequestBuilder {
+    let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
+    if key.is_empty() {
+        request
+    } else {
+        request.header("X-API-Key", key)
+    }
+}
+
+/// An SSE stream, past its first two blocks, and a socket of each relay.
+async fn subscribed(
+    http: &reqwest::Client,
+    (bases, ports): (&[String; 2], [u16; 2]),
+    key: &str,
+    what: &str,
+) -> (Vec<Blocks>, Vec<WebSocket>) {
+    let mut streams = Vec::new();
+    let mut sockets = Vec::new();
+    for (base, port) in bases.iter().zip(ports) {
+        let answer = subscription(http, base, key).send().await.unwrap();
+        assert!(answer.status().is_success(), "{what}: {}", answer.status());
+        let mut blocks = Blocks {
+            response: answer,
+            held: String::new(),
+        };
+        blocks.next(what).await;
+        blocks.next(what).await;
+        streams.push(blocks);
+        sockets.push(web_socket(port, key, None).await.expect("connected"));
+    }
+    (streams, sockets)
+}
+
 /// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
-/// with the same bytes and close code on both.
+/// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
 #[tokio::test]
 async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     if !image_present(GO_RELAY_IMAGE) {
@@ -2873,44 +2907,57 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         ("removed flag set", third.as_str()),
         ("withdrawn public set", ""),
     ] {
-        let mut streams = Vec::new();
-        let mut sockets = Vec::new();
-        for (base, port) in bases.iter().zip(ports) {
-            let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
-            let request = if key.is_empty() {
-                request
-            } else {
-                request.header("X-API-Key", key)
-            };
-            let answer = request.send().await.unwrap();
-            assert!(answer.status().is_success(), "{what}: {}", answer.status());
-            let mut blocks = Blocks {
-                response: answer,
-                held: String::new(),
-            };
-            blocks.next(what).await;
-            blocks.next(what).await;
-            streams.push(blocks);
-            sockets.push(web_socket(port, key, None).await.expect("connected"));
-        }
-        match what {
-            "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
-            "removed flag set" => {
-                std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+        let mut attempt = 1;
+        loop {
+            let (streams, sockets) = subscribed(&http, (&bases, ports), key, what).await;
+            match what {
+                "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
+                "removed flag set" => {
+                    std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+                }
+                _ => set("open", &format!("apiKeys: [{third}]\n")),
             }
-            _ => set("open", &format!("apiKeys: [{third}]\n")),
+            let mut told = Vec::new();
+            for (blocks, socket) in streams.into_iter().zip(sockets) {
+                told.push((
+                    rest_of(blocks, what).await,
+                    rest_of_socket(socket, what).await,
+                ));
+            }
+            let [(go_events, (go_texts, go_code)), (events, (texts, code))] = &told[..] else {
+                panic!("{what}: two relays");
+            };
+            assert_eq!((events, texts), (go_events, go_texts), "{what}");
+            assert_eq!(*code, Some(1001), "{what}: the close code");
+            // semaphore `threadSafeConn.Close` sends the close frame only when no write is in progress, and it pings
+            // every second: a Go socket that met a ping ends with no code, and the withdrawal is made once more
+            if go_code.is_some() || attempt == CLOSE_ATTEMPTS {
+                assert_eq!(code, go_code, "{what}: the close code");
+                break;
+            }
+            attempt += 1;
+            match what {
+                "removed key" => set("diff", &format!("apiKeys: [{tenant}, {second}]\n")),
+                "removed flag set" => set("gone", &format!("apiKeys: [{third}]\n")),
+                _ => set("open", "public: true\n"),
+            }
+            for base in &bases {
+                wait_for(
+                    &format!("{what}: again at {base}"),
+                    String::new,
+                    async || {
+                        let answer = subscription(&http, base, key).send().await;
+                        answer.is_ok_and(|answer| answer.status().is_success())
+                    },
+                )
+                .await;
+            }
         }
-        let mut told = Vec::new();
-        for (blocks, socket) in streams.into_iter().zip(sockets) {
-            told.push((
-                rest_of(blocks, what).await,
-                rest_of_socket(socket, what).await,
-            ));
-        }
-        assert_eq!(told[1], told[0], "{what}");
-        assert_eq!(told[0].1.1, Some(1001), "{what}: the close code");
     }
 }
+
+/// How often a withdrawal is made until the Go relay has sent its close frame.
+const CLOSE_ATTEMPTS: u32 = 5;
 
 #[expect(
     clippy::too_many_lines,
@@ -4663,4 +4710,216 @@ async fn both_relays_take_the_first_definition_of_a_segment_name() {
         }
         assert_eq!(seen[1], seen[0], "{name}: this relay and the Go relay");
     }
+}
+
+/// The start of every API key of the claim row, in base64.
+const CLAIM_KEY_B64: &str = "Y2xhaW0ta2V5LQ==";
+
+fn claim_key(n: &str) -> String {
+    format!("{}{n}", decode(CLAIM_KEY_B64))
+}
+
+/// Writes a file of the shared folder; both relays see the same change.
+fn claim_file(root: &std::path::Path, name: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join(name);
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+fn claim_set(root: &std::path::Path, file: &str, name: &str, key: &str, flags: &str) {
+    let key = claim_key(key);
+    claim_file(
+        root,
+        file,
+        &format!("name: {name}\napiKeys: [{key}]\nflags:\n  - key: flags/{flags}\n"),
+    );
+}
+
+fn claim_flags(count: usize) -> String {
+    let flags = (0..count)
+        .map(|n| format!("f{n}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"));
+    flags.collect::<Vec<_>>().concat()
+}
+
+/// The status of a bulk evaluation under `key` and the number of flags it gives.
+async fn claim_answer(http: &reqwest::Client, port: u16, key: &str) -> (u16, Option<usize>) {
+    let asked = http
+        .post(format!("http://127.0.0.1:{port}/ofrep/v1/evaluate/flags"))
+        .header("X-API-Key", claim_key(key))
+        .header("content-type", "application/json")
+        .body(r#"{"context":{"targetingKey":"u"}}"#)
+        .send()
+        .await;
+    let Ok(reply) = asked else {
+        return (0, None);
+    };
+    let status = reply.status().as_u16();
+    let body: Value =
+        serde_json::from_str(&reply.text().await.unwrap_or_default()).unwrap_or_default();
+    (status, body["flags"].as_array().map(Vec::len))
+}
+
+/// Two passes of every source of both relays: each source has a flag set that shows what was last written.
+async fn claim_settle(
+    http: &reqwest::Client,
+    root: &std::path::Path,
+    ports: [u16; 2],
+    round: &mut usize,
+) {
+    for _ in 0..2 {
+        *round = round.saturating_add(1);
+        let want = *round;
+        claim_file(root, "flags/beacon.yaml", &claim_flags(want));
+        for port in ports {
+            for key in ["b-s", "b-p", "b-q", "b-t"] {
+                wait_for(key, String::new, async || {
+                    claim_answer(http, port, key).await == (200, Some(want))
+                })
+                .await;
+            }
+        }
+    }
+}
+
+/// The two bootstrap files, the flag files and the flag set files before any change.
+fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
+    for (name, path, port) in [
+        ("go.yaml", "/cfg".to_owned(), ports[0]),
+        ("semaffore.yaml", root.display().to_string(), ports[1]),
+    ] {
+        let sources: String = ["s", "p", "q", "t"]
+            .map(|prefix| format!("    - {{connection: c, prefix: {prefix}/}}\n"))
+            .concat();
+        claim_file(
+            root,
+            name,
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {path}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n{sources}server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+            ),
+        );
+    }
+    let flags = claim_flags(1);
+    for name in ["f.yaml", "f0.yaml", "f1.yaml", "g.yaml", "beacon.yaml"] {
+        claim_file(root, &format!("flags/{name}"), &flags);
+    }
+    for source in ["s", "p", "q", "t"] {
+        let beacon = format!("{source}/beacon.yaml");
+        claim_set(
+            root,
+            &beacon,
+            &format!("b{source}"),
+            &format!("b-{source}"),
+            "beacon.yaml",
+        );
+    }
+    // one source: the file takes the key of another with a flag file that cannot be read
+    claim_set(root, "s/x.yaml", "z", "k1", "f.yaml");
+    claim_set(root, "s/a.yaml", "a", "k2", "f.yaml");
+    // two sources: the later one takes the key of the earlier with its flag file unchanged
+    claim_set(root, "p/x.yaml", "x2", "k3", "f0.yaml");
+    claim_set(root, "q/x.yaml", "z2", "k4", "f1.yaml");
+    // rename, key change, failed build and lost claim in one write
+    claim_set(root, "t/x.yaml", "y", "k5", "f.yaml");
+    claim_set(root, "t/a.yaml", "a3", "k6", "f.yaml");
+    // the same, lost to a file of an earlier source
+    claim_set(root, "p/r.yaml", "a4", "k7", "f.yaml");
+    claim_set(root, "q/r.yaml", "r", "k8", "f.yaml");
+}
+
+/// A flag set file that changes its API keys and loses the claim, and what stands in for it once the winner is gone.
+#[tokio::test]
+async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let ports = [free_port(), free_port()];
+    claim_start(root, ports);
+
+    let mut rig = Rig::default();
+    let id = docker(&[
+        "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
+        "-d",
+        "--network",
+        "host",
+        "-v",
+        &format!("{}:/cfg:ro", root.display()),
+        GO_RELAY_IMAGE,
+        "--config",
+        "/cfg/go.yaml",
+    ]);
+    assert!(!id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(id);
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", root.join("semaffore.yaml"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let mut round = 1;
+    claim_settle(&http, root, ports, &mut round).await;
+    // every set of the test is served before the changes
+    for port in ports {
+        for key in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"] {
+            let answer = claim_answer(&http, port, key).await;
+            assert_eq!(answer, (200, Some(1)), "{key} on port {port}");
+        }
+    }
+
+    claim_file(
+        root,
+        "s/x.yaml",
+        &format!(
+            "name: z\napiKeys: [{}]\nflags:\n  - key: flags/f.yaml\n# again\n",
+            claim_key("k1")
+        ),
+    );
+    claim_file(root, "flags/f1.yaml", &claim_flags(2));
+    claim_set(root, "q/x.yaml", "z2", "k3", "f1.yaml");
+    claim_settle(&http, root, ports, &mut round).await;
+
+    claim_file(root, "flags/g.yaml", "one: [");
+    claim_set(root, "s/x.yaml", "z", "k2", "g.yaml");
+    claim_file(root, "flags/f1.yaml", "{");
+    claim_set(root, "t/x.yaml", "y-new", "k6", "g.yaml");
+    claim_set(root, "q/r.yaml", "r-new", "k7", "g.yaml");
+    claim_settle(&http, root, ports, &mut round).await;
+
+    for winner in ["s/a.yaml", "p/x.yaml", "t/a.yaml", "p/r.yaml"] {
+        std::fs::remove_file(root.join(winner)).unwrap();
+    }
+    claim_settle(&http, root, ports, &mut round).await;
+
+    let mut answers = [Vec::new(), Vec::new()];
+    for (port, of) in ports.into_iter().zip(&mut answers) {
+        for key in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"] {
+            of.push((key, claim_answer(&http, port, key).await));
+        }
+    }
+    let [go, semaffore] = answers;
+    // no key answers once its winner is gone: neither relay keeps the content of the key that was given up
+    let want: Vec<_> = ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"]
+        .map(|key| (key, (401, None)))
+        .into();
+    assert_eq!(go, want, "semaphore");
+    assert_eq!(semaffore, want, "semaffore");
 }

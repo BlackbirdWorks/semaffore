@@ -59,8 +59,8 @@ pub struct LaneEntry {
     pub unreadable: bool,
     /// The API keys of the definition are not valid: nothing is served for it, held content included.
     pub refused: bool,
-    /// `state` is the held content of a renamed file under a key it was never committed under: a merge that refuses
-    /// the entry takes the content from it.
+    /// `state` is the held content of a file whose name or keys changed, under a key it was never committed under: a
+    /// merge that refuses the entry takes the content from it.
     pub(crate) content: Content,
 }
 

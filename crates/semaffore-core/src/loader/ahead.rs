@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::listing::MAX_PREFIX_KEYS;
 use super::passes::in_turn;
-use super::{Loader, ObjectId, SetDef, is_listed};
+use super::{Loader, ObjectId, SetDef, is_listed, is_set_file};
 use crate::source::{MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, ObjectInfo, Source};
 
 /// One object that the pass is going to ask for.
@@ -18,6 +18,8 @@ pub(super) struct Want {
     pub keyed: bool,
     /// The read is one under API keys: no public flag set names the object.
     pub under_keys: bool,
+    /// The object is a flag set file.
+    pub set_file: bool,
     pub source: Arc<dyn Source>,
 }
 
@@ -78,6 +80,7 @@ impl Loader {
             limit,
             keyed,
             under_keys: keyed && !self.public_names.name(segments, &id),
+            set_file: is_set_file((segments, keyed), limit),
             source: Arc::clone(source),
         };
         self.reads.ahead.push(id, want);
