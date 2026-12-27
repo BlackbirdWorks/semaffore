@@ -221,7 +221,7 @@ pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or
 impl Login {
     /// The credentials of a client that is made now. A file that cannot be read, or holds nothing, makes no client:
     /// never a login without the password.
-    async fn read(&self) -> Result<Option<ServerCredentials>, GlideError> {
+    pub(super) async fn read(&self) -> Result<Option<ServerCredentials>, GlideError> {
         match self {
             Self::Without => Ok(None),
             Self::Fixed(credentials) => Ok(Some(credentials.clone())),

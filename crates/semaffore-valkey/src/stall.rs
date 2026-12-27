@@ -214,7 +214,11 @@ impl Remaker {
             tracing::info!(connection = %name, "the valkey client of a node was made again: calls had no answer");
             return None;
         }
-        tracing::warn!(connection = %name, "the valkey client of a node could not be made again");
+        if link.login.read().await.is_err() {
+            tracing::warn!(connection = %name, cause = PASSWORD_UNREAD, "the valkey client of a node could not be made again");
+        } else {
+            tracing::warn!(connection = %name, "the valkey client of a node could not be made again");
+        }
         // the client tells no cause: the relay's own dial does
         match Dial::of(
             std::slice::from_ref(&node.address),
