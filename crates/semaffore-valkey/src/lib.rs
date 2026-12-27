@@ -38,6 +38,7 @@ mod lookup;
 mod probe;
 mod shards;
 mod slots;
+mod stall;
 mod topology;
 mod transaction;
 mod write;
@@ -119,6 +120,14 @@ impl Owned {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    fn running(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
     }
 
     async fn end(&self) {
@@ -245,6 +254,17 @@ struct Shards {
     waiter: Arc<dyn Waiter>,
 }
 
+/// The unanswered calls of one cluster client, counted by [`stall`].
+#[derive(Default)]
+struct Stall(Mutex<Unanswered>);
+
+#[derive(Default)]
+struct Unanswered {
+    count: u32,
+    first: Option<Instant>,
+    made: Option<Instant>,
+}
+
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
@@ -255,6 +275,10 @@ struct Endpoint {
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
     shards: Shards,
+    /// The unanswered calls of the cluster client.
+    stall: Stall,
+    /// The task that makes the cluster client again.
+    remake: Owned,
 }
 
 impl Endpoint {
@@ -326,7 +350,13 @@ impl ValkeyStore {
     /// transaction.
     async fn close(&self) {
         // the reload first, so that no shard is made after the shards are closed
-        for owned in [&self.late, &self.reload, &self.revive, &self.retry] {
+        for owned in [
+            &self.late,
+            &self.reload,
+            &self.revive,
+            &self.retry,
+            &self.endpoint.remake,
+        ] {
             owned.end().await;
         }
         self.endpoint.shards.close().await;

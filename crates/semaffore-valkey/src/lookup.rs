@@ -14,8 +14,9 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
-    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
+    Client, DEFAULT_LOOKUP_TIMEOUT, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY,
+    REVIVE_AFTER_FAILURES, REVIVE_GAP, Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT,
+    ValkeyStore, Via, backoff,
     errors::{classify, is_no_primary},
     slots::slot_of,
     unanswered,
@@ -38,6 +39,24 @@ impl Drop for Timed<'_> {
         let failed = self.failed;
         let took = self.timer.now().saturating_sub(self.started);
         self.timer.ran(&TimedCall::Command { failed }, took);
+    }
+}
+
+/// One call of the cluster client. Dropped while it still holds the store (timed out in the client, or given up by its
+/// bound), it had no answer; one given up sooner than the default `lookupTimeout` says nothing of the store.
+struct Awaited<'a> {
+    store: Option<&'a ValkeyStore>,
+    sent: Instant,
+}
+
+impl Drop for Awaited<'_> {
+    fn drop(&mut self) {
+        let waited = self.sent.elapsed();
+        if let Some(store) = self.store
+            && waited >= DEFAULT_LOOKUP_TIMEOUT
+        {
+            store.unanswered(waited);
+        }
     }
 }
 
@@ -171,13 +190,45 @@ impl ValkeyStore {
             }
         }
         let client = self.endpoint.client.load_full();
+        let mut call = Awaited {
+            store: matches!(*client, Client::Cluster(_)).then_some(self),
+            sent: Instant::now(),
+        };
         let result = Self::run_on(&client, pipeline, inline).await;
+        if !matches!(result, Err(GlideError::Timeout(_))) {
+            call.store = None;
+        }
+        drop(call);
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
                 Self::run_on(&self.endpoint.client.load_full(), pipeline, inline).await
             }
             other => other,
         }
+    }
+
+    /// Makes the cluster client again in a task of its own when enough calls had no answer (see [`stall`]); no call
+    /// waits for it, and the calls under way keep the client they took.
+    fn unanswered(&self, waited: Duration) {
+        // one at a time: a connect timeout longer than the pause between two new clients would overlap them
+        if self.endpoint.remake.running() || !self.endpoint.stall.unanswered(waited) {
+            return;
+        }
+        let link = self.cluster_link.clone();
+        let endpoint = Arc::clone(&self.endpoint);
+        let name = self.name.clone();
+        let task = tokio::spawn(async move {
+            match Box::pin(link.cluster(false)).await {
+                Ok(client) => {
+                    endpoint.client.store(Arc::new(Client::Cluster(client)));
+                    tracing::info!(connection = %name, "the valkey cluster client was made again: calls had no answer");
+                }
+                Err(_) => {
+                    tracing::warn!(connection = %name, "the valkey cluster client could not be made again");
+                }
+            }
+        });
+        self.endpoint.remake.keep(task);
     }
 
     /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.

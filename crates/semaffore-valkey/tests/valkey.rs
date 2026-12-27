@@ -3930,3 +3930,159 @@ async fn each_call_of_a_lookup_is_timed() {
     state(&segments, "s", "bob").await;
     assert_eq!(*told.0.lock().unwrap(), ["Command { failed: true }"]);
 }
+
+/// Three primaries with one replica each, and a node timeout short enough for a failover inside a test.
+async fn replicated_cluster(tag: &str) -> Vec<Server> {
+    let mut servers = Vec::new();
+    for i in 0..6 {
+        let mut last = String::new();
+        let mut started = None;
+        for _ in 0..START_TRIES {
+            let (port, bus) = (free_port(), free_port().to_string());
+            let tried = Server::try_start(
+                &format!("{tag}{i}"),
+                port,
+                &[
+                    "--cluster-enabled",
+                    "yes",
+                    "--cluster-announce-ip",
+                    "127.0.0.1",
+                    "--cluster-port",
+                    &bus,
+                    "--cluster-config-file",
+                    "/tmp/nodes.conf",
+                    "--cluster-node-timeout",
+                    "3000",
+                ],
+                &[],
+            )
+            .await;
+            match tried {
+                Ok(server) => {
+                    started = Some(server);
+                    break;
+                }
+                Err(why) => last = why,
+            }
+        }
+        servers.push(started.unwrap_or_else(|| panic!("{last}")));
+    }
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(nodes.iter().map(String::as_str));
+    create.extend(["--cluster-replicas", "1", "--cluster-yes"]);
+    let out = servers.first().unwrap().cli(&create);
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let ok = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            servers.iter().all(|server| {
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                let role = server.cli(&["INFO", "replication"]);
+                info.contains("cluster_state:ok")
+                    && info.contains("cluster_known_nodes:6")
+                    && (role.contains("role:master") || role.contains("master_link_status:up"))
+            })
+        },
+    )
+    .await;
+    assert!(ok, "cluster not ok");
+    servers
+}
+
+/// A primary that stops answering and keeps its connections open is replaced by its replica: the version read, the
+/// writes and the lookups of its slots move to the new primary (issue #360). The bound is far under the 60 s at which
+/// the client library checks the topology by itself.
+#[tokio::test]
+async fn a_silent_primary_is_left_for_its_promoted_replica() {
+    let servers = replicated_cluster("silent").await;
+    let key = default_key("", "gone", semaffore_config::Layout::Set);
+    let (version, count) = ("{gone}:ver", "{gone}:count");
+    let slot = slot_of(&key);
+    let listing = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
+    let rows: Vec<Vec<&str>> = listing
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let owner = rows
+        .iter()
+        .find(|row| {
+            row.get(2).is_some_and(|flags| flags.contains("master"))
+                && row.get(8).is_some_and(|range| {
+                    let (low, high) = range.split_once('-').unwrap();
+                    (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
+                })
+        })
+        .unwrap();
+    let port_of = |row: &[&str]| {
+        let address = row.get(1).unwrap().split('@').next().unwrap();
+        address.rsplit_once(':').unwrap().1.parse::<u16>().unwrap()
+    };
+    let replica_row = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
+    let server_at = |port: u16| servers.iter().find(|s| s.port == port).unwrap();
+    let victim = server_at(port_of(owner));
+    let replica = server_at(port_of(replica_row));
+    let seeds: Vec<String> = servers
+        .iter()
+        .filter(|s| s.port != victim.port)
+        .map(Server::address)
+        .collect();
+    let store = connect(&seeds, "", &GlideOptions::default()).await;
+    let segments = segments(
+        Arc::clone(&store),
+        "segments:\n  - {name: gone, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
+    );
+    assert_eq!(victim.cli(&["SADD", &key, "alice"]), "1");
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let add = [vec!["INCR".to_owned(), count.to_owned()]];
+    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+    assert_eq!(victim.cli(&["SET", version, "1"]), "OK");
+    let alice = Value::String("alice".to_owned());
+    let state = async || {
+        let got = segments
+            .prefetch_traced(&[("gone", "alice")], &Trace::off())
+            .await;
+        got.state("gone", Some(&alice))
+    };
+    assert_eq!(state().await, SegmentState::Member);
+    // the set, the version and the count are on the replica before its primary goes silent
+    let synced = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(10),
+        async || replica.cli(&["DBSIZE"]) == victim.cli(&["DBSIZE"]),
+    )
+    .await;
+    assert!(synced, "the replica did not catch up");
+
+    victim.signal("pause");
+    let promoted = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("role:master")
+        },
+    )
+    .await;
+    assert!(promoted, "the replica was not promoted");
+    assert_eq!(replica.cli(&["SREM", &key, "alice"]), "1");
+    assert_eq!(replica.cli(&["SET", version, "2"]), "OK");
+
+    let mut written = 1_u64;
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let ok = store.transaction(&add).await == Ok(vec![None]);
+            written += u64::from(ok);
+            ok && store.get(version).await == Ok(Some("2".to_owned()))
+                && state().await == SegmentState::NotMember
+        },
+    )
+    .await;
+    assert!(followed, "the store did not follow the new primary");
+    assert_eq!(replica.cli(&["GET", count]), written.to_string());
+    victim.signal("unpause");
+}
