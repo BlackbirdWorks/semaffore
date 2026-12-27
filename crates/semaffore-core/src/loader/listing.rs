@@ -481,7 +481,8 @@ impl Loader {
                 .collect(),
         );
         for (_, file, entry) in self.sets.each_mut() {
-            if let Some((of, key)) = file.object()
+            if entry.taken.is_some()
+                && let Some((of, key)) = file.object()
                 && !(of == connection && listed.iter().any(|info| info.key == *key))
             {
                 entry.taken = None;
