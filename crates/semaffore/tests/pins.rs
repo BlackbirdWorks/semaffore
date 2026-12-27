@@ -11,6 +11,7 @@ fn the_places_that_pull_name_the_digests_the_tests_name() {
             ".github/workflows/ci.yaml",
             [GOPHERSTACK_IMAGE, GO_RELAY_IMAGE].as_slice(),
         ),
+        (".github/workflows/fuzz-weekly.yaml", &[GO_RELAY_IMAGE]),
         (".github/workflows/nightly.yaml", &[GO_RELAY_IMAGE]),
         ("Taskfile.yml", &[GO_RELAY_IMAGE]),
     ] {

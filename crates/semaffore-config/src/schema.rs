@@ -248,6 +248,7 @@ const SEGMENTS: Node = open(&[
                             ("cooldown", &VALUE),
                         ]),
                     ),
+                    ("concurrency", &open(&[("limit", &VALUE)])),
                     ("breakerCooldown", &VALUE),
                     ("breakerFailures", &VALUE),
                     ("noBreaker", &VALUE),

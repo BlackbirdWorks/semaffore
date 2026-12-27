@@ -192,10 +192,45 @@ jobs:
           path: fuzz/kept
           key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # The long run of the comparison with the Go relay over generated flag sets; `ci.yaml` runs a short one.
+  random-differential:
+    name: random differential
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      - name: Pull the Go relay
+        # semaphore v1.16.0, by digest
+        run: >-
+          toolkit docker pull --fail-on-error
+          ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b
+      # an hour of generated worlds, a new first seed for each run; a failure names the seed that repeats it
+      - name: Compare the two relays on generated flag sets
+        env:
+          SEMAFFORE_RANDOM_DIFF_SECONDS: "3600"
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          SEMAFFORE_RANDOM_DIFF_SEED=$((RUN_NUMBER * 100000)) \
+            cargo test --locked -p semaffore --features emulator --test differential random_flag_sets -- --nocapture
+
   # One issue, "Weekly fuzzing failed", is opened or updated when a job above fails. Only this job may write issues.
   notify:
     name: notify
-    needs: [plan, fuzz, corpus]
+    needs: [plan, fuzz, corpus, random-differential]
     if: failure()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -218,4 +253,4 @@ jobs:
           --title "Weekly fuzzing failed"
           --state open
           --body "A weekly fuzz job failed: $RUN_URL. A crashing input is in the run's artifact fuzz-crashers-(target):
-          see \"A crashing input\" in fuzz/README.md."
+          see \"A crashing input\" in fuzz/README.md. A failed random differential job prints the seed and the smallest case in its log."

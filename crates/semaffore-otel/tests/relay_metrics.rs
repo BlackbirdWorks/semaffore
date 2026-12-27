@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -434,6 +435,36 @@ async fn the_segment_counts_are_exported_by_connection() {
     assert_eq!(of_segments(), after);
 }
 
+/// The lookups refused by the cap on the calls of their connection, an addition over semaphore.
+// one worker: the held call cannot end between the two asks
+#[tokio::test]
+async fn the_lookups_refused_by_the_concurrency_limit_are_counted() {
+    let Rig {
+        metrics,
+        exporter,
+        store,
+        segments,
+        ..
+    } = rig_with(CallBound::default().with_concurrency(NonZeroUsize::new(1)));
+    let refused = || {
+        let mut found = exported(&metrics, &exporter);
+        found.retain(|name, _| name.starts_with("semaffore.segment.concurrency."));
+        found
+    };
+    assert_eq!(refused(), want(&[]), "before any refusal");
+    store.set_slow(true);
+    let off = Trace::off();
+    let mut held = std::pin::pin!(segments.prefetch_traced(&[("look", "a")], &off));
+    tokio::select! {
+        biased;
+        _ = &mut held => {}
+        () = std::future::ready(()) => {}
+    }
+    segments.prefetch_traced(&[("look", "b")], &off).await;
+    let want_one = [("semaffore.segment.concurrency.refused v", 1)];
+    assert_eq!(refused(), want(&want_one));
+}
+
 /// semaphore `semaphore_segment_unsupported_format`: the segments of each connection whose metadata format is not read,
 /// each name once.
 #[tokio::test(flavor = "multi_thread")]
@@ -518,6 +549,11 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(CallBound::default())
+}
+
+#[cfg(test)]
+fn rig_with(call: CallBound) -> Rig {
     let settings = Settings {
         endpoint: None,
         service_name: None,
@@ -543,7 +579,7 @@ fn rig() -> Rig {
     let states = ConnStates::default();
     let setup = SegmentSetup {
         states: states.clone(),
-        call: CallBound::default(),
+        call,
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
