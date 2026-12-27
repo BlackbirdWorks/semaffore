@@ -244,7 +244,7 @@ impl Sets {
 
     /// The entries of files that are not kept are forgotten (semaphore: a file that is gone takes its last good
     /// content with it). The one that stands for its name keeps standing, with nothing but the date of the name.
-    /// Returns the files that the forgotten ones had read.
+    /// Returns the files that the forgotten ones had read and no entry left holds.
     pub(super) fn retain_files(
         &mut self,
         mut stays: impl FnMut(&str, &FileKey) -> bool,
@@ -270,6 +270,12 @@ impl Sets {
                 }
                 kept || file == holder
             });
+        }
+        for entry in self.all() {
+            let flags = entry.good.iter().flat_map(|good| good.flags.keys());
+            for held in entry.last.files().chain(flags) {
+                gone.remove(held);
+            }
         }
         gone
     }

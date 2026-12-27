@@ -645,3 +645,35 @@ async fn a_removed_file_that_held_its_name_keeps_no_content() {
         assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
     }
 }
+
+/// A flag file that the set of another file reads too stays cached when a flag set file is removed: it is not read
+/// again. The listing marker does not follow the new content, so only a second read could show it.
+#[tokio::test]
+async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
+    let key = loser_key();
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    lock(&files.markers).insert("hi.yaml", "v1");
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
+    let other = "name: y\npublic: true\nflags:\n  - key: hi.yaml\n";
+    put(&files, "one/b.yaml", other);
+    // a second file of `x`: the name stays when the first file goes
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "one/c.yaml", &file_of_x(Some(&key), "lo.yaml"));
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.files).remove("one/a.yaml");
+    steps.pass().await;
+    put(&files, "hi.yaml", &flag_named("new-flag"));
+    // the other set is built again, with one file more
+    put(&files, "more.yaml", &flag_named("more-flag"));
+    put(
+        &files,
+        "one/b.yaml",
+        &format!("{other}  - key: more.yaml\n"),
+    );
+    steps.pass().await;
+    assert_eq!(flags_behind(&registry, None), ["hi-flag", "more-flag"]);
+}
