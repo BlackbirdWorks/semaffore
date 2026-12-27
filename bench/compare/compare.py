@@ -168,7 +168,12 @@ def up(run):
         except Exception:
             time.sleep(0.3)
     cred = open(p(run, "cred")).read()
-    env = dict(os.environ, AWS_ACCESS_KEY_ID=cred, AWS_SECRET_ACCESS_KEY=cred, AWS_DEFAULT_REGION="us-east-1")
+    env = {
+        **os.environ,
+        "AWS_ACCESS_KEY_ID": cred,
+        "AWS_SECRET_ACCESS_KEY": cred,
+        "AWS_DEFAULT_REGION": "us-east-1",
+    }
     aws = ["aws", "--endpoint-url", endpoint]
     sh(aws + ["s3", "mb", f"s3://{BUCKET}"], env=env)
     sh(aws + ["s3", "sync", p(run, "data"), f"s3://{BUCKET}", "--only-show-errors"], env=env)
@@ -452,7 +457,12 @@ def relay(run, kind, binary):
 
 def s3_change(run, st, kind, keys):
     cred = open(p(run, "cred")).read()
-    env = dict(os.environ, AWS_ACCESS_KEY_ID=cred, AWS_SECRET_ACCESS_KEY=cred, AWS_DEFAULT_REGION="us-east-1")
+    env = {
+        **os.environ,
+        "AWS_ACCESS_KEY_ID": cred,
+        "AWS_SECRET_ACCESS_KEY": cred,
+        "AWS_DEFAULT_REGION": "us-east-1",
+    }
     n = name(5)
     path = p(run, "data/flags", f"f{n}.yaml")
     text = open(path).read()

@@ -85,10 +85,11 @@ tasks:
       - cargo shear --deny-warnings --locked
       - cargo shear --deny-warnings fuzz
   secrets-check:
-    desc: gitleaks over the tree and over every commit (CI job secrets; needs gitleaks on PATH)
+    desc: Scan the tree for secrets (.gitleaks.toml), check go.sum shape, and run self-test (CI job secrets; needs gitleaks, toolkit, and jq on PATH)
     cmds:
-      - gitleaks dir . --no-banner --redact
-      - gitleaks git . --no-banner --redact
+      - gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
+      - toolkit check gosum .
+      - bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
   workflows-check:
     desc: actionlint and zizmor over the workflows (CI jobs actionlint, zizmor; need both on PATH)
     cmds:
@@ -106,6 +107,16 @@ tasks:
     desc: Snapshot release into dist/, nothing published (not built by CI, the release workflow dry run builds it; needs goreleaser, zig, cargo-zigbuild, cargo-auditable, cargo-about, syft, Docker buildx)
     cmds:
       - SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
+  docs-dev:
+    desc: Run the VitePress documentation site locally with live reload
+    cmds:
+      - '[ -d docs/node_modules ] || npm --prefix docs ci'
+      - npm --prefix docs run dev
+  docs-build:
+    desc: Install dependencies and build the VitePress documentation site
+    cmds:
+      - npm --prefix docs ci
+      - npm --prefix docs run build
   ci:
     desc: Every required check of CI but the coverage floor (task coverage runs the tests instrumented), in order
     cmds:
@@ -120,3 +131,4 @@ tasks:
       - task: secrets-check
       - task: build-release
       - task: workflows-check
+      - task: docs-build

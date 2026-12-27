@@ -1,4 +1,4 @@
-//! `docs/configuration.md` is held against the bootstrap schema (`semaffore_config::schema`, which `tests/schema.rs` of
+//! `docs/userguide/reference/configuration.md` is held against the bootstrap schema (`semaffore_config::schema`, which `tests/schema.rs` of
 //! that crate holds against the reader) and against the `SEMAPHORE_*` variables.
 
 #![cfg(test)]
@@ -55,7 +55,8 @@ fn first_cells(document: &str, heading: &str) -> BTreeSet<String> {
 }
 
 fn reference() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/userguide/reference/configuration.md");
     std::fs::read_to_string(path).unwrap()
 }
 
@@ -69,7 +70,7 @@ fn the_reference_names_the_keys_of_the_schema_and_no_other() {
     assert_eq!(
         (missing, unknown),
         (Vec::new(), Vec::new()),
-        "(keys that docs/configuration.md lacks, keys it names that the schema does not have)"
+        "(keys that docs/userguide/reference/configuration.md lacks, keys it names that the schema does not have)"
     );
 }
 

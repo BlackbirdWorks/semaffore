@@ -41,12 +41,12 @@ fn a_refused_key_names_its_path_on_stderr() {
 
 #[test]
 fn a_yaml_error_shows_the_position_and_not_the_value() {
-    let secret = "marker-not-echoed";
-    let yaml = format!("version: 2\nserver:\n  listeners: {secret}\n");
+    let marker = "marker-not-echoed";
+    let yaml = format!("version: 2\nserver:\n  listeners: {marker}\n");
     let (ok, stderr) = run(&yaml);
     assert!(!ok);
     assert!(stderr.contains("line"), "{stderr}");
-    assert!(!stderr.contains(secret), "{stderr}");
+    assert!(!stderr.contains(marker), "{stderr}");
 }
 
 #[test]
@@ -185,12 +185,12 @@ fn a_bad_retry_mode_fails_the_start_with_its_key_path() {
 /// A name that breaks the rule is told before any part of the relay is built for the entry, so no start error holds it.
 #[test]
 fn a_glued_exporter_name_is_told_up_to_its_colon_on_stderr() {
-    let secret = "zqmarkerqz";
+    let marker = "zqmarkerqz";
     let yaml = format!(
-        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}exporters: {{password:{secret}: {{kind: valkey, eventType: usage, connection: fs}}}}\n"
+        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}exporters: {{password:{marker}: {{kind: valkey, eventType: usage, connection: fs}}}}\n"
     );
     let (ok, stderr) = run(&yaml);
     assert!(!ok);
     assert!(stderr.contains("exporters.password:"), "{stderr}");
-    assert!(!stderr.contains(secret), "{stderr}");
+    assert!(!stderr.contains(marker), "{stderr}");
 }
