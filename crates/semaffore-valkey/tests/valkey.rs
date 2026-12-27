@@ -5427,3 +5427,138 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
         }
     }
 }
+
+/// The answers of one call for `alice` (a member) and `bob` (not one) in each segment: each is what is stored, or the
+/// `onError` answer of the segment. Gives how many were the latter.
+async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
+    let wanted: Vec<(&str, &str)> = names
+        .iter()
+        .flat_map(|n| [(n.as_str(), "alice"), (n.as_str(), "bob")])
+        .collect();
+    let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
+    let mut failed = 0;
+    for (name, id) in wanted {
+        let subject = Value::String(id.to_owned());
+        let answer = (
+            got.state(name, Some(&subject)),
+            got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
+        );
+        let stored = if id == "alice" {
+            SegmentState::Member
+        } else {
+            SegmentState::NotMember
+        };
+        if answer == (SegmentState::Unknown, true) {
+            failed += 1;
+        } else {
+            assert_eq!(answer, (stored, false), "{at}: {name}: {id}");
+        }
+    }
+    failed
+}
+
+/// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
+/// answers the whole request with `ASK` or `MOVED`, and no lookup is ever answered with a wrong membership.
+#[tokio::test]
+async fn a_node_request_answered_with_redirects_alone_gives_no_wrong_membership() {
+    let (servers, nodes) = cluster("redirects").await;
+    let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
+    let (low, high) = slots_served(from, from.port);
+    let names: Vec<String> = (0..)
+        .map(|n| format!("r{n}"))
+        .filter(|n| {
+            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
+            (low..=high).contains(&slot)
+        })
+        .take(3)
+        .collect();
+    let mut defs = String::from("segments:\n");
+    let mut keys = Vec::new();
+    for (at, name) in names.iter().enumerate() {
+        // the last is of the keys layout: one key for each member, in the slot of the name
+        let (extra, key) = if at == 2 {
+            let prefix = default_key("", name, semaffore_config::Layout::Keys);
+            (", layout: keys", format!("{prefix}alice"))
+        } else {
+            (
+                "",
+                default_key("", name, semaffore_config::Layout::Set),
+            )
+        };
+        let stored = if at == 2 {
+            from.cli(&["-c", "SET", &key, "1"])
+        } else {
+            from.cli(&["-c", "SADD", &key, "alice"])
+        };
+        assert!(stored == "1" || stored == "OK", "{name}: {stored}");
+        keys.push(key);
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{extra}}}"
+        )
+        .unwrap();
+    }
+    let mut stores = Vec::new();
+    for atomic in [", atomic: false", ", atomic: true"] {
+        let options = GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        };
+        let store = connect(&nodes, atomic, &options).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await, "{atomic}");
+        let segments = Arc::new(segments(store, &defs));
+        assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
+        stores.push((atomic, segments));
+    }
+
+    // lookups that run through the whole migration; each step waits for calls that started after the one before
+    let (calls, mut seen) = tokio::sync::watch::channel(0_u64);
+    let running = {
+        let (segments, names) = (Arc::clone(&stores.first().unwrap().1), names.clone());
+        tokio::spawn(async move {
+            while !calls.is_closed() {
+                never_wrong(&segments, &names, "running").await;
+                calls.send_modify(|n| *n += 1);
+            }
+        })
+    };
+    let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
+    let slots: Vec<String> = keys.iter().map(|k| slot_of(k).to_string()).collect();
+    let port = to.port.to_string();
+    for step in ["marked", "keys moved", "owner changed"] {
+        for (slot, key) in slots.iter().zip(&keys) {
+            match step {
+                "marked" => {
+                    to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
+                    from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+                }
+                "keys moved" => {
+                    from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+                }
+                _ => {
+                    for server in &servers {
+                        server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                    }
+                }
+            }
+        }
+        for (atomic, segments) in &stores {
+            for round in 0..3 {
+                let failed = never_wrong(segments, &names, step).await;
+                eprintln!("{step}{atomic}: round {round}: {failed} of 6 failed");
+                let counted: u64 = semaffore_core::connection_counts([segments])
+                    .values()
+                    .map(|c| c.store_errors)
+                    .sum();
+                assert!(failed == 0 || counted > 0, "{step}{atomic}: not counted");
+            }
+        }
+        let after = *seen.borrow() + 2;
+        seen.wait_for(|n| *n >= after).await.unwrap();
+    }
+    drop(seen);
+    running.await.unwrap();
+    for (atomic, segments) in &stores {
+        assert_eq!(never_wrong(segments, &names, atomic).await, 0, "{atomic}");
+    }
+}
