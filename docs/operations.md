@@ -226,7 +226,7 @@ ACL SETUSER usage on ><password> resetkeys ~semaphore:usage:* resetchannels -@al
 | `config.requestLimits` | `connection`, `maxPerSecond`, `refused`. |
 | `config.reloads`, `lastReload`, `lastApplied`, `lastRejected`, `pendingRestart` | Reloads of the bootstrap file, and the settings that wait for a restart. |
 | `config.staleness` | `lastConfirmed`, `lastSuccessfulReload`, `ageSeconds`. |
-| `config.unknownFields`, `withdrawn`, `public`, `disabledAdminKeys` | Unknown fields of the files (`kind`, `fields`, `count`), flag sets withdrawn (`name`, `generation`), the public flag sets (`sets`, `flags`, `present`), the number of admin keys that are disabled. |
+| `config.unknownFields`, `withdrawn`, `public`, `disabledAdminKeys` | Unknown fields of the files (`kind`, `fields`, `count`), flag sets withdrawn (`name`, `generation`; the 256 that left last, and a name that is served again leaves the list), the public flag sets (`sets`, `flags`, `present`), the number of admin keys that are disabled. |
 | `config.state` | The `cacheDir` copy: `enabled`, `saves`, `saveErrors`, `lastSaveError`, `keptFlags`. |
 | `config.generation`, `config.snapshot` | Counters of what is served. |
 | `config.droppedLogLines` | Log lines dropped by a full queue. |

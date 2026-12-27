@@ -279,6 +279,33 @@ impl Reads {
         }
     }
 
+    /// A complete listing of `prefix` gave `listed`: nothing is remembered of the other files under it. What was told
+    /// of a slow read stays while the read is kept.
+    pub(super) fn forget_unlisted(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        listed: &[ObjectInfo],
+    ) {
+        let listed: BTreeSet<&str> = listed.iter().map(|object| object.key.as_str()).collect();
+        self.history.forget_unlisted(connection, prefix, &listed);
+        let flights = &self.flights;
+        self.told.retain(|id| {
+            let (of, key) = id;
+            of != connection
+                || !key.starts_with(prefix)
+                || listed.contains(key.as_str())
+                || flights.contains_key(id)
+        });
+    }
+
+    /// Forget that an object was told to be slow, once no flag set names it (`named`) and no read of it is kept:
+    /// else every removed file that was slow once would be remembered for ever.
+    pub(super) fn forget_unnamed(&mut self, named: impl Fn(&ObjectId) -> bool) {
+        let flights = &self.flights;
+        self.told.retain(|id| flights.contains_key(id) || named(id));
+    }
+
     /// The start of a pass.
     pub(super) fn pass_began(&mut self, start_timeout: Option<Duration>) {
         self.start_timeout = start_timeout;

@@ -137,6 +137,7 @@ impl Segments {
             });
             let mut out = Prefetched {
                 tally,
+                answers: super::Answers::sized(waited.len()),
                 ..Prefetched::default()
             };
             let lost = (SegmentState::Unknown, true);

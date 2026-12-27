@@ -490,12 +490,12 @@ impl SnapshotSegment {
 /// Every segment of the relay.
 pub struct Segments {
     /// What the segments files say of each segment, by name.
-    definitions: HashMap<String, Definition>,
-    statics: HashMap<String, Arc<HashSet<String>>>,
+    definitions: NameMap<Definition>,
+    statics: NameMap<Arc<HashSet<String>>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
-    lookups: HashMap<String, Arc<LookupSegment>>,
-    snapshots: HashMap<String, Arc<SnapshotSegment>>,
+    lookups: NameMap<Arc<LookupSegment>>,
+    snapshots: NameMap<Arc<SnapshotSegment>>,
     /// The bindings of the segments files these segments are made of, shared with every flag set that lists the same
     /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
     /// hold their segments. Empty for segments that no file made, and in a binding itself.
@@ -746,8 +746,17 @@ pub struct Prefetched {
 #[derive(Debug)]
 enum Answers {
     Few(Vec<(String, String, SegmentAnswer)>),
-    Many(HashMap<String, HashMap<String, SegmentAnswer>>),
+    Many {
+        /// Keyed by the id, which the request names: the randomly seeded `SipHash` of the standard library.
+        ids: HashMap<String, NameMap<SegmentAnswer>>,
+        /// The pairs the request asks: the room made for the names of its first id.
+        expected: usize,
+    },
 }
+
+/// A map keyed by names that the configuration holds (segments, flags, attribute paths), never by what a request sends:
+/// a faster hasher than `SipHash`, randomly seeded.
+type NameMap<V> = HashMap<String, V, foldhash::fast::RandomState>;
 
 /// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -788,11 +797,11 @@ impl Segments {
     #[must_use]
     pub fn new(clock: Arc<dyn Ticker>, max_id: usize) -> Self {
         Self {
-            definitions: HashMap::new(),
-            statics: HashMap::new(),
+            definitions: NameMap::default(),
+            statics: NameMap::default(),
             rejected: BTreeMap::new(),
-            lookups: HashMap::new(),
-            snapshots: HashMap::new(),
+            lookups: NameMap::default(),
+            snapshots: NameMap::default(),
             units: Vec::new(),
             shared_statics: Mutex::default(),
             shared: false,
