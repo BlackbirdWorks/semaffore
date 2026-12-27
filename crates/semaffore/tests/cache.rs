@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
@@ -32,7 +33,7 @@ struct Site {
     /// The prefixes of `flagSets.sources`.
     prefixes: &'static [&'static str],
     /// More of the bootstrap file.
-    more: &'static str,
+    more: Cow<'static, str>,
     /// Add a second connection, at `apart/`.
     apart: bool,
 }
@@ -42,7 +43,7 @@ impl Site {
         let site = Self {
             dir: tempfile::tempdir().unwrap(),
             prefixes: &["flagsets/"],
-            more: "",
+            more: Cow::Borrowed(""),
             apart: false,
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
@@ -73,7 +74,7 @@ impl Site {
             apart = format!("  apart: {{type: file, path: {}}}\n", root.display());
             sources.push_str("    - {connection: apart, prefix: flagsets/}\n");
         }
-        let more = self.more;
+        let more = &self.more;
         let text = format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\n{apart}flagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             root = self.dir.path().display()
@@ -465,28 +466,25 @@ fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
         return;
     }
     let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
-    let keyed: &'static str = Box::leak(
-        format!(
-            "flags:\n  apiKeys: [{key}]\n  sources:\n    - {{connection: control, key: d/g.yaml}}\n"
-        )
-        .into_boxed_str(),
+    let keyed = format!(
+        "flags:\n  apiKeys: [{key}]\n  sources:\n    - {{connection: control, key: d/g.yaml}}\n"
     );
     let public = "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n";
     let mut site = Site::new();
     std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
     std::fs::create_dir(site.path("d")).unwrap();
     std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
-    site.more = public;
+    site.more = public.into();
     let relay = site.start();
     assert!(relay.readyz_says("serving"), "{}", site.log());
     relay.stop();
 
     mode(&site.path("d/g.yaml"), 0o000);
     for (name, more, asked, want) in [
-        ("under a keyed block", keyed, key.as_str(), false),
+        ("under a keyed block", keyed.as_str(), key.as_str(), false),
         ("under the public block again", public, "", true),
     ] {
-        site.more = more;
+        site.more = more.to_owned().into();
         let relay = site.start();
         let degraded = relay.readyz_says("degraded");
         let value = relay.value_of(asked);
@@ -761,7 +759,7 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
     ];
     for case in cases {
         let mut site = Site::new();
-        site.more = case.entry;
+        site.more = case.entry.into();
         std::fs::create_dir(site.path("d")).unwrap();
         std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
         let relay = site.start();
@@ -933,7 +931,7 @@ fn the_copy_written_here_serves_as_semaphore_after_a_removal() {
 
         // this relay writes: a removal while it runs
         let mut site = two_sets();
-        site.more = "  pollInterval: 1s\n";
+        site.more = "  pollInterval: 1s\n".into();
         let relay = site.start();
         assert!(relay.readyz_says("serving"), "{}", site.log());
         for set in case.removed {
@@ -1049,7 +1047,7 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
     }
     for case in unreadable_cases() {
         let mut site = Site::new();
-        site.more = case.more;
+        site.more = case.more.into();
         std::fs::create_dir(site.path("d")).unwrap();
         std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
         let key = key_of("a");
@@ -1118,7 +1116,7 @@ fn a_fifo_in_place_of_a_file_of_the_source_ends_the_pass() {
     ];
     for case in cases {
         let mut site = Site::new();
-        site.more = "  pollInterval: 1s\n";
+        site.more = "  pollInterval: 1s\n".into();
         let relay = site.start();
         assert!(
             relay.readyz_says("serving"),

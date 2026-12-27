@@ -268,10 +268,13 @@ fn alias_bombs_are_refused() {
         ),
         "sequence cycle: {got:?}"
     );
-    for (name, text) in [
+    // Miri takes about an hour to count the large bombs out: it reads the small controls and the cycle, the native runs
+    // all of them. The unsafe code under this reader (`semaffore-yaml`) has its own tests under Miri
+    let large = [
         ("large bomb, small use", &bomb),
         ("large merge, unused", &merge),
-    ] {
+    ];
+    for (name, text) in large.into_iter().filter(|_| !cfg!(miri)) {
         let text = format!("{}f: {{{head}}}\n", anchors(text));
         let got = semaffore_testhelpers::flags(&text);
         assert!(
@@ -279,7 +282,10 @@ fn alias_bombs_are_refused() {
             "{name}: {got:?}"
         );
     }
-    for (name, text, want) in cases {
+    for (name, text, want) in cases
+        .into_iter()
+        .filter(|(_, _, want)| !cfg!(miri) || want.is_none())
+    {
         match (semaffore_testhelpers::flags(&text), want) {
             (Ok(_), None) => {}
             (Err(ConfigError::Invalid { reason, .. }), Some(want)) => {
