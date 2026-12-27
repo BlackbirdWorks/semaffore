@@ -119,6 +119,9 @@ The image is `ghcr.io/blackbirdworks/semaffore`.
 - The circuit breaker settings are a sub-object, `segments.resolver.default.breaker` (`enabled`, `failures`,
   `cooldown`), in place of semaphore's `breakerFailures`, `breakerCooldown` and `noBreaker`. A file that uses one of the
   old keys is refused, and the refusal names the replacement. Decided by the maintainer on 2026-12-26.
+- A flag with `disable: true` and no scheduled rollout does not ask its lookup segments: its evaluation has no
+  `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
+  is as semaphore's.
 - `segments.resolver.default.concurrency` is an addition of this relay: `limit` caps the lookup calls that run at once
   on one segment connection (0 or unset: no cap). A call over it does not wait: its lookups follow `onError` with
   `STORE_ERROR`. Lookups that share a running call take no place, and a refusal does not count for the breaker.

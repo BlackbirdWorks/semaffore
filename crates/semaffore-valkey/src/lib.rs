@@ -180,6 +180,8 @@ pub struct ValkeyStore {
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
+    /// The one warning about a held set that the user may not read whole was written; the check asks no more.
+    hold_warned: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.
@@ -541,10 +543,6 @@ fn probe_commands(
         out.push(("EXISTS", words(&["EXISTS", key])));
     }
     if !lookups_only {
-        if let Some(key) = &plan.held {
-            out.push(("SCARD", words(&["SCARD", key])));
-            out.push(("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])));
-        }
         for snapshot in &plan.snapshots {
             out.push(match snapshot {
                 SnapshotProbe::Scan(key) => ("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])),

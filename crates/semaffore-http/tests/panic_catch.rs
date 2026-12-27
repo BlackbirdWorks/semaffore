@@ -63,6 +63,10 @@ fn check(response: &Response, body: &str, marker: &str) {
     assert!(!body.contains(marker));
     assert!(!body.contains("panic text"));
     let headers = response.headers();
+    for (name, value) in headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        assert!(!value.contains("panic text"), "{name}");
+    }
     let text = |name: header::HeaderName| {
         headers
             .get(name)
@@ -175,9 +179,9 @@ async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
     assert_eq!(log.lines_with("panic text with a marker"), 2);
 }
 
-/// The exception events of the server spans.
+/// What the server spans were told: the exception events, then every attribute and status text.
 #[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<(String, String)>>>);
+struct Events(Arc<Mutex<Vec<(String, String)>>>, Arc<Mutex<Vec<String>>>);
 
 struct Recorded(Events);
 
@@ -189,9 +193,13 @@ impl Span for Recorded {
         Trace::off()
     }
 
-    fn set(&mut self, _key: &'static str, _value: Attr) {}
+    fn set(&mut self, key: &'static str, value: Attr) {
+        self.0.1.lock().unwrap().push(format!("{key}={value:?}"));
+    }
 
-    fn fail(&mut self, _description: &str) {}
+    fn fail(&mut self, description: &str) {
+        self.0.1.lock().unwrap().push(description.to_owned());
+    }
 
     fn ok(&mut self) {}
 
@@ -260,5 +268,11 @@ async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text() 
         );
         answer(&mut service, "marker").await;
         assert_eq!(*events.0.lock().unwrap(), case.want, "{}", case.name);
+        let told = events.1.lock().unwrap().clone();
+        assert!(
+            !told.iter().any(|text| text.contains("panic text")),
+            "{}: {told:?}",
+            case.name
+        );
     }
 }
