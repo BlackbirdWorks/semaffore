@@ -74,22 +74,22 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets that are served |
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that are not usable |
 | `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected reloads of the bootstrap file |
-| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; the first 100 flags that failed since the start have a series each (a flag that a reload removes keeps its own until a restart), the others share `otel.metric.overflow=true` |
-| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
-| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
-| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses given up for any reason (the bound of the owed records, or retries over with `onExhausted: drop`); those of `semaffore.usage.lost` included |
-| `semaffore.usage.flush_failures` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Failed writes of the usage exporter |
-| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments |
-| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
-| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
+| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; the first 100 flags that failed since the start have a series each (a flag that a reload removes keeps its own until a restart), the others share `otel.metric.overflow=true`; no series before the first failure |
+| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet; only with a usage exporter |
+| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed; only with a usage exporter |
+| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses given up for any reason (the bound of the owed records, or retries over with `onExhausted: drop`); those of `semaffore.usage.lost` included; only with a usage exporter |
+| `semaffore.usage.flush_failures` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Failed writes of the usage exporter; only with a usage exporter |
+| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments; for each connection that a segment of a served flag set uses |
+| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay; for each connection that a segment of a served flag set uses |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets; for each connection that a segment of a served flag set uses |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
-| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`) |
-| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency`; not counted in `semaffore.segment.unknown` |
-| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
-| `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Changes of state of the circuit breakers, by the state entered |
-| `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason` (`store`, `circuit_open`, `timeout`, `unsupported_format`, `unanswered`) | Lookups left unknown by a failed lookup; not counted: a missing set under `missingKey: unknown`, and snapshot segments |
-| `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome` (`ok`, `error`, `timeout`) | Store calls of segment lookups |
-| `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused at once while the store connection was being dialled |
+| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`); for each connection that a segment of a served flag set uses |
+| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency`; not counted in `semaffore.segment.unknown`; a series appears with its first refusal |
+| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker; for each connection that a segment of a served flag set uses |
+| `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Changes of state of the circuit breakers, by the state entered; a series appears with its first change |
+| `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason` (`store`, `circuit_open`, `timeout`, `unsupported_format`, `unanswered`) | Lookups left unknown by a failed lookup; not counted: a missing set under `missingKey: unknown`, and snapshot segments; a series appears with its first such lookup |
+| `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome` (`ok`, `error`, `timeout`) | Store calls of segment lookups; a series appears with its first store call |
+| `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused at once while the store connection was being dialled; only with a `valkey` connection |
 
 A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
 not reset them; a lookup adds one to them as it is answered, and nothing else is done for the metrics on a request.
@@ -98,25 +98,25 @@ The calls to the stores are timed under the names of semaphore's client librarie
 
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
-| `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3 |
-| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store and the usage exporter |
-| `valkey_command_errors` | counter | | | Those that ended with an error |
+| `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3; only with an `s3` connection |
+| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store and the usage exporter; only with a `valkey` connection |
+| `valkey_command_errors` | counter | | | Those that ended with an error; the series appears with the first error |
 
 Requests, change streams, the data collector and the process:
 
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
-| `http.server.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`, `http.route`, `http.response.status_code` | Each request the relay serves |
-| `semaffore.collector.events` | counter | `{event}` | `outcome` (`received`, `ingested`, `invalid`, `not_public`, `oversized`) | Events sent to the data collector |
-| `semaphore.streams.open` | gauge | `{stream}` | `transport` (`sse`, `websocket`) | Open change streams |
-| `semaphore.streams.max` | gauge | `{stream}` | | The cap on open streams, 0 for none |
-| `semaphore.streams.refused` | counter | `{stream}` | `transport`, `reason` (`cap`, `key_cap`, `anonymous_cap`, `draining`) | Streams refused with 503 |
-| `semaphore.streams.registered` | gauge | `{stream}` | `transport` | Streams that a change published now reaches |
-| `semaphore.streams.stale_events` | counter | `{event}` | `transport` | Events not written to a client that had a newer state |
-| `semaphore.streams.start_write_errors` | counter | `{stream}` | | SSE streams that ended before their first frame |
-| `semaphore.streams.websocket.writes` | counter | `{message}` | | Messages that WebSocket clients took |
-| `semaphore.streams.websocket.flagsets` | gauge | `{flagset}` | | Flag sets that have WebSocket clients |
-| `semaphore.streams.websocket.closed` | counter | `{client}` | `reason` (`queue_full`, `write_timeout`, `write_error`) | WebSocket clients the relay closed |
+| `http.server.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`, `http.route`, `http.response.status_code` | Each traced request on the main port: only when traces are on too; not the health paths or `observability.tracing.skipPaths` |
+| `semaffore.collector.events` | counter | `{event}` | `outcome` (`received`, `ingested`, `invalid`, `not_public`, `oversized`) | Events sent to the data collector; only with in-process evaluation on |
+| `semaphore.streams.open` | gauge | `{stream}` | `transport` (`sse`, `websocket`) | Open change streams; only with a change stream on; both transports have a series |
+| `semaphore.streams.max` | gauge | `{stream}` | | The cap on open streams, 0 for none; only with a change stream on |
+| `semaphore.streams.refused` | counter | `{stream}` | `transport`, `reason` (`cap`, `key_cap`, `anonymous_cap`, `draining`) | Streams refused with 503; only with a change stream on; both transports have their series |
+| `semaphore.streams.registered` | gauge | `{stream}` | `transport` | Streams that a change published now reaches; only for a change stream that is on |
+| `semaphore.streams.stale_events` | counter | `{event}` | `transport` | Events not written to a client that had a newer state; only for a change stream that is on |
+| `semaphore.streams.start_write_errors` | counter | `{stream}` | | SSE streams that ended before their first frame; only with the SSE stream on |
+| `semaphore.streams.websocket.writes` | counter | `{message}` | | Messages that WebSocket clients took; only with the WebSocket stream on |
+| `semaphore.streams.websocket.flagsets` | gauge | `{flagset}` | | Flag sets that have WebSocket clients; only with the WebSocket stream on |
+| `semaphore.streams.websocket.closed` | counter | `{client}` | `reason` (`queue_full`, `write_timeout`, `write_error`) | WebSocket clients the relay closed; only with the WebSocket stream on |
 | `process.memory.usage` | up-down counter | `By` | | Resident memory |
 | `process.memory.virtual` | up-down counter | `By` | | Virtual memory |
 | `process.cpu.time` | counter | `s` | `process.cpu.state` (`user`, `system`) | CPU time |

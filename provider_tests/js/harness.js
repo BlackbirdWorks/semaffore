@@ -50,17 +50,19 @@ async function waitUntil(check, timeoutMs = SYNC_TIMEOUT_MS) {
   }
 }
 
-// freePort asks the kernel for a port (the relay refuses port 0 in its configuration).
-function freePort() {
-  return new Promise((resolve, reject) => {
+// freePorts asks the kernel for two ports (the relay refuses port 0 in its configuration). Both are held until both
+// are known: a port given back before the next one is asked for can be handed out again.
+async function freePorts() {
+  // a port free on loopback; one that another address holds makes the start fail, which is tried again
+  const hold = () => new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once('error', reject);
-    // a port free on loopback; one that another address holds makes the start fail, which is tried again
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
   });
+  const servers = [await hold(), await hold()];
+  const ports = servers.map((server) => server.address().port);
+  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  return ports;
 }
 
 // LiveStore is a file store that publishes generations: flag sets, each serving one named flag document. A flag set is a
@@ -159,8 +161,7 @@ function relayEnv(cfg) {
 // ops listener) answers 200; it rejects when the process
 // exits first. The error is marked portTaken when the port was taken between the probe and the bind.
 async function startOnce(store, opts) {
-  const port = await freePort();
-  const opsPort = await freePort();
+  const [port, opsPort] = await freePorts();
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ofrep-relay-'));
   const cfg = path.join(cfgDir, 'bootstrap.yaml');
   fs.writeFileSync(cfg, bootstrapText(port, opsPort, store, opts));
