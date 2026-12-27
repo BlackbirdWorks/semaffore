@@ -286,6 +286,21 @@ fn note_lookup(script: &Script, queued: Option<&Vec<Vec<String>>>, words: &[Stri
     }
 }
 
+/// What `CLUSTER SLOTS` answers: the slots of the row, else one node at `port`.
+fn cluster_slots(script: &Script, port: Option<u16>) -> String {
+    let handed_over = script
+        .cursors
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+        >= 2;
+    let after = script.slots_after.as_ref().filter(|_| handed_over);
+    after
+        .or(script.slots.as_ref())
+        .cloned()
+        .unwrap_or_else(|| port.map_or_else(String::new, slots_of))
+}
+
 /// The answer to the handshake of a connection.
 fn hello(cluster: bool) -> String {
     let mode = if cluster {
@@ -345,18 +360,8 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             if silent {
                 continue;
             }
-            let handed_over = script
-                .cursors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .len()
-                >= 2;
             let reply = match name.as_str() {
-                "CLUSTER" if cluster.is_some() => script
-                    .slots_after
-                    .filter(|_| handed_over)
-                    .or(script.slots)
-                    .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
+                "CLUSTER" if cluster.is_some() => cluster_slots(&script, cluster),
                 "HELLO" => hello(cluster.is_some()),
                 "INFO" if queued.is_none() => {
                     "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned()
@@ -1703,27 +1708,33 @@ fn page(cursor: &str, member: &str) -> String {
     )
 }
 
-/// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
-/// page, three times in all, and a refusal of the command ends it at once.
-#[tokio::test]
-async fn a_scan_never_takes_a_cursor_to_another_server() {
-    const MOVED: &str = "-MOVED 1 127.0.0.1:1\r\n";
-    struct Row {
-        name: &'static str,
-        cluster: bool,
-        /// The one slot range names no host, so the node has no client of its own.
-        unnamed: bool,
-        /// The slot has another primary after the second page.
-        handed_over: bool,
-        ids: &'static [&'static str],
-        runs: &'static [char],
-        pages: Vec<String>,
-        want: (
-            Result<Option<HashSet<String>>, StoreError>,
-            &'static [&'static str],
-        ),
-    }
-    let found = |members: &[&str]| Ok(Some(members.iter().map(|m| (*m).to_owned()).collect()));
+const MOVED: &str = "-MOVED 1 127.0.0.1:1\r\n";
+const SAME_ID: &[&str] = &[":7\r\n"; 8];
+
+/// One row of [`a_scan_never_takes_a_cursor_to_another_server`].
+struct ScanRow {
+    name: &'static str,
+    cluster: bool,
+    /// The one slot range names no host, so the node has no client of its own.
+    unnamed: bool,
+    /// The slot has another primary after the second page.
+    handed_over: bool,
+    ids: &'static [&'static str],
+    runs: &'static [char],
+    pages: Vec<String>,
+    want: (
+        Result<Option<HashSet<String>>, StoreError>,
+        &'static [&'static str],
+    ),
+}
+
+/// A scan that ends with these members.
+fn found(members: &[&str]) -> HashSet<String> {
+    members.iter().map(|m| (*m).to_owned()).collect()
+}
+
+/// A server that changes, or says who it is in another way.
+fn scans_of_one_server() -> Vec<ScanRow> {
     let moved_once = || {
         vec![
             page("5", "ada"),
@@ -1732,29 +1743,28 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
             page("0", "cyd"),
         ]
     };
-    let same = &[":7\r\n"; 8];
-    let rows = [
-        Row {
+    vec![
+        ScanRow {
             name: "moved at the second page",
             cluster: false,
             unnamed: false,
             handed_over: false,
             runs: &[],
-            ids: same,
+            ids: SAME_ID,
             pages: moved_once(),
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "moved at the second page, in a cluster",
             cluster: true,
             unnamed: false,
             handed_over: false,
             runs: &[],
-            ids: same,
+            ids: SAME_ID,
             pages: moved_once(),
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "another connection at the second page",
             cluster: false,
             unnamed: false,
@@ -1767,29 +1777,29 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
                 page("5", "bob"),
                 page("0", "cyd"),
             ],
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "moved every time",
             cluster: false,
             unnamed: false,
             handed_over: false,
             runs: &[],
-            ids: same,
+            ids: SAME_ID,
             pages: vec![MOVED.to_owned(); 4],
             want: (Err(StoreError::Protocol), &["0", "0", "0"]),
         },
-        Row {
+        ScanRow {
             name: "a refusal at the second page",
             cluster: false,
             unnamed: false,
             handed_over: false,
             runs: &[],
-            ids: same,
+            ids: SAME_ID,
             pages: vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
             want: (Err(StoreError::WrongType), &["0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "a user that may not ask the connection id",
             cluster: false,
             unnamed: false,
@@ -1797,9 +1807,15 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
             runs: &[],
             ids: &["-NOPERM no\r\n"],
             pages: vec![page("5", "ada"), page("0", "bob")],
-            want: (found(&["ada", "bob"]), &["0", "5"]),
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "5"]),
         },
-        Row {
+    ]
+}
+
+/// Who answered, and a slot whose owner has no client.
+fn scans_that_tell_more() -> Vec<ScanRow> {
+    vec![
+        ScanRow {
             name: "a passing error to the connection id keeps the check",
             cluster: false,
             unnamed: false,
@@ -1812,14 +1828,14 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
                 page("5", "bob"),
                 page("0", "cyd"),
             ],
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "the same connection id on another server",
             cluster: false,
             unnamed: false,
             handed_over: false,
-            ids: same,
+            ids: SAME_ID,
             runs: &['a', 'b', 'b', 'b'],
             pages: vec![
                 page("5", "ada"),
@@ -1827,9 +1843,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
                 page("5", "bob"),
                 page("0", "cyd"),
             ],
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "a slot range with no host is scanned by the cluster client",
             cluster: true,
             unnamed: true,
@@ -1837,9 +1853,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
             ids: &[],
             runs: &[],
             pages: vec![page("5", "ada"), page("0", "bob")],
-            want: (found(&["ada", "bob"]), &["0", "5"]),
+            want: (Ok(Some(found(&["ada", "bob"]))), &["0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "the slot has another primary after the last page",
             cluster: true,
             unnamed: true,
@@ -1852,9 +1868,9 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
                 page("5", "bob"),
                 page("0", "cyd"),
             ],
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-        Row {
+        ScanRow {
             name: "another server answers the cluster client",
             cluster: true,
             unnamed: true,
@@ -1867,10 +1883,19 @@ async fn a_scan_never_takes_a_cursor_to_another_server() {
                 page("5", "bob"),
                 page("0", "cyd"),
             ],
-            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+            want: (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"]),
         },
-    ];
-    for row in rows {
+    ]
+}
+
+/// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
+/// page, three times in all, and a refusal of the command ends it at once.
+#[tokio::test]
+async fn a_scan_never_takes_a_cursor_to_another_server() {
+    for row in scans_of_one_server()
+        .into_iter()
+        .chain(scans_that_tell_more())
+    {
         let fake = Fake::start_as(row.cluster).await;
         let cursors = Arc::new(Mutex::new(Vec::new()));
         let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
