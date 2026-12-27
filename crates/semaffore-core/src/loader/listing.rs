@@ -356,13 +356,17 @@ impl Loader {
         })
     }
 
-    /// The keys that the pass asks for alone, with their requests sent together, as many at once as reads run: ones
-    /// that hang then take one bound and not one each. The answers are taken in the order of the keys.
+    /// The keys that the pass asks for alone. The first of a connection that has not answered is asked by itself, so
+    /// that the others know what it showed (a refused listing stops them, semaphore `confirmAbsent`); their requests
+    /// are then sent together, as many at once as reads run: ones that hang take one bound and not one each. The answers
+    /// are taken in the order of the keys.
     pub(super) async fn ask_keys(&mut self, keys: &[(String, String)]) {
         let mut requests = Vec::with_capacity(keys.len());
+        let mut led = BTreeSet::new();
         for (connection, key) in keys {
             let running = self.reads.running(&(connection.clone(), key.clone()));
-            if running || self.pass.unconfirmed.contains(connection) {
+            let leads = !self.pass.reached.contains(connection) && led.insert(connection.as_str());
+            if running || leads || self.pass.unconfirmed.contains(connection) {
                 self.probe(connection, key, true).await;
             } else if !self.known(connection, key, true)
                 && let Ok(request) = self.request_of(connection, key, true)

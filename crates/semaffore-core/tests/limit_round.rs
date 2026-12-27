@@ -1820,8 +1820,8 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
     );
 }
 
-/// The `HeadObject` requests of the named keys are sent at once during the start, so that several that hang take one
-/// bound and not one each. The store answers none of them before it holds all three.
+/// The `HeadObject` requests of the named keys after the first are sent at once during the start, so that several that
+/// hang take one bound and not one each. The store answers neither of the two before it holds both.
 #[tokio::test(start_paused = true)]
 async fn the_start_probes_the_named_keys_at_once() {
     let mut rig = rig_of(1000, 0);
@@ -1830,7 +1830,8 @@ async fn the_start_probes_the_named_keys_at_once() {
     rig.loader = rig
         .loader
         .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
-    let barrier = Arc::new(Barrier::new(3));
+    // the first key is asked by itself and answers; the two after it are held until both were asked
+    let barrier = Arc::new(Barrier::new(2));
     for i in 0..3 {
         let key = format!("h{i}.yaml");
         rig.files.put(
@@ -1838,7 +1839,9 @@ async fn the_start_probes_the_named_keys_at_once() {
             &format!("h{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
         );
         let held = Arc::clone(&barrier);
-        rig.files.held_heads.lock().unwrap().insert(key, held);
+        if i > 0 {
+            rig.files.held_heads.lock().unwrap().insert(key, held);
+        }
     }
     rig.files.put(
         "flagsets/x.yaml",
@@ -1846,7 +1849,7 @@ async fn the_start_probes_the_named_keys_at_once() {
     );
     // the clock is paused: it moves only when nothing else can go on
     let pass = tokio::time::timeout(Duration::from_secs(1), rig.pass()).await;
-    assert!(pass.is_ok(), "the three probes are held together");
+    assert!(pass.is_ok(), "the two later probes are held together");
     assert_eq!(flags_of_x(&rig), Some(3));
 }
 
