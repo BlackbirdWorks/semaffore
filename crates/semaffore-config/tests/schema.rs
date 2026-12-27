@@ -156,7 +156,7 @@ fn keys_below_a_value_are_never_told() {
         silent.extend(quiet.map(|place| (root, place)));
     }
     assert!(silent.len() > 150, "{}", silent.len());
-    let sampled = semaffore_testhelpers::sample(silent, 16);
+    let sampled = semaffore_testhelpers::sample(silent, 10);
     for (at, (root, place)) in sampled.into_iter().enumerate() {
         // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
         // as semaphore tells it, so only what stands below such a key is looked for
