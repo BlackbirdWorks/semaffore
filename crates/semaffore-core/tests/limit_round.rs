@@ -13,7 +13,8 @@ use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
     Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
 };
-use semaffore_testhelpers::{LogCapture, capture_logs};
+use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
+use tokio::sync::Semaphore;
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -44,6 +45,11 @@ struct Files {
     /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
     throttled: Mutex<BTreeSet<String>>,
     hung: Mutex<BTreeSet<String>>,
+    /// Keys whose every read waits for a permit of its own and then fails.
+    late_failing: Mutex<BTreeMap<String, Arc<Semaphore>>>,
+    /// The reads of hung and late failing keys that were asked for, and the late failing ones.
+    waiting_reads: AtomicU64,
+    late_reads: AtomicU64,
 }
 
 #[cfg(test)]
@@ -141,7 +147,15 @@ impl Source for Shared {
             }
             let hangs = self.0.hung.lock().unwrap().contains(key);
             if hangs {
+                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 std::future::pending::<()>().await;
+            }
+            let late = self.0.late_failing.lock().unwrap().get(key).cloned();
+            if let Some(gate) = late {
+                self.0.late_reads.fetch_add(1, Ordering::SeqCst);
+                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
+                gate.acquire().await.unwrap().forget();
+                return Err(SourceError::failed("service"));
             }
             if self.0.failing.lock().unwrap().contains(key) {
                 return Err(SourceError::failed("service"));
@@ -1703,4 +1717,99 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
 async fn a_denied_listing_with_nothing_served_is_degraded() {
     let (_, readiness) = first_pass_of(100, &["[{key: denied/x.yaml}]"]).await;
     assert_eq!(readiness, Readiness::Ready("degraded"));
+}
+
+/// One pass in which the reads that do not end reach their time bound: the bound is ticked from the moment the store
+/// holds such a read until the pass ends.
+async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
+    let files = Arc::clone(&rig.files);
+    let ticks = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(60),
+        async || {
+            if files.waiting_reads.load(Ordering::SeqCst) > 0 {
+                bound.tick();
+            }
+            false
+        },
+    );
+    tokio::select! {
+        _ = rig.pass() => {}
+        ended = ticks => assert!(ended, "the pass never ended"),
+    }
+}
+
+/// Flags of the served flag set `x`, and nothing else.
+fn flags_of_x(rig: &Rig) -> Option<usize> {
+    let snapshot = rig.registry.load();
+    let mut sets = snapshot.sets();
+    sets.find(|set| set.name == "x").map(|set| set.flags.len())
+}
+
+/// A file never read whose reads outlast their bound and then fail holds its flag set once: the next pass serves the
+/// set without it, and every pass asks for the file again.
+#[tokio::test]
+async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
+    rig.files.put(
+        "g.yaml",
+        "f2:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    );
+    let gate = Arc::new(Semaphore::new(0));
+    let late = Arc::clone(&gate);
+    rig.files
+        .late_failing
+        .lock()
+        .unwrap()
+        .insert("g.yaml".to_owned(), late);
+    // the start is over before the flag set comes
+    rig.pass().await;
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(flags_of_x(&rig), None, "not whole yet");
+    gate.add_permits(1);
+    let status = Arc::clone(&rig.status);
+    let ended = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(60),
+        async || status.slow_reads() == 0,
+    )
+    .await;
+    assert!(ended, "the late read fails");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(
+        (
+            flags_of_x(&rig),
+            rig.files.late_reads.load(Ordering::SeqCst)
+        ),
+        (Some(1), 2),
+        "served without the file that fails, and the file asked for again"
+    );
+    // the second read fails late too: the set stays served
+    gate.add_permits(1);
+    let status = Arc::clone(&rig.status);
+    let ended = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(60),
+        async || status.slow_reads() == 0,
+    )
+    .await;
+    assert!(ended, "the second late read fails");
+    bounded_pass(&mut rig, &bound).await;
+    assert_eq!(
+        (
+            flags_of_x(&rig),
+            rig.files.late_reads.load(Ordering::SeqCst)
+        ),
+        (Some(1), 3),
+        "still served, and the file asked for again"
+    );
 }
