@@ -16,8 +16,10 @@ name: Release
 #   - binaries built with profile-guided optimisation (PGO), amd64 and arm64 alike: `build` runs once per architecture,
 #     each on a native runner of it, gathers that architecture's profile from the fixed training workload of
 #     bench/compare/train.py (.github/pgo-workload.yaml) with an instrumented binary and builds the shipped binary with
-#     it (`toolkit rust pgo profile` and `build`). There is no plain fallback: a failed PGO step fails the run and
-#     nothing is published. The shipped arm64 binary is not benchmarked or run against the workload,
+#     it (`toolkit rust pgo profile` and `build`). Before it is uploaded, that binary is smoke tested on the same runner:
+#     it starts on a small file configuration, answers the health route and one evaluation, and stops on SIGTERM. There
+#     is no plain fallback: a failed PGO step or smoke test fails the run and nothing is published. The shipped binaries
+#     are not run against the workload; arm64 is not benchmarked either,
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
 #     keyless cosign signature of the checksums (checksums.txt.sigstore.json); it is created as a DRAFT and made public by
 #     the last job (`publish`) only after `verify` succeeded,
@@ -221,7 +223,9 @@ jobs:
     name: build ${{ matrix.arch }}
     needs: [plan]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # above the sum of the step limits (140) with room for the tool installs, so that the report-only steps at the end
+    # run into their own limits, which `continue-on-error` covers, and not into this one, which it does not
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -285,7 +289,8 @@ jobs:
         run: >-
           toolkit rust pgo profile --target "$TARGET" --package semaffore --builder zigbuild --auditable
           --workload .github/pgo-workload.yaml --out "$RUNNER_TEMP/semaffore.profdata"
-      # Without --workload: the optimised binary is not run here. The build still fails when the profile does not apply.
+      # Without --workload: the whole workload is not run here (the smoke test below starts the binary). The build still
+      # fails when the profile does not apply.
       - name: Build the profile-optimised binary
         timeout-minutes: 45
         env:
@@ -297,6 +302,48 @@ jobs:
         run: |
           ls -l "prebuilt/$TRIPLE/semaffore"
           sha256sum "prebuilt/$TRIPLE/semaffore"
+      # The very file that is uploaded and published, on the architecture it is for. A smoke test, not a benchmark:
+      # it has to serve before anything can be released.
+      - name: Smoke test the binary (health, one evaluation, clean stop)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/smoke"
+          base="http://127.0.0.1:18016"
+          mkdir -p "$dir"
+          cat > "$dir/flags.yaml" <<'YAML'
+          smoke-flag:
+            variations: {enabled: true, disabled: false}
+            defaultRule: {name: default, variation: enabled}
+          YAML
+          cat > "$dir/bootstrap.yaml" <<YAML
+          version: 2
+          connections:
+            local: {type: file, path: $dir}
+          flags:
+            sources:
+              - {connection: local, key: flags.yaml}
+          server:
+            listeners:
+              - {name: api, address: "${base#http://}"}
+          YAML
+          SEMAPHORE_CONFIG="$dir/bootstrap.yaml" "prebuilt/$TRIPLE/semaffore" > "$dir/relay.log" 2>&1 &
+          relay=$!
+          # the log is printed whatever happens, and a relay that is still there is ended
+          trap 'kill -KILL "$relay" 2> /dev/null || true; cat "$dir/relay.log"' EXIT
+          # retried while the listener is not up (refused) and while /readyz answers 503
+          get() { curl --fail --silent --show-error --max-time 5 --retry 30 --retry-delay 1 --retry-connrefused "$@"; }
+          get --output /dev/null "$base/readyz"
+          health=$(get "$base/health")
+          echo "$health"
+          jq --exit-status '.initialized == true' <<< "$health"
+          answer=$(get --header 'Content-Type: application/json' --data '{"context":{"targetingKey":"smoke"}}' \
+            "$base/ofrep/v1/evaluate/flags/smoke-flag")
+          echo "$answer"
+          jq --exit-status '.key == "smoke-flag" and .value == true and .variant == "enabled"' <<< "$answer"
+          kill -TERM "$relay"
+          # a relay that does not stop runs into the step limit
+          wait "$relay" || { echo "::error::the relay did not stop cleanly (exit status $?)"; exit 1; }
       - name: Upload the binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -44,9 +44,12 @@ procedural macros get other metadata hashes from another builder or host, and so
 use them; such a profile matches nothing. The optimised build therefore fails when more than 200 workspace functions
 have no record in the profile.
 
-There is no plain fallback: when a PGO step fails, the run fails and nothing is published. The optimised arm64 binary is
-not run against the workload or benchmarked; `verify` only asks it for its version under QEMU, as for the amd64 one.
-The training run uses the instrumented binary only.
+Before the upload, each optimised binary is smoke tested on its own runner: it starts on a small configuration with a
+file source, must answer `/readyz`, `/health` and one OFREP evaluation, and must stop with status 0 on SIGTERM. The
+binaries are not run against the workload (the training run uses the instrumented binary only), and arm64 is not
+benchmarked. `verify` asks each published binary and image for its version, arm64 under QEMU.
+
+There is no plain fallback: when a PGO step or the smoke test fails, the run fails and nothing is published.
 
 The summary of `build x86_64` holds the requests per second, p50 and p99 of the training workload against a plain and
 the optimised binary, and the release notes end with the same lines. This is a report only: when it fails, the summary
