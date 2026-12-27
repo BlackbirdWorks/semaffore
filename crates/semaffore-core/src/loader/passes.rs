@@ -525,7 +525,7 @@ impl Loader {
     /// ```
     pub async fn marked_pass(&mut self, abandoned: &AtomicBool) -> PassReport {
         // a build is held until the lane keeps it: without a lane it would be held for good
-        if self.lane.is_none() {
+        if self.publishing.lane().is_none() {
             return PassReport::default();
         }
         let causes = std::mem::take(&mut self.causes);

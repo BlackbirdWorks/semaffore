@@ -46,8 +46,8 @@ mod told;
 
 use crate::{
     BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, poll::TimerWaiter,
-    poll::Waiter, refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter, poll::Waiter,
+    refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
     segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
     source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
     state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
@@ -74,8 +74,7 @@ use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
 use problems::told_as;
-use publish::Builds;
-use publish::Published;
+use publish::Publishing;
 use restore::Unlisted;
 use semaffore_config::ApiKey;
 use semaffore_config::Entry;
@@ -795,8 +794,6 @@ pub struct Loader {
     flags_parsing: Parsing<Parsed>,
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
-    // what a lane published after its last good listing
-    published: Option<Published>,
     // the cache directory, until the run takes it
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
@@ -845,20 +842,13 @@ pub struct Loader {
     lost_files: Arc<BTreeSet<String>>,
     // the entry of each flag set file: what was served of it and what stays known
     sets: Sets,
-    // the builds that are not served yet, by token, and the tokens of the last pass
-    pending: Builds,
-    live: BTreeSet<u64>,
-    last_token: u64,
+    publishing: Publishing,
     // the files of the served provider whose commands the stores were told, by flag set
     declared: HashMap<String, String>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
     // what the in-process providers are refused, for the line of an applied change
     in_process: Option<Arc<InProcess>>,
-    // set on the loader of a lane: it hands what it serves to the gather instead of storing it
-    lane: Option<LaneLink>,
-    // what the last pass of a lane ended with, until the lane takes it to deliver it
-    outbox: Option<LaneOut>,
     reload: Option<watch::Receiver<ReloadedPlaces>>,
 }
 
@@ -943,7 +933,6 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
-            published: None,
             cache: None,
             recording: false,
             restored: HashMap::new(),
@@ -967,14 +956,10 @@ impl Loader {
             clock: None,
             lost_files: Arc::default(),
             sets: Sets::default(),
-            pending: Builds::default(),
-            live: BTreeSet::new(),
-            last_token: 0,
+            publishing: Publishing::default(),
             declared: HashMap::new(),
             place_map: None,
             in_process: None,
-            lane: None,
-            outbox: None,
             reload: None,
         }
     }
@@ -1057,7 +1042,7 @@ impl Loader {
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
-        lane.lane = Some(LaneLink::new(key, place));
+        lane.publishing.follow(LaneLink::new(key, place));
         lane.recording = self.recording;
         lane
     }
@@ -1244,17 +1229,18 @@ impl Loader {
     /// change is not read again, and the last good content stands in for a file that cannot be read.
     pub(crate) fn redefine(&mut self, default: DefaultSet) {
         if let Some(place) = self.lane_place() {
-            self.lane = Some(LaneLink::new(LaneKey::Default(default.clone()), place));
+            self.publishing
+                .follow(LaneLink::new(LaneKey::Default(default.clone()), place));
         }
         self.cfg.default_set = Some(default);
         // made for the definition before: a cut pass must not take it for the last full read
-        self.published = None;
+        self.publishing.forget_published();
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
     #[must_use]
     pub fn lane_key(&self) -> Option<&LaneKey> {
-        self.lane.as_ref().map(LaneLink::key)
+        self.publishing.lane().map(LaneLink::key)
     }
 
     /// Tell `map` where each flag set lives after every pass.

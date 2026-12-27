@@ -316,7 +316,7 @@ impl Loader {
             || held.is_some_and(|entry| entry.good.as_ref().is_some_and(Good::keyed))
             || held.is_some_and(|entry| entry.segments.as_ref().is_some_and(|p| p.keyed))
             || taken.is_some_and(|copies| copies.iter().any(|copy| copy.content.keyed()))
-            || self.pending.of(name).any(|pending| {
+            || self.publishing.builds().of(name).any(|pending| {
                 !foreign(pending.file.as_ref()) && !pending.state.api_keys.is_empty()
             })
             || revoked.any(|kept| kept.provider.keyed)
@@ -344,8 +344,8 @@ impl Loader {
                 self.set_files.forget_keyed_kept(file, name);
             }
             // the file that has the name keeps what it holds, saved copy and waiting build included
-            self.pending
-                .retain(|_, pending| pending.name != *name || pending.file != def.file);
+            self.publishing
+                .retain_builds(|_, pending| pending.name != *name || pending.file != def.file);
             for id in &ids {
                 self.objects.forget(id);
             }
@@ -360,7 +360,7 @@ impl Loader {
             ids.extend(entry.forget());
         }
         // a build that waits for the gather was made from the same content
-        self.pending.retain(|_, pending| {
+        self.publishing.retain_builds(|_, pending| {
             let made = &pending.made.content;
             if pending.name != *name || foreign(pending.file.as_ref()) {
                 return true;
@@ -718,7 +718,7 @@ impl Loader {
         ) {
             return None;
         }
-        let published = self.published.as_ref()?;
+        let published = self.publishing.published()?;
         let mut entry = published
             .unkept
             .get(&def.name)?
@@ -726,7 +726,7 @@ impl Loader {
             .filter_map(|at| published.out.entries.get(*at))
             .find(|entry| entry.file == def.file)
             .map(|entry| LaneEntry::clone(entry))?;
-        let pending = self.pending.get(entry.unkept.as_ref()?.token)?;
+        let pending = self.publishing.builds().get(entry.unkept.as_ref()?.token)?;
         if pending.place != def.place {
             return None;
         }

@@ -301,7 +301,7 @@ impl Loader {
         for name in &names {
             self.forget_copy(name);
         }
-        self.published = None;
+        self.publishing.forget_published();
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.

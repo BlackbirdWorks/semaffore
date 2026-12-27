@@ -148,7 +148,7 @@ impl Loader {
 
     /// The segment providers of the builds that are served and of the ones that are not.
     pub(super) fn providers_held(&self) -> usize {
-        let own = self.pending.values().filter(|pending| {
+        let own = self.publishing.builds().values().filter(|pending| {
             let kept = self.sets.segments(&pending.name);
             let made = pending.made.segments.as_ref();
             made.is_some_and(|made| kept.is_none_or(|kept| kept.files != made.files))
@@ -220,7 +220,7 @@ impl Loader {
 
     /// The last build of the flag set that is not served.
     pub(super) fn unkept(&self, set: &str) -> Option<&Pending> {
-        self.pending.of(set).next_back()
+        self.publishing.builds().of(set).next_back()
     }
 
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
