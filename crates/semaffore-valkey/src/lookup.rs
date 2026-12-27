@@ -14,10 +14,11 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Client, DEFAULT_LOOKUP_TIMEOUT, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY,
-    REVIVE_AFTER_FAILURES, REVIVE_GAP, Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT,
-    ValkeyStore, Via, backoff,
+    Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
+    ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore,
+    Via, backoff,
     errors::{classify, is_no_primary},
+    reply_error,
     slots::slot_of,
     unanswered,
 };
@@ -42,20 +43,20 @@ impl Drop for Timed<'_> {
     }
 }
 
-/// One call of the cluster client. Dropped while it still holds the store (timed out in the client, or given up by its
-/// bound), it had no answer; one given up sooner than the default `lookupTimeout` says nothing of the store.
+/// One call of the client. Dropped while it still holds the store (timed out in the client, or given up by its
+/// bound), it had no answer.
 struct Awaited<'a> {
     store: Option<&'a ValkeyStore>,
+    client: &'a Arc<Client>,
     sent: Instant,
 }
 
 impl Drop for Awaited<'_> {
     fn drop(&mut self) {
-        let waited = self.sent.elapsed();
-        if let Some(store) = self.store
-            && waited >= DEFAULT_LOOKUP_TIMEOUT
-        {
-            store.unanswered(waited);
+        if let Some(store) = self.store {
+            store
+                .remake
+                .unanswered(self.client, self.sent.elapsed(), store.lookup_timeout);
         }
     }
 }
@@ -191,7 +192,8 @@ impl ValkeyStore {
         }
         let client = self.endpoint.client.load_full();
         let mut call = Awaited {
-            store: matches!(*client, Client::Cluster(_)).then_some(self),
+            store: Some(self),
+            client: &client,
             sent: Instant::now(),
         };
         let result = Self::run_on(&client, pipeline, inline).await;
@@ -199,36 +201,16 @@ impl ValkeyStore {
             call.store = None;
         }
         drop(call);
+        // one server: its answer says the connection lives. Of a cluster, one node's answer says nothing of the others
+        if result.is_ok() && matches!(*client, Client::Standalone(_)) {
+            self.endpoint.stall.answered();
+        }
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
                 Self::run_on(&self.endpoint.client.load_full(), pipeline, inline).await
             }
             other => other,
         }
-    }
-
-    /// Makes the cluster client again in a task of its own when enough calls had no answer (see [`stall`]); no call
-    /// waits for it, and the calls under way keep the client they took.
-    fn unanswered(&self, waited: Duration) {
-        // one at a time: a connect timeout longer than the pause between two new clients would overlap them
-        if self.endpoint.remake.running() || !self.endpoint.stall.unanswered(waited) {
-            return;
-        }
-        let link = self.cluster_link.clone();
-        let endpoint = Arc::clone(&self.endpoint);
-        let name = self.name.clone();
-        let task = tokio::spawn(async move {
-            match Box::pin(link.cluster(false)).await {
-                Ok(client) => {
-                    endpoint.client.store(Arc::new(Client::Cluster(client)));
-                    tracing::info!(connection = %name, "the valkey cluster client was made again: calls had no answer");
-                }
-                Err(_) => {
-                    tracing::warn!(connection = %name, "the valkey cluster client could not be made again");
-                }
-            }
-        });
-        self.endpoint.remake.keep(task);
     }
 
     /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
@@ -629,14 +611,24 @@ impl ValkeyStore {
         let pipeline = Self::batch(&commands.iter().collect::<Vec<_>>(), false);
         let endpoint = Arc::clone(&self.endpoint);
         let waiter = Arc::clone(&self.waiter);
+        let remake = self.remake.clone();
+        let lookup_timeout = self.lookup_timeout;
         let (name, bound) = (self.name.clone(), self.connect_timeout);
         let task = tokio::spawn(async move {
             tracing::info!(connection = %name, "segment store: opening the lost connection again");
             let answered = tokio::time::timeout(bound, async {
                 loop {
                     let client = endpoint.client.load_full();
+                    let sent = Instant::now();
                     match Self::run_on(&client, &pipeline, false).await {
-                        Err(err) if unanswered(&classify(&err)) => waiter.wait(REVIVE_GAP).await,
+                        Err(err) if unanswered(&classify(&err)) => {
+                            // a silent connection is not opened again by sending on it: these sends count towards a
+                            // new client, which the next turn takes
+                            if matches!(err, GlideError::Timeout(_)) {
+                                remake.unanswered(&client, sent.elapsed(), lookup_timeout);
+                            }
+                            waiter.wait(REVIVE_GAP).await;
+                        }
                         Ok(_) | Err(_) => return,
                     }
                 }
@@ -675,12 +667,48 @@ impl ValkeyStore {
         answer
     }
 
+    /// Reads a whole set with `SSCAN`. A cursor means something only to the server that gave it, so a scan that
+    /// met another server is thrown away and started again from the first page, [`SCAN_ATTEMPTS`] times in all.
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
-        let mut scan = Scan::default();
+        let mut attempts = 1;
         loop {
+            match self.scan_once(key, attempts > 1).await {
+                Ok(members) => return Ok(members),
+                Err(ScanEnd::Moved(_)) if attempts < SCAN_ATTEMPTS => {
+                    attempts = attempts.saturating_add(1);
+                }
+                Err(ScanEnd::Moved(err) | ScanEnd::Failed(err)) => return Err(err),
+            }
+        }
+    }
+
+    /// One scan on one server. In a cluster it runs on the client of the node that owns the slot, which follows no
+    /// redirect (the cluster client would send the cursor to the next node). With replica reads there is no such
+    /// client, and the scan is left to the client's routing.
+    async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
+        self.phases
+            .ready()
+            .await
+            .map_err(|err| ScanEnd::Failed(classify(&err)))?;
+        let client = self.endpoint.client.load_full();
+        let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
+        let owner = match *client {
+            Client::Cluster(_) if primary => Some(self.scan_owner(key, &client, again).await?),
+            Client::Cluster(_) | Client::Standalone(_) => None,
+        };
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let mut scan = Scan::default();
+        let mut connection = None;
+        loop {
+            let first = scan == Scan::default();
             let cursor = scan.cursor().to_string();
             let count = SCAN_COUNT.to_string();
+            // the id of the connection the page came over: a reconnect may have reached another server
+            let ask = primary && !self.client_id_refused.load(Ordering::Relaxed);
             let mut pipeline = pipe();
+            if ask {
+                pipeline.cmd("CLIENT").arg("ID");
+            }
             pipeline
                 .cmd("SSCAN")
                 .arg(key)
@@ -688,8 +716,19 @@ impl ValkeyStore {
                 .arg("COUNT")
                 .arg(SCAN_COUNT);
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, via));
             let page = self.reported(&words, false, send).await;
+            let lost = |err: StoreError| {
+                if owner.is_some() {
+                    self.endpoint.shards.doubt();
+                }
+                // a first page has nothing to throw away: its failure is the pass's
+                if err == StoreError::Unavailable && !first {
+                    ScanEnd::Moved(err)
+                } else {
+                    ScanEnd::Failed(err)
+                }
+            };
             let values = match page {
                 Ok(Ok(values)) => values,
                 Ok(Err(err)) => {
@@ -697,21 +736,84 @@ impl ValkeyStore {
                     if err == StoreError::Unavailable {
                         self.note(false);
                     }
-                    return Err(err);
+                    return Err(lost(err));
                 }
                 Err(_) => {
                     self.note(false);
-                    return Err(StoreError::Unavailable);
+                    return Err(lost(StoreError::Unavailable));
                 }
             };
             self.note(true);
-            let reply = values.into_iter().next().ok_or(StoreError::Protocol)?;
-            match scan.page(reply)? {
+            let mut values = values.into_iter();
+            let mut id = None;
+            if ask {
+                if let Some(ValkeyValue::Int(found)) = values.next() {
+                    id = Some(found);
+                } else {
+                    self.client_id_refused.store(true, Ordering::Relaxed);
+                }
+            }
+            let reply = values.next().ok_or(ScanEnd::Failed(StoreError::Protocol))?;
+            if Shards::is_redirect(&reply) {
+                self.endpoint.shards.doubt();
+                return Err(ScanEnd::Moved(StoreError::Protocol));
+            }
+            if let ValkeyValue::ServerError(err) = &reply {
+                return Err(ScanEnd::Failed(match err.err_code() {
+                    "WRONGTYPE" => StoreError::WrongType,
+                    code => reply_error(code),
+                }));
+            }
+            let rebuilt =
+                owner.is_none() && !Arc::ptr_eq(&client, &self.endpoint.client.load_full());
+            let reconnected = !first && id.is_some() && connection.is_some() && id != connection;
+            if rebuilt || reconnected {
+                return Err(ScanEnd::Moved(StoreError::Unavailable));
+            }
+            connection = id;
+            match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
                 Step::Done(members) => return Ok(members),
             }
         }
     }
+
+    /// The node that owns the slot of a snapshot key. The slots are read when due, and waited for when no owner is
+    /// known: no lookup may ever ask for them on a connection of snapshots alone.
+    async fn scan_owner(
+        &self,
+        key: &str,
+        cluster: &Client,
+        again: bool,
+    ) -> Result<Arc<Shard<GlideNode>>, ScanEnd> {
+        let shards = &self.endpoint.shards;
+        let slot = slot_of(key);
+        if shards.owner(slot).is_none() {
+            shards.doubt();
+        }
+        // a scan that met a redirect does not wait out the pause between two reads: the scans of a pass are few
+        let due = if again {
+            shards.claim_now()
+        } else {
+            shards.claim()
+        };
+        if due {
+            shards
+                .load(&self.cluster_link, cluster, self.io_timeout)
+                .await;
+        }
+        shards
+            .owner(slot)
+            .ok_or(ScanEnd::Failed(StoreError::Unavailable))
+    }
+}
+
+/// Why a scan did not end.
+enum ScanEnd {
+    /// The server is not the one the scan began on, or may not be: another scan may be made.
+    Moved(StoreError),
+    /// The pass failed.
+    Failed(StoreError),
 }
 
 /// The names of the client spans, as the Valkey client library of semaphore records them.

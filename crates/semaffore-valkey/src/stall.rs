@@ -1,46 +1,276 @@
-//! A cluster client that stops following its cluster is made again.
+//! A client whose calls are not answered is made again.
 //!
-//! A primary that is silent (hung host, frozen process, dropped packets) keeps its connections open. The cluster
-//! client of GLIDE reads the slots again by asking its nodes, the silent one among them, with no bound on the answer
-//! (`glide-core` 0.3.0 gives `ClusterClientBuilder` no `response_timeout`, so `glide-core-engine` waits for ever), so
-//! neither its periodic check nor a `MOVED` moves it to the promoted replica. A new client has no connection to the
-//! silent node and reads the slots from those that answer. semaphore's library (`valkey-go`) closes a connection whose
-//! ping is not answered in `ConnWriteTimeout` and reads the slots again.
+//! A standalone connection that goes silent without closing is never dialled again by GLIDE: every command waits on
+//! the same socket, and only a new client has a new one. The cluster client reads the slots by asking its nodes, a
+//! silent one among them, with no bound on the answer (`glide-core` 0.3.0 gives `ClusterClientBuilder` no
+//! `response_timeout`, so `glide-core-engine` waits for ever), so neither its periodic check nor a `MOVED` moves it to
+//! the promoted replica. semaphore's library (`valkey-go`) closes a connection whose ping is not answered in
+//! `ConnWriteTimeout` and dials again.
 
-use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::Stall;
+use crate::{Client, Endpoint, Link, Owned, errors::is_no_primary};
 
 /// The unanswered calls that make a client be made again: one or two come of a slow moment. They are counted with no
-/// window, so a segment read once in an hour still gets there; strays that add up cost one new client.
+/// window, so a segment read once in an hour still gets there.
 const CALLS: u32 = 3;
 /// A call that was not answered for this long counts for [`CALLS`]: far past what a serving node takes, and the usage
 /// flush then needs one bound of its own, not three.
 const LONG: Duration = Duration::from_secs(5);
-/// The least time between two new clients: a new one needs the connect timeout (5 s) and the cluster may not have
-/// promoted a replica yet.
+/// The least time between two new clients: a new one needs the connect timeout and the cluster may not have promoted
+/// a replica yet.
 const PAUSE: Duration = Duration::from_secs(10);
 
+/// The unanswered calls of one client. Atomics, as a request reaches this.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+#[derive(Debug, Default)]
+pub(super) struct Stall {
+    count: AtomicU32,
+    /// A new client is being made.
+    running: AtomicBool,
+    /// When the last one was begun, in milliseconds after `epoch`, plus one; zero for never.
+    made: AtomicU64,
+    epoch: OnceLock<Instant>,
+}
+
 impl Stall {
+    /// Did a call that got no answer wait long enough to say something of the store? `bound` is the shortest bound of
+    /// a call (`lookupTimeout`). Half of it, not all: a call dropped at its deadline began a little after the deadline
+    /// was set. A call that its caller gave up sooner says nothing.
+    fn counts(waited: Duration, bound: Duration) -> bool {
+        waited >= bound.checked_div(2).unwrap_or_default()
+    }
+
+    /// The server answered: what was counted before says nothing of this connection.
+    pub(super) fn answered(&self) {
+        self.count.store(0, Ordering::Relaxed);
+    }
+
     /// Counts a call that was not answered after `waited`. True when the client is to be made again: the one caller
-    /// that gets it makes it.
-    pub(super) fn unanswered(&self, waited: Duration) -> bool {
-        let now = Instant::now();
-        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.count = seen
+    /// that gets it makes it, and calls [`Self::done`] after.
+    fn unanswered(&self, now: Instant, waited: Duration) -> bool {
+        let add = if waited >= LONG { CALLS } else { 1 };
+        let count = self
             .count
-            .saturating_add(if waited >= LONG { CALLS } else { 1 });
-        if seen.count < CALLS
-            || seen
-                .made
-                .is_some_and(|made| now.duration_since(made) < PAUSE)
-        {
+            .fetch_add(add, Ordering::Relaxed)
+            .saturating_add(add);
+        if count < CALLS || self.running.swap(true, Ordering::AcqRel) {
             return false;
         }
-        seen.count = 0;
-        seen.made = Some(now);
+        let epoch = *self.epoch.get_or_init(|| now);
+        let at = u64::try_from(now.saturating_duration_since(epoch).as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let made = self.made.load(Ordering::Relaxed);
+        if made != 0 && u128::from(at.saturating_sub(made)) < PAUSE.as_millis() {
+            self.running.store(false, Ordering::Release);
+            return false;
+        }
+        self.made.store(at, Ordering::Relaxed);
+        self.count.store(0, Ordering::Relaxed);
         true
+    }
+
+    fn done(&self) {
+        self.running.store(false, Ordering::Release);
+    }
+}
+
+/// The claim on the one client that is being made: given back however its task ends.
+struct Claim(Arc<Endpoint>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.stall.done();
+    }
+}
+
+/// What makes a client again. The store owns the task; it is ended with the store.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
+)]
+#[derive(Clone)]
+pub(super) struct Remaker {
+    pub(super) endpoint: Arc<Endpoint>,
+    pub(super) link: Link,
+    pub(super) name: String,
+    pub(super) task: Arc<Owned>,
+}
+
+/// The new client, `None` when it is not made within `bound`: GLIDE bounds each connection, not the whole connect of a
+/// cluster, whose read of the slots waits for ever on a silent node.
+async fn within<T>(bound: Duration, connect: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(bound, connect).await.ok()
+}
+
+impl Remaker {
+    /// Counts a call on `client` that was not answered, and makes the client again in a task of its own when there
+    /// were enough; no call waits for it, and the calls under way keep the client they took. A call on a client that
+    /// was replaced says nothing of the new one. A client that cannot connect is not taken: the old one stays.
+    pub(super) fn unanswered(&self, client: &Arc<Client>, waited: Duration, bound: Duration) {
+        if !Stall::counts(waited, bound) || !Arc::ptr_eq(client, &self.endpoint.client.load_full())
+        {
+            return;
+        }
+        // a call can be dropped outside a runtime
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if !self.endpoint.stall.unanswered(Instant::now(), waited) {
+            return;
+        }
+        let claim = Claim(Arc::clone(&self.endpoint));
+        let mut link = self.link.clone();
+        link.read_only_endpoint |= self.endpoint.read_only.load(Ordering::Relaxed);
+        let name = self.name.clone();
+        let old = Arc::clone(client);
+        self.task.keep(runtime.spawn(async move {
+            Self::make(&claim.0, &link, &name, &old).await;
+        }));
+    }
+
+    async fn make(endpoint: &Endpoint, link: &Link, name: &str, old: &Arc<Client>) {
+        // the connect of a cluster is the question for the slots, the seeds and the nodes, as at the start
+        let bound = match **old {
+            Client::Cluster(_) => link.connect_timeout.saturating_mul(3),
+            Client::Standalone(_) => link.connect_timeout,
+        };
+        let made = within(bound, async {
+            match **old {
+                Client::Cluster(_) => Box::pin(link.clone().cluster(false))
+                    .await
+                    .map(|client| Some(Client::Cluster(client))),
+                Client::Standalone(_) => {
+                    let made = Box::pin(link.clone().standalone(false)).await;
+                    // the address is served by a replica now: the client that says so for a request
+                    if made.as_ref().is_err_and(is_no_primary)
+                        && link.addresses.len() == 1
+                        && endpoint.to_static(link, name, Some(old), false).await
+                    {
+                        return Ok(None);
+                    }
+                    made.map(|client| Some(Client::Standalone(client)))
+                }
+            }
+        })
+        .await;
+        match made {
+            Some(Ok(Some(client))) => {
+                endpoint.client.store(Arc::new(client));
+                tracing::info!(connection = %name, "the valkey client was made again: calls had no answer");
+            }
+            Some(Ok(None)) => {}
+            Some(Err(_)) | None => {
+                tracing::warn!(connection = %name, "the valkey client could not be made again");
+            }
+        }
+    }
+}
+
+// the rules are not reachable through the public API
+#[cfg(test)]
+mod tests {
+    use super::{Stall, within};
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    const BOUND: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn the_rules_of_an_unanswered_call() {
+        struct Case {
+            name: &'static str,
+            /// Each call: seconds after the first, milliseconds waited, and whether the server answered instead.
+            calls: &'static [(u64, u64, bool)],
+            want: &'static [bool],
+        }
+        let cases = [
+            Case {
+                name: "three calls",
+                calls: &[(0, 100, false), (0, 100, false), (0, 100, false)],
+                want: &[false, false, true],
+            },
+            Case {
+                name: "one long call",
+                calls: &[(0, 5000, false)],
+                want: &[true],
+            },
+            Case {
+                name: "a call dropped just under its deadline counts",
+                calls: &[(0, 99, false), (0, 99, false), (0, 99, false)],
+                want: &[false, false, true],
+            },
+            Case {
+                name: "calls given up early say nothing",
+                calls: &[(0, 10, false), (0, 10, false), (0, 10, false)],
+                want: &[false, false, false],
+            },
+            Case {
+                name: "an answer starts the count again",
+                calls: &[
+                    (0, 100, false),
+                    (0, 100, false),
+                    (0, 0, true),
+                    (0, 100, false),
+                ],
+                want: &[false, false, false, false],
+            },
+            Case {
+                name: "no second client within the pause",
+                calls: &[(0, 5000, false), (9, 5000, false), (10, 100, false)],
+                want: &[true, false, true],
+            },
+        ];
+        for case in cases {
+            let stall = Stall::default();
+            let start = Instant::now();
+            let got: Vec<bool> = case
+                .calls
+                .iter()
+                .map(|&(at, waited, answered)| {
+                    let waited = Duration::from_millis(waited);
+                    if answered {
+                        stall.answered();
+                        return false;
+                    }
+                    let made = Stall::counts(waited, BOUND)
+                        && stall.unanswered(start + Duration::from_secs(at), waited);
+                    if made {
+                        stall.done();
+                    }
+                    made
+                })
+                .collect();
+            assert_eq!(got, case.want, "{}", case.name);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_never_returns_is_given_up() {
+        let got = within(BOUND, std::future::pending::<()>()).await;
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn one_client_is_made_at_a_time() {
+        let stall = Stall::default();
+        let start = Instant::now();
+        let long = Duration::from_secs(5);
+        let got = [
+            stall.unanswered(start, long),
+            stall.unanswered(start + Duration::from_secs(60), long),
+            {
+                stall.done();
+                stall.unanswered(start + Duration::from_secs(60), long)
+            },
+        ];
+        assert_eq!(got, [true, false, true]);
     }
 }

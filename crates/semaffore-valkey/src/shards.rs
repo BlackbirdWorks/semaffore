@@ -301,6 +301,11 @@ impl Shards {
         !recent && !self.loading.swap(true, Ordering::AcqRel)
     }
 
+    /// The claim of [`Self::claim`] with no pause after the last read; false while one runs.
+    pub(super) fn claim_now(&self) -> bool {
+        !self.loading.swap(true, Ordering::AcqRel)
+    }
+
     /// Reads the slots from the first that answers (the shards that are up, then the cluster client) and makes the
     /// shards of new primaries; those of known ones are kept, with their connections. No answer leaves the table as it
     /// was. Each send and each connect is bounded by `bound`.

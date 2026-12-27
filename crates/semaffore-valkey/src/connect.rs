@@ -17,8 +17,8 @@ use tokio::time::Instant;
 use super::Failure;
 use super::{
     CONNECT_RETRY, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_LOOKUP_TIMEOUT,
-    Endpoint, Link, Owned, RECONNECT_STRATEGY, Shards, Stall, TX_RECHECK_FIRST, Transaction,
-    ValkeyStore,
+    Endpoint, Link, Owned, RECONNECT_STRATEGY, Remaker, Shards, Stall, TX_RECHECK_FIRST,
+    Transaction, ValkeyStore,
 };
 use crate::{connector, dial, topology};
 
@@ -449,7 +449,6 @@ impl ValkeyStore {
             rebuild: tokio::sync::Mutex::new(()),
             shards: Shards::new(options.waiter()),
             stall: Stall::default(),
-            remake: Owned::default(),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
         // with several seeds the client tries each of them: a look at the first address alone would call a live
@@ -471,8 +470,15 @@ impl ValkeyStore {
             endpoint: Arc::clone(&endpoint),
             phases: Arc::clone(&phases),
         });
+        let remake = Remaker {
+            endpoint: Arc::clone(&endpoint),
+            link: cluster_link.clone(),
+            name: name.to_owned(),
+            task: Arc::default(),
+        };
         Ok(Self {
             name: name.to_owned(),
+            remake,
             endpoint,
             link,
             cluster_link,
@@ -503,6 +509,7 @@ impl ValkeyStore {
             connect_timeout,
             revival: Arc::default(),
             revive: Owned::default(),
+            client_id_refused: AtomicBool::new(false),
             waiter: options.waiter(),
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),

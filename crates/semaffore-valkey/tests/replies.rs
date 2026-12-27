@@ -4,6 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
+use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -59,11 +60,25 @@ struct Script {
     scan: Option<Vec<u8>>,
     /// How many `SSCAN`s arrived.
     scans: Arc<AtomicUsize>,
+    /// The replies to the next `SSCAN`s and `CLIENT ID`s, one each, before `scan` and the usual answer.
+    pages: Queue,
+    ids: Queue,
+    /// The cursors the `SSCAN`s asked.
+    cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
 }
 
 type Shared = Arc<Mutex<Script>>;
+
+type Queue = Arc<Mutex<VecDeque<String>>>;
+
+fn next_of(queue: &Queue) -> Option<String> {
+    queue
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pop_front()
+}
 
 struct Fake {
     port: u16,
@@ -244,6 +259,22 @@ fn hello(cluster: bool) -> String {
     )
 }
 
+/// The reply a row put in line for this `SSCAN` or `CLIENT ID`; the cursor of an `SSCAN` is noted.
+fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<String> {
+    match name {
+        "SSCAN" => {
+            let mut cursors = script
+                .cursors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cursors.extend(words.get(2).cloned());
+            next_of(&script.pages)
+        }
+        "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
+        _ => None,
+    }
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
@@ -270,6 +301,12 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
+            }
+            if let Some(reply) = queued_reply(&script, &name, &words) {
+                if socket.write_all(reply.as_bytes()).await.is_err() {
+                    return;
+                }
+                continue;
             }
             match lost_answer_reply(&script, &name) {
                 Some(LostAnswer::Close) => return,
@@ -1628,5 +1665,116 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
         };
         assert_eq!(arrived(&on_first), owned(true), "{}: first", case.name);
         assert_eq!(arrived(&on_second), owned(false), "{}: second", case.name);
+    }
+}
+
+fn page(cursor: &str, member: &str) -> String {
+    format!(
+        "*2\r\n${}\r\n{cursor}\r\n*1\r\n${}\r\n{member}\r\n",
+        cursor.len(),
+        member.len()
+    )
+}
+
+/// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
+/// page, three times in all, and a refusal of the command ends it at once.
+#[tokio::test]
+async fn a_scan_never_takes_a_cursor_to_another_server() {
+    const MOVED: &str = "-MOVED 1 127.0.0.1:1\r\n";
+    struct Row {
+        name: &'static str,
+        cluster: bool,
+        ids: &'static [&'static str],
+        pages: Vec<String>,
+        want: (
+            Result<Option<HashSet<String>>, StoreError>,
+            &'static [&'static str],
+        ),
+    }
+    let found = |members: &[&str]| Ok(Some(members.iter().map(|m| (*m).to_owned()).collect()));
+    let moved_once = || {
+        vec![
+            page("5", "ada"),
+            MOVED.to_owned(),
+            page("5", "bob"),
+            page("0", "cyd"),
+        ]
+    };
+    let same = &[":7\r\n"; 8];
+    let rows = [
+        Row {
+            name: "moved at the second page",
+            cluster: false,
+            ids: same,
+            pages: moved_once(),
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "moved at the second page, in a cluster",
+            cluster: true,
+            ids: same,
+            pages: moved_once(),
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "another connection at the second page",
+            cluster: false,
+            ids: &[":7\r\n", ":8\r\n", ":8\r\n", ":8\r\n"],
+            pages: vec![
+                page("5", "ada"),
+                page("0", "lost"),
+                page("5", "bob"),
+                page("0", "cyd"),
+            ],
+            want: (found(&["bob", "cyd"]), &["0", "5", "0", "5"]),
+        },
+        Row {
+            name: "moved every time",
+            cluster: false,
+            ids: same,
+            pages: vec![MOVED.to_owned(); 4],
+            want: (Err(StoreError::Protocol), &["0", "0", "0"]),
+        },
+        Row {
+            name: "a refusal at the second page",
+            cluster: false,
+            ids: same,
+            pages: vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
+            want: (Err(StoreError::WrongType), &["0", "5"]),
+        },
+        Row {
+            name: "a user that may not ask the connection id",
+            cluster: false,
+            ids: &["-NOPERM no\r\n"],
+            pages: vec![page("5", "ada"), page("0", "bob")],
+            want: (found(&["ada", "bob"]), &["0", "5"]),
+        },
+    ];
+    for row in rows {
+        let fake = Fake::start_as(row.cluster).await;
+        let cursors = Arc::new(Mutex::new(Vec::new()));
+        let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
+        fake.set(Script {
+            ids: queue(row.ids.iter().map(|id| (*id).to_owned()).collect()),
+            pages: queue(row.pages),
+            cursors: Arc::clone(&cursors),
+            ..Script::default()
+        });
+        let client = if row.cluster {
+            connected(store_in_cluster(fake.port, "").await).await
+        } else {
+            connected(store(fake.port, "").await).await
+        };
+        let got = client.members("k").await;
+        let sent = cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            (got, sent.iter().map(String::as_str).collect::<Vec<_>>()),
+            (row.want.0, row.want.1.to_vec()),
+            "{}",
+            row.name
+        );
     }
 }

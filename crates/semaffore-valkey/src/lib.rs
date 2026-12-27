@@ -54,8 +54,11 @@ pub use reply::{
 };
 pub use shards::{Node, Sent, Shard};
 pub use slots::{slot_groups, slot_of};
+use stall::{Remaker, Stall};
 pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
 
+/// The scans one pass makes of a set whose server changes under them.
+const SCAN_ATTEMPTS: u32 = 3;
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
 /// Default timeout of one lookup call (semaphore `DefaultLookupTimeout`).
@@ -120,14 +123,6 @@ impl Owned {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
-    }
-
-    fn running(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
     }
 
     async fn end(&self) {
@@ -196,6 +191,10 @@ pub struct ValkeyStore {
     revival: Arc<Revival>,
     /// The task of the last reconnect; ended with the store.
     revive: Owned,
+    /// Makes the client again when its calls are not answered; its task is ended with the store.
+    remake: Remaker,
+    /// The user may not run `CLIENT ID`: scans do without it, and it is not asked again.
+    client_id_refused: AtomicBool,
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
@@ -254,16 +253,6 @@ struct Shards {
     waiter: Arc<dyn Waiter>,
 }
 
-/// The unanswered calls of one cluster client, counted by [`stall`].
-#[derive(Default)]
-struct Stall(Mutex<Unanswered>);
-
-#[derive(Default)]
-struct Unanswered {
-    count: u32,
-    made: Option<Instant>,
-}
-
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
@@ -274,10 +263,8 @@ struct Endpoint {
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
     shards: Shards,
-    /// The unanswered calls of the cluster client.
+    /// The unanswered calls of the client.
     stall: Stall,
-    /// The task that makes the cluster client again.
-    remake: Owned,
 }
 
 impl Endpoint {
@@ -354,7 +341,7 @@ impl ValkeyStore {
             &self.reload,
             &self.revive,
             &self.retry,
-            &self.endpoint.remake,
+            &self.remake.task,
         ] {
             owned.end().await;
         }

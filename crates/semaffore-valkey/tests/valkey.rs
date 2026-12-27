@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::watch_pass;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::process::Command as Process;
 use std::sync::Arc;
@@ -4085,4 +4085,299 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
     assert!(followed, "the store did not follow the new primary");
     assert_eq!(replica.cli(&["GET", count]), written.to_string());
     victim.signal("unpause");
+}
+
+/// What a [`Proxy`] does to what it carries.
+#[derive(Default)]
+struct Wire {
+    /// Connections made before the last silencing carry nothing more, and are not closed.
+    silenced: std::sync::atomic::AtomicUsize,
+    /// The `SSCAN`s that went to any node behind proxies sharing this.
+    scans: std::sync::atomic::AtomicUsize,
+    /// Run once, before the `SSCAN` with this number is passed on.
+    hand_over: std::sync::Mutex<Option<(usize, Box<dyn FnOnce() + Send>)>>,
+}
+
+/// A TCP proxy in front of one server, so that a test can act on the wire.
+struct Proxy {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Proxy {
+    async fn start(to: u16, wire: Arc<Wire>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let Ok(server) = tokio::net::TcpStream::connect(("127.0.0.1", to)).await else {
+                    continue;
+                };
+                let born = wire.silenced.load(std::sync::atomic::Ordering::SeqCst);
+                let (client_read, client_write) = client.into_split();
+                let (server_read, server_write) = server.into_split();
+                tokio::spawn(pump(client_read, server_write, born, Arc::clone(&wire)));
+                tokio::spawn(pump(server_read, client_write, born, Arc::clone(&wire)));
+            }
+        });
+        Self { port, task }
+    }
+}
+
+async fn pump(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    born: usize,
+    wire: Arc<Wire>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut chunk = vec![0_u8; 65536];
+    while let Ok(n @ 1..) = from.read(&mut chunk).await {
+        let bytes = chunk.get(..n).unwrap_or_default();
+        if wire.silenced.load(SeqCst) != born {
+            continue;
+        }
+        if bytes.windows(5).any(|word| word == b"SSCAN") {
+            let page = wire.scans.fetch_add(1, SeqCst) + 1;
+            let due = wire
+                .hand_over
+                .lock()
+                .unwrap()
+                .take_if(|(at, _)| *at == page);
+            if let Some((_, run)) = due {
+                tokio::task::spawn_blocking(run).await.unwrap();
+            }
+        }
+        if to.write_all(bytes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A standalone connection that goes silent and stays open is replaced: the snapshot follows the store again and the
+/// writes arrive, each once (issue #369).
+#[tokio::test]
+async fn a_silent_standalone_connection_is_replaced() {
+    let server = Server::start("mute").await;
+    let wire = Arc::new(Wire::default());
+    let proxy = Proxy::start(server.port, Arc::clone(&wire)).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    server.cli(&["SADD", "held", "alice"]);
+    let add = [vec!["INCR".to_owned(), "count".to_owned()]];
+    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+
+    wire.silenced
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    server.cli(&["SADD", "held", "bob"]);
+    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let mut written = 1_u64;
+    let followed = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let read = store.members("held").await == Ok(Some(both.clone()));
+            let ok = store.transaction(&add).await == Ok(vec![None]);
+            written += u64::from(ok);
+            read && ok
+        },
+    )
+    .await;
+    assert!(followed, "the silent connection was never replaced");
+    assert_eq!(server.cli(&["GET", "count"]), written.to_string());
+}
+
+/// A cluster of three primaries with a replica each, every node behind a proxy that the clients are told to use.
+async fn proxied_cluster(tag: &str, wire: &Arc<Wire>) -> Vec<(Server, Proxy)> {
+    let mut nodes = Vec::new();
+    for i in 0..6 {
+        let (port, bus) = (free_port(), free_port().to_string());
+        let proxy = Proxy::start(port, Arc::clone(wire)).await;
+        let seen = proxy.port.to_string();
+        let server = Server::start_with(
+            &format!("{tag}{i}"),
+            port,
+            &[
+                "--cluster-enabled",
+                "yes",
+                "--cluster-announce-ip",
+                "127.0.0.1",
+                "--cluster-announce-port",
+                &seen,
+                "--cluster-announce-bus-port",
+                &bus,
+                "--cluster-port",
+                &bus,
+                "--cluster-config-file",
+                "/tmp/nodes.conf",
+                "--cluster-node-timeout",
+                "3000",
+            ],
+            &[],
+        )
+        .await;
+        nodes.push((server, proxy));
+    }
+    let addresses: Vec<String> = nodes.iter().map(|(server, _)| server.address()).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(addresses.iter().map(String::as_str));
+    create.extend(["--cluster-replicas", "1", "--cluster-yes"]);
+    // the proxies run on this runtime, and the nodes talk to each other through them
+    let first = nodes.first().unwrap().0.id.clone();
+    let port = nodes.first().unwrap().0.port.to_string();
+    let args: Vec<String> = create.iter().map(|a| (*a).to_owned()).collect();
+    let out = tokio::task::spawn_blocking(move || {
+        let mut all = vec!["exec", &first, "valkey-cli", "-p", &port];
+        all.extend(args.iter().map(String::as_str));
+        docker(&all)
+    })
+    .await
+    .unwrap();
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let ok = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(60),
+        async || {
+            nodes.iter().all(|(server, _)| {
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                let role = server.cli(&["INFO", "replication"]);
+                info.contains("cluster_state:ok")
+                    && info.contains("cluster_known_nodes:6")
+                    && (role.contains("role:master") || role.contains("master_link_status:up"))
+            })
+        },
+    )
+    .await;
+    assert!(ok, "cluster not ok");
+    nodes
+}
+
+/// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
+/// misses a member (issue #368).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_whose_slot_changes_server_holds_every_member() {
+    for migrate in [false, true] {
+        let wire = Arc::new(Wire::default());
+        let nodes = proxied_cluster(if migrate { "moved" } else { "failed" }, &wire).await;
+        let key = default_key("", "big", semaffore_config::Layout::Set);
+        let slot = slot_of(&key);
+        let listing = nodes.first().unwrap().0.cli(&["CLUSTER", "NODES"]);
+        let rows: Vec<Vec<&str>> = listing
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let owns = |row: &&Vec<&str>| {
+            row.get(2).is_some_and(|flags| flags.contains("master"))
+                && row.get(8).is_some_and(|range| {
+                    let (low, high) = range.split_once('-').unwrap();
+                    (low.parse().unwrap()..=high.parse().unwrap()).contains(&slot)
+                })
+        };
+        let owner = rows.iter().find(owns).unwrap();
+        let replica = rows.iter().find(|row| row.get(3) == owner.first()).unwrap();
+        let other = rows
+            .iter()
+            .find(|row| {
+                row.get(2).is_some_and(|flags| flags.contains("master"))
+                    && row.first() != owner.first()
+            })
+            .unwrap();
+        // the listing names each node by the port of its proxy
+        let node_of = |row: &[&str]| {
+            let address = row.get(1).unwrap().split('@').next().unwrap();
+            let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
+            let (server, _) = nodes.iter().find(|(_, proxy)| proxy.port == port).unwrap();
+            (server.id.clone(), server.port.to_string())
+        };
+        let (from, to, standby) = (node_of(owner), node_of(other), node_of(replica));
+        let run = |node: &(String, String), args: &[&str]| {
+            let mut all = vec!["exec", &node.0, "valkey-cli", "-p", &node.1];
+            all.extend_from_slice(args);
+            docker(&all)
+        };
+        run(
+            &from,
+            &[
+                "EVAL",
+                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+                "1",
+                &key,
+            ],
+        );
+        assert_eq!(run(&from, &["WAIT", "1", "10000"]), "1");
+        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+        let seeds: Vec<String> = nodes
+            .iter()
+            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+            .collect();
+        let store = connect(&seeds, "", &GlideOptions::default()).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await);
+
+        let (slot_text, key_text) = (slot.to_string(), key.clone());
+        let (from_id, to_id) = (
+            (*owner.first().unwrap()).to_owned(),
+            (*other.first().unwrap()).to_owned(),
+        );
+        let hand_over = move || {
+            let run = |node: &(String, String), args: &[&str]| {
+                let mut all = vec!["exec", &node.0, "valkey-cli", "-p", &node.1];
+                all.extend_from_slice(args);
+                docker(&all)
+            };
+            if migrate {
+                run(
+                    &to,
+                    &["CLUSTER", "SETSLOT", &slot_text, "IMPORTING", &from_id],
+                );
+                run(
+                    &from,
+                    &["CLUSTER", "SETSLOT", &slot_text, "MIGRATING", &to_id],
+                );
+                run(
+                    &from,
+                    &["MIGRATE", "127.0.0.1", &to.1, &key_text, "0", "60000"],
+                );
+                run(&to, &["CLUSTER", "SETSLOT", &slot_text, "NODE", &to_id]);
+                run(&from, &["CLUSTER", "SETSLOT", &slot_text, "NODE", &to_id]);
+            } else {
+                run(&standby, &["CLUSTER", "FAILOVER"]);
+                // the proxies are not held up by this: it runs on a thread of the blocking pool
+                for _ in 0..600 {
+                    if run(&from, &["INFO", "replication"]).contains("role:slave") {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                panic!("the replica was not promoted");
+            }
+        };
+        *wire.hand_over.lock().unwrap() = Some((3, Box::new(hand_over)));
+
+        let mut read = None;
+        let complete = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(30),
+            async || {
+                read = store.members(&key).await.ok().flatten();
+                read.is_some()
+            },
+        )
+        .await;
+        assert!(complete, "migrate {migrate}: the set was never read");
+        assert!(wire.hand_over.lock().unwrap().is_none(), "no hand-over");
+        let missing = all.difference(&read.unwrap()).count();
+        assert_eq!(missing, 0, "migrate {migrate}");
+    }
 }
