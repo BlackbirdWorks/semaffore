@@ -105,8 +105,8 @@ impl LastServed {
         self.record().map(|record| record.place)
     }
 
-    /// Are `keys` the ones that the content was last committed under, in whatever order? Nothing that was never
-    /// committed counts as committed without keys.
+    /// Are `keys` the ones that the content was last committed under, in whatever order? What was never committed counts
+    /// as committed without keys.
     pub(super) fn committed_under(&self, keys: &[ApiKey]) -> bool {
         let committed = self
             .record()

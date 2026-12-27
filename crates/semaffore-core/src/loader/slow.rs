@@ -400,7 +400,19 @@ impl Reads {
                         ANSWERED
                     }
                     Err(SourceError::Throttled) => REFUSED,
-                    Err(_) => FAILED,
+                    Err(
+                        SourceError::NotFound
+                        | SourceError::BadKey
+                        | SourceError::TooLarge
+                        | SourceError::Empty
+                        | SourceError::RootUnavailable
+                        | SourceError::Denied
+                        | SourceError::Unseen { .. }
+                        | SourceError::Failed { .. }
+                        | SourceError::StillRunning(_)
+                        | SourceError::StartCut
+                        | SourceError::NotStarted,
+                    ) => FAILED,
                 };
                 answer
             })
@@ -496,8 +508,11 @@ impl Reads {
         let flight = self.flights.get(id)?;
         let (expired, set_file) = (Arc::clone(&flight.expired), flight.set_file);
         loop {
+            // looked at once: a bound that closes after this look still wakes the wait below, which would else not watch
+            // it and see nothing of it
+            let bound_over = expired.is_closed();
             let others = self.start_timeout.is_some()
-                && expired.is_closed()
+                && bound_over
                 && (*self.answered_at_start.of(set_file)
                     || self.flights.iter().any(|(other, flight)| {
                         other != id && flight.set_file == set_file && flight.answered()
@@ -512,7 +527,7 @@ impl Reads {
                 answer = &mut flight.task => return Some(answer_of(Some(answer))),
                 () = freed.notified() => {}
                 // no permit is ever added: this ends when the read closes it
-                _ = expired.acquire(), if !expired.is_closed() => {}
+                _ = expired.acquire(), if !bound_over => {}
             }
             self.fill(status);
         }
