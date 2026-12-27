@@ -136,6 +136,18 @@ impl Owned {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
+    /// Wait for the task to end by itself. Dropping this wait leaves the task running.
+    async fn finish(&self) {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+    }
+
     async fn end(&self) {
         let task = self
             .0

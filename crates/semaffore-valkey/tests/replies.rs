@@ -1092,6 +1092,48 @@ async fn an_unanswered_retentions_note_is_tried_once_and_takes_no_time_from_a_fl
     }
 }
 
+/// A relay whose only flush is the one at shutdown still sends its retentions note: that flush waits for it, within
+/// `drainTimeout`. Here the node never answers it, so the wait ends when the write of it fails.
+#[tokio::test]
+async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
+    let fake = Fake::start().await;
+    let script = Script {
+        mute_note: true,
+        ..Script::default()
+    };
+    fake.set(script.clone());
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = store_at_with(&[fake.port], timeouts, "", &GlideOptions::default()).await;
+    let store = connected(store).await;
+    let log = capture_logs();
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let ledger = Arc::new(UsageLedger::new());
+    ledger
+        .retain("s", std::iter::once("a"))
+        .count("a", USAGE_NOW);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(sink),
+        FlushSettings::default(),
+    );
+    let (_stop, stopped) = tokio::sync::watch::channel(true);
+    flusher.run(&ManualWaiter::new(), stopped).await;
+    assert_eq!(script.notes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        log.lines_with("cannot write its retentions note"),
+        1,
+        "{}",
+        log.text()
+    );
+}
+
 /// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal
 /// by the access rules gives the attempt up as not applied; any other error keeps it open.
 #[tokio::test]

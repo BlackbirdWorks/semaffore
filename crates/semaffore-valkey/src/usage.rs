@@ -383,7 +383,7 @@ impl ValkeyUsageSink {
 impl ValkeyUsageSink {
     /// Starts the write of the retentions note, so that a reader learns the retentions from the store (Go
     /// `announceOnce`): one `SET` with no expiry, tried once for the connection, a failure told once. No flush waits for
-    /// it. It is started only once the store has answered a transaction (Go probes the store first), so an outage does
+    /// it but the one at shutdown ([`UsageSink::finish`]). It is started only once the store has answered a transaction (Go probes the store first), so an outage does
     /// not spend the one try.
     fn announce(&self, now: i64) {
         if !self.announce.swap(false, Ordering::Relaxed) {
@@ -517,6 +517,10 @@ impl UsageSink for ValkeyUsageSink {
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         Box::pin(self.write(records, index, Some(deadline)))
+    }
+
+    fn finish(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.note.finish())
     }
 
     fn abandon(&self, attempt: AttemptId) {

@@ -581,7 +581,11 @@ impl Flusher {
         }
         // the drain window bounds the last flush and so the shares of it (Go `flushLast`: the context of Stop)
         let window = self.settings.drain_timeout;
-        let last = self.flush_within(waiter, self.settings.timeout.min(window));
+        let last = async {
+            self.flush_within(waiter, self.settings.timeout.min(window))
+                .await;
+            self.sink.finish().await;
+        };
         let _ = tokio::time::timeout(window, last).await;
     }
 
