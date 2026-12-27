@@ -13,10 +13,9 @@ use tokio::time::Instant;
 
 use crate::Stall;
 
-/// The unanswered calls that make a client be made again: one or two come of a slow moment.
+/// The unanswered calls that make a client be made again: one or two come of a slow moment. They are counted with no
+/// window, so a segment read once in an hour still gets there; strays that add up cost one new client.
 const CALLS: u32 = 3;
-/// The time they are counted in: room for three calls of the longest default bound (the usage flush, 30 seconds).
-const WINDOW: Duration = Duration::from_secs(120);
 /// A call that was not answered for this long counts for [`CALLS`]: far past what a serving node takes, and the usage
 /// flush then needs one bound of its own, not three.
 const LONG: Duration = Duration::from_secs(5);
@@ -30,13 +29,6 @@ impl Stall {
     pub(super) fn unanswered(&self, waited: Duration) -> bool {
         let now = Instant::now();
         let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if seen
-            .first
-            .is_none_or(|first| now.duration_since(first) > WINDOW)
-        {
-            seen.first = Some(now);
-            seen.count = 0;
-        }
         seen.count = seen
             .count
             .saturating_add(if waited >= LONG { CALLS } else { 1 });
@@ -48,7 +40,6 @@ impl Stall {
             return false;
         }
         seen.count = 0;
-        seen.first = None;
         seen.made = Some(now);
         true
     }

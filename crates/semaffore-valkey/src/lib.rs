@@ -261,7 +261,6 @@ struct Stall(Mutex<Unanswered>);
 #[derive(Default)]
 struct Unanswered {
     count: u32,
-    first: Option<Instant>,
     made: Option<Instant>,
 }
 
