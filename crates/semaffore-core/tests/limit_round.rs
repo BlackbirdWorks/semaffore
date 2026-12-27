@@ -1880,7 +1880,7 @@ async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it()
     );
     let files = Arc::clone(&rig.files);
     let status = Arc::clone(&rig.status);
-    let ender = wait_until(
+    let start_end = wait_until(
         Duration::from_millis(1),
         Duration::from_secs(60),
         async || {
@@ -1896,7 +1896,7 @@ async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it()
     );
     tokio::select! {
         _ = rig.pass() => {}
-        ended = ender => assert!(ended, "the start never ended"),
+        ended = start_end => assert!(ended, "the start never ended"),
     }
     assert_eq!(flags_of_x(&rig), None, "at the start deadline");
     bounded_pass(&mut rig, &bound).await;
