@@ -336,11 +336,28 @@ impl Variations {
     /// The value of a variation.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
-        let at = self
-            .0
-            .binary_search_by(|(held, _)| held.as_str().cmp(name))
-            .ok()?;
+        let at = self.position(name)?;
         self.0.get(at).map(|(_, value)| value)
+    }
+
+    /// The place of a variation in the order of [`Self::iter`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use semaffore_config::Variations;
+    ///
+    /// let variations = Variations::from(BTreeMap::from([("b".to_owned(), 2.into()), ("a".to_owned(), 1.into())]));
+    /// assert_eq!(variations.position("b"), Some(1));
+    /// assert_eq!(variations.position("c"), None);
+    /// ```
+    #[must_use]
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.0
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+            .ok()
     }
 
     /// Whether a variation has this name.
