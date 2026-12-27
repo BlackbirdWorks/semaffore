@@ -7,7 +7,9 @@
 //! segments file, whichever flag sets list it ([`Segments::watch_pass_lines`]); the metadata table is the file's too.
 
 use super::BreakerState;
+use super::gate::Gate;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -79,6 +81,10 @@ pub struct ConnState {
     unknown: [AtomicU64; 5],
     /// Changes of the breakers into the closed, open and half open state.
     transitions: [AtomicU64; 3],
+    /// The cap on the lookup calls of this connection, made by the first miss when one is configured.
+    cap: OnceLock<Gate>,
+    /// Lookups refused by the cap.
+    refused: AtomicU64,
     /// The name of the connection, for [`LookupTimer`]: copied without an allocation.
     name: Arc<str>,
     /// See [`ConnStates::time_lookups`].
@@ -160,6 +166,19 @@ impl ConnState {
             UnknownReason::Unanswered => unanswered,
         }
         .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The cap of this connection, of `limit` calls; the first limit asked for stands.
+    pub(super) fn cap(&self, limit: NonZeroUsize) -> &Gate {
+        self.cap.get_or_init(|| Gate::new(limit.get()))
+    }
+
+    pub(super) fn count_refused(&self) {
+        self.refused.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn refused_count(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
     }
 
     pub(super) fn count_transition(&self, entered: BreakerState) {

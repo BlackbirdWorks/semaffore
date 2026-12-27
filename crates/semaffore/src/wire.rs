@@ -1015,7 +1015,8 @@ pub(crate) fn segment_setup(
     SegmentSetup {
         states: ConnStates::default(),
         call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
-            .with_breaker(breaker_tuning(bootstrap)),
+            .with_breaker(breaker_tuning(bootstrap))
+            .with_concurrency(concurrency_limit(bootstrap)),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),
@@ -1068,6 +1069,17 @@ fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
             .and_then(|b| b.cooldown)
             .map(semaffore_config::Duration::get),
     ))
+}
+
+/// `segments.resolver.default.concurrency.limit`; `None`, no cap, when unset or 0.
+fn concurrency_limit(bootstrap: &Bootstrap) -> Option<NonZeroUsize> {
+    let limit = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default)
+        .and_then(|d| d.concurrency)
+        .and_then(|c| c.limit)?;
+    NonZeroUsize::new(usize::try_from(limit).unwrap_or(0))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.

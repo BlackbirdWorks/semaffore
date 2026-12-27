@@ -10,6 +10,7 @@ mod breaker;
 mod build;
 mod call;
 mod flight;
+mod gate;
 mod info;
 mod inline;
 mod lru;
@@ -309,12 +310,21 @@ struct LookupSegment {
     oversize: OversizeLog,
 }
 
-/// A lookup segment whose breaker refused, for the span of the lookups.
+/// A lookup segment whose lookups were refused, for the span of the lookups.
 #[derive(Debug)]
 struct Refused {
     segment: String,
     connection: String,
-    why: breaker::Refusal,
+    why: Why,
+}
+
+/// Why the store was not asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// The breaker of the segment, as it was at the refusal.
+    Open(breaker::Refusal),
+    /// The connection had this many calls out, its cap.
+    Capped(usize),
 }
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
@@ -727,7 +737,7 @@ pub struct MetaStatus {
 pub struct Prefetched {
     answers: Answers,
     tally: SegmentTally,
-    /// The segments that an open breaker refused; kept only when the lookups are traced.
+    /// The segments whose lookups an open breaker or the cap refused; kept only when the lookups are traced.
     refused: Vec<Refused>,
 }
 
