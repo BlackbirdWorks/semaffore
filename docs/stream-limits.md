@@ -27,6 +27,11 @@ to another relay one by one. WebSocket connections are closed with code 1001.
 `/info` on the ops listener shows the counts under `streams`. With OpenTelemetry metrics on, the counts are the
 `semaphore.streams.*` metrics. There is no Prometheus endpoint.
 
+`streams.websocketClosed` in `/info` counts the WebSocket clients closed for a full queue (`queueFull`), a write that
+timed out (`writeTimeouts`) or a write that failed (`writeErrors`).
+
+A route that is off answers 404 as an unknown path does: no key is checked and no body is read.
+
 ## Example
 
 ```yaml
