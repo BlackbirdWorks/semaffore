@@ -620,9 +620,9 @@ impl Rig {
     }
 
     /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, which is also
-    /// half of the start. Only the waits of the least bound of a read (5 s) or less ever end.
-    fn start_timed(double: &Arc<Double>) -> Self {
-        let reads: Arc<dyn Waiter> = Arc::new(ShortWaits);
+    /// half of the start. `reads` measures it, so it ends at a tick only.
+    fn start_timed(double: &Arc<Double>, reads: &Arc<ManualWaiter>) -> Self {
+        let reads: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(reads);
         let reads = (Some((reads, u64::MAX)), Some(START));
         Self::start_set_up(&[Arc::clone(double)], &[0], None, None, reads)
     }
@@ -9989,18 +9989,8 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
 
 const START: Duration = Duration::from_secs(60);
 
-/// A paused clock on which only the short waits pass.
-struct ShortWaits;
-
-impl Waiter for ShortWaits {
-    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        if delay <= Duration::from_secs(5) {
-            Box::pin(std::future::ready(()))
-        } else {
-            Box::pin(std::future::pending())
-        }
-    }
-}
+/// Half of `START`: how long the start waits for a flag set file that hangs.
+const SET_FILE_BOUND: Duration = Duration::from_secs(30);
 
 /// 100 flag set files, each with a flag file of its own; `x.yaml` is not one of them.
 fn hundred_sets() -> Arc<Double> {
@@ -10014,30 +10004,60 @@ fn hundred_sets() -> Arc<Double> {
     double
 }
 
-/// A flag set file that hangs at start is left once it is the only read of a flag set file that the pass still waits
-/// for and it ran for the least bound of a read: the other flag sets do not wait for half of the start. It is served
-/// when its file answers.
+/// A flag set file that hangs at start is waited for until half of the start, also when every other flag set file has
+/// answered, so a file that is only slow is served with the first ready answer. At the bound the 99 others are served.
 #[tokio::test(flavor = "multi_thread")]
-async fn one_hung_set_file_among_100_does_not_hold_the_others_back() {
+async fn one_hung_set_file_among_100_is_waited_for_to_its_bound() {
+    struct Case {
+        name: &'static str,
+        hung: &'static str,
+        answers_in_time: bool,
+    }
+    let case = |name, hung, answers_in_time| Case {
+        name,
+        hung,
+        answers_in_time,
+    };
     let cases = [
-        ("the first file of the listing", "sets/100.yaml"),
-        ("a file in the middle", "sets/150.yaml"),
-        ("the last file", "sets/199.yaml"),
+        case("the first file of the listing", "sets/100.yaml", false),
+        case("a file in the middle", "sets/150.yaml", false),
+        case("the last file", "sets/199.yaml", false),
+        case("it answers before the bound", "sets/150.yaml", true),
     ];
-    for (name, hung) in cases {
+    for case in cases {
+        let name = case.name;
         let double = hundred_sets();
         *double
             .slow_read
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hung);
-        let rig = Rig::start_timed(&double);
+            .unwrap_or_else(PoisonError::into_inner) = Some(case.hung);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
-        rig.passes(1).await;
-        assert_eq!(rig.registry.load().sets().count(), 99, "{name}");
+        let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            answered_under(&double, "sets/") == 99 && !reads.delays().is_empty()
+        });
+        assert!(others.await, "{name}: the 99 others answer");
+        run_until_idle().await;
+        assert_eq!(reads.delays(), [SET_FILE_BOUND], "{name}");
+        assert_eq!(rig.status.passes(), 0, "{name}");
+        assert_eq!(rig.registry.load().sets().count(), 0, "{name}");
 
-        double.slow_gate.add_permits(1);
-        rig.tick_until(name, || rig.registry.load().sets().count() == 100)
-            .await;
+        let first = if case.answers_in_time {
+            double.slow_gate.add_permits(1);
+            100
+        } else {
+            reads.tick();
+            99
+        };
+        rig.passes(1).await;
+        assert_eq!(rig.registry.load().sets().count(), first, "{name}");
+
+        if !case.answers_in_time {
+            double.slow_gate.add_permits(1);
+            rig.tick_until(name, || rig.registry.load().sets().count() == 100)
+                .await;
+        }
         rig.stopped().await;
     }
 }
@@ -10054,8 +10074,8 @@ fn answered_under(double: &Double, prefix: &str) -> usize {
         .count()
 }
 
-/// A store that is slow for the flag set files, and not for one of them alone, loses no flag set from the first pass:
-/// each read answers after the least bound of a read, one after another, and every one of them is waited for.
+/// A store that is slow for the flag set files loses no flag set from the first pass: the reads answer one after
+/// another, within their bound, and every one of them is waited for.
 #[tokio::test]
 async fn flag_set_files_that_are_all_slow_are_waited_for() {
     let cases = [
@@ -10073,7 +10093,8 @@ async fn flag_set_files_that_are_all_slow_are_waited_for() {
             .slow_prefix
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(slow);
-        let rig = Rig::start_timed(&double);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
         let full = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
             double.held_reads.load(Ordering::SeqCst) == 8
@@ -10135,8 +10156,14 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers() {
             .slow_read
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(case.hung);
-        let rig = Rig::start_timed(&double);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_timed(&double, &reads);
         rig.status.bootstrapped();
+        let other = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            answered_under(&double, "sets/") == 1 && !reads.delays().is_empty()
+        });
+        assert!(other.await, "{}: the other file answers", case.name);
+        reads.tick();
         rig.passes(1).await;
         assert_eq!(rig.serves("n"), Some(case.meanwhile), "{}", case.name);
 

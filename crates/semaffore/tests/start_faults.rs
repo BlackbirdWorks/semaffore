@@ -547,8 +547,8 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
         sets: usize,
         hung: &'static str,
         timeout: Duration,
-        // the seconds the relay may be ready in: a flag set file that nothing else is waited for with is left at the
-        // least bound of a read, a flag file or segments file at a quarter of the start
+        // the seconds the relay may be ready in: a flag set file is left at half of the start, a flag file or
+        // segments file at a quarter
         ready: (u64, u64),
     }
     let cases = [
@@ -557,21 +557,21 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             sets: 100,
             hung: "sets/s000.yaml",
             timeout: START,
-            ready: (5, 6),
+            ready: (30, 31),
         },
         Case {
             name: "the last flag set file",
             sets: 100,
             hung: "sets/s099.yaml",
             timeout: START,
-            ready: (5, 6),
+            ready: (30, 31),
         },
         Case {
             name: "the second of two flag set files",
             sets: 2,
             hung: "sets/s001.yaml",
             timeout: START,
-            ready: (5, 6),
+            ready: (30, 31),
         },
         Case {
             name: "a flag set file in the middle, a short start",
@@ -585,7 +585,7 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             sets: 400,
             hung: "sets/s007.yaml",
             timeout: START,
-            ready: (5, 6),
+            ready: (30, 31),
         },
         Case {
             name: "a flag file",
@@ -717,7 +717,7 @@ fn whole_cases() -> [Whole; 7] {
             takes: 35,
             block: false,
             ahead: true,
-            looks: &[(20, &[2], true), (36, &[1, 2], true)],
+            looks: &[(20, &[], false), (36, &[1, 2], true)],
         },
         Whole {
             name: "the flags block, the second file cut at the deadline",
