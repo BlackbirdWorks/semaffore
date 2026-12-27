@@ -44,6 +44,8 @@ struct Files {
     /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
     throttled: Mutex<BTreeSet<String>>,
     hung: Mutex<BTreeSet<String>>,
+    /// The reads of hung keys that were asked for.
+    waiting_reads: AtomicU64,
 }
 
 #[cfg(test)]
@@ -141,6 +143,7 @@ impl Source for Shared {
             }
             let hangs = self.0.hung.lock().unwrap().contains(key);
             if hangs {
+                self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 std::future::pending::<()>().await;
             }
             if self.0.failing.lock().unwrap().contains(key) {
@@ -1707,6 +1710,26 @@ fn flags_of_x(rig: &Rig) -> Option<usize> {
     sets.find(|set| set.name == "x").map(|set| set.flags.len())
 }
 
+/// One pass in which the reads that do not end reach their time bound: the bound is ticked from the moment the store
+/// holds such a read until the pass ends.
+async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
+    let files = Arc::clone(&rig.files);
+    let ticks = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(60),
+        async || {
+            if files.waiting_reads.load(Ordering::SeqCst) > 0 {
+                bound.tick();
+            }
+            false
+        },
+    );
+    tokio::select! {
+        _ = rig.pass() => {}
+        _ = ticks => panic!("the pass never ended"),
+    }
+}
+
 /// A keyed flag set that was served and turns public is served without a file that is slow, as semaphore serves it:
 /// it was served before, so it does not wait for every file to be read once.
 #[tokio::test]
@@ -1733,17 +1756,6 @@ async fn a_served_keyed_set_that_turns_public_does_not_wait_for_a_slow_file() {
         "flagsets/x.yaml",
         &format!("name: x\npublic: true\n{flags}"),
     );
-    let waits = bound.waits();
-    let ticked = async {
-        let waited = wait_until(
-            Duration::from_millis(1),
-            Duration::from_secs(60),
-            async || bound.waits() > waits,
-        )
-        .await;
-        assert!(waited, "the slow read is bounded");
-        bound.tick();
-    };
-    tokio::join!(rig.pass(), ticked);
+    bounded_pass(&mut rig, &bound).await;
     assert_eq!(flags_of_x(&rig), Some(1), "served without the slow file");
 }
