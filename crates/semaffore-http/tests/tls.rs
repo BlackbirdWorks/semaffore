@@ -1371,11 +1371,10 @@ mod rows {
             }
         })
         .await;
-        assert!(
-            began.elapsed() >= semaffore_http::STREAM_WRITE_TIMEOUT,
-            "{:?}",
-            began.elapsed()
-        );
+        // virtual time: the limit of one write, with room for what the sockets still take meanwhile
+        let cut = began.elapsed();
+        let limit = semaffore_http::STREAM_WRITE_TIMEOUT;
+        assert!(cut >= limit && cut <= limit * 3, "{cut:?}");
     }
 
     /// A client that takes something within each limit keeps its stream, however long the backlog of TLS stays.

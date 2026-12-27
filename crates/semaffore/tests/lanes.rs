@@ -32,8 +32,6 @@ const KEYED_SET: &str = "name: x\nflags:\n  - key: f.yaml\n";
 const SET: &str = "name: x\npublic: true\nflags:\n  - key: f.yaml\n";
 const ONE: &str = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
 const TWO: &str = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\ntwo:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-/// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
-const GUARD: Duration = Duration::from_secs(60);
 const SEGMENTS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
 /// API keys, in base64.
@@ -6620,7 +6618,7 @@ fn start_bound_falls(status: &Arc<Status>) -> bool {
     let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
         Arc::clone(status),
         signal,
-        GUARD,
+        START,
         &waiter
     ));
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -8126,7 +8124,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
         Arc::clone(&rig.status),
         signal,
-        GUARD,
+        START,
         &waiter
     ));
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());

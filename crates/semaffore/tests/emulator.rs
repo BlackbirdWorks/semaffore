@@ -96,7 +96,7 @@ impl Emulator {
                 .is_ok_and(|r| r.status().is_success())
         })
         .await;
-        assert!(healthy, "emulator not healthy in 60 s");
+        assert!(healthy, "emulator not healthy within TEST_TIMEOUT");
         emulator
     }
 

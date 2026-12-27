@@ -92,6 +92,6 @@ pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) ->
             == "PONG"
     })
     .await;
-    assert!(ready, "valkey not ready in 60 s");
+    assert!(ready, "valkey not ready within TEST_TIMEOUT");
     (container, port)
 }

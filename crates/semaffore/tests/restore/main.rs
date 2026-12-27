@@ -41,8 +41,6 @@ use semaffore_testhelpers::{
 };
 use tokio::sync::watch;
 
-/// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
-const GUARD: Duration = Duration::from_secs(60);
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {

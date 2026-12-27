@@ -61,7 +61,10 @@ impl Relay {
                 "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflags:\n  sources:\n    - {{connection: control, key: s.yaml}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"{protocols}}}\n  shutdown: {{drainDelay: {}s, timeout: {}s}}\n",
                 dir.path().display(),
                 drain.as_secs(),
-                test_timeout().as_secs(),
+                // within what the relay takes
+                test_timeout()
+                    .clamp(Duration::from_secs(1), Duration::from_mins(10))
+                    .as_secs(),
             ),
         )
         .unwrap();

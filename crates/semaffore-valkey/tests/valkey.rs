@@ -125,7 +125,7 @@ async fn wait_ready_log(server: &Server, tag: &str) -> Result<(), String> {
             ]);
             let log = docker(&["logs", "--tail", "20", &server.id]);
             Err(format!(
-                "valkey {tag} on port {port} not ready in 60 s ({state}): {log}"
+                "valkey {tag} on port {port} not ready within TEST_TIMEOUT ({state}): {log}"
             ))
         }
     }

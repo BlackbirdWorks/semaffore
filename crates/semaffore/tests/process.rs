@@ -18,11 +18,14 @@ use semaffore_testhelpers::{clear_environment, free_port, signal_target, test_ti
 
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
 
-/// The `shutdown` block with the drain delay `drain` and a timeout that grows with the factor of a sanitized build.
+/// The `shutdown` block with the drain delay `drain` and a timeout as long as the guard, within what the relay takes
+/// (1 s to 10 m).
 fn shutdown(drain: &str) -> String {
     format!(
         "  shutdown: {{drainDelay: {drain}, timeout: {}s}}\n",
-        test_timeout().as_secs()
+        test_timeout()
+            .clamp(Duration::from_secs(1), Duration::from_mins(10))
+            .as_secs()
     )
 }
 
@@ -111,19 +114,19 @@ impl Relay {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    /// Wait until the output holds `text`, at most [`BOUND`].
+    /// Wait until the output holds `text`, under the guard [`test_timeout`].
     fn has_logged(&mut self, text: &str) -> bool {
         self.has_logged_times(text, 1)
     }
 
-    /// Wait until the output holds `text` `times` times, at most [`BOUND`].
+    /// Wait until the output holds `text` `times` times, under the guard [`test_timeout`].
     fn has_logged_times(&mut self, text: &str, times: usize) -> bool {
         until(|| {
             self.output().matches(text).count() >= times || self.child.try_wait().unwrap().is_some()
         }) && self.output().matches(text).count() >= times
     }
 
-    /// The exit code, when the process ends within [`BOUND`].
+    /// The exit code, when the process ends under the guard [`test_timeout`].
     fn code(&mut self) -> Option<i32> {
         let mut code = None;
         until(|| {
@@ -145,7 +148,7 @@ impl Drop for Relay {
     }
 }
 
-/// Poll `done` until it holds or [`BOUND`] is over.
+/// Poll `done` until it holds or the guard [`test_timeout`] is over.
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
     let bound = test_timeout();
@@ -177,7 +180,7 @@ fn status_at(host: &str, port: u16, path: &str) -> Option<u16> {
     text.split(' ').nth(1)?.parse().ok()
 }
 
-/// Whether `/readyz` answers 200 within [`BOUND`]; the answer that ends the wait is the one judged.
+/// Whether `/readyz` answers 200 under the guard [`test_timeout`]; the answer that ends the wait is the one judged.
 fn ready(relay: &mut Relay, port: u16) -> bool {
     let mut ready = false;
     until(|| {
@@ -638,7 +641,8 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
     ];
     for case in cases {
         let port = free_port();
-        // the timeout is longer than the bound of the wait for the exit: only the second signal ends the run in time
+        // the longest timeout the relay takes; a stop that it ends exits 0 without the line below, so the row holds
+        // whatever the guard is
         let site = Site::new(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
         // the evaluation routes need a key: without one the body is never read
         std::fs::write(
@@ -3030,8 +3034,11 @@ fn a_silent_tls_connection_does_not_fail_the_stop() {
         certificate.display(),
         key.display()
     );
-    // a timeout beyond the bound of the waits: a stop that waits for it out fails the row
-    let bootstrap = dir.bootstrap(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
+    // a stop that waits the timeout out says so at `debug`, and the row fails on that line, however long the guard is
+    let bootstrap = dir.bootstrap(
+        port,
+        "  shutdown: {drainDelay: 0s, timeout: 600s}\nobservability: {logging: {level: debug}}\n",
+    );
     dir.write(&bootstrap.replace(&plain, &tls));
     let config = dir.config().display().to_string();
     let mut relay = Relay::start(dir.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
@@ -3066,4 +3073,11 @@ fn a_silent_tls_connection_does_not_fail_the_stop() {
 
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert!(
+        !relay
+            .output()
+            .contains("the server was closed at the hard stop"),
+        "the stop waited the timeout out: {}",
+        relay.output()
+    );
 }

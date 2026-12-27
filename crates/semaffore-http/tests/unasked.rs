@@ -170,9 +170,14 @@ mod rows {
                 let clock = hold_clock();
                 let relay = start(tls).await;
                 let begun = Instant::now();
-                let mut client = relay.connect().await;
-                client.write_all(sent).await.expect("send");
-                client.flush().await.expect("flush");
+                // the sender stays outside, so a guard that falls releases the clock as the test unwinds
+                let mut client = within_test_timeout("the connection is set up", async {
+                    let mut client = relay.connect().await;
+                    client.write_all(sent).await.expect("send");
+                    client.flush().await.expect("flush");
+                    client
+                })
+                .await;
                 drop(clock);
                 closed(&mut client).await;
                 let held = begun.elapsed();

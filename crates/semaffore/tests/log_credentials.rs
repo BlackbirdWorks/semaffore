@@ -153,13 +153,14 @@ fn first_request(rx: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
         .expect("no request with bytes arrived")
 }
 
-/// The client timeouts of a bootstrap file: the guard, so none passes before the event a row waits on, and no more than
-/// the longest a connection takes.
+/// The client timeouts of a bootstrap file: the guard, so none passes before the event a row waits on, within what a
+/// connection takes (1 s to 60 s).
 fn client_timeout() -> String {
-    let longest = Duration::from_secs(60);
     format!(
         "{}s",
-        semaffore_testhelpers::test_timeout().min(longest).as_secs()
+        semaffore_testhelpers::test_timeout()
+            .clamp(Duration::from_secs(1), Duration::from_secs(60))
+            .as_secs()
     )
 }
 

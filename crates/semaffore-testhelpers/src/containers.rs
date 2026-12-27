@@ -29,7 +29,7 @@ pub enum Process {
 /// The `--label` value of `docker run` that names this process as the owner of the container. The first call of a
 /// process removes the containers whose owner is gone.
 ///
-/// That removal blocks the caller, for at most [`test_timeout`](crate::test_timeout) per `docker` command; it is skipped when
+/// That removal blocks the caller, for at most [`test_timeout`] per `docker` command; it is skipped when
 /// `docker` fails or does not answer in time.
 ///
 /// ```no_run

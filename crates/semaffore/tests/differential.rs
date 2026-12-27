@@ -129,7 +129,7 @@ impl Drop for Rig {
 
 async fn wait_for(what: &str, diag: impl Fn() -> String, ready: impl AsyncFnMut() -> bool) {
     let became = wait_until(Duration::from_millis(200), ready).await;
-    assert!(became, "{what} not ready in 90 s\n{}", diag());
+    assert!(became, "{what} not ready within TEST_TIMEOUT\n{}", diag());
 }
 
 const FLAGS: &str = r#"bool-flag:

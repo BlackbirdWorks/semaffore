@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
 use semaffore_testhelpers::free_port;
-use semaffore_testhelpers::wait_until;
+use semaffore_testhelpers::{wait_until, within_test_timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
@@ -19,8 +19,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 const KEY_B64: &str = "cmVjb25uZWN0LWtleQ==";
 /// The clients of each transport.
 const CLIENTS: usize = 8;
-/// A far bound on a wait for one message.
-const BOUND: Duration = Duration::from_secs(60);
 
 type WebSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -112,8 +110,8 @@ impl Events {
                 }
                 return true;
             }
-            let chunk = tokio::time::timeout(BOUND, self.response.chunk()).await;
-            let Some(chunk) = chunk.expect("a block or the end").ok().flatten() else {
+            let chunk = within_test_timeout("a block or the end", self.response.chunk()).await;
+            let Some(chunk) = chunk.ok().flatten() else {
                 return false;
             };
             self.held.push_str(&String::from_utf8_lossy(&chunk));
@@ -127,7 +125,7 @@ impl Events {
                 assert!(self.block().await, "the stream ended");
             }
         };
-        tokio::time::timeout(BOUND, read).await.expect("the event");
+        within_test_timeout("the event", read).await;
     }
 }
 
@@ -152,7 +150,7 @@ async fn message(socket: &mut WebSocket) -> Message {
             }
         }
     };
-    tokio::time::timeout(BOUND, read).await.expect("a message")
+    within_test_timeout("a message", read).await
 }
 
 /// The code of the close frame that ends the socket; a message of a change may come before it.

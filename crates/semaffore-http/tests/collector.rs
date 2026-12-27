@@ -888,6 +888,8 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             released: Mutex::new(false),
             release: Condvar::new(),
         });
+        // released however the test ends, so a decode that blocks does not hold the runtime
+        let _release = ReleaseOnDrop(Arc::clone(&sink));
         let mut relay = relay(None, CollectLimits::default(), Vec::new());
         let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
         let events = Arc::new(EventIntake::new(shared));

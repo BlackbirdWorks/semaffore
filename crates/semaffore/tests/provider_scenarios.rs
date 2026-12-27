@@ -46,7 +46,7 @@ const NOT_SERVED: [&str; 4] = [
     "a keyless flag set follows the same loop",
 ];
 
-/// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
+/// A client whose every request, the body read included, ends at the guard [`test_timeout`].
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(test_timeout())
