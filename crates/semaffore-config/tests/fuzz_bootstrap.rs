@@ -2,6 +2,11 @@
 //! has the same exposure: text from outside): no panic, no hang, and a document that was read is read the same twice.
 //! A crash found by a run becomes a row of `REGRESSIONS`.
 
+#[path = "../../../fuzz/shared/marker.rs"]
+pub mod marker;
+#[path = "../../../fuzz/shared/secrets.rs"]
+pub mod secrets;
+
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -16,11 +21,32 @@ const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 
 /// Documents that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[(
-    // the reader refuses it and names the key; the fuzz target took that name for a secret it had written
-    "the_marker_word_is_a_key_of_the_file",
-    include_str!("../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
-)];
+const REGRESSIONS: &[(&str, &str)] = &[
+    (
+        // the reader refuses it and names the key; the fuzz target took that name for a secret it had written
+        "the_marker_word_is_a_key_of_the_file",
+        include_str!("../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
+    ),
+    (
+        // the fuzz target wrote its marker as a key of the `client` block, where a key is a setting and is told
+        "a_key_written_into_the_client_block",
+        include_str!("../../../fuzz/corpus/bootstrap_yaml/a_key_written_into_the_client_block"),
+    ),
+    (
+        // the owner's name `client` is no `client` block: the target wrote its marker into the entry's `tls`
+        "a_valkey_connection_named_client_with_tls",
+        include_str!(
+            "../../../fuzz/corpus/bootstrap_yaml/a_valkey_connection_named_client_with_tls"
+        ),
+    ),
+    (
+        // the same, into the `credentials` of the entry
+        "an_s3_connection_named_client_with_credentials",
+        include_str!(
+            "../../../fuzz/corpus/bootstrap_yaml/an_s3_connection_named_client_with_credentials"
+        ),
+    ),
+];
 
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {
@@ -141,6 +167,14 @@ fn a_nesting_of_the_longest_length_is_bounded() {
             "version: 2\nserver: {}",
             nested(open, NESTING_BYTES)
         ));
+    }
+}
+
+/// What the `bootstrap_yaml` target checks of a marker written into each regression.
+#[test]
+fn a_regression_tells_no_marker_the_fuzz_target_writes() {
+    for (name, text) in REGRESSIONS {
+        secrets::check_markers(name, text);
     }
 }
 
