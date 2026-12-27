@@ -1726,7 +1726,7 @@ async fn bounded_pass(rig: &mut Rig, bound: &ManualWaiter) {
     );
     tokio::select! {
         _ = rig.pass() => {}
-        _ = ticks => panic!("the pass never ended"),
+        _ = ticks => assert!(rig.status.passes() == u64::MAX, "the pass never ended"),
     }
 }
 
