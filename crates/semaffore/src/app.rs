@@ -44,7 +44,7 @@ use shutdown::{Ended, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
 use tasks::{
     Pass, spawn_checkers, spawn_poller, spawn_reload, spawn_segment_work, spawn_signal,
-    start_flusher,
+    start_flushers,
 };
 use telemetry::{Return, Telemetry, count_drops, logging, report_state, report_to};
 pub use telemetry::{log_filter, log_panics};
@@ -131,7 +131,7 @@ fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Sta
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
         Stores(parts.segment_setup.stores.clone()),
-        parts.flusher.clone(),
+        parts.flushers.clone(),
     );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
@@ -382,7 +382,7 @@ async fn run_logged(
     let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
     checkers.extend(streams.into_iter().chain([checks_end]));
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
-    let flusher = start_flusher(parts.flusher, &stop);
+    let flushers = start_flushers(parts.flushers, &stop);
     let (state, builds) = app_state(registry, &status, settings);
     let signals = spawn_signal(&state, parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
@@ -407,7 +407,7 @@ async fn run_logged(
         holder,
         watchers,
         checkers,
-        flusher,
+        flushers,
         held,
         builds,
     };

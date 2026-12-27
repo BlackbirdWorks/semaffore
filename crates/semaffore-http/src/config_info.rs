@@ -274,6 +274,9 @@ struct Exporter {
     #[serde(skip_serializing_if = "Option::is_none")]
     flush_failures: Option<u64>,
     queued: u64,
+    /// Uses the store took; an addition of this relay, left out while there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_written: Option<i64>,
     usage_lost: i64,
     /// Uses given up for any reason; an addition of this relay.
     usage_dropped: i64,
@@ -741,7 +744,8 @@ fn last_round(
 
 fn exporters(status: &Status) -> Vec<Exporter> {
     status
-        .exporter()
+        .exporters()
+        .iter()
         .map(|flusher| {
             let state = flusher.state();
             Exporter {
@@ -752,12 +756,12 @@ fn exporters(status: &Status) -> Vec<Exporter> {
                 last_error_at: state.last_error_at,
                 flush_failures: (state.flush_failures > 0).then_some(state.flush_failures),
                 queued: state.queued,
+                usage_written: Some(flusher.stats().written()).filter(|&n| n > 0),
                 usage_lost: state.usage_lost,
                 usage_dropped: state.usage_dropped,
                 read_only: state.read_only,
             }
         })
-        .into_iter()
         .collect()
 }
 

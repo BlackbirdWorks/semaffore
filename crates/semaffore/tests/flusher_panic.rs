@@ -53,8 +53,9 @@ fn info(status: &Status) -> serde_json::Value {
     exporters
 }
 
-fn exporter(last_error: &str) -> serde_json::Value {
-    serde_json::json!([{
+/// `written` is left out of `/info` while nothing was written.
+fn exporter(last_error: &str, written: Option<i64>) -> serde_json::Value {
+    let mut want = serde_json::json!([{
         "name": "usage",
         "kind": "valkey",
         "state": "running",
@@ -64,7 +65,11 @@ fn exporter(last_error: &str) -> serde_json::Value {
         "usageLost": 1,
         "usageDropped": 1,
         "readOnly": false,
-    }])
+    }]);
+    if let Some(written) = written {
+        want[0]["usageWritten"] = written.into();
+    }
+    want
 }
 
 /// Yields until `done` holds, under a guard against a hang.
@@ -96,7 +101,7 @@ async fn a_flusher_writes_again_after_a_panic() {
         ))),
     );
     let status = Status::new();
-    status.set_adapters(Stores::default(), Some(Arc::clone(&flusher)));
+    status.set_adapters(Stores::default(), vec![Arc::clone(&flusher)]);
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     let (stop, stopped) = watch::channel(false);
@@ -109,13 +114,17 @@ async fn a_flusher_writes_again_after_a_panic() {
     })
     .await;
     assert!(!watched.is_finished(), "the task goes on");
-    assert_eq!(info(&status), exporter("panic"), "after the panic");
+    assert_eq!(info(&status), exporter("panic", None), "after the panic");
     flags.count("b", 101);
     waiter.tick();
     until("the flusher waits its interval", || waiter.waits() >= 3).await;
     waiter.tick();
     until("the next flush writes", || flusher.stats().written() == 1).await;
-    assert_eq!(info(&status), exporter("none"), "after the later flush");
+    assert_eq!(
+        info(&status),
+        exporter("none", Some(1)),
+        "after the later flush"
+    );
     assert_eq!(
         (
             *sink.written.lock().unwrap() == ["b"],

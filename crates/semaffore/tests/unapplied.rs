@@ -148,7 +148,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "exporters.a.maxBytes",
                 "exporters.a.blockTimeout",
                 "exporters.a.overflowPolicy",
-                "exporters.b",
             ],
         ),
     ])

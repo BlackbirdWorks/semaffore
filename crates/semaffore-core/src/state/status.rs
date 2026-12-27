@@ -157,7 +157,7 @@ pub struct Status {
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
     segment_stores: OnceLock<Stores>,
-    exporter: OnceLock<Arc<Flusher>>,
+    exporters: OnceLock<Vec<Arc<Flusher>>>,
     line_drops: OnceLock<LineDrops>,
     cache_dir: AtomicBool,
     saves: AtomicU64,
@@ -238,7 +238,7 @@ impl Default for Status {
             report: ArcSwap::default(),
             limits: OnceLock::new(),
             segment_stores: OnceLock::new(),
-            exporter: OnceLock::new(),
+            exporters: OnceLock::new(),
             line_drops: OnceLock::new(),
             cache_dir: AtomicBool::new(false),
             saves: AtomicU64::new(0),
@@ -293,14 +293,12 @@ impl Status {
     /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
-    /// status.set_adapters(Stores::default(), None);
-    /// assert!(status.exporter().is_none());
+    /// status.set_adapters(Stores::default(), Vec::new());
+    /// assert!(status.exporters().is_empty());
     /// ```
-    pub fn set_adapters(&self, stores: Stores, exporter: Option<Arc<Flusher>>) {
+    pub fn set_adapters(&self, stores: Stores, exporters: Vec<Arc<Flusher>>) {
         let _ = self.segment_stores.set(stores);
-        if let Some(exporter) = exporter {
-            let _ = self.exporter.set(exporter);
-        }
+        let _ = self.exporters.set(exporters);
     }
 
     /// The segment stores, by connection.
@@ -320,10 +318,10 @@ impl Status {
         self.line_drops.get().map(|drops| (drops.0)())
     }
 
-    /// The usage flusher of the exporter, when there is one.
+    /// The usage flushers, one for each exporter, in name order.
     #[must_use]
-    pub fn exporter(&self) -> Option<&Flusher> {
-        self.exporter.get().map(Arc::as_ref)
+    pub fn exporters(&self) -> &[Arc<Flusher>] {
+        self.exporters.get().map_or(&[], Vec::as_slice)
     }
 
     /// The reloads that changed nothing.

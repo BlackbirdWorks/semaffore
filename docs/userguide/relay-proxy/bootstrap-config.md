@@ -30,7 +30,7 @@ server:
 | `flags` | Optional `default` flag set (`sources`, `segments`, `apiKeys`). Public if `apiKeys` is omitted. |
 | `flagSets` | Multi-tenant flag set polling (`pollInterval`, `jitter`, `maxObjects`, `sources`). Each source requires `prefix`. |
 | `segments` | Dynamic segment resolver tuning (`waitForStores`, `lru`, `resolver`, `resolver.default.breaker`, `resolver.default.normalize`, `resolver.default.concurrency`). |
-| `exporters` | Usage exporter configuration. Only the first `kind: valkey` exporter (by name) is served. |
+| `exporters` | Usage exporter configuration. Every `kind: valkey` exporter runs. |
 | `server` | Listeners, TLS, `maxConnections`, `streams`, `inProcessEvaluation`, `collector`, `configSync`, `shutdown`, and evaluation options. |
 | `evaluation` | Global `environment`, `contextEnrichment`, and `disableSemaphoreMetadata`. |
 | `auth` | Optional `adminKeys` (never evaluate flags; reserved for admin semantics and collision checks). |

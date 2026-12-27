@@ -339,7 +339,7 @@ impl Relay {
         Self {
             base,
             http: reqwest::Client::new(),
-            flusher: parts.flusher,
+            flusher: parts.flushers.into_iter().next(),
             stop,
             task,
             _dir: dir,

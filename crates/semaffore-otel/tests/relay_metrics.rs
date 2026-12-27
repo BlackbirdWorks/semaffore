@@ -171,7 +171,16 @@ async fn the_state_of_the_relay_is_exported() {
     ));
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
+    // a second exporter of the same ledger, whose store takes everything: each counts for itself
+    let second = Arc::new(flusher.another(
+        "other",
+        Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ));
+    status.set_adapters(
+        Stores(BTreeMap::new()),
+        vec![Arc::clone(&flusher), Arc::clone(&second)],
+    );
     status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
     metrics.observe_relay(&registry, &status, Arc::new(EPOCH));
 
@@ -182,9 +191,15 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
         ("semaffore.usage.dropped usage,valkey", 0),
+        ("semaffore.usage.dropped other,valkey", 0),
         ("semaffore.usage.flush_failures usage,valkey", 0),
+        ("semaffore.usage.flush_failures other,valkey", 0),
         ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.lost other,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 0),
+        ("semaffore.usage.queued other,valkey", 0),
+        ("semaffore.usage.sent usage,valkey", 0),
+        ("semaffore.usage.sent other,valkey", 0),
     ];
     assert_eq!(exported(&metrics, &exporter), want(&start));
 
@@ -203,6 +218,7 @@ async fn the_state_of_the_relay_is_exported() {
     counted.count("banner", 1);
     counted.count("other", 1);
     flusher.flush(&ManualWaiter::new()).await;
+    second.flush(&ManualWaiter::new()).await;
     let failure = [RuleFailure {
         rule_index: 0,
         limit: false,
@@ -223,9 +239,15 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
         ("semaffore.usage.dropped usage,valkey", 1),
+        ("semaffore.usage.dropped other,valkey", 0),
         ("semaffore.usage.flush_failures usage,valkey", 1),
+        ("semaffore.usage.flush_failures other,valkey", 0),
         ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.lost other,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 1),
+        ("semaffore.usage.queued other,valkey", 0),
+        ("semaffore.usage.sent usage,valkey", 0),
+        ("semaffore.usage.sent other,valkey", 2),
     ];
     assert_eq!(exported(&metrics, &exporter), want(&after));
     let named = [
@@ -240,6 +262,7 @@ async fn the_state_of_the_relay_is_exported() {
         "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
+        "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
     ];
     assert_eq!(names(&exporter), named.map(str::to_owned).into());
 

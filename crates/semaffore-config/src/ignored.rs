@@ -155,8 +155,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     }
 }
 
-/// The exporters of a kind with no adapter, the keys of the served one, and every other one: one exporter is served,
-/// the first by name.
+/// The exporters of a kind with no adapter, and the keys of the served ones that nothing acts on.
 fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     let whole = |name: &str| IgnoredKey::Exporter {
         name: shown_key(name),
@@ -171,8 +170,7 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             .filter_map(|(name, _)| name.as_str())
             .map(whole),
     );
-    let mut served = file.exporters.iter();
-    if let Some((name, exporter)) = served.next() {
+    for (name, exporter) in &file.exporters {
         for (set, key) in [
             (exporter.read_connection.is_some(), "readConnection"),
             (exporter.max_bytes.is_some(), "maxBytes"),
@@ -192,7 +190,6 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             }
         }
     }
-    out.extend(served.map(|(name, _)| whole(name)));
 }
 
 fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {

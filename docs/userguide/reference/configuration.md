@@ -212,8 +212,27 @@ How segments are written: [segments](../configure-flags/segments.md).
 
 ## Usage exporter
 
-Counts of the evaluations, written to Valkey. One exporter is served: the first by name. Hourly and daily
+Counts of the evaluations, written to Valkey. Every exporter of the file runs, each with its own connection, queue and
+settings, and each gets every count: one that waits for its store or fails does not delay the others. Hourly and daily
 buckets cannot both be turned off.
+
+```yaml
+version: 2
+connections:
+  flags: {type: file, path: .}
+  usage-a: {type: valkey, addresses: ["valkey-a.example:6379"]}
+  usage-b: {type: valkey, addresses: ["valkey-b.example:6379"]}
+flags:
+  sources:
+    - {connection: flags, key: flags.yaml}
+exporters:
+  primary: {kind: valkey, connection: usage-a, eventType: usage}
+  reporting: {kind: valkey, connection: usage-b, eventType: usage, flushInterval: 30s}
+```
+
+`/info` lists each exporter under `exporters` by name: `state`, `lastError`, `queued`, `usageWritten`, `usageLost`,
+`usageDropped` and `readOnly`. Two exporters that write to the same store under the same `keyPrefix` count every use
+twice.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -365,7 +384,7 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `connections.<name>.flagFiles`, `connections.<name>.flagFiles[].key`, `connections.<name>.flagFiles[].prefix` | No flag files are read through Valkey. |
 
 `maxRequestsPerSecond` of a `valkey` connection is ignored too. An exporter of a kind other than `valkey` is ignored
-whole. Every `valkey` exporter is checked, but only the first by name is used.
+whole. Every `valkey` exporter runs.
 
 ## Refused keys
 

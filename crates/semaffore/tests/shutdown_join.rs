@@ -198,7 +198,7 @@ async fn a_second_signal_ends_the_exporter_window() {
         let _ = stop.send(true);
         let window = cut_by_hard_stop(
             stop_tasks(
-                Some((task, flusher)),
+                vec![(task, flusher)],
                 Vec::new(),
                 Held::default(),
                 case.bound,
@@ -333,7 +333,7 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
         };
         let started = tokio::time::Instant::now();
         let all = stop_tasks(
-            Some((task, flusher)),
+            vec![(task, flusher)],
             tasks,
             Held::default(),
             case.remaining,
@@ -451,7 +451,7 @@ async fn a_stop_that_is_never_polled_aborts_its_tasks() {
             let _ends = ends;
             std::future::pending::<()>().await;
         });
-        drop(stop_tasks(None, vec![task], Held::default(), BOUND));
+        drop(stop_tasks(Vec::new(), vec![task], Held::default(), BOUND));
         let gone = tokio::time::timeout(BOUND, ended).await;
         assert_eq!(
             matches!(gone, Ok(Err(_))),
@@ -604,7 +604,7 @@ async fn no_lookup_call_uses_a_store_once_its_close_began() {
             lookups,
         };
         let started = tokio::time::Instant::now();
-        let all = stop_tasks(None, Vec::new(), held, BOUND).await;
+        let all = stop_tasks(Vec::new(), Vec::new(), held, BOUND).await;
         let seen = store
             .seen
             .lock()

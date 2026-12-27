@@ -115,6 +115,8 @@ struct Relay {
     base: String,
     http: reqwest::Client,
     flusher: Arc<Flusher>,
+    /// The second exporter, when the relay has one.
+    second: Option<Arc<Flusher>>,
     /// Holds the timer of the calls to the stores.
     calls: PassTrace,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -137,6 +139,29 @@ impl Relay {
 
     /// Like `with`, with the text of the flag set file.
     async fn with_set(exporter_port: u16, at: i64, flags: &str, set: &str) -> Self {
+        Self::build(exporter_port, None, at, flags, set).await
+    }
+
+    /// The relay with two exporters, each on a connection of its own.
+    async fn pair(ports: [u16; 2], at: i64) -> Self {
+        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        let set = format!("name: tenant\napiKeys: [{key}]\nflags:\n  - key: flags.yaml\n");
+        Self::build(ports[0], Some(ports[1]), at, FLAGS, &set).await
+    }
+
+    async fn build(
+        exporter_port: u16,
+        second_port: Option<u16>,
+        at: i64,
+        flags: &str,
+        set: &str,
+    ) -> Self {
+        let (connection, exporter) = second_port.map_or_else(Default::default, |port| {
+            (
+                format!("\n  x: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], timeouts: {{io: 5s}}}}"),
+                "\n  usage2: {kind: valkey, connection: x, eventType: usage}".to_owned(),
+            )
+        });
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in [
             ("flagsets/tenant.yaml", set.to_owned()),
@@ -148,14 +173,16 @@ impl Relay {
         }
         let api_port = free_port();
         let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}{connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}{exporter}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             dir.path().display()
         );
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();
-        let flusher = parts.flusher.unwrap();
+        let mut flushers = parts.flushers.into_iter();
+        let flusher = flushers.next().unwrap();
+        let second = flushers.next();
         let calls = parts.pass_trace;
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
@@ -182,6 +209,7 @@ impl Relay {
             base,
             http: reqwest::Client::new(),
             flusher,
+            second,
             calls,
             stop: Some(stop),
             task: Some(task),
@@ -1080,4 +1108,104 @@ async fn info_when(
     )
     .await;
     got
+}
+
+/// The uses of the two flags after one [`Relay::evaluate`], in the hourly bucket of a server.
+fn hourly(server: &Server) -> (String, String) {
+    (
+        counts(server, HOUR_KEY, "alpha"),
+        counts(server, HOUR_KEY, "beta"),
+    )
+}
+
+fn want(alpha: &str, beta: &str) -> (String, String) {
+    (alpha.to_owned(), beta.to_owned())
+}
+
+/// Two exporters on two connections: both stores get every record; one that is paused does not stop the other, and
+/// gets its counts when it answers again.
+#[tokio::test]
+async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_its_own() {
+    let first = Server::start("pair-a", None).await;
+    let other = Server::start("pair-b", None).await;
+    let relay = Relay::pair([first.port, other.port], AT).await;
+    let second = relay.second.clone().unwrap();
+    relay.evaluate().await;
+    relay.flusher.flush(&NoWait).await;
+    second.flush(&NoWait).await;
+    assert_eq!(
+        (hourly(&first), hourly(&other)),
+        (want("4", "2"), want("4", "2"))
+    );
+    assert_eq!(
+        valkey_docker::docker(&["pause", other.container.id()]),
+        other.container.id()
+    );
+    relay.evaluate().await;
+    // the flush of the paused store is under way while the other one drains and writes
+    let held = tokio::spawn({
+        let second = Arc::clone(&second);
+        async move { second.flush(&NoWait).await }
+    });
+    relay.flusher.flush(&NoWait).await;
+    assert_eq!(hourly(&first), want("8", "4"));
+    assert_eq!(
+        second.stats().written(),
+        6,
+        "a paused store confirms nothing"
+    );
+    assert_eq!(
+        valkey_docker::docker(&["unpause", other.container.id()]),
+        other.container.id()
+    );
+    held.await.unwrap();
+    let caught_up = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        async || {
+            second.flush(&NoWait).await;
+            second.stats().written() == 12
+        },
+    )
+    .await;
+    assert!(caught_up, "the paused store never got its counts");
+    assert_eq!(hourly(&other), want("8", "4"));
+    assert_eq!((second.stats().dropped(), second.owed_count()), (0, 0));
+    relay.stop().await;
+}
+
+/// A store that goes away and comes back empty on the same address: nothing of the other exporter is lost, and the
+/// counts of the time it was away reach the new server.
+#[tokio::test]
+async fn a_restart_of_one_store_loses_nothing_of_the_other() {
+    let first = Server::start("pair-a", None).await;
+    let other = Server::start("pair-b", None).await;
+    let relay = Relay::pair([first.port, other.port], AT).await;
+    let second = relay.second.clone().unwrap();
+    let port = other.port;
+    let name = format!("semaffore-us-{}-again", std::process::id());
+    drop(other);
+    relay.evaluate().await;
+    relay.flusher.flush(&NoWait).await;
+    second.flush(&NoWait).await;
+    assert_eq!(hourly(&first), want("4", "2"));
+    assert_eq!((second.stats().written(), second.owed_count()), (0, 6));
+    let (container, port) = valkey_docker::start_at(&name, port, None).await;
+    let other = Server { container, port };
+    let caught_up = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        async || {
+            second.flush(&NoWait).await;
+            second.stats().written() == 6
+        },
+    )
+    .await;
+    assert!(caught_up, "the restarted store never got the counts");
+    assert_eq!(
+        (hourly(&first), hourly(&other)),
+        (want("4", "2"), want("4", "2"))
+    );
+    assert_eq!((second.stats().dropped(), second.owed_count()), (0, 0));
+    relay.stop().await;
 }

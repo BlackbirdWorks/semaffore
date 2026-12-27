@@ -385,8 +385,21 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_unit("{record}")
         .with_description("Usage records taken for the exporter and not written yet")
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+            for state in read.exporters().iter().map(|one| one.state()) {
                 observer.observe(state.queued, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.usage.sent")
+        .with_unit("{use}")
+        .with_description("Uses the store took")
+        .with_callback(move |observer| {
+            for flusher in read.exporters() {
+                let state = flusher.state();
+                let sent = u64::try_from(flusher.stats().written()).unwrap_or(0);
+                observer.observe(sent, &attributes(state.name, state.kind));
             }
         })
         .build();
@@ -396,7 +409,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_unit("{use}")
         .with_description("Uses the store refused for good, or that were sent and never confirmed")
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+            for state in read.exporters().iter().map(|one| one.state()) {
                 let lost = u64::try_from(state.usage_lost).unwrap_or(0);
                 observer.observe(lost, &attributes(state.name, state.kind));
             }
@@ -410,7 +423,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
             "Uses given up for any reason: lost, over the queue bound or out of retries",
         )
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+            for state in read.exporters().iter().map(|one| one.state()) {
                 let dropped = u64::try_from(state.usage_dropped).unwrap_or(0);
                 observer.observe(dropped, &attributes(state.name, state.kind));
             }
@@ -422,7 +435,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_unit("{flush}")
         .with_description("Failed flushes of the exporter")
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+            for state in read.exporters().iter().map(|one| one.state()) {
                 observer.observe(state.flush_failures, &attributes(state.name, state.kind));
             }
         })

@@ -75,7 +75,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     .unwrap();
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    status.set_adapters(Stores(parts.segment_setup.stores.clone()), None);
+    status.set_adapters(Stores(parts.segment_setup.stores.clone()), Vec::new());
     let mut loader = semaffore_testhelpers::Steps::new(
         Loader::new(
             parts.loader,

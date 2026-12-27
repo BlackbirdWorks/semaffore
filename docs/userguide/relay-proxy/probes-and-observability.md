@@ -81,6 +81,7 @@ With OTLP metrics enabled, Semaffore exports these relay-state metrics (attribut
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations (first 100 flags get series; overflow shares `otel.metric.overflow=true`). |
 | `semaffore.collector.events` | counter | `{event}` | `outcome` (`received`, `ingested`, `invalid`, `not_public`, `oversized`) | Data collector events (only with `server.inProcessEvaluation: true`). |
 | `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Queued usage records not yet flushed. |
+| `semaffore.usage.sent` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses the store took. |
 | `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused permanently or sent without confirmation. |
 | `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses dropped for any reason (includes `lost`). |
 | `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Lookup segment queries. |

@@ -92,17 +92,22 @@ pub(super) struct Flushing {
     pub(super) flusher: Arc<Flusher>,
 }
 
-pub(super) fn start_flusher(
-    flusher: Option<Arc<Flusher>>,
+/// One task for each exporter, so that one that waits for its store holds back no other.
+pub(super) fn start_flushers(
+    flushers: Vec<Arc<Flusher>>,
     stop: &watch::Sender<bool>,
-) -> Option<Flushing> {
-    let flusher = flusher?;
-    let task = spawn_flusher(
-        Arc::clone(&flusher),
-        Arc::new(TimerWaiter),
-        stop.subscribe(),
-    );
-    Some(Flushing { task, flusher })
+) -> Vec<Flushing> {
+    flushers
+        .into_iter()
+        .map(|flusher| {
+            let task = spawn_flusher(
+                Arc::clone(&flusher),
+                Arc::new(TimerWaiter),
+                stop.subscribe(),
+            );
+            Flushing { task, flusher }
+        })
+        .collect()
 }
 
 /// The background work of the segments, traced under `pass_trace` so that the stores tell of their calls.
