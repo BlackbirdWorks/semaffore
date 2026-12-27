@@ -1,14 +1,48 @@
 //! The marker written where a bootstrap file holds a secret, in the right shape or a wrong one.
 
 use semaffore_config::schema::{BOOTSTRAP, Node, Step};
+use semaffore_config::{Bootstrap, Overrides};
 use yaml_serde::{Mapping, Value};
 
 use crate::marker::{MARKER, Marked, document};
+
+/// Write the marker into `text`, a bootstrap file, and read it: nothing the relay tells about it holds the marker.
+///
+/// What the `bootstrap_yaml` target checks of an input, and the test of its regressions of each row, named by `case`.
+///
+/// # Panics
+/// When the marker is told.
+pub fn check_markers(case: &str, text: &str) {
+    if let Some(marked) = nested_key(text) {
+        let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
+        for lines in [&checked.faults, &checked.rules, &checked.lost] {
+            check_told(case, &marked, &lines.join(" "));
+        }
+        if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
+            check_told(case, &marked, &format!("{error} {error:?}"));
+        }
+    }
+    for marked in [Marked::of(text), secret_setting(text)]
+        .into_iter()
+        .flatten()
+    {
+        let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
+        marked.check(case, &read);
+        let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
+        check_told(case, &marked, &checked.faults.join(" "));
+        // the reader writes no log; the relay logs the error and the names of the ignored keys
+        if let Ok(read) = &read {
+            let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
+            check_told(case, &marked, &ignored.join(" "));
+        }
+    }
+}
 
 /// `text`, a bootstrap file, with the marker written where one of its secret-bearing settings stands.
 ///
 /// The marker stands in its place, in a wrong shape, as a map key, or as the user information of an address. `None`
 /// without such a setting.
+#[must_use]
 pub fn secret_setting(text: &str) -> Option<Marked> {
     let mut document = document(text)?;
     let count = settings(&mut document, "", &mut |_| {});
@@ -28,6 +62,7 @@ pub fn secret_setting(text: &str) -> Option<Marked> {
 
 /// `text`, a bootstrap file, with the marker written as a key below one of its settings that takes no mapping of
 /// settings, at some depth. No line about the file may name it. `None` without such a setting.
+#[must_use]
 pub fn nested_key(text: &str) -> Option<Marked> {
     let mut document = document(text)?;
     let count = values(&mut document, BOOTSTRAP, &mut |_| {});
@@ -77,7 +112,8 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
                 Some((name, node.below(Step::Key(name))?, item))
             })
             .map(|(name, below, item)| match name {
-                "client" => client_values(item, visit),
+                // by its node too: `client` is also a name an owner gives a connection
+                "client" if matches!(below, Node::Value) => client_values(item, visit),
                 _ => values(item, below, visit),
             })
             .sum(),
@@ -123,10 +159,10 @@ fn client_values(block: &mut Value, visit: &mut impl FnMut(&mut Value)) -> usize
 ///
 /// # Panics
 /// When it does.
-pub fn check_told(marked: &Marked, told: &str) {
+fn check_told(case: &str, marked: &Marked, told: &str) {
     assert!(
         !marked.secret || !told.contains(MARKER),
-        "a secret of the document is told: {told}"
+        "{case}: a secret of the document is told: {told}"
     );
 }
 

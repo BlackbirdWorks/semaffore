@@ -10,7 +10,6 @@ pub mod secrets;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::{Bootstrap, Overrides};
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -32,6 +31,20 @@ const REGRESSIONS: &[(&str, &str)] = &[
         // the fuzz target wrote its marker as a key of the `client` block, where a key is a setting and is told
         "a_key_written_into_the_client_block",
         include_str!("../../../fuzz/corpus/bootstrap_yaml/a_key_written_into_the_client_block"),
+    ),
+    (
+        // the owner's name `client` is no `client` block: the target wrote its marker into the entry's `tls`
+        "a_valkey_connection_named_client_with_tls",
+        include_str!(
+            "../../../fuzz/corpus/bootstrap_yaml/a_valkey_connection_named_client_with_tls"
+        ),
+    ),
+    (
+        // the same, into the `credentials` of the entry
+        "an_s3_connection_named_client_with_credentials",
+        include_str!(
+            "../../../fuzz/corpus/bootstrap_yaml/an_s3_connection_named_client_with_credentials"
+        ),
     ),
 ];
 
@@ -160,29 +173,8 @@ fn a_nesting_of_the_longest_length_is_bounded() {
 /// What the `bootstrap_yaml` target checks of a marker written into each regression.
 #[test]
 fn a_regression_tells_no_marker_the_fuzz_target_writes() {
-    for (_, text) in REGRESSIONS {
-        if let Some(marked) = secrets::nested_key(text) {
-            let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-            for lines in [&checked.faults, &checked.rules, &checked.lost] {
-                secrets::check_told(&marked, &lines.join(" "));
-            }
-            if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
-                secrets::check_told(&marked, &format!("{error} {error:?}"));
-            }
-        }
-        for marked in [marker::Marked::of(text), secrets::secret_setting(text)]
-            .into_iter()
-            .flatten()
-        {
-            let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
-            marked.check(&read);
-            let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-            secrets::check_told(&marked, &checked.faults.join(" "));
-            if let Ok(read) = &read {
-                let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
-                secrets::check_told(&marked, &ignored.join(" "));
-            }
-        }
+    for (name, text) in REGRESSIONS {
+        secrets::check_markers(name, text);
     }
 }
 

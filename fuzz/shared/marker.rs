@@ -62,7 +62,7 @@ impl Marked {
     ///
     /// # Panics
     /// When a value is shown.
-    pub fn check<T: std::fmt::Debug>(&self, read: &Result<T, ConfigError>) {
+    pub fn check<T: std::fmt::Debug>(&self, case: &str, read: &Result<T, ConfigError>) {
         let hidden =
             self.secret || matches!(read, Err(ConfigError::Yaml(_) | ConfigError::Read(_)));
         if !hidden {
@@ -72,7 +72,7 @@ impl Marked {
         for told in [error.unwrap_or_default(), format!("{read:?}")] {
             assert!(
                 !told.contains(MARKER),
-                "a value of the document is shown: {told}"
+                "{case}: a value of the document is shown: {told}"
             );
         }
     }
