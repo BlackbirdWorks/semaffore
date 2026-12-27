@@ -38,6 +38,7 @@ mod lookup;
 mod probe;
 mod shards;
 mod slots;
+mod stall;
 mod topology;
 mod transaction;
 mod write;
@@ -53,8 +54,11 @@ pub use reply::{
 };
 pub use shards::{Node, Sent, Shard};
 pub use slots::{slot_groups, slot_of};
+use stall::{Remaker, Stall};
 pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
 
+/// The scans one pass makes of a set whose server changes under them.
+const SCAN_ATTEMPTS: u32 = 3;
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
 /// Default timeout of one lookup call (semaphore `DefaultLookupTimeout`).
@@ -187,6 +191,12 @@ pub struct ValkeyStore {
     revival: Arc<Revival>,
     /// The task of the last reconnect; ended with the store.
     revive: Owned,
+    /// Makes the client again when its calls are not answered; its task is ended with the store.
+    remake: Remaker,
+    /// The user may not run `CLIENT ID`: scans do without it, and it is not asked again.
+    client_id_refused: AtomicBool,
+    /// The same of `INFO server`, and of the transaction that holds it where no node is known.
+    run_id_refused: AtomicBool,
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
@@ -225,8 +235,14 @@ type Address = (String, u16);
 
 /// The node client of GLIDE, and the relay's own dial of its address.
 struct GlideNode {
-    client: Client,
+    /// Made again when its calls are not answered.
+    client: ArcSwap<Client>,
+    address: Address,
     dial: Option<Dial>,
+    /// The unanswered calls of the client.
+    stall: Arc<Stall>,
+    /// The task that makes the client again; ended with the connection.
+    remake: Owned,
 }
 
 /// Which primary owns which slots, and the shard of each.
@@ -255,6 +271,8 @@ struct Endpoint {
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
     shards: Shards,
+    /// The unanswered calls of the client.
+    stall: Arc<Stall>,
 }
 
 impl Endpoint {
@@ -326,7 +344,13 @@ impl ValkeyStore {
     /// transaction.
     async fn close(&self) {
         // the reload first, so that no shard is made after the shards are closed
-        for owned in [&self.late, &self.reload, &self.revive, &self.retry] {
+        for owned in [
+            &self.late,
+            &self.reload,
+            &self.revive,
+            &self.retry,
+            &self.remake.task,
+        ] {
             owned.end().await;
         }
         self.endpoint.shards.close().await;

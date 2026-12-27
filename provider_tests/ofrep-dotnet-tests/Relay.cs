@@ -71,13 +71,15 @@ public sealed class Relay : IDisposable
 
     private sealed class RelayExitedException(string message) : InvalidOperationException(message);
 
-    private static int FreePort()
+    // Both listeners are held until both ports are known: a port given back before the next one is asked for can be
+    // handed out again.
+    private static (int Port, int OpsPort) FreePorts()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        using var first = new TcpListener(IPAddress.Loopback, 0);
+        using var second = new TcpListener(IPAddress.Loopback, 0);
+        first.Start();
+        second.Start();
+        return (((IPEndPoint)first.LocalEndpoint).Port, ((IPEndPoint)second.LocalEndpoint).Port);
     }
 
     private static void Put(string store, string key, string content)
@@ -97,8 +99,7 @@ public sealed class Relay : IDisposable
 
     private static async Task<Relay> StartOnceAsync(string flagsYaml)
     {
-        var port = FreePort();
-        var opsPort = FreePort();
+        var (port, opsPort) = FreePorts();
         var work = Directory.CreateTempSubdirectory("ofrep-relay-").FullName;
         var store = Path.Combine(work, "store");
         WriteStore(store, flagsYaml);

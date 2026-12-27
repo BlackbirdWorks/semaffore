@@ -62,8 +62,9 @@ final class Relay implements AutoCloseable {
     }
 
     private static Relay startOnce(String flagsYaml) throws Exception {
-        int port = freePort();
-        int opsPort = freePort();
+        int[] ports = freePorts();
+        int port = ports[0];
+        int opsPort = ports[1];
         Path work = Files.createTempDirectory("ofrep-relay-");
         Path store = work.resolve("store");
         writeStore(store, flagsYaml);
@@ -120,9 +121,12 @@ final class Relay implements AutoCloseable {
         }
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
+    // Both sockets are held until both ports are known: a port given back before the next one is asked for can be
+    // handed out again.
+    private static int[] freePorts() throws IOException {
+        try (ServerSocket first = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+                ServerSocket second = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            return new int[] {first.getLocalPort(), second.getLocalPort()};
         }
     }
 
