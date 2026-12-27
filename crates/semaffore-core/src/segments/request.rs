@@ -72,15 +72,9 @@ impl Answers {
                     .find(|(of, name, _)| of == id && name == segment)
                 {
                     held.2 = answer;
-                } else if list.len() < SMALL_BATCH {
-                    list.push((id.to_owned(), segment.to_owned(), answer));
                 } else {
-                    let mut ids: HashMap<String, NameMap<SegmentAnswer>> = HashMap::new();
-                    for (of, name, answer) in list.drain(..) {
-                        ids.entry(of).or_default().insert(name, answer);
-                    }
-                    *self = Self::Many { ids, expected: 0 };
-                    self.insert(segment, id, answer);
+                    // [`Self::sized`] chose the list: at most [`SMALL_BATCH`] pairs are asked
+                    list.push((id.to_owned(), segment.to_owned(), answer));
                 }
             }
             Self::Many { ids, expected } => {

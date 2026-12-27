@@ -44,9 +44,11 @@ segments:
 
 - **Memory:** about 104 bytes per entry (ids of up to 9 bytes; longer ids cost more).
 - **Upper bound:** more entries than the distinct ids the segment is asked about within `ttl` (30 s by default;
-  `negativeTtl`, 5 s, for a non-member) do not help, because answers expire.
-- **Whole sets:** when the set has no more members than `maxEntries`, the relay holds it in memory and asks Valkey
-  nothing for that segment on a request. This is the `hold` key of the segment's own `lru` (default `true`, set layout
+  `negativeTtl`, 5 s, for a non-member) do not help the answer cache, because answers expire; only reaching the size of
+  the set does (see Whole sets). The cache is split into `shards` (16), so leave some room above a small number of ids.
+- **Whole sets:** when the set has no more members than `maxEntries`, the relay holds it in memory and, while it holds
+  it, asks Valkey nothing for that segment on a request (it does not before its first background read, or between a
+  change of version or `ttl` of failed reads and the next good read). This is the `hold` key of the segment's own `lru` (default `true`, set layout
   only). It costs about 90 bytes per member, and the whole set is read again every `negativeTtl` or half of `ttl`,
   whichever is shorter (5 s by default), by each relay.
 
