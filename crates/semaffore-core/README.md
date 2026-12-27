@@ -96,6 +96,7 @@ flowchart TB
 - **`contentChecksum`**: uses a different hash recipe (still advances whenever served content changes).
 - **`cacheDir` provenance**: refuses Semaphore/legacy caches without source provenance and validates `flags` `sources`/`segments` and covering `flagSets.sources` prefixes.
 - **Safe `SIGHUP` key transitions**: removes revoked keys immediately and drops `flags` immediately when all keys are removed.
+- **Disabled flags**: a flag with `disable: true` and no scheduled rollout asks no lookup segment; Semaphore makes the lookup.
 - **Duplicate segments**: first definition wins and the flag set stays served (matching Semaphore PR #856 rather than v1.16.0).
 - **`concurrency` cap & `withdrawn` cap**: adds `segments.resolver.default.concurrency.limit` (no wait, `onError`, excluded from breaker) and caps `config.withdrawn` at the last 256 flag sets (removing a set that returns).
 - **Lazy in-process refusal logs**: computes refusal metadata when a provider asks and logs on file changes only (not on every snapshot member update).

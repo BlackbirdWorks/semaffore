@@ -7,6 +7,7 @@ use semaffore_http::Settings;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
 use std::collections::BTreeMap;
 use std::io;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -194,20 +195,23 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
     }
 }
 
-/// Makes a panic one log line with its location and without its text, which may hold request or file content.
+/// Makes a panic one log line with its location and its thread or task, never its message.
 ///
-/// Until a logger is set, the hook that was there before tells the panic.
+/// A message can quote what a client sent. This holds also before a logger is set, so the hook that was there before is
+/// not called.
 pub fn log_panics() {
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic| {
-        if !tracing::dispatcher::has_been_set() {
-            before(panic);
-            return;
-        }
+    std::panic::set_hook(Box::new(|panic| {
         let location = panic
             .location()
             .map_or_else(String::new, ToString::to_string);
-        tracing::error!(location = %location, "panic");
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed");
+        if !tracing::dispatcher::has_been_set() {
+            let _ = writeln!(io::stderr(), "panic at {location} in thread {thread}");
+            return;
+        }
+        let task = tokio::task::try_id().map(tracing::field::display);
+        tracing::error!(location = %location, thread, task, "panic");
     }));
 }
 

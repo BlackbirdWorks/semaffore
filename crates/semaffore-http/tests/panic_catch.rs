@@ -18,7 +18,7 @@ use semaffore_core::{
 };
 use semaffore_http::Traced;
 use semaffore_http::{AppState, MainService, Settings, ops_service};
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, capture_logs};
 use tower::{Service, ServiceExt, service_fn};
 
 fn state() -> AppState {
@@ -61,7 +61,12 @@ fn check(response: &Response, body: &str, marker: &str) {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, "{\"message\":\"Internal Server Error\"}\n");
     assert!(!body.contains(marker));
+    assert!(!body.contains("panic text"));
     let headers = response.headers();
+    for (name, value) in headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        assert!(!value.contains("panic text"), "{name}");
+    }
     let text = |name: header::HeaderName| {
         headers
             .get(name)
@@ -82,6 +87,7 @@ fn check(response: &Response, body: &str, marker: &str) {
 
 #[tokio::test]
 async fn a_panic_in_the_future_is_a_500_and_the_service_keeps_serving() {
+    let log = capture_logs();
     let inner = service_fn(|_request: Request| async {
         if true {
             resume_unwind(Box::new("panic text with a marker"));
@@ -93,10 +99,18 @@ async fn a_panic_in_the_future_is_a_500_and_the_service_keeps_serving() {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
     }
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
 #[tokio::test]
 async fn a_panic_while_the_inner_service_is_called_is_a_500() {
+    let log = capture_logs();
     let inner = service_fn(|_request: Request| -> Ready<Result<Response, Infallible>> {
         resume_unwind(Box::new("panic text with a marker"))
     });
@@ -105,6 +119,13 @@ async fn a_panic_while_the_inner_service_is_called_is_a_500() {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
     }
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
 #[tokio::test]
@@ -122,6 +143,7 @@ async fn an_answer_that_does_not_panic_passes_unchanged() {
 
 #[tokio::test]
 async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
+    let log = capture_logs();
     let routes = Router::new()
         .route(
             "/boom",
@@ -166,11 +188,18 @@ async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
             assert_eq!(body, "fine");
         }
     }
+    assert_eq!(
+        (
+            log.lines_with("a request handler panicked"),
+            log.lines_with("panic text with a marker")
+        ),
+        (2, 0)
+    );
 }
 
-/// The exception events of the server spans.
+/// What the server spans were told: the exception events, then every attribute and status text.
 #[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<(String, String)>>>);
+struct Events(Arc<Mutex<Vec<(String, String)>>>, Arc<Mutex<Vec<String>>>);
 
 struct Recorded(Events);
 
@@ -182,9 +211,13 @@ impl Span for Recorded {
         Trace::off()
     }
 
-    fn set(&mut self, _key: &'static str, _value: Attr) {}
+    fn set(&mut self, key: &'static str, value: Attr) {
+        self.0.1.lock().unwrap().push(format!("{key}={value:?}"));
+    }
 
-    fn fail(&mut self, _description: &str) {}
+    fn fail(&mut self, description: &str) {
+        self.0.1.lock().unwrap().push(description.to_owned());
+    }
 
     fn ok(&mut self) {}
 
@@ -253,5 +286,11 @@ async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text() 
         );
         answer(&mut service, "marker").await;
         assert_eq!(*events.0.lock().unwrap(), case.want, "{}", case.name);
+        let told = events.1.lock().unwrap().clone();
+        assert!(
+            !told.iter().any(|text| text.contains("panic text")),
+            "{}: {told:?}",
+            case.name
+        );
     }
 }

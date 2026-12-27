@@ -2029,6 +2029,7 @@ fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> Prob
         key: key.to_owned(),
         missing: semaffore_config::MissingKey::NotMember,
         snapshot,
+        hold: false,
         version_key: version_key.map(str::to_owned),
         meta_key: None,
     }
@@ -2142,6 +2143,176 @@ async fn the_start_check_probes_the_commands_the_declared_segments_need() {
         let (got, _) = probe_with("probe-table", row.denied, row.extra, &row.segments).await;
         assert_eq!(got, row.want, "{}", row.name);
     }
+}
+
+/// semaphore asks for neither `SCARD` nor the `SSCAN` of a held lookup set, so a refusal of them passes the check with
+/// one warning for the connection; the set of a snapshot is asked as a lookup set too (`SMISMEMBER`), as by semaphore.
+#[tokio::test]
+async fn the_start_check_warns_about_a_held_set_and_asks_a_snapshot_as_go_does() {
+    struct Row {
+        name: &'static str,
+        denied: &'static [&'static str],
+        segment: ProbeSegment,
+        want: Check,
+        warned: Option<&'static str>,
+    }
+    let lookup = seg("lookup", "k:lookup", false, None);
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let held = ProbeSegment {
+        hold: true,
+        ..lookup.clone()
+    };
+    let rows = [
+        Row {
+            name: "no SCARD with a held lookup set",
+            denied: &["-scard"],
+            segment: held.clone(),
+            want: Check::Passed,
+            warned: Some("commands=\"SCARD\""),
+        },
+        Row {
+            name: "no SSCAN with a held lookup set",
+            denied: &["-sscan"],
+            segment: held.clone(),
+            want: Check::Passed,
+            warned: Some("commands=\"SSCAN\""),
+        },
+        Row {
+            name: "neither with a held lookup set",
+            denied: &["-scard", "-sscan"],
+            segment: held,
+            want: Check::Passed,
+            warned: Some("commands=\"SCARD and SSCAN\""),
+        },
+        Row {
+            name: "no SCARD with a lookup set that is not held",
+            denied: &["-scard"],
+            segment: lookup,
+            want: Check::Passed,
+            warned: None,
+        },
+        Row {
+            name: "no SCARD with a snapshot",
+            denied: &["-scard"],
+            segment: snapshot.clone(),
+            want: Check::Passed,
+            warned: None,
+        },
+        Row {
+            name: "no SMISMEMBER with a snapshot",
+            denied: &["-smismember"],
+            segment: snapshot,
+            want: Check::Failed(Class::Permission, "SMISMEMBER"),
+            warned: None,
+        },
+    ];
+    for row in rows {
+        let log = capture_logs();
+        let server = Server::start("probe-held").await;
+        for command in row.denied {
+            server.cli(&["ACL", "SETUSER", "default", command]);
+        }
+        let store = server.store().await;
+        store.declare(&ProbePlan::of(&[row.segment]));
+        let got = store.probe().await;
+        assert_eq!(got, row.want, "{}", row.name);
+        assert_eq!(store.probe().await, row.want, "{}: again", row.name);
+        let warnings = log.lines_with("holding a lookup set in memory needs");
+        assert_eq!(warnings, usize::from(row.warned.is_some()), "{}", row.name);
+        if let Some(commands) = row.warned {
+            assert_eq!(log.lines_with(commands), 1, "{}", row.name);
+        }
+    }
+}
+
+/// How often the server refused `command`, from its `ACL LOG`.
+fn refusals(server: &Server, command: &str) -> u64 {
+    let text = server.cli(&["ACL", "LOG", "128"]);
+    let mut lines = text.lines();
+    let (mut count, mut total) = (0_u64, 0_u64);
+    while let Some(line) = lines.next() {
+        match line {
+            "count" => count = lines.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            "object" if lines.next() == Some(command) => total = total.saturating_add(count),
+            _ => {}
+        }
+    }
+    total
+}
+
+/// A user with `SMISMEMBER` and without `SCARD` and `SSCAN` on a held lookup set: the check of the watcher passes and
+/// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered.
+#[tokio::test]
+async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_intervals() {
+    let server = Server::start("probe-acl-log").await;
+    let password = runtime_password("acl-log");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, &password).unwrap();
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    let secret = format!(">{password}");
+    let acl = [
+        "ACL",
+        "SETUSER",
+        "narrow",
+        "on",
+        &secret,
+        "~*",
+        "-@all",
+        "+ping",
+        "+multi",
+        "+exec",
+        "+smismember",
+    ];
+    assert_eq!(server.cli(&acl), "OK");
+    let store = server
+        .store_with(&format!(
+            ", username: narrow, password: {{fromFile: \"{}\"}}",
+            file.display()
+        ))
+        .await;
+    assert!(store.wait_up(test_timeout()).await);
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("v".to_owned(), store);
+    let setup = SegmentSetup {
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::Normalize::None,
+    };
+    let document = Arc::new(
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
+            "segments:\n  - {name: big, connection: v, mode: lookup}\n",
+        ))
+        .unwrap(),
+    );
+    let segments = semaffore_testhelpers::checked_by_file(
+        setup.build(&document.segments),
+        &setup,
+        [&document],
+    );
+    segments.declare_uses();
+    let log = capture_logs();
+    // the time of the watcher is the sum of its ticks: ten intervals of the check
+    for second in 0..10 {
+        let now = Duration::from_secs(second);
+        let _due = segments.watch_due("v", now, &mut |_| Duration::ZERO);
+        let checks = segments.watch_probe("v", now);
+        assert_eq!(segments.ask_store("v", checks, None).await, Vec::new());
+    }
+    assert!(!segments.needs_probe("v"), "the check passed");
+    assert_eq!(refusals(&server, "scard"), 1);
+    assert_eq!(refusals(&server, "sscan"), 1);
+    assert_eq!(log.lines_with("holding a lookup set in memory needs"), 1);
+    assert_eq!(
+        state(&segments, "big", "alice").await.0,
+        SegmentState::Member
+    );
 }
 
 /// No lookup command in the plan: no `MULTI` probe (`probeTransaction`: `len(cmds) == 0`).
@@ -4386,6 +4557,19 @@ impl Parties {
         assert_eq!(cli_of(&self.from, &["-c", "SADD", key, member]), "1");
     }
 
+    /// Moves the key of an unfinished migration back to the source.
+    fn hand_back(&self, key: &str) {
+        // the migration is given up: the source takes the key again only when it no longer counts it as going
+        cli_of(&self.from, &["CLUSTER", "SETSLOT", &self.slot, "STABLE"]);
+        // the command and the `ASKING` it needs on the importing node go on one connection
+        let script = format!(
+            "printf 'ASKING\\nMIGRATE 127.0.0.1 {} {key} 0 60000\\n' | valkey-cli -p {}",
+            self.from.port, self.to.port
+        );
+        let out = docker(&["exec", &self.to.container, "sh", "-c", &script]);
+        assert_eq!(out.lines().collect::<Vec<_>>(), ["OK", "OK"], "{key}");
+    }
+
     /// Blocks until the key is served elsewhere.
     fn hand_over(&self, key: &str, change: Change) {
         let Self {
@@ -5211,4 +5395,265 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
         log.text()
     );
     row.no_password_in(&log.text());
+}
+
+/// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
+/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`.
+#[tokio::test]
+async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send() {
+    struct Row {
+        user: &'static str,
+        grants: &'static [&'static str],
+        segment: ProbeSegment,
+        want: Check,
+    }
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let held = ProbeSegment {
+        hold: true,
+        ..seg("big", "k:big", false, None)
+    };
+    let server = Server::start("probe-users").await;
+    server.cli(&["SADD", "k:snap", "alice"]);
+    server.cli(&["SADD", "k:big", "alice"]);
+    let password = runtime_password("users");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, &password).unwrap();
+    let rows = [
+        Row {
+            user: "snapshot-only",
+            grants: &["+sscan", "+get", "+smismember"],
+            segment: snapshot,
+            want: Check::Passed,
+        },
+        Row {
+            user: "lookup-no-scard",
+            grants: &["+smismember", "+sscan"],
+            segment: held.clone(),
+            want: Check::Passed,
+        },
+        Row {
+            user: "lookup-held",
+            grants: &["+smismember", "+sscan", "+scard"],
+            segment: held,
+            want: Check::Passed,
+        },
+    ];
+    for row in rows {
+        let secret = format!(">{password}");
+        let mut acl = vec!["ACL", "SETUSER", row.user, "on", &secret, "~k:*", "-@all"];
+        acl.extend(["+ping", "+multi", "+exec"]);
+        acl.extend(row.grants);
+        assert_eq!(server.cli(&acl), "OK", "{}", row.user);
+        let store = server
+            .store_with(&format!(
+                ", username: {}, password: {{fromFile: \"{}\"}}",
+                row.user,
+                file.display()
+            ))
+            .await;
+        store.declare(&ProbePlan::of(std::slice::from_ref(&row.segment)));
+        assert_eq!(store.probe().await, row.want, "{}", row.user);
+        if row.user != "lookup-no-scard" {
+            let read = store.members(&row.segment.key).await.unwrap().unwrap();
+            assert!(read.contains("alice"), "{}", row.user);
+        }
+    }
+}
+
+/// The answers of one call for `alice` (a member) and `bob` (not one) in each segment: each is what is stored, or the
+/// `onError` answer of the segment. Gives how many were the latter.
+async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
+    let wanted: Vec<(&str, &str)> = names
+        .iter()
+        .flat_map(|n| [(n.as_str(), "alice"), (n.as_str(), "bob")])
+        .collect();
+    let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
+    let mut failed = 0_usize;
+    for (name, id) in wanted {
+        let subject = Value::String(id.to_owned());
+        let answer = (
+            got.state(name, Some(&subject)),
+            got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
+        );
+        let stored = if id == "alice" {
+            SegmentState::Member
+        } else {
+            SegmentState::NotMember
+        };
+        if answer == (SegmentState::Unknown, true) {
+            failed = failed.saturating_add(1);
+        } else {
+            assert_eq!(answer, (stored, false), "{at}: {name}: {id}");
+        }
+    }
+    failed
+}
+
+/// One step of moving every key of `keys` from the first node to the second: the slots are marked, then the keys are
+/// migrated, then every node is told the new owner.
+fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
+    let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
+    let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
+    let port = to.port.to_string();
+    for (slot, key) in slots.iter().zip(keys) {
+        match step {
+            "marked" => {
+                to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
+                from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+            }
+            "keys moved" => {
+                from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+            }
+            _ => {
+                for server in servers {
+                    server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                }
+            }
+        }
+    }
+}
+
+/// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
+/// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
+#[tokio::test]
+async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
+    let (servers, nodes) = cluster("redirects").await;
+    let from = servers.first().unwrap();
+    let (low, high) = slots_served(from, from.port);
+    let names: Vec<String> = (0..)
+        .map(|n| format!("r{n}"))
+        .filter(|n| {
+            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
+            (low..=high).contains(&slot)
+        })
+        .take(3)
+        .collect();
+    let mut defs = String::from("segments:\n");
+    let mut keys = Vec::new();
+    for (at, name) in names.iter().enumerate() {
+        // the last is of the keys layout: one key for each member, in the slot of the name
+        let (extra, key) = if at == 2 {
+            let prefix = default_key("", name, semaffore_config::Layout::Keys);
+            (", layout: keys", format!("{prefix}alice"))
+        } else {
+            ("", default_key("", name, semaffore_config::Layout::Set))
+        };
+        let stored = if at == 2 {
+            from.cli(&["-c", "SET", &key, "1"])
+        } else {
+            from.cli(&["-c", "SADD", &key, "alice"])
+        };
+        assert!(stored == "1" || stored == "OK", "{name}: {stored}");
+        keys.push(key);
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{extra}}}"
+        )
+        .unwrap();
+    }
+    let mut stores = Vec::new();
+    for atomic in [", atomic: false", ", atomic: true"] {
+        let options = GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        };
+        let store = connect(&nodes, atomic, &options).await;
+        assert!(store.wait_up(test_timeout()).await, "{atomic}");
+        let segments = Arc::new(segments(store, &defs));
+        assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
+        stores.push((atomic, segments));
+    }
+
+    // lookups that run through the whole migration, on both stores; each step waits for calls of each that started
+    // after the one before
+    let running: Vec<_> = stores
+        .iter()
+        .map(|(atomic, segments)| {
+            let (calls, seen) = tokio::sync::watch::channel(0_u64);
+            let (atomic, segments, names) = (*atomic, Arc::clone(segments), names.clone());
+            let task = tokio::spawn(async move {
+                while !calls.is_closed() {
+                    assert_eq!(never_wrong(&segments, &names, atomic).await, 0, "{atomic}");
+                    calls.send_modify(|n| *n += 1);
+                }
+            });
+            (seen, task)
+        })
+        .collect();
+    let slots: Vec<String> = keys.iter().map(|k| slot_of(k).to_string()).collect();
+    for step in ["marked", "keys moved", "owner changed"] {
+        migrate(&servers, step, &slots, &keys);
+        for (atomic, segments) in &stores {
+            for _ in 0..3 {
+                let failed = never_wrong(segments, &names, step).await;
+                assert_eq!(failed, 0, "{step}{atomic}");
+            }
+        }
+        for (seen, _) in &running {
+            let mut seen = seen.clone();
+            let after = *seen.borrow() + 2;
+            assert!(
+                seen.wait_for(|n| *n >= after).await.is_ok(),
+                "{step}: the running lookups stopped"
+            );
+        }
+    }
+    for (seen, task) in running {
+        drop(seen);
+        task.await.unwrap();
+    }
+    for (atomic, segments) in &stores {
+        assert_eq!(never_wrong(segments, &names, atomic).await, 0, "{atomic}");
+    }
+}
+
+/// A key that goes back to the source while its set is scanned on the target of an unfinished migration (`ASK`): the
+/// target answers the next page with an empty last one. That part of a set, or no set, is never what is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of_a_set() {
+    // the `SSCAN` before which the key goes back: 1 asks the source, 2 is the first page on the target
+    for (tag, at) in [("back-first", 2), ("back-mid", 3)] {
+        let wire = Arc::new(Wire::default());
+        let nodes = proxied_cluster(tag, &wire).await;
+        let key = default_key("", "big", semaffore_config::Layout::Set);
+        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+        cli_of(
+            &parties.from,
+            &[
+                "EVAL",
+                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+                "1",
+                &key,
+            ],
+        );
+        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+        let seeds: Vec<String> = nodes
+            .iter()
+            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+            .collect();
+        // the page that the key goes back before is held up for as long as that takes: no timeout may end it
+        let extra = ", timeouts: {io: 10s}";
+        let store = connect(&seeds, extra, &GlideOptions::default()).await;
+        assert!(store.wait_up(test_timeout()).await);
+        assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))
+            .await
+            .unwrap();
+
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        let done = wire.scans.load(std::sync::atomic::Ordering::SeqCst);
+        *wire.hand_over.lock().unwrap() =
+            Some((done + at, Box::new(move || hand.hand_back(&moved))));
+        let read = store.members(&key).await;
+        assert!(
+            wire.hand_over.lock().unwrap().is_none(),
+            "{tag}: the key did not go back"
+        );
+        // the scan is thrown away and started again on the source, which holds the key: the whole set
+        assert_eq!(read, Ok(Some(all.clone())), "{tag}");
+        // the next pass reads it whole
+        assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
+    }
 }

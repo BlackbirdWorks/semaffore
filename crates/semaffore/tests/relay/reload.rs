@@ -2095,7 +2095,7 @@ async fn a_cut_build_keeps_the_served_segments_file() {
 async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     let lookup = |key: &str| {
         format!(
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: mem, key: {key}}}\n"
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: mem, mode: lookup, key: {key}}}\n"
         )
     };
     let mem = segments_bucket();

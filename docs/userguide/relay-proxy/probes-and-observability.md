@@ -39,6 +39,8 @@ Logs go to standard error, controlled by `observability.logging` or environment 
 - `format` / `SEMAPHORE_LOG_FORMAT`: `json` (default) or `text`.
 - Third-party crates stay at `warn`; AWS SDK and OpenTelemetry crates stay at `error` so library logs never leak credentials or collector responses.
 
+A panic is logged with its location, never its message, and the relay keeps serving.
+
 ### Non-blocking queue
 
 Semaffore writes logs through a bounded 16,384-line background queue so slow stderr readers never stall flag evaluations. If the queue fills, new lines are dropped and counted in `config.droppedLogLines` and `semaffore.log.lines.dropped`. On shutdown, queued lines flush for roughly one second.

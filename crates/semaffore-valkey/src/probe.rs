@@ -78,6 +78,9 @@ impl ValkeyStore {
     /// lookup command, the same commands run in `MULTI`/`EXEC` (`probeTransaction`): a user that may not run them is
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
     /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
+    ///
+    /// `SCARD` and `SSCAN` of a held lookup set are tried after the check passed: a refusal is warned about once and
+    /// does not fail the check (semaphore asks neither).
     pub async fn probe(&self) -> Check {
         match self.dialed().await {
             Check::Passed => {}
@@ -85,8 +88,40 @@ impl ValkeyStore {
         }
         let plan = self.plan.load_full();
         match self.probe_commands_check(plan.as_deref()).await {
-            Check::Passed => self.probe_meta(plan.as_deref()).await,
+            Check::Passed => {
+                self.warn_unheld(plan.as_deref()).await;
+                self.probe_meta(plan.as_deref()).await
+            }
             other @ Check::Failed(..) => other,
+        }
+    }
+
+    /// A lookup set that is held in memory is counted (`SCARD`) and then scanned (`SSCAN`). A user that may not run
+    /// them is served as by semaphore, which asks for neither at the start: the check passes, with one warning for the
+    /// connection, and is not sent again. Any other failure says nothing here.
+    async fn warn_unheld(&self, plan: Option<&semaffore_core::ProbePlan>) {
+        let Some(key) = plan.and_then(|plan| plan.held.as_deref()) else {
+            return;
+        };
+        if self.hold_warned.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut denied = Vec::new();
+        for words in [vec!["SCARD", key], vec!["SSCAN", key, "0", "COUNT", "1"]] {
+            let owned = words.iter().map(|word| (*word).to_owned()).collect();
+            let pipeline = pipeline_of(&[owned]);
+            let name = words.first().copied().unwrap_or_default();
+            let listed = [words];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            if let Ok(Err(err)) = self.reported(&listed, false, 0, send).await
+                && Failure::is_denied(&err)
+            {
+                denied.push(name);
+            }
+        }
+        if !denied.is_empty() && !self.hold_warned.swap(true, Ordering::Relaxed) {
+            let commands = denied.join(" and ");
+            tracing::warn!(connection = %self.name, commands, "the valkey user may not run a command that holding a lookup set in memory needs: no set is held, so lookups go to valkey (an answer is still cached for its ttl); grant +scard +sscan to the user or set lru.hold to false");
         }
     }
 
@@ -99,7 +134,10 @@ impl ValkeyStore {
             return None;
         }
         let checked = match self.probe_commands_check(Some(plan)).await {
-            Check::Passed => self.probe_meta(Some(plan)).await,
+            Check::Passed => {
+                self.warn_unheld(Some(plan)).await;
+                self.probe_meta(Some(plan)).await
+            }
             other @ Check::Failed(..) => other,
         };
         Some(match checked {
