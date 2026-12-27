@@ -48,6 +48,12 @@ updates:
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
+  - package-ecosystem: npm
+    directory: "/docs"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
   - package-ecosystem: pip
     directory: "/provider_tests/ofrep-python"
     patterns: ["*"]
@@ -81,7 +87,7 @@ updates:
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]
-    # moved by hand: the commit and the checksum of the release change together (docs/releasing.md, "The toolkit pin")
+    # moved by hand: the commit and the checksum of the release change together (docs/dev/releasing.md, "The toolkit pin")
     ignore:
       - dependency-name: "BlackbirdWorks/toolkit*"
     multi-ecosystem-group: all-dependencies

@@ -83,7 +83,7 @@ def neutral(doc):
     doc = re.sub(r"CANARY-[A-Za-z0-9-]+", lambda m: marks.setdefault(m.group(0), "m-%d" % (len(marks) + 1)), doc)
     doc = doc.replace("CANARY", "MARKER").replace("PASSW0RD", "WORD")
     doc = doc.replace("AKIA", "KEYID").replace("hunter2", "m-pw")
-    # the password of a userinfo: scheme://user:password@host
+    # the password of a userinfo: scheme://<user>:<password>@host
     return re.sub(r'(://[^:/@\s"\\]+):[^@/\s"\\]+@', r"\1:x@", doc)
 
 docs = sorted({json.loads(line) for line in open(sys.argv[1])})

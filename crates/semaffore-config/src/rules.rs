@@ -310,7 +310,7 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
 }
 
 /// `value` as an http or https URL. One that the library reports a backslash in is none: it reads it as a slash, so
-/// `http://a\USER:PASSWORD@h` would be host `a` with the password in its path.
+/// `http://a\<user>:<password>@h` would be host `a` with the password in its path.
 pub(crate) fn web_url(value: &str) -> Option<Url> {
     let backslash = Cell::new(false);
     let note = |violation| {

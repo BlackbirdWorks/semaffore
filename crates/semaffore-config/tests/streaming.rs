@@ -607,7 +607,7 @@ fn a_size_below_one_byte_is_refused() {
     }
 }
 
-/// `http://a\USER:PASSWORD@h`: the library ends the host at the backslash, so the password would be part of the path.
+/// `http://a\<user>:<password>@h`: the library ends the host at the backslash, so the password would be part of the path.
 const BACKSLASH_CREDENTIALS: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
 
 // review of pull request 288: a user written `DOMAIN\name` must not slip past the credentials rule

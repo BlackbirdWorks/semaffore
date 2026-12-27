@@ -16,3 +16,6 @@
 /provider_tests/dotnet-integration-tests/obj
 /provider_tests/dotnet-inprocess-tests/bin
 /provider_tests/dotnet-inprocess-tests/obj
+/docs/node_modules
+/docs/.vitepress/cache
+/docs/.vitepress/dist
