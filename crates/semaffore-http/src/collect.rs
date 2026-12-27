@@ -19,8 +19,9 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -30,7 +31,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
 use semaffore_core::{
     Attr, ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, FlagSetState, Handed,
-    MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SpanKind, Trace,
+    MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, Registry, SpanKind, Trace,
     TrackingEvent,
 };
 use serde::Deserializer as _;
@@ -106,12 +107,24 @@ impl Default for CollectLimits {
 #[derive(Debug, Default)]
 pub struct Budget {
     reading: OnceLock<Arc<Semaphore>>,
-    /// The share of each flag set that sends a body, by its name. A share with all its bytes free holds nothing: it
-    /// goes when a new name is added, so removed flag sets do not add up.
-    sets: RwLock<BTreeMap<String, Arc<Semaphore>>>,
+    /// The share of each flag set that has sent a body, by its name; swapped whole when one is added, and the shares
+    /// of flag sets that are no longer served go then ([`Budget::share`]).
+    sets: ArcSwap<BTreeMap<String, Arc<Semaphore>>>,
+    rewrites: AtomicU64,
     decoding: OnceLock<Arc<Semaphore>>,
     refused: AtomicU64,
     waited: AtomicU64,
+}
+
+/// Whose share of the [`Budget`] a body takes.
+#[derive(Clone, Copy)]
+struct Share<'a> {
+    /// The name of the flag set.
+    set: &'a str,
+    /// The largest body.
+    limit: u64,
+    /// What tells the flag sets that are served.
+    registry: &'a Registry,
 }
 
 /// The bytes a body holds while it is read and decoded.
@@ -162,41 +175,63 @@ impl Budget {
             .get_or_init(|| semaphore(limit.saturating_mul(READ_SHARES)))
     }
 
-    /// The shares that are held: those of the flag sets with a body in hand, and of the ones that sent a body since
-    /// the last new name.
+    /// The shares that are held: those of the flag sets that have sent a body, without the ones that went.
     ///
     /// ```
     /// assert_eq!(semaffore_http::Budget::default().shares(), 0);
     /// ```
     #[must_use]
     pub fn shares(&self) -> usize {
-        self.sets
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.sets.load().len()
     }
 
-    /// Take `bytes` of the share of the flag set `set`, where `limit` is the largest body. The bytes are taken under
-    /// the lock: a share that is in use is never dropped, so a flag set has one share.
-    fn take_share(&self, set: &str, limit: u64, bytes: u32) -> Option<OwnedSemaphorePermit> {
-        let take = |share: &Arc<Semaphore>| Arc::clone(share).try_acquire_many_owned(bytes).ok();
-        let sets = self.sets.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(share) = sets.get(set) {
-            return take(share);
+    /// How often the map of the shares was written again, since the start: once for each share that was added.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_http::Budget::default().rewrites(), 0);
+    /// ```
+    #[must_use]
+    pub fn rewrites(&self) -> u64 {
+        self.rewrites.load(Ordering::Relaxed)
+    }
+
+    /// The share of a flag set. One that is there is read without a lock or an allocation. Adding one also drops the
+    /// idle shares (all bytes free) of the flag sets that are no longer served.
+    ///
+    /// One race is left, for a flag set that was not served when the map was written and whose share looked idle then:
+    /// a request that read the old map takes its bytes from the dropped share and keeps to it until it ends
+    /// ([`Budget::try_take`]). A later request of that name makes a new share, so for a moment the name has two and may
+    /// hold up to twice `maxBodySize`. The bytes of all flag sets together are a separate semaphore, `reading`, which
+    /// every take also goes through, so their bound of four times `maxBodySize` holds.
+    fn share(&self, of: Share<'_>) -> Arc<Semaphore> {
+        if let Some(share) = self.sets.load().get(of.set) {
+            return Arc::clone(share);
         }
-        drop(sets);
-        let mut sets = self.sets.write().unwrap_or_else(PoisonError::into_inner);
-        let new = semaphore(limit);
+        let new = semaphore(of.limit);
         let whole = new.available_permits();
-        sets.retain(|_, share| share.available_permits() < whole);
-        take(sets.entry(set.to_owned()).or_insert(new))
+        let mut taken = Arc::clone(&new);
+        self.sets.rcu(|sets| {
+            // asked for anew on each try: a set that another request just added is served in what is published now
+            let served = of.registry.peek();
+            let mut sets = BTreeMap::clone(sets);
+            sets.retain(|name, share| {
+                served.told_set(name).is_some() || share.available_permits() < whole
+            });
+            taken = Arc::clone(
+                sets.entry(of.set.to_owned())
+                    .or_insert_with(|| Arc::clone(&new)),
+            );
+            sets
+        });
+        self.rewrites.fetch_add(1, Ordering::Relaxed);
+        taken
     }
 
     /// Take more for the buffer of a request of the flag set `set` that holds `held`: the first of `sizes` that fits.
     /// Returns what was taken.
     fn take(
         &self,
-        share: (&str, u64),
+        share: Share<'_>,
         sizes: [usize; 3],
         held: &mut Option<Held>,
     ) -> Result<usize, CollectError> {
@@ -209,14 +244,20 @@ impl Budget {
         })
     }
 
-    fn try_take(&self, (set, limit): (&str, u64), bytes: usize, held: &mut Option<Held>) -> bool {
+    /// A body that holds bytes takes the rest from the same share, whatever the map says by then: the permits of two
+    /// semaphores cannot be merged.
+    fn try_take(&self, share: Share<'_>, bytes: usize, held: &mut Option<Held>) -> bool {
         let Ok(bytes) = u32::try_from(bytes) else {
             return false;
         };
+        let set = held.as_ref().map_or_else(
+            || self.share(share),
+            |held| Arc::clone(held.set.semaphore()),
+        );
         // both or neither: what one of the two gave is given back at once
         let both = (
-            self.take_share(set, limit, bytes),
-            Arc::clone(self.reading(limit))
+            set.try_acquire_many_owned(bytes).ok(),
+            Arc::clone(self.reading(share.limit))
                 .try_acquire_many_owned(bytes)
                 .ok(),
         );
@@ -314,10 +355,10 @@ struct Answer {
 async fn read_body(
     headers: &HeaderMap,
     body: Body,
-    share: (&str, u64),
+    share: Share<'_>,
     budget: &Budget,
 ) -> Result<(Bytes, Option<Held>), CollectError> {
-    let (_, limit) = share;
+    let limit = share.limit;
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -366,7 +407,7 @@ impl Buffer {
         &mut self,
         chunk: &[u8],
         most: usize,
-        share: (&str, u64),
+        share: Share<'_>,
         budget: &Budget,
     ) -> Result<(), CollectError> {
         let (len, capacity) = (self.bytes.len(), self.bytes.capacity());
@@ -1573,7 +1614,11 @@ impl AppState {
         let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
         let limits = state.settings.collector;
         let budget = &state.settings.collector_budget;
-        let share = (name, limits.body_bytes);
+        let share = Share {
+            set: name,
+            limit: limits.body_bytes,
+            registry: &state.registry,
+        };
         let (body, held) = read_body(&headers, body, share, budget).await?;
         let mut span = trace
             .map_or_else(Trace::off, |Extension(trace)| trace)

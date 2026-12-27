@@ -2037,19 +2037,88 @@ fn heavy_event() -> String {
     )
 }
 
-/// The share of a flag set that was removed goes: a relay whose flag sets come and go under new names keeps one share
-/// for each of those that send bodies now, not one for every name it has seen.
+/// The shares of removed flag sets go: a relay whose flag sets come and go under new names keeps no more shares than it
+/// serves flag sets, not one for every name it has seen.
 #[tokio::test]
 async fn shares_of_removed_flag_sets_do_not_add_up() {
+    const SERVED: usize = 8;
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
     let relay = relay(None, CollectLimits::default(), Vec::new());
-    for n in 0..1000 {
-        relay.registry.store(Snapshot::new(vec![named_flag_set(
-            &format!("churn-{n}"),
-            vec![ApiKey::from(key.clone())],
-        )]));
+    for n in 0..1000_usize {
+        // the newest flag set and the ones before it; the newest has the key that sends
+        let sets = (n.saturating_sub(SERVED - 1)..=n).map(|m| {
+            let key = if m == n {
+                key.clone()
+            } else {
+                format!("{key}{m}")
+            };
+            named_flag_set(&format!("churn-{m}"), vec![ApiKey::from(key)])
+        });
+        relay.registry.store(Snapshot::new(sets.collect()));
         let got = answer(&relay, keyed(&key, Body::from(list(&[FEATURE])))).await;
         assert_eq!(got, (StatusCode::OK, ingested(0)), "set {n}");
+        assert!(relay.budget.shares() <= SERVED, "set {n}");
     }
+}
+
+/// Flag sets that are served keep their shares: sending in turn does not write the map of them again.
+#[tokio::test]
+async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let keys = [format!("{key}a"), format!("{key}b")];
+    let relay = relay(None, CollectLimits::default(), Vec::new());
+    relay.registry.store(Snapshot::new(vec![
+        named_flag_set("a", vec![ApiKey::from(keys[0].clone())]),
+        named_flag_set("b", vec![ApiKey::from(keys[1].clone())]),
+    ]));
+    for n in 0..100 {
+        for key in &keys {
+            let got = answer(&relay, keyed(key, Body::from(list(&[FEATURE])))).await;
+            assert_eq!(got, (StatusCode::OK, ingested(0)), "round {n}");
+        }
+    }
+    assert_eq!((relay.budget.shares(), relay.budget.rewrites()), (2, 2));
+}
+
+/// A share with bytes in hand stays when the shares of removed flag sets go, also when its own flag set was removed:
+/// a flag set of that name that is served again has what is left of it, and the bytes come back to it.
+#[tokio::test]
+async fn a_share_in_use_is_not_dropped() {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let limits = CollectLimits {
+        body_bytes: ROOM,
+        ..CollectLimits::default()
+    };
+    let relay = relay(None, limits, Vec::new());
+    let serve = |name: &str| {
+        relay.registry.store(Snapshot::new(vec![named_flag_set(
+            name,
+            vec![ApiKey::from(key.clone())],
+        )]));
+    };
+    let small = || keyed(&key, Body::from(list(&[FEATURE])));
+
+    serve("a");
+    let (request, taken, release) = stalled(&key, format!("{:<2000}", list(&[FEATURE])));
+    let app = relay.app.clone();
+    let held = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    taken.await.unwrap();
+
+    serve("b");
+    assert_eq!(answer(&relay, small()).await.0, StatusCode::OK);
+    assert_eq!(relay.budget.shares(), 2);
+
+    serve("a");
+    let got = answer(&relay, keyed(&key, Body::from(" ".repeat(501)))).await;
+    assert_eq!(got.0, StatusCode::SERVICE_UNAVAILABLE);
+
+    release.send(()).unwrap();
+    assert_eq!(held.await.unwrap(), StatusCode::OK);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+
+    // idle now and not served: the next new name drops it
+    serve("c");
+    assert_eq!(answer(&relay, small()).await.0, StatusCode::OK);
     assert_eq!(relay.budget.shares(), 1);
 }
