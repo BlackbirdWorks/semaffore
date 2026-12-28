@@ -1,6 +1,7 @@
 //! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` is a document and what
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
+use rstest::rstest;
 use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
@@ -408,62 +409,56 @@ fn the_flat_breaker_keys_that_semaphore_accepts_are_refused_here() {
     assert_eq!(seen, BREAKER_KEYS.map(|(key, _)| key).into());
 }
 
+const FAIL_GONE: &str = "startup: fail is gone: use startup: wait";
+const NO_WAIT: &str = "startup: wait is not supported for connections of this type";
+
+/// The refusal of a file with `connection` beside the one its flag sets come from.
+fn refusal_of_a_second_connection(connection: &str) -> Option<String> {
+    let text = format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: flags}}\n  c: {connection}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\n"
+    );
+    semaffore_testhelpers::bootstrap(&text)
+        .err()
+        .map(|err| err.to_string())
+}
+
 /// semaphore `retiredStartupFail`: `startup: fail` is refused with the text semaphore tells, on a connection of each
 /// type with an adapter here.
-#[test]
-fn a_retired_startup_fail_is_told_as_semaphore_tells_it() {
+#[rstest]
+#[case::valkey("{type: valkey, addresses: [\"a:1\"], startup: fail}")]
+#[case::valkey_through_an_alias("{type: valkey, addresses: [&f \"fail\"], startup: *f}")]
+#[case::s3("{type: s3, bucket: b, region: eu-west-1, startup: fail}")]
+#[case::file("{type: file, path: p, startup: fail}")]
+fn a_retired_startup_fail_is_told_as_semaphore_tells_it(#[case] connection: &str) {
     let told = "invalid value: startup: fail is gone: use startup: wait, which fails the start when the connection is \
                 not reachable inside startTimeout";
-    for connection in [
-        "{type: valkey, addresses: [\"a:1\"], startup: fail}",
-        "{type: valkey, addresses: [&f \"fail\"], startup: *f}",
-        "{type: s3, bucket: b, region: eu-west-1, startup: fail}",
-        "{type: file, path: p, startup: fail}",
-    ] {
-        let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: flags}}\n  c: {connection}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\n"
-        );
-        let err = semaffore_testhelpers::bootstrap(&text)
-            .err()
-            .map_or_else(String::new, |err| err.to_string());
-        assert!(
-            err.contains("connections.c") && err.contains(told),
-            "{connection}: {err}"
-        );
-    }
+    let err = refusal_of_a_second_connection(connection).unwrap_or_default();
+    assert!(err.contains("connections.c") && err.contains(told), "{err}");
 }
 
 /// semaphore `decode.go` `refuseKey`: a connection of a type with no adapter here is judged too, also when nothing uses
 /// it. Only redis (with valkey) has a start-up check, so only it takes `wait`.
-#[test]
-fn startup_of_a_connection_with_no_adapter_is_judged_as_semaphore_judges_it() {
-    let fail = "startup: fail is gone: use startup: wait";
-    let wait = "startup: wait is not supported for connections of this type";
-    let rows = [
-        ("{type: redis, startup: fail}", Some(fail)),
-        ("{type: dynamodb, startup: fail}", Some(fail)),
-        ("{type: dynamodb, startup: wait}", Some(wait)),
-        ("{type: http, startup: null}", Some(wait)),
-        ("{type: redis, startup: wait}", None),
-        ("{type: redis, startup: skip}", None),
-        ("{type: dynamodb, startup: skip}", None),
-        ("{type: dynamodb}", None),
-    ];
-    for (connection, told) in rows {
-        let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: flags}}\n  c: {connection}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\n"
-        );
-        let err = semaffore_testhelpers::bootstrap(&text)
-            .err()
-            .map(|err| err.to_string());
-        match told {
-            Some(told) => assert!(
-                err.as_ref()
-                    .is_some_and(|err| err.contains("connections.c.startup") && err.contains(told)),
-                "{connection}: {err:?}"
-            ),
-            None => assert_eq!(err, None, "{connection}"),
-        }
+#[rstest]
+#[case::redis_fail("{type: redis, startup: fail}", Some(FAIL_GONE))]
+#[case::dynamodb_fail("{type: dynamodb, startup: fail}", Some(FAIL_GONE))]
+#[case::dynamodb_wait("{type: dynamodb, startup: wait}", Some(NO_WAIT))]
+#[case::http_null("{type: http, startup: null}", Some(NO_WAIT))]
+#[case::redis_wait("{type: redis, startup: wait}", None)]
+#[case::redis_skip("{type: redis, startup: skip}", None)]
+#[case::dynamodb_skip("{type: dynamodb, startup: skip}", None)]
+#[case::dynamodb_unset("{type: dynamodb}", None)]
+fn startup_of_a_connection_with_no_adapter_is_judged_as_semaphore_judges_it(
+    #[case] connection: &str,
+    #[case] told: Option<&str>,
+) {
+    let err = refusal_of_a_second_connection(connection);
+    match told {
+        Some(told) => assert!(
+            err.as_ref()
+                .is_some_and(|err| err.contains("connections.c.startup") && err.contains(told)),
+            "{err:?}"
+        ),
+        None => assert_eq!(err, None),
     }
 }
 
