@@ -6,7 +6,6 @@
 use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -33,12 +32,11 @@ fn bounded<T>(name: &str, work: impl Future<Output = T>) -> T {
     done.unwrap()
 }
 
-/// Whether `mkfifo` made one; false when the machine has no such command.
+/// Whether one was made. No `mkfifo` command: a child of this process holds a copy of every open lock until its exec,
+/// and the rows that run at once open and drop the lock of a cache directory.
 fn fifo(path: &Path) -> bool {
-    Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .is_ok_and(|status| status.success())
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
 }
 
 fn socket(path: &Path) -> bool {
