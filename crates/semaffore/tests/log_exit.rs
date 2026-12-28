@@ -327,11 +327,78 @@ async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader(
     assert_eq!((ready, exporting, code), (true, true, Some(1)));
 }
 
-/// The child of the row below: `run_with` ends by a second signal and returns although nobody reads its lines.
-const RUN_WITH_CHILD: &str = "SEMAFFORE_TEST_HARD_STOP_CHILD";
+/// Whether the runtime of the relay is shutting down with one thread left, one that is stuck in a blocking call.
+fn in_runtime_shutdown(pid: u32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    let names: Vec<String> = tasks
+        .filter_map(Result::ok)
+        .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+        .collect();
+    names.iter().any(|name| name.starts_with("semaffore-log"))
+        && names
+            .iter()
+            .filter(|name| name.starts_with("tokio"))
+            .count()
+            == 1
+}
 
+/// A second signal that comes while the runtime of the relay waits for a stuck blocking call is not lost: the wait for a
+/// reader that takes nothing is bounded after it.
 #[tokio::test]
-async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
+async fn a_second_signal_during_the_runtime_shutdown_bounds_the_wait_for_the_reader() {
+    let port = free_port();
+    let (mut relay, _reader, dir) = unread(
+        &format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+        ),
+        &[],
+    );
+    let pid = relay.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    // the reload reads a pipe that is opened for writing and never written: its blocking call does not return
+    let pipe = dir.path().join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::rename(&pipe, &config).unwrap();
+    kill(pid, "HUP");
+    let (opened, open) = mpsc::channel();
+    std::thread::spawn(move || opened.send(std::fs::File::options().write(true).open(config)));
+    // open returns once the relay reads
+    let writer = open.recv_timeout(test_timeout());
+    let stuck = ready && writer.is_ok();
+    kill(pid, "TERM");
+    let ending =
+        stuck && wait_until(Duration::from_millis(5), async || in_runtime_shutdown(pid)).await;
+    let code = if ending {
+        kill(pid, "INT");
+        exits(&mut relay, || {}).await
+    } else {
+        None
+    };
+    let _ = relay.kill();
+    let _ = relay.wait();
+    assert_eq!((stuck, ending, code), (true, true, Some(1)));
+}
+
+/// The child of the rows below: `run_with` returns although nobody reads its lines.
+const RUN_WITH_CHILD: &str = "SEMAFFORE_TEST_RUN_WITH_CHILD";
+
+/// `run_with` waits about a second at most for its lines, however the run ends: after one signal and after a second one.
+#[tokio::test]
+async fn run_with_returns_with_a_reader_that_takes_nothing() {
     if let Ok(file) = std::env::var(RUN_WITH_CHILD) {
         let file = std::path::PathBuf::from(file);
         let result = Box::pin(run_with(
@@ -341,10 +408,20 @@ async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
             Arc::new(|_: &str| None),
         ))
         .await;
-        let hard = matches!(result, Err(RunError::HardStop));
         // a line logged or printed now would wait for the reader
-        std::process::exit(if hard { 0 } else { 2 });
+        std::process::exit(match result {
+            Ok(()) => 0,
+            Err(RunError::HardStop) => 3,
+            Err(_) => 2,
+        });
     }
+    let (one, two) = tokio::join!(run_with_child("0s", false), run_with_child("5m", true));
+    assert_eq!((one, two), ((true, Some(0)), (true, Some(3))));
+}
+
+/// Run `run_with` in a child with an unread standard error, send one signal once it serves, a second one in the drain
+/// when `second`; whether it served, and how it exited.
+async fn run_with_child(drain_delay: &str, second: bool) -> (bool, Option<i32>) {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let config = dir.path().join("bootstrap.yaml");
@@ -353,8 +430,8 @@ async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
         &config,
         format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  shutdown: {{drainDelay: 5m}}\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  shutdown: {{drainDelay: {drain_delay}}}\n  \
+             listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             dir.path().display()
         ),
     )
@@ -362,7 +439,7 @@ async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
     let (_reader, stderr) = full_stderr();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing",
+            "run_with_returns_with_a_reader_that_takes_nothing",
             "--exact",
             "--nocapture",
         ])
@@ -378,56 +455,23 @@ async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
     })
     .await;
     kill(pid, "TERM");
-    let draining = ready
-        && wait_until(Duration::from_millis(5), async || {
-            readiness(port) == Some(503)
-        })
-        .await;
-    let code = if draining {
+    let in_place = !second
+        || (ready
+            && wait_until(Duration::from_millis(5), async || {
+                readiness(port) == Some(503)
+            })
+            .await);
+    if second && in_place {
         kill(pid, "INT");
+    }
+    let code = if ready && in_place {
         exits(&mut child, || {}).await
     } else {
         None
     };
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!((ready, draining, code), (true, true, Some(0)));
-}
-
-/// A close that is dropped, as with a future that is cancelled, leaves no task that the end of the runtime waits for.
-#[test]
-fn a_cancelled_close_lets_the_runtime_end() {
-    let (gate, in_write, release, _written) = gate();
-    let output = Output::new(gate, 1);
-    let release = release;
-    let mut writer = output.writer();
-    writer.write_all(b"one\n").unwrap();
-    in_write.recv_timeout(test_timeout()).unwrap();
-    // one waits in the queue: the close finds it full, which the count shows
-    writer.write_all(b"two\n").unwrap();
-    let status = Status::new();
-    status.set_line_drops(output.drops());
-    let (done, ended) = mpsc::channel();
-    let runtime = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            tokio::select! {
-                () = output.close() => {}
-                _ = wait_until(Duration::from_millis(1), async || {
-                    status.dropped_log_lines() > Some(0)
-                }) => {}
-            }
-        });
-        drop(runtime);
-        let _ = done.send(());
-    });
-    let ended = ended.recv_timeout(test_timeout());
-    drop(release);
-    runtime.join().unwrap();
-    ended.expect("the end of the runtime waited for the cancelled close");
+    (ready, code)
 }
 
 /// The status of `/readyz`, none when nothing answers.
@@ -478,31 +522,6 @@ async fn a_drop_does_not_wait_for_a_writer_that_takes_nothing() {
     drop(release);
     dropping.join().unwrap();
     assert!(returned, "the drop waited for the writer");
-}
-
-/// The close of an output leaves the runtime thread to other tasks while it waits for the writer.
-#[test]
-fn a_close_does_not_block_the_runtime_thread() {
-    let (gate, in_write, release, written) = gate();
-    let output = Output::new(gate, 16);
-    output.writer().write_all(b"one\n").unwrap();
-    in_write.recv_timeout(test_timeout()).unwrap();
-    let (done, ended) = mpsc::channel();
-    let runtime = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        // the writer is let go by the task beside the close, on the one thread of the runtime
-        runtime.block_on(async {
-            tokio::join!(biased; output.close(), async move { drop(release) });
-        });
-        let _ = done.send(());
-    });
-    ended
-        .recv_timeout(test_timeout())
-        .expect("the close held the runtime thread");
-    runtime.join().unwrap();
-    assert_eq!(*written.lock().unwrap(), b"one\n");
 }
 
 /// A [`Gate`], the signal of its first write, what lets it go and what it wrote.

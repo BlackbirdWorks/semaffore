@@ -2,8 +2,7 @@
 //! `tracing-appender`.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,11 +50,10 @@ pub const QUEUED_LINES: usize = 16_384;
 
 /// The thread that writes the log and its queue: a thread that logs hands its line over and never waits for the writer.
 ///
-/// [`Output::write_out`] and [`Output::close`] wait until every line that the queue took is written, however long the
-/// writer takes, so that the last lines of the process are not lost: semaphore writes each line before it goes on. A
-/// reader of the log that stays open and takes nothing holds them, as it holds semaphore. A plain drop waits about a
-/// second at most, so that a future that is cancelled never holds a runtime thread; a [`Output::close`] that is dropped
-/// ends its wait in the same way. Keep it until nothing logs any more.
+/// [`Output::write_out`] waits until every line that the queue took is written, however long the writer takes, so that
+/// the last lines of the process are not lost: semaphore writes each line before it goes on. A reader of the log that
+/// stays open and takes nothing holds it, as it holds semaphore. A plain drop waits about a second at most and may
+/// leave lines unwritten. Keep it until nothing logs any more.
 ///
 /// ```
 /// use std::io::Write as _;
@@ -75,19 +73,6 @@ pub struct Output {
 /// How long [`Output::write_out`] waits before it asks a full queue again.
 const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
 
-/// How often the wait for a queued mark looks whether its [`Output::close`] was dropped.
-const GIVEN_UP_CHECK: Duration = Duration::from_millis(50);
-
-/// Sets its flag when it is dropped: the close that holds it was dropped, or ended.
-#[derive(Default)]
-struct GiveUp(Arc<AtomicBool>);
-
-impl Drop for GiveUp {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 /// The mark that [`Output::write_out`] queues behind the lines. A formatted line ends with a line feed, so no
 /// formatter writes this; an empty write of a caller of [`Output::writer`] is not taken for it.
 const MARK: &[u8] = b"\0semaffore-log-mark\0";
@@ -95,7 +80,7 @@ const MARK: &[u8] = b"\0semaffore-log-mark\0";
 /// The writer of the log thread. It takes [`MARK`] for itself: every line queued before it is written when it arrives.
 struct Marked<W> {
     writer: W,
-    reached: Sender<()>,
+    reached: SyncSender<()>,
 }
 
 impl<W: Write> Write for Marked<W> {
@@ -108,8 +93,8 @@ impl<W: Write> Write for Marked<W> {
             return self.writer.write_all(line);
         }
         let flushed = self.writer.flush();
-        // an error is an output that is already gone
-        let _ = self.reached.send(());
+        // one mark at most is queued, so there is room; an error is an output that is already gone
+        let _ = self.reached.try_send(());
         flushed
     }
 
@@ -122,7 +107,7 @@ impl Output {
     /// A thread that writes to `writer`, with a queue of `lines`.
     #[must_use]
     pub fn new<W: Write + Send + 'static>(writer: W, lines: usize) -> Self {
-        let (sender, reached) = std::sync::mpsc::channel();
+        let (sender, reached) = std::sync::mpsc::sync_channel(1);
         let (writer, flush) = NonBlockingBuilder::default()
             .lossy(true)
             .buffered_lines_limit(lines)
@@ -140,18 +125,13 @@ impl Output {
     }
 
     /// Wait, on this thread, until every line that the queue took is written, however long the writer takes, then end
-    /// the output. Not for async code: see [`Self::close`]. Each time it finds the queue full counts in
+    /// the output. Not for async code. Each time it finds the queue full counts in
     /// [`Self::drops`] as a dropped line does, so read that count before this call.
     ///
     /// ```
     /// semaffore::logs::Output::new(std::io::sink(), 16).write_out();
     /// ```
-    pub fn write_out(self) {
-        self.wait_written(&AtomicBool::new(false));
-    }
-
-    /// [`Self::write_out`] that also ends, with the bounded wait of a drop, once `given_up` is true.
-    fn wait_written(mut self, given_up: &AtomicBool) {
+    pub fn write_out(mut self) {
         // the guard of the library gives up after about a second: the wait for the queued lines is here, before it
         let reached = self
             .reached
@@ -163,40 +143,16 @@ impl Output {
             if self.drops.dropped_lines() == dropped {
                 break;
             }
-            // the queue is full: ask again, unless an earlier mark arrived or the writer thread is gone
-            if given_up.load(Ordering::Relaxed)
-                || !matches!(
-                    reached.recv_timeout(FULL_QUEUE_RETRY),
-                    Err(RecvTimeoutError::Timeout)
-                )
-            {
+            // the queue is full: ask again, unless the writer thread is gone
+            if !matches!(
+                reached.recv_timeout(FULL_QUEUE_RETRY),
+                Err(RecvTimeoutError::Timeout)
+            ) {
                 return;
             }
         }
         // the mark is queued; an error is a writer thread that is gone
-        while !given_up.load(Ordering::Relaxed)
-            && matches!(
-                reached.recv_timeout(GIVEN_UP_CHECK),
-                Err(RecvTimeoutError::Timeout)
-            )
-        {}
-    }
-
-    /// [`Self::write_out`] on a blocking thread, for async code: it returns when the queued lines are written, and the
-    /// runtime thread does other work meanwhile. Dropped before that, it ends the wait, so that no blocking thread
-    /// holds the end of the runtime.
-    ///
-    /// ```
-    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    /// # runtime.block_on(async {
-    /// semaffore::logs::Output::new(std::io::sink(), 16).close().await;
-    /// # });
-    /// ```
-    pub async fn close(self) {
-        let guard = GiveUp::default();
-        let flag = Arc::clone(&guard.0);
-        // a runtime that ends before the task starts drops the output right there, with the bounded wait of a drop
-        let _ = tokio::task::spawn_blocking(move || self.wait_written(&flag)).await;
+        let _ = reached.recv();
     }
 
     /// The writer for [`layer`].

@@ -347,6 +347,55 @@ async fn a_failed_early_flush_pauses_the_next_one() {
     assert_eq!(tries, [1, 1, 1, 2, 2, 3]);
 }
 
+/// Only an early flush lifts the pause (Go `flushNow`; its periodic flush does not go through it): a tick that sends
+/// everything leaves the pause and the count of failures as they are.
+#[tokio::test(start_paused = true)]
+async fn a_tick_that_succeeds_does_not_lift_the_pause_of_the_early_flush() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", std::iter::once("x"));
+    let store = Arc::new(Store::default());
+    store.down.store(true, Ordering::SeqCst);
+    let fast = Flusher::new(
+        "fast",
+        Arc::clone(&ledger),
+        Arc::new(Store::default()),
+        settings(None),
+    );
+    let slow = Arc::new(fast.another(
+        "slow",
+        Arc::<Store>::clone(&store),
+        FlushSettings {
+            max_in_memory: 1,
+            ..settings(None)
+        },
+    ));
+    let waiter = Arc::new(ManualWaiter::new());
+    let (_stop, stopped) = watch::channel(false);
+    let running = tokio::spawn({
+        let (slow, waiter) = (Arc::clone(&slow), Arc::clone(&waiter));
+        async move { slow.run(&*waiter, stopped).await }
+    });
+    counters.count("x", 0);
+    fast.flush(&NoWait).await;
+    let_run().await;
+    let mut tries = vec![slow.stats().flushes()];
+    store.down.store(false, Ordering::SeqCst);
+    waiter.tick();
+    let_run().await;
+    tries.push(slow.stats().flushes());
+    store.down.store(true, Ordering::SeqCst);
+    // one second still, then two: the failure before the tick counts
+    for (at, millis) in [999, 1, 1_999, 1].into_iter().enumerate() {
+        tokio::time::advance(Duration::from_millis(millis)).await;
+        counters.count("x", i64::try_from(at).unwrap() + 1);
+        fast.flush(&NoWait).await;
+        let_run().await;
+        tries.push(slow.stats().flushes());
+    }
+    running.abort();
+    assert_eq!(tries, [1, 2, 2, 3, 3, 4]);
+}
+
 /// The pause counts from the failure, not from the start of the flush: a store that fails late is not asked again at
 /// once.
 #[tokio::test(start_paused = true)]

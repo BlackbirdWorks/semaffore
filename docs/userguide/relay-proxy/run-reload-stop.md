@@ -61,7 +61,7 @@ server.shutdown.drainDelay + server.shutdown.timeout + exporter drainTimeout + 3
 
 Sending a **second** stop signal forces an immediate shutdown (cutting OpenTelemetry flushing short if it is in progress).
 
-The last log lines wait until whatever reads standard error has taken them. A further stop signal ends that wait and the lines still queued are lost; after a forced shutdown the wait is at most `1s`.
+The last log lines wait until whatever reads standard error has taken them. After one further stop signal the wait is at most `1s` more, and the lines still queued then are lost; after a forced shutdown the wait is at most `1s`.
 
 ## Memory allocator tuning
 

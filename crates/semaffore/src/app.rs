@@ -216,6 +216,10 @@ async fn wired(
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
 /// stops the relay at once. SIGHUP reads the bootstrap file again.
 ///
+/// It waits about a second at most for the queued log lines, off the runtime thread, however the run ends: a reader of
+/// standard error that takes nothing does not hold it. A caller that needs every line written runs [`run_announcing`]
+/// and calls [`logs::Output::write_out`] on [`Program::log`].
+///
 /// ```no_run
 /// use semaffore_config::Overrides;
 /// use semaffore_otel::Variables;
@@ -255,15 +259,11 @@ pub async fn run_with(
         var,
     ))
     .await;
-    // first the later lines of the caller go to standard error, then the queued ones are waited for off the runtime
+    // first the later lines of the caller go to standard error, then the queued ones are waited for
     drop(return_log);
     if let Some(log) = program.log.take() {
-        if program.second_signal {
-            // the bounded wait of a drop: a reader that takes nothing must not hold a forced shutdown
-            drop(log);
-        } else {
-            log.close().await;
-        }
+        // the bounded wait of a drop, however the run ended: nothing listens for a signal that could end a longer one
+        let _ = tokio::task::spawn_blocking(move || drop(log)).await;
     }
     result
 }
