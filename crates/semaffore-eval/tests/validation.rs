@@ -155,6 +155,7 @@ fn with_query(query: &str) -> String {
     Some("invalid")
 )]
 // steps that semaphore takes
+#[case::a_typo_without_a_segment(with_query(r#"plan eqq "pro""#), None)]
 #[case::segment_as_a_name(with_query(r#"segment eqq "pro""#), None)]
 #[case::segment_call_inside_a_text(with_query(r#"name eqq "in segment(x)""#), None)]
 #[case::a_word_that_ends_in_segment(with_query(r"userSegment (x)"), None)]

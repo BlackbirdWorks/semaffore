@@ -256,6 +256,7 @@ const LEAST_MORE_STEPS: usize = (LONG - BYTES_PER_STEP) / BYTES_PER_STEP;
 #[case::less("<", json!([{"var": "v"}, {"var": "v"}]))]
 #[case::within("in", json!([{"var": "v"}, {"var": "v"}]))]
 #[case::plus("+", json!([{"var": "v"}, 1]))]
+#[case::minus("-", json!([{"var": "v"}, 1]))]
 #[case::cat("cat", json!([{"var": "v"}]))]
 #[case::substr("substr", json!([{"var": "v"}, 1]))]
 fn an_operator_that_reads_a_text_is_charged_by_its_length(

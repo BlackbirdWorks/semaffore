@@ -111,9 +111,13 @@ fn marks() {
 
 #[rstest]
 #[case::an_unclosed_list(b"a: [1", "did not find expected ',' or ']'", true)]
+#[case::an_unclosed_quote(b"a: \"x", "found unexpected end of stream", true)]
+#[case::a_leading_tab(b"\ta: 1", "found character that cannot start any token", true)]
+#[case::a_second_colon(b"a: b: c", "mapping values are not allowed in this context", true)]
 #[case::a_byte_that_is_not_utf8(b"a: \xff", "invalid leading UTF-8 octet", false)]
 // made `libyaml-safer` panic
 #[case::an_escape_at_the_end(b"\"\\", "found unknown escape character", true)]
+#[case::an_escape_at_the_end_of_a_value(b"f: \"\\", "found unknown escape character", true)]
 fn next_event_fails(#[case] text: &[u8], #[case] problem: &str, #[case] marked: bool) {
     let (_, error) = events(text);
     let got = match &error {

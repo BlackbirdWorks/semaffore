@@ -49,21 +49,25 @@ split:
   defaultRule: {percentage: {on: 100, off: 0}}
 ",
 );
-const REQUEST: &str = r#"{"team":"","user":"al","plan":"free","org":{"tier":"tin"},"semaphore":{"currentDateTime":"2020-01-01T00:00:00Z"}}"#;
+const REQUEST: &str = r#"{"user":"al","plan":"free","org":{"tier":"tin"},"semaphore":{"currentDateTime":"2020-01-01T00:00:00Z"}}"#;
+const SPLIT_REQUEST: &str = r#"{"team":""}"#;
 const ENRICHMENT: &str = r#"{"user":"bob","plan":"paid","org":{"tier":"gold"},"semaphore":{"currentDateTime":"2026-01-01T00:00:00Z"}}"#;
 
 #[rstest]
-#[case::query_without_enrichment(QUERY, "{}", "off")]
-#[case::query_with_enrichment(QUERY, ENRICHMENT, "on")]
-#[case::logic_with_enrichment(LOGIC, ENRICHMENT, "on")]
-#[case::segment_with_enrichment(SEGMENT, ENRICHMENT, "on")]
-#[case::dated_without_enrichment(DATED, "{}", "SdkDefault")]
-#[case::dated_with_enrichment(DATED, ENRICHMENT, "on")]
+#[case::query_without_enrichment(QUERY, REQUEST, "{}", "off")]
+#[case::query_with_enrichment(QUERY, REQUEST, ENRICHMENT, "on")]
+#[case::logic_without_enrichment(LOGIC, REQUEST, "{}", "off")]
+#[case::logic_with_enrichment(LOGIC, REQUEST, ENRICHMENT, "on")]
+#[case::segment_without_enrichment(SEGMENT, REQUEST, "{}", "off")]
+#[case::segment_with_enrichment(SEGMENT, REQUEST, ENRICHMENT, "on")]
+#[case::dated_without_enrichment(DATED, REQUEST, "{}", "SdkDefault")]
+#[case::dated_with_enrichment(DATED, REQUEST, ENRICHMENT, "on")]
 // the attribute a flag's `bucketingKey` names; the request's one is empty, which a flag that splits users cannot use
-#[case::the_bucketing_key_of_the_request(SPLIT, "{}", "SdkDefault")]
-#[case::the_bucketing_key_in_the_enrichment(SPLIT, r#"{"team":"a"}"#, "on")]
+#[case::the_bucketing_key_of_the_request(SPLIT, SPLIT_REQUEST, "{}", "SdkDefault")]
+#[case::the_bucketing_key_in_the_enrichment(SPLIT, SPLIT_REQUEST, r#"{"team":"a"}"#, "on")]
 fn evaluate_reads_the_enrichment_over_the_request(
     #[case] flag: (&str, &str),
+    #[case] request: &str,
     #[case] layer: &str,
     #[case] want: &str,
 ) {
@@ -73,7 +77,7 @@ fn evaluate_reads_the_enrichment_over_the_request(
     let outcome = evaluate(
         &flag,
         name,
-        &context(REQUEST, layer),
+        &context(request, layer),
         EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
     );
     assert_eq!(outcome.variation, want);
@@ -83,6 +87,7 @@ fn evaluate_reads_the_enrichment_over_the_request(
 #[rstest]
 #[case::no_enrichment(r#"{"b":1,"d":4}"#, "{}", r#"{"b":1,"d":4}"#)]
 #[case::a_new_and_a_shared_name(r#"{"b":1,"d":4}"#, r#"{"a":0,"d":9}"#, r#"{"a":0,"b":1,"d":9}"#)]
+#[case::a_shared_name(r#"{"b":1,"d":4}"#, r#"{"d":8}"#, r#"{"b":1,"d":8}"#)]
 #[case::no_request_attributes("{}", r#"{"d":8}"#, r#"{"d":8}"#)]
 fn merged_attributes_are_one_map_with_the_enrichment_on_top(
     #[case] request: &str,

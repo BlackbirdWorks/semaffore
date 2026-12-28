@@ -232,22 +232,25 @@ f:
 #[rstest]
 #[case::a_rule_that_cannot_be_evaluated_is_named_by_place_only(
     failing_rules(),
+    Context::default(),
     ("on", None),
     &[(0, false), (1, true)]
 )]
 #[case::a_flag_config_error_keeps_the_rules_that_failed_before_it(
     BROKEN_RAMP.to_owned(),
+    with(&json!({})),
     ("SdkDefault", Some("FLAG_CONFIG")),
     &[(0, false)]
 )]
 fn evaluate_names_the_rules_that_failed(
     #[case] yaml: String,
+    #[case] ctx: Context,
     #[case] want: (&str, Option<&str>),
     #[case] failures: &[(usize, bool)],
 ) {
     let flags = semaffore_testhelpers::flags(&yaml).unwrap().0;
     let flag = prepared(&flags["f"]);
-    let got = evaluate(&flag, "f", &with(&json!({})), inputs());
+    let got = evaluate(&flag, "f", &ctx, inputs());
     let error = got.error_code.map(ErrorCode::as_str);
     assert_eq!((got.variation.as_ref(), error), want);
     let failed: Vec<RuleFailure> = failures
@@ -278,7 +281,8 @@ f:
     };
     let answer = |role: &str| evaluate(&flag, "f", &as_role(role), inputs()).metadata;
     let unnamed = answer("guest");
-    assert!(std::ptr::eq(answer("staff"), unnamed));
+    assert!(std::ptr::eq(answer("admin"), unnamed), "admin");
+    assert!(std::ptr::eq(answer("staff"), unnamed), "staff");
 }
 
 /// A clock that counts how often it is read.
@@ -297,6 +301,7 @@ impl Clock for Counted {
 #[rstest]
 #[case::static_flag(STATIC, 0)]
 #[case::ruled(RULED, 0)]
+#[case::split(SPLIT, 0)]
 #[case::off(OFF, 0)]
 #[case::progressive(PROGRESSIVE, 1)]
 #[case::scheduled(SCHEDULED, 1)]

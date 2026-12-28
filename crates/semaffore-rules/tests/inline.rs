@@ -22,6 +22,10 @@ fn shown(name: &str, attribute: &str) -> String {
     r#"targetingKey in segment("s")"#,
     Ok(r#"(targetingKey in ["s-member"])"#)
 )]
+#[case::under_not(
+    r#"not (targetingKey in segment("s"))"#,
+    Ok(r#"not ((targetingKey in ["s-member"]))"#)
+)]
 #[case::two_terms(
     r#"targetingKey in segment("a") or email in segment("b") and age gt 3"#,
     Ok(r#"(targetingKey in ["a-member"]) or (email in ["b-member"]) and age gt 3"#)
@@ -37,7 +41,7 @@ fn shown(name: &str, attribute: &str) -> String {
 #[case::an_empty_segment_name(r#"a in segment("")"#, Err(false))]
 #[case::a_name_without_quotes("a in segment(s)", Err(false))]
 #[case::an_empty_rule("", Err(true))]
-#[case::over_the_byte_limit(&format!(r#"a eq "{}""#, "x".repeat(MAX_QUERY_BYTES)), Err(false))]
+#[case::over_the_byte_limit(&format!(r#"a in segment("s") and b eq "{}""#, "x".repeat(MAX_QUERY_BYTES)), Err(false))]
 fn inline_segments_replaces_each_term_or_refuses(
     #[case] rule: &str,
     #[case] want: Result<&str, bool>,
@@ -62,13 +66,16 @@ fn inline_segments_replaces_each_term_or_refuses(
 #[rstest]
 #[case::alice("alice", true)]
 #[case::a_space("a b", true)]
+#[case::an_apostrophe("O'Neil", true)]
 #[case::a_no_break_space("a\u{a0}b", true)]
+#[case::an_ideographic_space("a\u{3000}b", true)]
 #[case::a_combining_accent("e\u{301}", true)]
 #[case::an_emoji("\u{1f600}", true)]
 #[case::leading_zeros("007", true)]
 #[case::a_dash("-", true)]
 #[case::a_number_with_a_dot("1.", true)]
 #[case::an_open_exponent("1e", true)]
+#[case::an_open_signed_exponent("1e+", true)]
 #[case::a_plus_sign("+1", true)]
 #[case::a_hex_number("0x1", true)]
 #[case::empty("", false)]
@@ -76,7 +83,9 @@ fn inline_segments_replaces_each_term_or_refuses(
 #[case::a_backslash("a\\b", false)]
 #[case::a_line_feed("a\nb", false)]
 #[case::a_delete_control("a\u{7f}", false)]
+#[case::a_next_line_control("a\u{85}b", false)]
 #[case::a_soft_hyphen("a\u{ad}b", false)]
+#[case::a_zero_width_space("a\u{200b}b", false)]
 #[case::a_line_separator("a\u{2028}b", false)]
 #[case::a_replacement_character("a\u{fffd}b", false)]
 #[case::a_private_use_character("\u{e000}", false)]
@@ -84,6 +93,7 @@ fn inline_segments_replaces_each_term_or_refuses(
 #[case::a_negative_number("-5", false)]
 #[case::a_fraction("1.50", false)]
 #[case::an_exponent("4E+1", false)]
+#[case::a_negative_fraction_with_exponent("-0.1e-7", false)]
 fn is_writable_only_for_a_member_that_keeps_its_meaning(#[case] id: &str, #[case] want: bool) {
     assert_eq!(is_writable(id), want);
     assert_eq!(MemberList::new([id]).is_ok(), want || id.is_empty());
@@ -125,10 +135,12 @@ impl SegmentLookup for Members {
 
 #[rstest]
 #[case::a_member(r#"uid in segment("s")"#)]
+#[case::the_empty_segment(r#"uid in segment("none")"#)]
 #[case::not_a_member(r#"not (uid in segment("s"))"#)]
 #[case::not_the_empty_segment_and(r#"not (uid in segment("none")) and plan eq "p""#)]
 #[case::and_before_or(r#"plan eq "p" and uid in segment("s") or not (uid pr)"#)]
 // the shapes over several lines that the parser takes
+#[case::a_line_feed_after("uid in segment(\"s\")\n")]
 #[case::lines_after_or("uid in segment(\"s\") or \nplan eq \"q\"\n")]
 #[case::a_term_over_lines("uid in \nsegment( \n\"s\" \n) \n")]
 #[case::tabs_and_carriage_returns("plan eq \"p\"\tand \r\nuid in segment(\"s\")\r\n")]
@@ -139,11 +151,14 @@ fn a_written_rule_answers_as_the_segment_does(
         Some(Value::Null),
         Some(json!("alice")),
         Some(json!("ALICE")),
+        Some(json!("a b")),
         Some(json!("\u{e9}")),
         Some(json!("")),
         Some(json!(7)),
+        Some(json!(1.5)),
         Some(json!(true)),
-        Some(json!(["alice"]))
+        Some(json!(["alice"])),
+        Some(json!({"alice": 1}))
     )]
     value: Option<Value>,
 ) {

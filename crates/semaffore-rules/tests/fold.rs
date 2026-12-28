@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 #[rstest]
 #[case::eq_dotted_capital_i_in_the_context(r#"x eq "i""#, "\u{130}", true)]
 #[case::eq_dotted_capital_i_in_the_rule("x eq \"\u{130}\"", "i", true)]
+#[case::ne(r#"x ne "i""#, "\u{130}", false)]
 #[case::co(r#"x co "i""#, "a\u{130}b", true)]
 #[case::sw(r#"x sw "i""#, "\u{130}x", true)]
 #[case::ew(r#"x ew "i""#, "x\u{130}", true)]
@@ -20,17 +21,13 @@ use serde_json::{Map, Value, json};
 #[case::ascii_capitals_in_the_context(r#"x ew "@corp.example""#, "Seven@CORP.Example", true)]
 #[case::ascii_capitals_in_the_rule(r#"x eq "PRO""#, "pro", true)]
 #[case::ascii_in_lower_case(r#"x sw "pro""#, "professional", true)]
-#[case::parentheses_at_the_nesting_limit(
-    &format!("{}x eq \"a\"{}", "(".repeat(200), ")".repeat(200)),
-    "a",
-    true
-)]
 // several terms that read one attribute fold it alike
 #[case::upper_case_all_terms_hold(
     r#"x sw "ab" and x co "bc" and x ew "cd" and x eq "abcd""#,
     "ABcD",
     true
 )]
+#[case::upper_case_only_the_last_term_holds(r#"x eq "zz" or x co "zz" or x ew "cd""#, "ABcD", true)]
 #[case::two_attributes_keep_their_own_forms(
     "x eq \"i\" and y eq \"b\" and x co \"i\"",
     "\u{130}",

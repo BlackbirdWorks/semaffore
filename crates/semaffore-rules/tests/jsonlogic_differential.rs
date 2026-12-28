@@ -127,6 +127,7 @@ fn known_differences_are_as_listed() {
 #[rstest]
 #[case::a_text("[1]", "a", None)]
 #[case::the_data_of_a_number_list("[1]", "", None)]
+#[case::a_name_not_there("[1]", "nobody", None)]
 #[case::a_name_not_there_over_a_data_list(r#"{"var":"items"}"#, "nobody", None)]
 #[case::a_list("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST))]
 #[case::an_object("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST))]
