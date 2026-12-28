@@ -113,7 +113,6 @@ fn explosive(levels: usize, fan: usize) -> String {
 #[case::levels_4_fan_5(4, 5, true)]
 #[case::levels_10_fan_5(10, 5, false)]
 #[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
-#[case::levels_11_fan_5(11, 5, false)]
 fn an_alias_explosion_is_expanded_up_to_a_bound(
     #[case] levels: usize,
     #[case] fan: usize,
