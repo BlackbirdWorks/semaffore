@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, Loader, LoaderConfig, Normalize, Object, ObjectInfo,
-    Registry, SegmentSetup, SetSource, Source, SourceError, Status, SystemTicker, Version,
+    BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SegmentSetup, SetSource, Source,
+    SourceError, Status, SystemTicker, Version,
 };
 use semaffore_testhelpers::Steps;
 
@@ -75,14 +75,8 @@ impl Source for Shared {
 /// Segments files are read only by a relay that serves segments.
 fn segments() -> SegmentSetup {
     SegmentSetup {
-        states: ConnStates::default(),
-        call: CallBound::default(),
-        stores: BTreeMap::new(),
-        prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
-        lru: None,
-        max_id: 0,
-        normalize: Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     }
 }
 

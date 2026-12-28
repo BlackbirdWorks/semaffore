@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{FlagSetState, Segments, SegmentsHandle};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -97,77 +98,35 @@ fn set(yaml: &str, with_segments: bool) -> FlagSetState {
     .with_segments(terms, segments)
 }
 
-#[test]
-fn flag_set_pre_taggable() {
-    struct Case {
-        name: &'static str,
-        yaml: &'static str,
-        segments: bool,
-        keys: &'static [&'static str],
-        want: bool,
-    }
-    let case = |name, keys, want| Case {
-        name,
-        yaml: FLAGS,
-        segments: true,
-        keys,
-        want,
-    };
-    let cases = [
-        case("plain flag", &["plain-flag"], true),
-        case("rule flag", &["rule-flag"], true),
-        case("percentage flag", &["percentage-flag"], true),
-        case("disabled flag", &["disabled-flag"], true),
-        case("static segment", &["static-flag"], true),
-        case("scheduled rollout", &["scheduled-flag"], false),
-        case("experimentation", &["experiment-flag"], false),
-        case(
-            "progressive rollout of the default rule",
-            &["ramp-default-flag"],
-            false,
-        ),
-        case("progressive rollout of a rule", &["ramp-rule-flag"], false),
-        case("dynamic segment", &["dynamic-flag"], false),
-        case("static and dynamic segment", &["mixed-flag"], false),
-        Case {
-            segments: false,
-            ..case(
-                "segment that the flag set cannot resolve",
-                &["static-flag"],
-                false,
-            )
-        },
-        case(
-            "one flag of the list is not",
-            &["plain-flag", "scheduled-flag"],
-            false,
-        ),
-        case(
-            "every flag of the list is",
-            &["plain-flag", "static-flag"],
-            true,
-        ),
-        case(
-            "name that the flag set does not hold",
-            &["plain-flag", "no-such-flag"],
-            true,
-        ),
-        case("only unknown names", &["no-such-flag"], true),
-        case("every flag of a flag set that has a time flag", &[], false),
-        Case {
-            yaml: CLEAN,
-            ..case("every flag of a flag set that has none", &[], true)
-        },
-        Case {
-            yaml: CLEAN,
-            ..case("list of a flag set that has none", &["clean-flag"], true)
-        },
-    ];
-    for case in cases {
-        let wanted: BTreeSet<String> = case.keys.iter().map(|&key| key.to_owned()).collect();
-        let got = set(case.yaml, case.segments).pre_tag(&wanted);
-        assert_eq!(got.is_some(), case.want, "{}", case.name);
-    }
+#[rstest]
+#[case::plain_flag(FLAGS, true, &["plain-flag"], true)]
+#[case::rule_flag(FLAGS, true, &["rule-flag"], true)]
+#[case::percentage_flag(FLAGS, true, &["percentage-flag"], true)]
+#[case::disabled_flag(FLAGS, true, &["disabled-flag"], true)]
+#[case::static_segment(FLAGS, true, &["static-flag"], true)]
+#[case::scheduled_rollout(FLAGS, true, &["scheduled-flag"], false)]
+#[case::experimentation(FLAGS, true, &["experiment-flag"], false)]
+#[case::progressive_rollout_of_the_default_rule(FLAGS, true, &["ramp-default-flag"], false)]
+#[case::progressive_rollout_of_a_rule(FLAGS, true, &["ramp-rule-flag"], false)]
+#[case::dynamic_segment(FLAGS, true, &["dynamic-flag"], false)]
+#[case::static_and_dynamic_segment(FLAGS, true, &["mixed-flag"], false)]
+#[case::segment_that_the_flag_set_cannot_resolve(FLAGS, false, &["static-flag"], false)]
+#[case::one_flag_of_the_list_is_not(FLAGS, true, &["plain-flag", "scheduled-flag"], false)]
+#[case::every_flag_of_the_list_is(FLAGS, true, &["plain-flag", "static-flag"], true)]
+#[case::name_that_the_flag_set_does_not_hold(FLAGS, true, &["plain-flag", "no-such-flag"], true)]
+#[case::only_unknown_names(FLAGS, true, &["no-such-flag"], true)]
+#[case::every_flag_of_a_flag_set_that_has_a_time_flag(FLAGS, true, &[], false)]
+#[case::every_flag_of_a_flag_set_that_has_none(CLEAN, true, &[], true)]
+#[case::list_of_a_flag_set_that_has_none(CLEAN, true, &["clean-flag"], true)]
+fn flag_set_pre_taggable(
+    #[case] yaml: &str,
+    #[case] segments: bool,
+    #[case] keys: &[&str],
+    #[case] want: bool,
+) {
+    let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
+    let got = set(yaml, segments).pre_tag(&wanted);
+    assert_eq!(got.is_some(), want);
 }
 
 #[test]

@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
+
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
 
 use semaffore_core::{
-    Attr, CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Span,
-    SpanEnd, Store, Trace, UsageLedger, WriterHints,
+    Attr, CallBound, ConnStates, DEFAULT_VERSION_INTERVAL, LookupSpec, MetaRead, Normalize,
+    SdkMeta, SegmentSetup, Segments, Span, SpanEnd, Store, Trace, UsageLedger, WriterHints,
 };
 
 use crate::{ManualTicker, MemoryStore, segments_document, segments_file};
@@ -121,4 +124,48 @@ pub fn write_file(root: &Path, name: &str, text: &str) {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(path, text).unwrap();
+}
+
+/// A [`SegmentSetup`] with no store: the rows name their stores and whatever else differs.
+///
+/// ```
+/// assert!(semaffore_testhelpers::segment_setup().stores.is_empty());
+/// ```
+#[must_use]
+pub fn segment_setup() -> SegmentSetup {
+    SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+        states: ConnStates::default(),
+        call: CallBound::default(),
+    }
+}
+
+/// A set-layout lookup of `key` on the connection `v`: not a member when missing or failed, one cache shard, not held.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::lookup_spec("k".to_owned()).connection, "v");
+/// ```
+#[must_use]
+pub fn lookup_spec(key: String) -> LookupSpec {
+    LookupSpec {
+        connection: "v".to_owned(),
+        layout: Layout::Set,
+        key,
+        missing: MissingKey::NotMember,
+        on_error: SegmentOnError::NotMember,
+        normalize: Normalize::None,
+        ttl: Duration::from_secs(30),
+        negative_ttl: Duration::from_secs(5),
+        max_entries: 10,
+        shards: 1,
+        hold: false,
+        meta_key: None,
+        version_key: None,
+        interval: DEFAULT_VERSION_INTERVAL,
+    }
 }

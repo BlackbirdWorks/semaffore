@@ -26,7 +26,7 @@ pub use delay_proxy::DelayProxy;
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;
 pub use environment::{expected_allocator, expected_allocator_from};
-pub use helpers::{NoSpan, announced, count, segments_on, write_file};
+pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments_on, write_file};
 pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;

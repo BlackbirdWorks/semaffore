@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::{CallBound, ConnStates, SegmentSetup, Segments, Store, TimerWaiter, Trace};
+use semaffore_core::{CallBound, SegmentSetup, Segments, Store, TimerWaiter, Trace};
 use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 async fn ask(segments: &Segments, id: &str) {
@@ -21,13 +21,9 @@ fn segments(store: &Arc<SwitchStore>, clock: &Arc<ManualTicker>) -> Segments {
     let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)).with_concurrency(NonZeroUsize::new(1)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let body = semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
