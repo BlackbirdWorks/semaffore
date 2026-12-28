@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use rstest::rstest;
 use semaffore_testhelpers::rulecase::differential::{
     DATA_LIST_IN_WRITTEN_LIST, KNOWN, Known, OPERATION_IN_WRITTEN_LIST, answer, case, difference,
     key, known,
@@ -81,68 +82,78 @@ fn fuzz_inputs_answer_as_the_library() {
     );
 }
 
-/// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
-/// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
-/// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
-#[test]
-fn known_differences_are_as_listed() {
-    struct Row {
-        known: Known,
-        rule: &'static str,
-        engine: Value,
-    }
-    let rows = [
-        Row {
-            known: OPERATION_IN_WRITTEN_LIST,
-            rule: r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
-            engine: json!(false),
-        },
-        Row {
-            known: DATA_LIST_IN_WRITTEN_LIST,
-            rule: r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
-            engine: json!(true),
-        },
-    ];
-    let context = json!({ "a": true, "l": [1, 2] });
-    let recorded: Vec<Value> = include_str!("jsonlogic_known_rows.jsonl")
+// `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by `tools/golden/jsonlogic` and compared again by
+// `tools/golden/drift.sh`: a line that names semaphore, then one row for each known difference, in the order of `KNOWN`
+fn recorded() -> Result<Vec<Value>, serde_json::Error> {
+    include_str!("jsonlogic_known_rows.jsonl")
         .lines()
         .skip(1)
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+        .map(serde_json::from_str)
+        .collect()
+}
 
-    assert_eq!(rows.iter().map(|row| row.known).collect::<Vec<_>>(), KNOWN);
-    assert_eq!(recorded.len(), rows.len());
-    for (row, library) in rows.into_iter().zip(&recorded) {
-        let rule: Value = serde_json::from_str(row.rule).unwrap();
-        assert_eq!(library["rule"], rule, "record the rows again");
-        assert_eq!(library["context"], context);
-        assert_eq!(known(&rule, &context), Some(row.known), "{rule}");
-        assert_eq!(answer(&rule, &context), row.engine, "{rule}");
-        assert_ne!(library["want"], row.engine, "{rule}");
-    }
+/// A difference added to the list needs a row here and a recorded answer.
+#[test]
+fn every_known_difference_has_a_row() {
+    assert_eq!(
+        [OPERATION_IN_WRITTEN_LIST, DATA_LIST_IN_WRITTEN_LIST],
+        KNOWN
+    );
+    assert_eq!(recorded().unwrap().len(), KNOWN.len());
+}
+
+/// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
+/// fail; then take the difference off the list.
+#[rstest]
+#[case::an_operation_in_a_written_list(
+    0,
+    OPERATION_IN_WRITTEN_LIST,
+    r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
+    json!(false)
+)]
+#[case::a_data_list_in_a_written_list(
+    1,
+    DATA_LIST_IN_WRITTEN_LIST,
+    r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
+    json!(true)
+)]
+fn known_differences_are_as_listed(
+    #[case] at: usize,
+    #[case] difference: Known,
+    #[case] rule: &str,
+    #[case] engine: Value,
+) {
+    let context = json!({ "a": true, "l": [1, 2] });
+    let library = recorded().unwrap().swap_remove(at);
+    let rule: Value = serde_json::from_str(rule).unwrap();
+    assert_eq!(library["rule"], rule, "record the rows again");
+    assert_eq!(library["context"], context);
+    assert_eq!(known(&rule, &context), Some(difference), "{rule}");
+    assert_eq!(answer(&rule, &context), engine, "{rule}");
+    assert_ne!(library["want"], engine, "{rule}");
 }
 
 /// A `var` on its own in a written list is compared where the value it names cannot be a list.
-#[test]
-fn a_var_that_cannot_be_a_list_is_compared() {
+#[rstest]
+#[case::a_text("[1]", "a", None)]
+#[case::the_data_of_a_number_list("[1]", "", None)]
+#[case::a_name_not_there("[1]", "nobody", None)]
+#[case::a_name_not_there_over_a_data_list(r#"{"var":"items"}"#, "nobody", None)]
+#[case::a_list("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST))]
+#[case::an_object("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST))]
+#[case::the_data_of_a_nested_list("[[1]]", "", Some(DATA_LIST_IN_WRITTEN_LIST))]
+fn a_var_that_cannot_be_a_list_is_compared(
+    #[case] subject: &str,
+    #[case] name: &str,
+    #[case] want: Option<Known>,
+) {
     let context = json!({ "a": "x", "l": [1, 2], "o": { "k": 1 }, "items": [1] });
-    let in_list = |subject: &str, name: &str| {
-        format!(r#"{{"all":[{subject},{{"some":[[{{"var":"{name}"}}],{{"==":[1,1]}}]}}]}}"#)
-    };
-    let rows = [
-        ("[1]", "a", None),
-        ("[1]", "", None),
-        ("[1]", "nobody", None),
-        (r#"{"var":"items"}"#, "nobody", None),
-        ("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST)),
-        ("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST)),
-        ("[[1]]", "", Some(DATA_LIST_IN_WRITTEN_LIST)),
-    ];
-    for (subject, name, want) in rows {
-        let rule: Value = serde_json::from_str(&in_list(subject, name)).unwrap();
-        assert_eq!(known(&rule, &context), want, "{rule}");
-        if want.is_none() {
-            assert!(answer(&rule, &context).is_boolean(), "{rule}");
-        }
+    let rule: Value = serde_json::from_str(&format!(
+        r#"{{"all":[{subject},{{"some":[[{{"var":"{name}"}}],{{"==":[1,1]}}]}}]}}"#
+    ))
+    .unwrap();
+    assert_eq!(known(&rule, &context), want, "{rule}");
+    if want.is_none() {
+        assert!(answer(&rule, &context).is_boolean(), "{rule}");
     }
 }
