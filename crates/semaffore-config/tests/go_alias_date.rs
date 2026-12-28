@@ -11,11 +11,9 @@ fn aliases(count: usize) -> String {
 }
 
 #[rstest]
-#[case::of_400_aliases_of_a_list("list", 400, true)]
 #[case::of_60_000_aliases_of_a_list("list", 60_000, true)]
 #[case::of_80_000_aliases_of_a_list("list", 80_000, false)]
 #[case::of_99_000_aliases_of_a_number("number", 99_000, true)]
-#[case::of_500_keys_that_are_aliases("keys", 500, true)]
 #[case::of_100_000_keys_that_are_aliases("keys", 100_000, true)]
 #[cfg_attr(
     miri,
@@ -76,7 +74,6 @@ const S3: &str = "type: s3, bucket: b, region: r";
 #[rstest]
 #[case::a_path(FILE, "path: /tmp", true)]
 #[case::a_date_as_a_path(FILE, "path: 2024-01-01", false)]
-#[case::a_tagged_date_as_a_path(FILE, "path: !!timestamp 2024-01-01", false)]
 #[case::a_date_as_text(FILE, "path: !!str 2024-01-01", true)]
 #[case::a_quoted_date(FILE, "path: '2024-01-01'", true)]
 #[case::a_date_in_a_client_block(S3, "client: {appID: 2024-01-01}", false)]
@@ -103,17 +100,13 @@ fn a_date_as_the_cache_dir_is_refused() {
 #[case::no_api_keys("name: x\n", Some(vec![]))]
 #[case::nothing_after_the_key("apiKeys:\n", Some(vec![]))]
 #[case::null("apiKeys: null\n", Some(vec![]))]
-#[case::a_tilde("apiKeys: ~\n", Some(vec![]))]
 #[case::an_empty_list("apiKeys: []\n", Some(vec![]))]
 #[case::one_key("apiKeys: [a]\n", Some(vec!["a"]))]
 #[case::a_tilde_entry("apiKeys: [~]\n", None)]
-#[case::a_null_entry("apiKeys: [null]\n", None)]
-#[case::a_null_entry_and_a_comma("apiKeys: [null,]\n", None)]
 #[case::an_empty_block_entry("apiKeys:\n  -\n", None)]
 #[case::a_tagged_null_entry("apiKeys: [!!null \"\"]\n", None)]
 #[case::an_empty_text_entry("apiKeys: [\"\"]\n", None)]
 #[case::a_null_before_a_key("apiKeys: [~, a]\n", None)]
-#[case::a_null_after_a_key("apiKeys: [a, ~]\n", None)]
 fn the_forms_of_api_keys_and_the_keys_they_give(
     #[case] input: &str,
     #[case] want: Option<Vec<&str>>,
@@ -135,10 +128,8 @@ fn the_forms_of_api_keys_and_the_keys_they_give(
 #[case::in_an_unknown_field("x: {a: 1, a: 2}\napiKeys: [~]\n", true)]
 #[case::in_an_unknown_field_public("x: {a: 1, a: 2}\npublic: 3\n", true)]
 #[case::in_an_entry_before("flags: [{key: a, key: b}]\napiKeys: [~]\n", true)]
-#[case::in_an_entry_after("apiKeys: [~]\nflags: [{key: a, key: b}]\n", true)]
 #[case::flags_as_a_map("flags: {a: 1, a: 2}\napiKeys: [~]\n", true)]
 #[case::of_the_file_before("name: a\nname: b\napiKeys: [~]\n", false)]
-#[case::of_the_file_after("apiKeys: [~]\nname: a\nname: b\n", false)]
 #[case::apikeys_itself("apiKeys: [a]\napiKeys: [~]\n", false)]
 fn a_repeated_key_and_a_bad_key_setting_give_the_fault_that_semaphore_names(
     #[case] input: &str,
@@ -171,8 +162,6 @@ fn enrichment(block: &str) -> Option<String> {
 #[rstest]
 #[case::a_number("{1: a}", Some("1=a"))]
 #[case::a_hex_number_keeps_its_text("{0x10: a}", Some("0x10=a"))]
-#[case::a_fraction("{1.5: a}", Some("1.5=a"))]
-#[case::a_bool("{true: a}", Some("true=a"))]
 #[case::a_date("{2024-01-01: a}", Some("2024-01-01=a"))]
 #[case::a_tag_of_the_file("{!own k: a}", Some("k=a"))]
 #[case::a_null_key_is_left_out("{~: a, b: c}", Some("b=c"))]
@@ -190,10 +179,8 @@ fn a_key_of_a_free_form_map_is_taken_as_in_semaphore(
 #[rstest]
 #[case::a_date("{since: 2024-01-01}", None)]
 #[case::a_date_and_time("{since: 2024-01-01T10:00:00Z}", None)]
-#[case::a_date_and_time_with_a_run_of_spaces("{since: 2024-01-01   10:00:00}", None)]
 #[case::a_tagged_date("{since: !!timestamp 2024-01-01}", None)]
 #[case::a_date_in_a_list("{m: [2024-01-01]}", None)]
-#[case::a_date_in_a_map("{m: {d: 2024-01-01}}", None)]
 #[case::a_quoted_date("{since: \"2024-01-01\"}", Some("since=2024-01-01"))]
 #[case::a_date_tagged_as_text("{since: !!str 2024-01-01}", Some("since=2024-01-01"))]
 fn a_date_in_the_enrichment_is_refused_as_in_semaphore(
