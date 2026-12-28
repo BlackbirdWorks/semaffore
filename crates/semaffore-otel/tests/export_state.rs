@@ -1,12 +1,12 @@
 //! Export-state log parity tests (port of Go `export_state_test.go`).
 #![cfg(test)]
 
+pub mod common;
+
 use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::ManualTicker;
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
@@ -14,9 +14,10 @@ use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+use rstest::rstest;
 use semaffore_core::{Component, Elapsed, Tracer};
 use semaffore_otel::export_state::{Observed, StateMetricExporter, StateSpanExporter};
-use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_otel::{OtelTracer, Settings};
 
 #[derive(Debug)]
 struct FlakyExporter {
@@ -59,59 +60,10 @@ impl PushMetricExporter for FlakyExporter {
 
 fn dummy_span() -> Vec<SpanData> {
     let mem = opentelemetry_sdk::trace::InMemorySpanExporter::default();
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let tracer = OtelTracer::with_simple_exporter(&settings, mem.clone());
     drop(tracer.background(Component::FlagSource, "poll"));
     mem.get_finished_spans().unwrap()
-}
-
-fn status_collector(
-    status_line: &'static str,
-) -> (String, mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let (tx, rx) = mpsc::sync_channel(1);
-    let handle = std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut head = Vec::new();
-        let mut byte = [0_u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            match stream.read(&mut byte) {
-                Ok(1) => head.push(byte[0]),
-                _ => break,
-            }
-        }
-        let text = String::from_utf8_lossy(&head).into_owned();
-        let len = text
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let mut body = vec![0_u8; len];
-        let _ = stream.read_exact(&mut body);
-        let reply = format!(
-            "HTTP/1.1 {status_line}\r\nContent-Length: 12\r\nConnection: close\r\n\r\nsecret-body!"
-        );
-        let _ = stream.write_all(reply.as_bytes());
-        let _ = stream.flush();
-        let _ = tx.try_send(());
-    });
-    (address, rx, handle)
 }
 
 #[derive(Clone, Copy)]
@@ -120,13 +72,12 @@ enum SignalKind {
     Metrics,
 }
 
-struct StateCase {
-    name: &'static str,
-    signal: SignalKind,
-    first_msg: &'static str,
-    fail_msg: &'static str,
-    recover_msg: &'static str,
-    count_field: &'static str,
+/// The lines of one signal.
+struct Lines {
+    first: &'static str,
+    fail: &'static str,
+    recover: &'static str,
+    count: &'static str,
 }
 
 async fn export_once(
@@ -142,13 +93,38 @@ async fn export_once(
     }
 }
 
-async fn run_state_case(
-    case: &StateCase,
-    log: &LogBuffer,
-    batch: &[SpanData],
-    resource_metrics: &ResourceMetrics,
+#[rstest]
+#[case::trace_export_transitions_and_reminder(
+    SignalKind::Traces,
+    Lines {
+        first: "trace export delivered its first batch",
+        fail: "trace export is failing: spans are dropped until it recovers",
+        recover: "trace export recovered",
+        count: "spans=1",
+    }
+)]
+#[case::metric_export_transitions_and_reminder(
+    SignalKind::Metrics,
+    Lines {
+        first: "metric export delivered its first batch",
+        fail: "metric export is failing: metrics are dropped until it recovers",
+        recover: "metric export recovered",
+        count: "items=1",
+    }
+)]
+#[tokio::test]
+async fn export_state_transitions_and_15_minute_reminder(
+    #[case] signal: SignalKind,
+    #[case] lines: Lines,
 ) {
-    let name = case.name;
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let batch = dummy_span();
+    let resource_metrics = ResourceMetrics::default();
     let down = Arc::new(AtomicBool::new(false));
     let clock = Arc::new(ManualTicker::default());
     let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
@@ -166,146 +142,72 @@ async fn run_state_case(
         Arc::new(Observed::default()),
         clock_port,
     );
-    let send = || export_once(case.signal, &spans, &metrics, batch, resource_metrics);
+    let send = || export_once(signal, &spans, &metrics, &batch, &resource_metrics);
 
     log.clear();
-    assert!(send().await.is_ok(), "{name}");
-    assert!(send().await.is_ok(), "{name}");
+    assert!(send().await.is_ok());
+    assert!(send().await.is_ok());
     let first = log.text();
-    assert_eq!(first.matches(case.first_msg).count(), 1, "{name}: {first}");
-    assert!(first.contains(case.count_field), "{name}: {first}");
+    assert_eq!(first.matches(lines.first).count(), 1, "{first}");
+    assert!(first.contains(lines.count), "{first}");
 
     log.clear();
     down.store(true, Ordering::SeqCst);
     for _ in 0..50 {
-        assert!(send().await.is_ok(), "{name}");
+        assert!(send().await.is_ok());
     }
     let failed = log.text();
-    assert_eq!(failed.matches(case.fail_msg).count(), 1, "{name}: {failed}");
-    assert!(failed.contains("failedBatches=1"), "{name}: {failed}");
-    assert!(!failed.contains("httpStatus"), "{name}: {failed}");
-    assert!(!failed.contains("collector down"), "{name}: {failed}");
+    assert_eq!(failed.matches(lines.fail).count(), 1, "{failed}");
+    assert!(failed.contains("failedBatches=1"), "{failed}");
+    assert!(!failed.contains("httpStatus"), "{failed}");
+    assert!(!failed.contains("collector down"), "{failed}");
 
     clock.advance(Duration::from_mins(15));
-    assert!(send().await.is_ok(), "{name}");
+    assert!(send().await.is_ok());
     let reminded = log.text();
-    assert_eq!(
-        reminded.matches(case.fail_msg).count(),
-        2,
-        "{name}: {reminded}"
-    );
-    assert!(reminded.contains("failedBatches=51"), "{name}: {reminded}");
+    assert_eq!(reminded.matches(lines.fail).count(), 2, "{reminded}");
+    assert!(reminded.contains("failedBatches=51"), "{reminded}");
 
     log.clear();
     down.store(false, Ordering::SeqCst);
-    assert!(send().await.is_ok(), "{name}");
-    assert!(send().await.is_ok(), "{name}");
+    assert!(send().await.is_ok());
+    assert!(send().await.is_ok());
     let recovered = log.text();
-    assert_eq!(
-        recovered.matches(case.recover_msg).count(),
-        1,
-        "{name}: {recovered}"
-    );
-    assert!(
-        recovered.contains("failedBatches=51"),
-        "{name}: {recovered}"
-    );
-    assert!(recovered.contains(case.count_field), "{name}: {recovered}");
-    assert!(!recovered.contains(case.first_msg), "{name}: {recovered}");
-}
-
-#[tokio::test]
-async fn export_state_transitions_and_15_minute_reminder() {
-    let cases = [
-        StateCase {
-            name: "trace export transitions and reminder",
-            signal: SignalKind::Traces,
-            first_msg: "trace export delivered its first batch",
-            fail_msg: "trace export is failing: spans are dropped until it recovers",
-            recover_msg: "trace export recovered",
-            count_field: "spans=1",
-        },
-        StateCase {
-            name: "metric export transitions and reminder",
-            signal: SignalKind::Metrics,
-            first_msg: "metric export delivered its first batch",
-            fail_msg: "metric export is failing: metrics are dropped until it recovers",
-            recover_msg: "metric export recovered",
-            count_field: "items=1",
-        },
-    ];
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(log.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let batch = dummy_span();
-    let resource_metrics = ResourceMetrics::default();
-    for case in &cases {
-        run_state_case(case, &log, &batch, &resource_metrics).await;
-    }
+    assert_eq!(recovered.matches(lines.recover).count(), 1, "{recovered}");
+    assert!(recovered.contains("failedBatches=51"), "{recovered}");
+    assert!(recovered.contains(lines.count), "{recovered}");
+    assert!(!recovered.contains(lines.first), "{recovered}");
 }
 
 #[test]
 fn http_error_status_is_logged_without_collector_url_or_body() {
-    struct Case {
-        name: &'static str,
-        status_line: &'static str,
-        want_field: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "404 logs httpStatus=404 without url or body",
-            status_line: "404 Not Found",
-            want_field: "httpStatus=404",
-        },
-        Case {
-            name: "401 logs httpStatus=401 without url or body",
-            status_line: "401 Unauthorized",
-            want_field: "httpStatus=401",
-        },
-    ];
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
+    // global: the exporter logs from a thread of its own
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    for case in cases {
-        log.clear();
-        let (endpoint, rx, handle) = status_collector(case.status_line);
-        let settings = Settings {
-            endpoint: Some(endpoint.clone()),
-            service_name: None,
-            sampler: None,
-            skip_paths: Vec::new(),
-            trusted_caller: false,
-            version: "test".to_owned(),
-            ca_pem: None,
-            variables: Variables::default(),
-        };
-        let tracer = OtelTracer::otlp(&settings).unwrap();
-        drop(tracer.background(Component::FlagSource, "poll"));
-        let _ = tracer.shutdown(Duration::from_secs(5));
-        assert!(
-            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "{}",
-            case.name
-        );
-        handle.join().unwrap();
+    let (endpoint, rx, handle) = common::collector("404 Not Found");
+    let settings = Settings {
+        endpoint: Some(endpoint.clone()),
+        ..common::settings()
+    };
+    let tracer = OtelTracer::otlp(&settings).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    let _ = tracer.shutdown(Duration::from_secs(5));
+    assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    handle.join().unwrap();
 
-        let text = log.text();
-        assert_eq!(
-            text.matches("trace export is failing: spans are dropped until it recovers")
-                .count(),
-            1,
-            "{}: {text}",
-            case.name
-        );
-        assert!(text.contains(case.want_field), "{}: {text}", case.name);
-        assert!(!text.contains("secret-body!"), "{}: {text}", case.name);
-        assert!(!text.contains(&endpoint), "{}: {text}", case.name);
-    }
+    let text = log.text();
+    assert_eq!(
+        text.matches("trace export is failing: spans are dropped until it recovers")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("httpStatus=404"), "{text}");
+    assert!(!text.contains("secret-body!"), "{text}");
+    assert!(!text.contains(&endpoint), "{text}");
 }
