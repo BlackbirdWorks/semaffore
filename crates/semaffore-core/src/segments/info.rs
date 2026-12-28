@@ -120,6 +120,8 @@ pub struct Bindings {
     snapshots: BTreeMap<String, HeldSets>,
     /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
     sampled: HashSet<usize>,
+    /// The caches that have a row.
+    listed: HashSet<usize>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
 }
@@ -141,11 +143,11 @@ impl Bindings {
         };
         for holder in &holders {
             for (name, seg) in &holder.lookups {
-                if !self.sampled.insert(Arc::as_ptr(seg).addr()) {
-                    continue;
-                }
-                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row
-                if !holder.shared || Arc::strong_count(seg) > 1 {
+                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
+                // contents of a file that share a cache are one row
+                if (!holder.shared || Arc::strong_count(seg) > 1)
+                    && self.listed.insert(Arc::as_ptr(&seg.kept).addr())
+                {
                     self.lookups.push(LookupEntries {
                         connection: seg.spec.connection.clone(),
                         name: name.clone(),
@@ -153,7 +155,9 @@ impl Bindings {
                         breaker: seg.breaker.as_ref().map(|b| b.tuning()),
                     });
                 }
-                if let Some(held) = (**seg.held.load()).as_ref() {
+                if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
+                    && let Some(held) = (**seg.held.load()).as_ref()
+                {
                     self.held_members = self.held_members.saturating_add(held.members.len());
                 }
             }

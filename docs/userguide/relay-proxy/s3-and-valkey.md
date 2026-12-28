@@ -164,7 +164,8 @@ Notice that omitting `keyPrefix` uses the default `semaphore:segment:` prefix, w
 ## 6. Valkey ACL permissions
 
 When locking down Valkey users (`MULTI`/`EXEC` are in neither `@read` nor `@write`, and usage delivery markers need `GET` or they turn off and counts can be double-counted):
-- **Dynamic segments**: `SMISMEMBER` (`set` layout), `EXISTS` (`keys` layout or `missingKey: unknown`), `SSCAN` and `SCARD` (snapshots), `GET` (explicit `version:` key), optional `HMGET` (`:meta` tracking), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO` for snapshot consistency checks.
+- **Dynamic segments**: `SMISMEMBER` (`set` layout), `EXISTS` (`keys` layout or `missingKey: unknown`), `SSCAN` (snapshots), `GET` (explicit `version:` key), optional `HMGET` (`:meta` tracking), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO` for snapshot consistency checks.
+- **Lookup sets held in memory** (`lru.hold`, on by default): optional `SCARD` and `SSCAN`. Without them the relay logs one warning, holds no set and sends each lookup to Valkey (answers are still cached for their `ttl`). `ACL LOG` keeps counting the refusals until you grant both or set `lru.hold: false`.
 - **Usage export**: `MULTI`, `EXEC`, `HINCRBY`, `EXPIREAT`, `ZADD`, `ZREMRANGEBYSCORE`, `PERSIST` (when `lastUsedRetention: 0s`), plus optional `SET` and `GET` (delivery markers).
 - **Connection**: `PING`, `INFO`, `CLIENT|SETINFO`, `CLIENT|SETNAME`, plus `CLUSTER SLOTS` and `ASKING` on a cluster, and `SELECT` when `db` is not `0`.
 - Semaffore does not support Valkey Sentinel (`sentinel:` is refused); pass standalone or cluster endpoint addresses in `addresses`.

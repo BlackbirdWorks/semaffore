@@ -571,6 +571,7 @@ impl ValkeyStore {
             plan: arc_swap::ArcSwapOption::empty(),
             eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
+            hold_warned: AtomicBool::new(false),
             retry: Owned::default(),
             tracer: options.dial_tracer.clone(),
             reload: Owned::default(),

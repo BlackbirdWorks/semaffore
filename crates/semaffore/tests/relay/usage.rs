@@ -257,3 +257,100 @@ async fn a_count_made_across_a_reload_is_not_lost() {
     assert_eq!(total(&sink, "tenant", "bool-flag"), 1);
     rig.stop().await;
 }
+
+async fn answered(
+    rig: &Rig,
+    path: &str,
+    none_match: Option<&str>,
+) -> (u16, Option<String>, String) {
+    let mut request = rig
+        .client
+        .post(rig.url(path))
+        .header("X-API-Key", decode(TENANT))
+        .header("Content-Type", "application/json")
+        .body(CONTEXT);
+    if let Some(tag) = none_match {
+        request = request.header("If-None-Match", tag);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let tag = response
+        .headers()
+        .get("etag")
+        .map(|v| v.to_str().unwrap().to_owned());
+    (status, tag, response.text().await.unwrap())
+}
+
+/// The reason and whether there is a `value`, of one evaluation in an answer.
+fn told(evaluation: &serde_json::Value) -> (String, bool) {
+    (
+        evaluation["reason"].as_str().unwrap_or_default().to_owned(),
+        evaluation.get("value").is_some(),
+    )
+}
+
+fn told_in_bulk(body: &str, flag: &str) -> (String, bool) {
+    let answer: serde_json::Value = serde_json::from_str(body).unwrap();
+    let flags = answer["flags"].as_array().unwrap();
+    told(flags.iter().find(|entry| entry["key"] == flag).unwrap())
+}
+
+#[tokio::test]
+async fn a_flag_disabled_while_a_client_polls_is_a_new_tag_without_a_value_and_stays_counted() {
+    const FLAG: &str =
+        "toggled: {variations: {on: true, off: false}, defaultRule: {variation: on}}\n";
+    let files = [
+        ("flagsets/tenant.yaml", super::tenant_set()),
+        ("flags-a.yaml", FLAG.to_owned()),
+    ];
+    let ledger = Arc::new(UsageLedger::new());
+    let mut prepared = Box::pin(Rig::prepare(&files, "")).await;
+    let settings = Settings {
+        usage: Some(Arc::clone(&ledger)),
+        ..(*prepared.state.settings).clone()
+    };
+    prepared.state.settings = Arc::new(settings);
+    Box::pin(prepared.loader.pass()).await;
+    let mut rig = prepared.serve().await;
+    let bulk = "/ofrep/v1/evaluate/flags";
+
+    let (status, before, body) = answered(&rig, bulk, None).await;
+    assert_eq!(
+        (status, told_in_bulk(&body, "toggled")),
+        (200, ("STATIC".to_owned(), true))
+    );
+    assert!(before.is_some());
+
+    std::fs::write(
+        rig.dir.path().join("flags-a.yaml"),
+        FLAG.replace("{variations", "{disable: true, variations"),
+    )
+    .unwrap();
+    Box::pin(rig.loader.pass()).await;
+
+    let disabled = ("DISABLED".to_owned(), false);
+    let (status, after, body) = answered(&rig, bulk, before.as_deref()).await;
+    assert_eq!(
+        (status, told_in_bulk(&body, "toggled")),
+        (200, disabled.clone())
+    );
+    assert!(after.is_some() && after != before);
+
+    let (status, _, body) = answered(&rig, bulk, after.as_deref()).await;
+    assert_eq!((status, body.as_str()), (304, ""));
+
+    let (status, _, body) = answered(&rig, "/ofrep/v1/evaluate/flags/toggled", None).await;
+    let single: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, told(&single)), (200, disabled));
+
+    let (flusher, sink) = flusher_of(&ledger);
+    flush(&flusher).await;
+    // the first bulk, the one after the edit, its 304 and the single answer
+    assert_eq!(
+        sink.totals()
+            .get(&("tenant".to_owned(), "toggled".to_owned()))
+            .copied(),
+        Some(4)
+    );
+    rig.stop().await;
+}

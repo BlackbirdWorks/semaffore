@@ -241,3 +241,35 @@ async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments()
         rig.stop().await;
     }
 }
+
+// a cached member stays a member when the breaker of its segment is open and the file changes elsewhere
+#[tokio::test]
+async fn a_changed_segments_file_keeps_the_answers_of_unchanged_segments() {
+    let segments = |gamma: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  \
+             - {{name: beta, connection: mem, mode: lookup, breaker: {{failures: 1, cooldown: 1h}}}}\n  \
+             - {{name: gamma, connection: mem, mode: lookup{gamma}}}\n"
+        )
+    };
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{beta}", &["alice"]);
+    let mut rig = Box::pin(rig_of(&store, &segments(""))).await;
+    let asked = async |rig: &Rig, id: &str| {
+        let context = json!({"targetingKey": "t", "userId": id});
+        single(rig, "beta-only", context).await["variant"].clone()
+    };
+    assert_eq!(asked(&rig, "alice").await, "a", "cached");
+    store.set_down(true);
+    assert_eq!(asked(&rig, "bob").await, "b", "opens the breaker");
+    let calls = store.calls();
+    std::fs::write(
+        rig.dir.path().join("segs.yaml"),
+        segments(", missingKey: unknown"),
+    )
+    .unwrap();
+    rig.loader.pass().await;
+    assert_eq!(asked(&rig, "alice").await, "a");
+    assert_eq!(store.calls(), calls, "answered by the cache");
+    rig.stop().await;
+}

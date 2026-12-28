@@ -47,12 +47,26 @@ impl BreakerTuning {
     }
 
     /// The consecutive failed calls that open the breaker.
+    ///
+    /// ```
+    /// use semaffore_core::BreakerTuning;
+    ///
+    /// assert_eq!(BreakerTuning::new(Some(3), None).failures(), 3);
+    /// ```
     #[must_use]
     pub const fn failures(&self) -> u32 {
         self.failures
     }
 
     /// How long it stays open before one probe.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::BreakerTuning;
+    ///
+    /// let second = Duration::from_secs(1);
+    /// assert_eq!(BreakerTuning::new(None, Some(second)).cooldown(), second);
+    /// ```
     #[must_use]
     pub const fn cooldown(&self) -> Duration {
         self.cooldown

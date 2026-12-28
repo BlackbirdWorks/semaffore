@@ -90,6 +90,12 @@ impl CallBound {
     }
 
     /// As `with_breaker(None)`, with the settings of the default block kept for a segment that turns its own on.
+    ///
+    /// ```
+    /// use semaffore_core::{BreakerTuning, CallBound};
+    ///
+    /// let bound = CallBound::default().with_breaker_off(BreakerTuning::new(Some(3), None));
+    /// ```
     #[must_use]
     pub const fn with_breaker_off(mut self, settings: BreakerTuning) -> Self {
         self.breaker = settings;
@@ -229,7 +235,7 @@ impl Segments {
             let unit = self.states.unit(id, |earlier| {
                 let mut unit = setup.unit(id, file);
                 if let Some(earlier) = earlier {
-                    unit.keep_breakers(&earlier);
+                    unit.keep_state(&earlier);
                 }
                 unit
             });
@@ -487,7 +493,7 @@ impl SegmentSetup {
     }
 }
 
-/// What a reload compares of a definition to keep the breaker of a lookup segment (semaphore `defIdentity`): all of
+/// What a reload compares of a definition to keep the state of a lookup segment (semaphore `defIdentity`): all of
 /// it but the name and `onError`, with a missing key and a layout left out read as what applies. The `breaker` block is
 /// compared by the settings in force.
 fn identity(def: &SegmentDefinition, missing: MissingKey, layout: Layout) -> SegmentDefinition {
