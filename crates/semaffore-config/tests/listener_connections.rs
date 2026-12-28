@@ -1,5 +1,6 @@
 //! `server.listeners[].maxConnections`, a key of this relay alone: a count, off by default.
 
+use rstest::rstest;
 use std::num::NonZeroUsize;
 
 use semaffore_config::{Bootstrap, ConfigError, Listener, Overrides};
@@ -16,17 +17,16 @@ fn cap_of(keys: &str) -> Result<Option<NonZeroUsize>, ConfigError> {
         .and_then(Listener::connection_cap))
 }
 
-#[test]
-fn a_count_is_the_cap_and_zero_or_nothing_is_none() {
-    let cases = [
-        ("unset", "", None),
-        ("null", ", maxConnections: null", None),
-        ("zero", ", maxConnections: 0", None),
-        ("a count", ", maxConnections: 500", NonZeroUsize::new(500)),
-    ];
-    for (name, keys, want) in cases {
-        assert_eq!(cap_of(keys).unwrap(), want, "{name}");
-    }
+#[rstest]
+#[case::unset("", None)]
+#[case::null(", maxConnections: null", None)]
+#[case::zero(", maxConnections: 0", None)]
+#[case::a_count(", maxConnections: 500", NonZeroUsize::new(500))]
+fn a_count_is_the_cap_and_zero_or_nothing_is_none(
+    #[case] keys: &str,
+    #[case] want: Option<NonZeroUsize>,
+) {
+    assert_eq!(cap_of(keys).unwrap(), want);
 }
 
 #[test]

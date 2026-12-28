@@ -3557,6 +3557,7 @@ dependencies = [
  "http",
  "jiff",
  "proptest",
+ "rstest",
  "semaffore-rules",
  "semaffore-testhelpers",
  "semaffore-yaml",
