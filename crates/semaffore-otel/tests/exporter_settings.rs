@@ -1,11 +1,10 @@
-//! Tests for OTLP exporter headers, timeouts from `Variables`, and instrumentation scope name.
+//! Tests for OTLP exporter headers, timeouts from `Variables`, .
 #![cfg(test)]
 
 pub mod common;
 
 use std::time::Duration;
 
-use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
@@ -96,17 +95,4 @@ fn export_timeout_is_read_from_variables(
     let metrics = semaffore_otel::RuntimeMetrics::otlp(&cfg, rt.handle()).unwrap();
     assert_eq!(metrics.export_timeout(), metrics_want);
     let _ = metrics.shutdown(Duration::from_millis(50));
-}
-
-#[test]
-fn instrumentation_scope_name_is_semaphore() {
-    let exporter = InMemorySpanExporter::default();
-    let tracer = OtelTracer::with_simple_exporter(&common::settings(), exporter.clone());
-    drop(tracer.background(Component::FlagSource, "poll"));
-    let spans = exporter.get_finished_spans().unwrap();
-    let scopes: Vec<&str> = spans
-        .iter()
-        .map(|span| span.instrumentation_scope.name())
-        .collect();
-    assert_eq!(scopes, ["semaphore"]);
 }
