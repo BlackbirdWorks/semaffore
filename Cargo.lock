@@ -3804,6 +3804,7 @@ dependencies = [
  "futures",
  "jiff",
  "rcgen",
+ "rstest",
  "rustls",
  "rustls-native-certs",
  "semaffore-config",

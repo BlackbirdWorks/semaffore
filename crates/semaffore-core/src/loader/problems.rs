@@ -1072,6 +1072,36 @@ impl Loader {
         }
     }
 
+    /// Decide how `/info` lists what is wrong with the flag set of `def`: its flag set file once, or each of its unusable
+    /// files by itself. Every build is judged here, one that the request limit cut too.
+    ///
+    /// The rule of semaphore v1.16.0 (`internal/relay/flagdata`): the files are listed one by one only when the version
+    /// of the flag set file that is there now is built and served (`claims.go` `pick`: `chosen == unt.cur`), else the
+    /// flag set file is listed once. There is no such version (`variant.go` `variantOf`, `finish`; `consumer.go`
+    /// `onSet`, `onUnreadable`) when
+    /// - the flag set file itself is not read and usable now (it cannot be read, or its keys are not valid);
+    /// - a prefix it names cannot be listed (`polling/pass.go` `failPrefix`);
+    /// - a segments file of it never loaded;
+    /// - none of its files, flag files and segments files each counted, is read and valid now. A file that was read
+    ///   before and has not changed is read; a last good content that stands in for a broken file is not;
+    /// - no flag file is there to serve, read or held. A segments file is none.
+    ///
+    /// So a segments file that reads keeps the version of a flag set whose flag files are all broken but held, and they
+    /// are listed one by one. This relay also serves no flag set for the first time before the first read of each file it
+    /// names has ended.
+    pub(super) fn judge_listing(&mut self, def: &SetDef, build: &BuildState) {
+        let never_served = self.sets.state(&def.name).is_none();
+        let once = def.standing != Standing::Current
+            || build.lacks.unlisted != NotListed::No
+            || build.lacks.segments
+            || (build.fresh_flags == 0 && build.fresh_segments == 0)
+            || build.lacks.flag_file
+            || (build.lacks.unread && never_served);
+        if once {
+            self.pass.told_whole.insert(def.label.clone());
+        }
+    }
+
     /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
     /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
     /// first problem and drops the rest, `firstReason` words it).
@@ -1084,12 +1114,7 @@ impl Loader {
         had_problem: bool,
         build: &BuildState,
     ) -> bool {
-        let none_fresh = had_problem && build.fresh == 0;
-        // semaphore `variantOf`, `pick`: a flag set file is told once, not file by file, when no file of it is read now,
-        // when no flag file of it is there to serve, and when it only claims its keys
-        if build.fresh == 0 || build.lacks.flag_file || matches!(def.standing, Standing::BadKeys) {
-            self.pass.told_whole.insert(def.label.clone());
-        }
+        let none_fresh = had_problem && build.fresh_flags == 0 && build.fresh_segments == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = self.sets.state(&def.name).is_none();

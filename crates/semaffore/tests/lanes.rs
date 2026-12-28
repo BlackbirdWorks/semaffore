@@ -10955,25 +10955,120 @@ fn assert_listed(hand: &Hand, want: &[&str]) {
     );
 }
 
-/// A segments file that reads is no flag file: a served flag set whose new flag files are all broken is listed once.
+/// The flag files that a row of the listing matrix breaks.
+#[derive(Clone, Copy, PartialEq)]
+enum Broken {
+    /// New to the flag set: no content of them is held.
+    New,
+    /// Served before: their last good content stands in.
+    Held,
+}
+
+/// The segments file of a row of the listing matrix.
+#[derive(Clone, Copy, PartialEq)]
+enum SegmentsFile {
+    Absent,
+    /// Served before and unchanged.
+    Reads,
+    /// New to the flag set and not valid: it never loaded.
+    Broken,
+}
+
+/// What becomes of the build of a row of the listing matrix.
+#[derive(Clone, Copy, PartialEq)]
+enum Build {
+    Whole,
+    /// The API keys are not valid: the flag set claims them and serves nothing.
+    ClaimsOnly,
+    /// The request limit refuses the read of a third, new flag file.
+    Cut,
+}
+
+const ONCE: &[&str] = &["c0/sets/x.yaml"];
+const EACH: &[&str] = &[
+    "c0/sets/x.yaml / flags c0/b1.yaml",
+    "c0/sets/x.yaml / flags c0/b2.yaml",
+];
+const EACH_AND_THE_REFUSED: &[&str] = &[
+    "c0/sets/x.yaml / flags c0/b1.yaml",
+    "c0/sets/x.yaml / flags c0/b2.yaml",
+    "c0/sets/x.yaml / flags c0/c.yaml",
+];
+
+/// `/info` lists the files of a flag set file one by one only when the version that is there now is built from
+/// something that reads: else the flag set file once (semaphore `variantOf`, `pick`).
+#[rstest]
+#[case::new_alone(Broken::New, SegmentsFile::Absent, Build::Whole, ONCE)]
+#[case::new_alone_claimed(Broken::New, SegmentsFile::Absent, Build::ClaimsOnly, ONCE)]
+#[case::new_alone_cut(Broken::New, SegmentsFile::Absent, Build::Cut, ONCE)]
+#[case::new_segments_read(Broken::New, SegmentsFile::Reads, Build::Whole, ONCE)]
+#[case::new_segments_read_claimed(Broken::New, SegmentsFile::Reads, Build::ClaimsOnly, ONCE)]
+#[case::new_segments_read_cut(Broken::New, SegmentsFile::Reads, Build::Cut, ONCE)]
+#[case::new_segments_broken(Broken::New, SegmentsFile::Broken, Build::Whole, ONCE)]
+#[case::new_segments_broken_claimed(Broken::New, SegmentsFile::Broken, Build::ClaimsOnly, ONCE)]
+#[case::new_segments_broken_cut(Broken::New, SegmentsFile::Broken, Build::Cut, ONCE)]
+#[case::held_alone(Broken::Held, SegmentsFile::Absent, Build::Whole, ONCE)]
+#[case::held_alone_claimed(Broken::Held, SegmentsFile::Absent, Build::ClaimsOnly, ONCE)]
+#[case::held_alone_cut(Broken::Held, SegmentsFile::Absent, Build::Cut, ONCE)]
+#[case::held_segments_read(Broken::Held, SegmentsFile::Reads, Build::Whole, EACH)]
+#[case::held_segments_read_claimed(Broken::Held, SegmentsFile::Reads, Build::ClaimsOnly, ONCE)]
+#[case::held_segments_read_cut(Broken::Held, SegmentsFile::Reads, Build::Cut, EACH_AND_THE_REFUSED)]
+#[case::held_segments_broken(Broken::Held, SegmentsFile::Broken, Build::Whole, ONCE)]
+#[case::held_segments_broken_claimed(Broken::Held, SegmentsFile::Broken, Build::ClaimsOnly, ONCE)]
+#[case::held_segments_broken_cut(Broken::Held, SegmentsFile::Broken, Build::Cut, ONCE)]
 #[tokio::test]
-async fn a_segments_file_does_not_list_broken_flag_files_one_by_one() {
-    let double = Double::new(SET, ONE);
+async fn broken_flag_files_are_listed_as_the_version_is_built(
+    #[case] broken: Broken,
+    #[case] segments: SegmentsFile,
+    #[case] build: Build,
+    #[case] want: &[&str],
+) {
+    let entry = "segments:\n  - key: seg/s.yaml\n";
+    let both = ["b1.yaml", "b2.yaml"];
+    let first: &[&str] = match broken {
+        Broken::New => &["f.yaml"],
+        Broken::Held => &both,
+    };
+    let mut before = set_of_files("public: true", first);
+    if segments == SegmentsFile::Reads {
+        before.push_str(entry);
+    }
+    let double = Double::new(&before, ONE);
+    for file in both {
+        double.put(file, ONE);
+    }
+    double.put("seg/s.yaml", SEGMENTS);
     let mut hand = Hand::new(&[Arc::clone(&double)]);
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(1), "served");
-    for file in ["b1.yaml", "b2.yaml", "b3.yaml"] {
+
+    for file in both {
         double.put(file, "one: [");
     }
-    double.put("seg/s.yaml", SEGMENTS);
-    let set = set_of_files("public: true", &["b1.yaml", "b2.yaml", "b3.yaml"]);
-    double.put(
-        "sets/x.yaml",
-        &format!("{set}segments:\n  - key: seg/s.yaml\n"),
-    );
+    let mut files = both.to_vec();
+    if build == Build::Cut {
+        double.put("c.yaml", ONE);
+        files.push("c.yaml");
+        *double
+            .refused_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("c.yaml");
+    }
+    let keys = if build == Build::ClaimsOnly {
+        "apiKeys: ['']"
+    } else {
+        "public: true"
+    };
+    let mut after = set_of_files(keys, &files);
+    if segments == SegmentsFile::Broken {
+        double.put("seg/s.yaml", "segments: [");
+    }
+    if segments != SegmentsFile::Absent {
+        after.push_str(entry);
+    }
+    double.put("sets/x.yaml", &after);
     hand.read(0).await;
-    assert_eq!(hand.serves("x"), Some(1), "the last version stays");
-    assert_listed(&hand, &["c0/sets/x.yaml"]);
+    assert_listed(&hand, want);
 }
 
 /// A flag set file that lost a claim is listed once, also when an object key holds the text that separates a flag set

@@ -558,6 +558,7 @@ impl Loader {
         if own.is_none_or(|entry| entry.last.state().is_none()) {
             self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
+        self.judge_listing(def, &build);
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {

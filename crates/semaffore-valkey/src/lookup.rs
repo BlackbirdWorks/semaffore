@@ -8,7 +8,7 @@ use semaffore_core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
@@ -498,6 +498,7 @@ impl ValkeyStore {
             trace,
             deadline,
             node_down: &node_down,
+            refused: &self.refused_while_dialing,
         };
         if self.phases.refuses_at_once(now) {
             self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
@@ -539,9 +540,6 @@ impl ValkeyStore {
             self.plain_groups(commands, plain, call)
         );
         answers.extend(rest);
-        if node_down.load(Ordering::Relaxed) {
-            self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
-        }
         merge_groups(commands.len(), answers)
     }
 
@@ -1404,12 +1402,15 @@ struct Call<'a> {
     deadline: Instant,
     /// Set when a node is known to be down, being dialled: its commands are refused at once.
     node_down: &'a AtomicBool,
+    /// Counts the lookups refused for a node that is dialled.
+    refused: &'a AtomicU64,
 }
 
 impl Call<'_> {
     fn note_down(self, owner: Option<&Shard<GlideNode>>) {
-        if owner.is_some_and(Shard::is_down) {
-            self.node_down.store(true, Ordering::Relaxed);
+        // counted at once, not when the call ends: a caller may drop it while another node is silent
+        if owner.is_some_and(Shard::is_down) && !self.node_down.swap(true, Ordering::Relaxed) {
+            self.refused.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
