@@ -346,3 +346,54 @@ async fn a_failed_early_flush_pauses_the_next_one() {
     running.abort();
     assert_eq!(tries, [1, 1, 1, 2, 2, 3]);
 }
+
+/// The pause counts from the failure, not from the start of the flush: a store that fails late is not asked again at
+/// once.
+#[tokio::test(start_paused = true)]
+async fn an_early_flush_that_fails_late_pauses_from_its_failure() {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", std::iter::once("x"));
+    let late = Arc::new(Store::default());
+    late.down.store(true, Ordering::SeqCst);
+    late.held.store(true, Ordering::SeqCst);
+    let fast = Flusher::new(
+        "fast",
+        Arc::clone(&ledger),
+        Arc::new(Store::default()),
+        settings(None),
+    );
+    let slow = Arc::new(fast.another(
+        "slow",
+        Arc::<Store>::clone(&late),
+        FlushSettings {
+            max_in_memory: 1,
+            ..settings(None)
+        },
+    ));
+    let (_stop, stopped) = watch::channel(false);
+    let running = tokio::spawn({
+        let slow = Arc::clone(&slow);
+        async move { slow.run(&ManualWaiter::new(), stopped).await }
+    });
+    counters.count("x", 0);
+    fast.flush(&NoWait).await;
+    late.entered.notified().await;
+    // a drain while the store is asked leaves the run a permit
+    counters.count("x", 1);
+    fast.flush(&NoWait).await;
+    // the answer comes long after the pause would have ended, had it counted from the start
+    tokio::time::advance(Duration::from_secs(5)).await;
+    late.held.store(false, Ordering::SeqCst);
+    late.release.add_permits(1);
+    let_run().await;
+    let mut tries = vec![slow.stats().flushes()];
+    for (at, millis) in [999, 1].into_iter().enumerate() {
+        tokio::time::advance(Duration::from_millis(millis)).await;
+        counters.count("x", i64::try_from(at).unwrap() + 2);
+        fast.flush(&NoWait).await;
+        let_run().await;
+        tries.push(slow.stats().flushes());
+    }
+    running.abort();
+    assert_eq!(tries, [1, 1, 2]);
+}

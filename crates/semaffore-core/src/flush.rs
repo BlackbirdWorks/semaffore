@@ -869,22 +869,29 @@ impl Flusher {
                 return;
             }
             // set before the flush, so that one that panics pauses too
-            let doubled = EARLY_PAUSE.saturating_mul(2_u32.saturating_pow(pause.0));
-            let longest = self.settings.retry.max_backoff.max(EARLY_PAUSE);
-            *pause = (
-                pause.0.saturating_add(1),
-                now.checked_add(doubled.min(longest)),
-            );
+            let failures = pause.0.saturating_add(1);
+            *pause = (failures, now.checked_add(self.early_pause_after(failures)));
         }
-        if !self
+        let failed = self
             .flush_within(waiter, self.settings.timeout, false)
-            .await
-        {
-            *self
-                .early_pause
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = (0, None);
-        }
+            .await;
+        let mut pause = self
+            .early_pause
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // the pause counts from the failure, however long the store took to fail (Go `pauseUntil`)
+        *pause = if failed {
+            let until = Instant::now().checked_add(self.early_pause_after(pause.0));
+            (pause.0, until)
+        } else {
+            (0, None)
+        };
+    }
+
+    /// How long no early flush starts after the `failures`th failed one in a row (Go `flushPause`).
+    fn early_pause_after(&self, failures: u32) -> Duration {
+        let doubled = EARLY_PAUSE.saturating_mul(2_u32.saturating_pow(failures.saturating_sub(1)));
+        doubled.min(self.settings.retry.max_backoff.max(EARLY_PAUSE))
     }
 
     /// The owed counts and, with `drain`, those of the ledger, within the bound, in hand from here on: a panic before

@@ -53,7 +53,7 @@ Send `SIGTERM` or `SIGINT` for an orderly stop:
 4. OpenTelemetry flushes and stops (up to `3s`).
 5. The process waits up to `5s` for any remaining blocking task (such as a flag file reload) before exiting.
 
-Maximum shutdown time from the first signal:
+Maximum shutdown time from the first signal, before the last log lines are written:
 
 ```text
 server.shutdown.drainDelay + server.shutdown.timeout + exporter drainTimeout + 3s + 5s

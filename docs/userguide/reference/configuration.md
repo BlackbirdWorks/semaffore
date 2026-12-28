@@ -212,7 +212,7 @@ How segments are written: [segments](../configure-flags/segments.md).
 
 ## Usage exporter
 
-Counts of the evaluations, written to Valkey. Every exporter of the file runs, each with its own connection, queue and
+Counts of the evaluations, written to Valkey. Every Valkey exporter of the file runs, each with its own connection, queue and
 settings, and each gets every count: one that waits for its store or fails does not delay the others. Hourly and daily
 buckets cannot both be turned off.
 
@@ -242,7 +242,7 @@ twice.
 | `exporters.<name>.keyPrefix` | text without braces | `semaphore:usage` | Start of the usage keys. |
 | `exporters.<name>.meta` | mapping of texts | none | Accepted; a Valkey exporter does nothing with it. |
 | `exporters.<name>.flushInterval` | duration, 100ms or more | `60s` | Time between two writes. |
-| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`. |
+| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`; the uses of one flag in one hour are one record. While its store answers, the counts of a flag reach an exporter's store at the latest after its `flushInterval`; a process killed without a shutdown loses what was not yet written, as with one exporter. |
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |

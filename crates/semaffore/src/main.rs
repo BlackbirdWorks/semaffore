@@ -84,6 +84,7 @@ fn run() -> ExitCode {
     let mut program = app::Program {
         allocator: Some(ALLOCATOR_NAME),
         log: None,
+        second_signal: false,
     };
     let result = runtime.block_on(Box::pin(app::run_announcing(
         &mut program,
@@ -95,13 +96,14 @@ fn run() -> ExitCode {
     if let Err(err) = &result {
         tracing::error!(error = %err, "the relay stopped");
     }
-    if matches!(result, Err(app::RunError::HardStop)) {
+    // also one that came while OpenTelemetry stopped, which is no `HardStop`
+    let hard_stop = program.second_signal;
+    if hard_stop {
         // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
         runtime.shutdown_background();
     } else {
         runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
-    let hard_stop = matches!(result, Err(app::RunError::HardStop));
     // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
     // are written first, and the reason is not queued: a full queue would drop it
     let reason = result

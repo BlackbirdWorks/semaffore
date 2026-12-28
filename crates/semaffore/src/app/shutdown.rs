@@ -27,11 +27,13 @@ pub(super) fn bounds_of(parts: &Parts) -> Bounds {
 }
 
 /// What the end of the run waits for.
-pub(super) struct Shutdown {
+pub(super) struct Shutdown<'a> {
     pub(super) ended: Ended,
     pub(super) telemetry: Telemetry,
     pub(super) bound: Duration,
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
+    /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
+    pub(super) second_signal: &'a mut bool,
 }
 
 /// The bound of the last stage, the stop of OpenTelemetry.
@@ -57,7 +59,7 @@ pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 /// takes none of it); OpenTelemetry stops last.
 pub(super) async fn finish(
     outcome: Result<(), RunError>,
-    shutdown: Shutdown,
+    shutdown: Shutdown<'_>,
     hard: watch::Receiver<bool>,
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
@@ -66,20 +68,24 @@ pub(super) async fn finish(
         telemetry,
         bound,
         drained_at,
+        second_signal,
     } = shutdown;
     // what the servers left of the timeout: the drain delay is not part of it
     let spent = drained_at
         .get()
         .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
     let remaining = bound.saturating_sub(spent);
-    end_run(
+    let watching = hard.clone();
+    let result = end_run(
         outcome,
         ended.stop(remaining),
         |bound| telemetry.shutdown(bound),
         hard,
         signal_task,
     )
-    .await
+    .await;
+    *second_signal = *watching.borrow();
+    result
 }
 
 /// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;

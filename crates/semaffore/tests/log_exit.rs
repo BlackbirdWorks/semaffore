@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
@@ -12,8 +12,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use semaffore::app::{RunError, run_with};
 use semaffore::logs::Output;
+use semaffore_config::Overrides;
 use semaffore_core::Status;
+use semaffore_otel::Variables;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 
 /// What fills the buffer of standard error before the relay starts.
@@ -279,6 +282,152 @@ async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
     let _ = relay.kill();
     let _ = relay.wait();
     assert_eq!((ready, draining, code), (true, true, Some(1)));
+}
+
+/// A second signal that comes while OpenTelemetry stops is a forced shutdown too: the process does not wait for a
+/// reader of standard error that takes nothing.
+#[tokio::test]
+async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader() {
+    let port = free_port();
+    // a collector that takes a connection and never answers
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    collector.set_nonblocking(true).unwrap();
+    let endpoint = collector.local_addr().unwrap();
+    let (mut relay, _reader, _dir) = unread(
+        &format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\nobservability:\n  tracing:\n    \
+             otlpEndpoint: \"http://{endpoint}\"\n"
+        ),
+        // no export before the shutdown
+        &[("OTEL_BSP_SCHEDULE_DELAY", "3600000")],
+    );
+    let pid = relay.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    kill(pid, "TERM");
+    let mut held = None;
+    let exporting = ready
+        && wait_until(Duration::from_millis(5), async || {
+            held = collector.accept().ok();
+            held.is_some()
+        })
+        .await;
+    let code = if exporting {
+        kill(pid, "INT");
+        exits(&mut relay, || {}).await
+    } else {
+        None
+    };
+    let _ = relay.kill();
+    let _ = relay.wait();
+    assert_eq!((ready, exporting, code), (true, true, Some(1)));
+}
+
+/// The child of the row below: `run_with` ends by a second signal and returns although nobody reads its lines.
+const RUN_WITH_CHILD: &str = "SEMAFFORE_TEST_HARD_STOP_CHILD";
+
+#[tokio::test]
+async fn run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing() {
+    if let Ok(file) = std::env::var(RUN_WITH_CHILD) {
+        let file = std::path::PathBuf::from(file);
+        let result = Box::pin(run_with(
+            &file,
+            &Overrides::default(),
+            &Variables::default(),
+            Arc::new(|_: &str| None),
+        ))
+        .await;
+        let hard = matches!(result, Err(RunError::HardStop));
+        // a line logged or printed now would wait for the reader
+        std::process::exit(if hard { 0 } else { 2 });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  shutdown: {{drainDelay: 5m}}\n  listeners:\n    \
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let (_reader, stderr) = full_stderr();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "run_with_returns_after_a_hard_stop_with_a_reader_that_takes_nothing",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(RUN_WITH_CHILD, &config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    kill(pid, "TERM");
+    let draining = ready
+        && wait_until(Duration::from_millis(5), async || {
+            readiness(port) == Some(503)
+        })
+        .await;
+    let code = if draining {
+        kill(pid, "INT");
+        exits(&mut child, || {}).await
+    } else {
+        None
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((ready, draining, code), (true, true, Some(0)));
+}
+
+/// A close that is dropped, as with a future that is cancelled, leaves no task that the end of the runtime waits for.
+#[test]
+fn a_cancelled_close_lets_the_runtime_end() {
+    let (gate, in_write, release, _written) = gate();
+    let output = Output::new(gate, 1);
+    let release = release;
+    let mut writer = output.writer();
+    writer.write_all(b"one\n").unwrap();
+    in_write.recv_timeout(test_timeout()).unwrap();
+    // one waits in the queue: the close finds it full, which the count shows
+    writer.write_all(b"two\n").unwrap();
+    let status = Status::new();
+    status.set_line_drops(output.drops());
+    let (done, ended) = mpsc::channel();
+    let runtime = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::select! {
+                () = output.close() => {}
+                _ = wait_until(Duration::from_millis(1), async || {
+                    status.dropped_log_lines() > Some(0)
+                }) => {}
+            }
+        });
+        drop(runtime);
+        let _ = done.send(());
+    });
+    let ended = ended.recv_timeout(test_timeout());
+    drop(release);
+    runtime.join().unwrap();
+    ended.expect("the end of the runtime waited for the cancelled close");
 }
 
 /// The status of `/readyz`, none when nothing answers.

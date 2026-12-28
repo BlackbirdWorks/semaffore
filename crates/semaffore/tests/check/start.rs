@@ -36,6 +36,7 @@ async fn the_start_names_an_allocator_only_when_it_is_told_one() {
                     &mut app::Program {
                         allocator: Some(allocator),
                         log: None,
+                        second_signal: false,
                     },
                     &file,
                     &overrides,
