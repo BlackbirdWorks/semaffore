@@ -12,7 +12,7 @@ use thiserror as _;
 use url as _;
 use yaml_serde as _;
 
-/// `marker-secret-41`
+/// The store password of this test, base64.
 const MARKER_B64: &str = "bWFya2VyLXNlY3JldC00MQ==";
 
 #[test]

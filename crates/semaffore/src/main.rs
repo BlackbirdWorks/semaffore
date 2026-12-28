@@ -31,6 +31,11 @@ const ALLOCATOR_NAME: &str = if cfg!(any(miri, system_allocator)) {
 };
 
 fn main() -> ExitCode {
+    // before any work of any subcommand: a panic message can quote a file with API keys, so none is ever printed
+    app::under_panic_hook(run)
+}
+
+fn run() -> ExitCode {
     // `check`, or the one argument of the release checks, `--version`
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let check = match args.as_slice() {
@@ -56,8 +61,6 @@ fn main() -> ExitCode {
     if check {
         return semaffore::check::command(args, &resolved.overrides, &resolved.telemetry);
     }
-    // the relay's hook logs a panic; a check has no log, so it keeps the hook that prints it
-    app::log_panics();
     let Some(config) = resolved.config else {
         let _ = writeln!(
             std::io::stderr(),

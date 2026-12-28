@@ -76,7 +76,8 @@ pub struct GlideOptions {
     /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
     pub cluster: bool,
     /// Where reads go: `None` is the primary only. A replica-only deployment (a Global Datastore secondary) needs
-    /// a replica strategy.
+    /// a replica strategy. A replica strategy is for lookups: the snapshot reads go to the primaries all the same. The
+    /// relay never sets it (a `client` block that asks for replica reads is refused, as by semaphore).
     pub read_from: Option<ReadFrom>,
     /// The address is a read-only endpoint (a replica, for example a Global Datastore secondary) with no primary
     /// among the addresses. The standalone client then trusts the address as given (GLIDE `NodeDiscoveryMode::Static`)

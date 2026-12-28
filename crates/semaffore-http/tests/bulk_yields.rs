@@ -20,7 +20,7 @@ use semaffore_http::{AppState, MainService, Settings, router};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-/// Base64 of the test key `key-1`.
+/// The test API key, base64.
 const KEY: &str = "a2V5LTE=";
 const HEAVY: usize = 40;
 /// The elements each heavy flag looks through, at some steps each: the flags together take more than one rule may

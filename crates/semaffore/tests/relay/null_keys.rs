@@ -5,7 +5,7 @@
 
 use crate::{Rig, capture, decode};
 
-// set-key
+// The API key of the set, base64.
 const KEY: &str = "c2V0LWtleQ==";
 const FILE: &str = "flagsets/s.yaml";
 const NULL: &str = "apiKeys must not contain a null entry";

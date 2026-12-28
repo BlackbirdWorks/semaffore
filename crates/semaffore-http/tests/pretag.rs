@@ -22,7 +22,7 @@ use semaffore_http::{AppState, Settings};
 use semaffore_http::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
-/// Base64 of the test keys `key-1` and `key-2` (first flag set) and `key-3` (second flag set).
+/// The test keys in base64: two of the first flag set and one of the second.
 const KEY_ONE: &str = "a2V5LTE=";
 const KEY_TWO: &str = "a2V5LTI=";
 const KEY_THREE: &str = "a2V5LTM=";
