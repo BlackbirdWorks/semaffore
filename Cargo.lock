@@ -3502,6 +3502,7 @@ dependencies = [
  "pulldown-cmark",
  "rcgen",
  "reqwest",
+ "rstest",
  "rustls",
  "semaffore-config",
  "semaffore-core",

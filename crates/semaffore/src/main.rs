@@ -4,10 +4,10 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use semaffore::app;
 use semaffore::environment::{Environment, resolve};
+use semaffore_core::TimerWaiter;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -82,10 +82,15 @@ fn run() -> ExitCode {
         }
     };
     // kept until the runtime is gone, then asked to write the lines that are still queued
+    // the wait for the last lines listens from the moment the servers are down, while the run still listens too
+    let (listening, listened) = std::sync::mpsc::channel();
     let mut program = app::Program {
         allocator: Some(ALLOCATOR_NAME),
         log: None,
         second_signal: false,
+        stopping: Some(Box::new(move || {
+            let _ = listening.send(LastWait::listen());
+        })),
     };
     let result = runtime.block_on(Box::pin(app::run_announcing(
         &mut program,
@@ -97,8 +102,9 @@ fn run() -> ExitCode {
     if let Err(err) = &result {
         tracing::error!(error = %err, "the relay stopped");
     }
-    // registered before the runtime of the relay is shut down, so that a signal during that is not lost
-    let last = LastWait::listen();
+    // a run that failed before it served never asked: registered here, before the runtime of the relay is shut down,
+    // so that a signal during that is not lost
+    let last = listened.try_recv().unwrap_or_else(|_| LastWait::listen());
     // also one that came while OpenTelemetry stopped, which is no `HardStop`
     let hard_stop = program.second_signal;
     if hard_stop {
@@ -138,9 +144,6 @@ fn say(reason: &str) {
     let _ = std::io::stderr().write_all(reason.as_bytes());
 }
 
-/// How long the last lines have after a signal.
-const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
-
 /// The wait for the last lines, once the runtime of the relay is gone, and the signals that bound it.
 struct LastWait {
     runtime: Runtime,
@@ -166,9 +169,7 @@ impl LastWait {
     /// standard error, on a thread that the process can leave behind. Without that thread, `queued` is dropped unrun and
     /// `reason` is still written.
     ///
-    /// It has all the time the reader takes, as in semaphore, which writes each line before it goes on. After a hard
-    /// stop, or a signal heard since [`Self::listen`], it has [`HARD_STOP_LOG_WAIT`] more, so that a reader that takes
-    /// nothing does not leave a process that only SIGKILL ends. Returns whether the writes ended.
+    /// How long they have: [`app::last_lines_written`]. Returns whether the writes ended.
     fn write(self, hard_stop: bool, reason: &str, queued: impl FnOnce() + Send + 'static) -> bool {
         let Self { runtime, stops } = self;
         let (done, mut written) = tokio::sync::oneshot::channel();
@@ -184,24 +185,12 @@ impl LastWait {
             say(reason);
             return false;
         };
-        let ended = runtime.block_on(async {
-            let stop = async {
-                match stops {
-                    _ if hard_stop => {}
-                    Some((mut term, mut interrupt)) => tokio::select! {
-                        _ = term.recv() => {}
-                        _ = interrupt.recv() => {}
-                    },
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                ended = &mut written => ended.is_ok(),
-                () = stop => tokio::time::timeout(HARD_STOP_LOG_WAIT, &mut written)
-                    .await
-                    .is_ok_and(|ended| ended.is_ok()),
-            }
-        });
+        let ended = runtime.block_on(app::last_lines_written(
+            hard_stop,
+            stops,
+            &TimerWaiter,
+            async { (&mut written).await.is_ok() },
+        ));
         if ended {
             let _ = writer.join();
         }

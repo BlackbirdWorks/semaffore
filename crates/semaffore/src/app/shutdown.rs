@@ -1,5 +1,6 @@
 //! Shutdown: the bounds, the join of the tasks and the hard stop.
 
+use crate::signals::StopSignals;
 use semaffore_core::{Awaited, Builds, ConnStates, Flusher, START_CUT, Status, Waiter};
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
@@ -34,6 +35,8 @@ pub(super) struct Shutdown<'a> {
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
     /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
     pub(super) second_signal: &'a mut bool,
+    /// [`super::Program::stopping`].
+    pub(super) stopping: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// The bound of the last stage, the stop of OpenTelemetry.
@@ -54,6 +57,56 @@ pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
 /// ```
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
+/// How long the last lines have after a signal.
+///
+/// ```
+/// assert_eq!(semaffore::app::HARD_STOP_LOG_WAIT, std::time::Duration::from_secs(1));
+/// ```
+pub const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// Wait for `written`, the writes of the last lines, and say whether they ended well.
+///
+/// They have all the time the reader takes, as in semaphore, which writes each line before it goes on. After a hard
+/// stop, or a signal of `stops`, they have [`HARD_STOP_LOG_WAIT`] more on `waiter`, so that a reader that takes
+/// nothing does not leave a process that only SIGKILL ends.
+///
+/// ```
+/// use semaffore::app::last_lines_written;
+/// use semaffore::signals::StopSignals;
+/// use semaffore_core::TimerWaiter;
+/// use tokio::signal::unix::Signal;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let no_stops: Option<(Signal, Signal)> = None;
+/// assert!(last_lines_written(false, no_stops, &TimerWaiter, async { true }).await);
+/// # });
+/// ```
+pub async fn last_lines_written(
+    hard_stop: bool,
+    stops: Option<impl StopSignals>,
+    waiter: &dyn Waiter,
+    written: impl Future<Output = bool>,
+) -> bool {
+    let stop = async {
+        match stops {
+            _ if hard_stop => {}
+            Some(mut stops) => stops.next().await,
+            None => std::future::pending().await,
+        }
+    };
+    let mut written = std::pin::pin!(written);
+    tokio::select! {
+        ended = &mut written => return ended,
+        () = stop => {}
+    }
+    tokio::select! {
+        biased;
+        ended = &mut written => ended,
+        () = waiter.wait(HARD_STOP_LOG_WAIT) => false,
+    }
+}
+
 /// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
 /// window of its own; the other tasks are joined within what the timeout had left when the servers stopped (the window
 /// takes none of it); OpenTelemetry stops last.
@@ -69,7 +122,12 @@ pub(super) async fn finish(
         bound,
         drained_at,
         second_signal,
+        stopping,
     } = shutdown;
+    // before the signal task stops, so that no signal falls between it and what the program registers here
+    if let Some(stopping) = stopping {
+        stopping();
+    }
     // what the servers left of the timeout: the drain delay is not part of it
     let spent = drained_at
         .get()
