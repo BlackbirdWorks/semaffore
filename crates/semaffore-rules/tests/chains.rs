@@ -76,10 +76,7 @@ fn matches(rule: &str) -> Result<bool, String> {
 #[case::or_true_middle(chain("or", TERMS, FALSE_TERM, TRUE_TERM, MIDDLE), true)]
 #[case::or_true_last(chain("or", TERMS, FALSE_TERM, TRUE_TERM, LAST), true)]
 #[case::alternating_and_or_left_to_right(alternating(), true)]
-fn a_chain_of_12000_terms_evaluates_like_go_on_a_small_stack(
-    #[case] rule: String,
-    #[case] want: bool,
-) {
+fn matches_long_chains_like_go_on_a_small_stack(#[case] rule: String, #[case] want: bool) {
     let got = on_small_stack(move || matches(&rule));
     assert_eq!(got, Some(Ok(want)));
 }
@@ -92,22 +89,75 @@ fn a_chain_of_12000_terms_evaluates_like_go_on_a_small_stack(
     miri,
     ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
-fn the_token_limit_counts_every_token_and_blank_as_go_does(
+fn parse_counts_every_token_and_blank_as_go_does(
     #[case] terms: usize,
     #[case] want: Option<LimitError>,
 ) {
     let rule = chain("or", terms, TRUE_TERM, FALSE_TERM, None);
     let got = on_small_stack(move || Query::parse(&rule).map(|_| ())).unwrap();
-    match want {
-        None => assert_eq!(got, Ok(())),
-        Some(limit) => {
-            assert_eq!(got, Err(ParseError::Limit(limit)));
-            assert_eq!(
-                limit.to_string(),
-                "query exceeds a limit: the number of tokens is 100001, the limit is 100000"
-            );
-        }
+    assert_eq!(
+        got,
+        want.map_or(Ok(()), |limit| Err(ParseError::Limit(limit)))
+    );
+    if let Some(limit) = want {
+        assert_eq!(
+            limit.to_string(),
+            "query exceeds a limit: the number of tokens is 100001, the limit is 100000"
+        );
     }
+}
+
+/// Each limit of the parsers, at the limit and one past it, with the error that names it.
+// Miri parses a rule of megabytes for hours: it takes the limits of a few hundred terms or levels, the native runs all of
+// them. The crate forbids unsafe code, and the parsers are the same at any size
+#[rstest]
+#[cfg_attr(miri, ignore = "megabytes of input; runs in normal CI")]
+#[case::the_bytes_of_a_rule(
+    Limit::Bytes,
+    ParseError::Limit,
+    MAX_QUERY_BYTES,
+    |n: usize| format!("a eq \"{}\"", "x".repeat(n.saturating_sub("a eq \"\"".len())))
+)]
+#[case::the_depth_of_a_path(
+    Limit::Path,
+    ParseError::Limit,
+    MAX_PATH_DEPTH,
+    |n: usize| format!("{} eq 1", vec!["a"; n].join("."))
+)]
+#[cfg_attr(miri, ignore = "half a million elements; runs in normal CI")]
+#[case::the_elements_of_a_list(
+    Limit::Elements,
+    ParseError::Limit,
+    MAX_LIST_ELEMENTS,
+    |n: usize| format!("a in [{}]", vec!["1"; n].join(","))
+)]
+#[case::a_list_inside_parentheses(
+    Limit::Nesting,
+    ParseError::Limit,
+    MAX_NESTING_DEPTH,
+    |n: usize| format!("{}a in [1]{}", "(".repeat(n.saturating_sub(1)), ")".repeat(n.saturating_sub(1)))
+)]
+#[case::the_depth_of_a_json_logic_rule(
+    Limit::Nesting,
+    |error: LimitError| ParseError::JsonLogic(error.into()),
+    MAX_JSON_DEPTH,
+    |n: usize| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n))
+)]
+fn parse_refuses_one_past_each_limit_with_its_own_error(
+    #[case] limit: Limit,
+    #[case] error: fn(LimitError) -> ParseError,
+    #[case] max: usize,
+    #[case] rule: fn(usize) -> String,
+) {
+    let at = Query::parse(&rule(max)).map(|_| ());
+    assert_eq!(at, Ok(()), "at the limit");
+    let past = Query::parse(&rule(max.saturating_add(1))).map(|_| ());
+    let want = error(LimitError {
+        limit,
+        value: max.saturating_add(1),
+        max,
+    });
+    assert_eq!(past, Err(want), "one past it");
 }
 
 #[test]
@@ -129,57 +179,4 @@ fn nesting_is_limited_at_200_levels() {
         matches!(Query::parse(&not_nest), Err(ParseError::Limit(l)) if l.limit == Limit::Nesting),
         "201 levels of not ("
     );
-}
-
-/// Each limit of the parsers, at the limit and one past it, with the error that names it.
-// Miri parses a rule of megabytes for hours: it takes the limits of a few hundred terms or levels, the native runs all of
-// them. The crate forbids unsafe code, and the parsers are the same at any size
-#[rstest]
-#[cfg_attr(miri, ignore = "megabytes of input; runs in normal CI")]
-#[case::the_bytes_of_a_rule(
-    Limit::Bytes,
-    MAX_QUERY_BYTES,
-    ParseError::Limit,
-    |n: usize| format!("a eq \"{}\"", "x".repeat(n.saturating_sub("a eq \"\"".len())))
-)]
-#[case::the_depth_of_a_path(
-    Limit::Path,
-    MAX_PATH_DEPTH,
-    ParseError::Limit,
-    |n: usize| format!("{} eq 1", vec!["a"; n].join("."))
-)]
-#[cfg_attr(miri, ignore = "half a million elements; runs in normal CI")]
-#[case::the_elements_of_a_list(
-    Limit::Elements,
-    MAX_LIST_ELEMENTS,
-    ParseError::Limit,
-    |n: usize| format!("a in [{}]", vec!["1"; n].join(","))
-)]
-#[case::a_list_inside_parentheses(
-    Limit::Nesting,
-    MAX_NESTING_DEPTH,
-    ParseError::Limit,
-    |n: usize| format!("{}a in [1]{}", "(".repeat(n.saturating_sub(1)), ")".repeat(n.saturating_sub(1)))
-)]
-#[case::the_depth_of_a_json_logic_rule(
-    Limit::Nesting,
-    MAX_JSON_DEPTH,
-    |l: LimitError| ParseError::JsonLogic(l.into()),
-    |n: usize| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n))
-)]
-fn each_limit_is_refused_one_past_it_with_its_own_error(
-    #[case] limit: Limit,
-    #[case] max: usize,
-    #[case] error: fn(LimitError) -> ParseError,
-    #[case] rule: fn(usize) -> String,
-) {
-    let at = Query::parse(&rule(max)).map(|_| ());
-    assert_eq!(at, Ok(()), "at the limit");
-    let past = Query::parse(&rule(max.saturating_add(1))).map(|_| ());
-    let want = error(LimitError {
-        limit,
-        value: max.saturating_add(1),
-        max,
-    });
-    assert_eq!(past, Err(want), "one past it");
 }

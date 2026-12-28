@@ -519,7 +519,7 @@ struct MetaPass {
     failed: HashSet<String>,
     bad: HashSet<String>,
     /// With the number of the format, when it is one.
-    unsupported: HashMap<String, Option<u64>>,
+    unsupported: HashMap<String, (Option<u64>, bool)>,
     denied: bool,
     /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
     answered: bool,
@@ -1364,9 +1364,9 @@ impl Segments {
                     pass.answered = true;
                     pass.bad.insert(name);
                 }
-                MetaRead::Unsupported(format) => {
+                MetaRead::Unsupported(format, pending) => {
                     pass.answered = true;
-                    pass.unsupported.insert(name, format);
+                    pass.unsupported.insert(name, (format, pending));
                 }
                 MetaRead::Denied => pass.denied = true,
                 MetaRead::Failed => {
@@ -1436,11 +1436,11 @@ impl Segments {
             // applied at every read, as semaphore does (`inspectSegmentList`): a content that a reload made shares the
             // segment with the earlier one, which may have marked it, while this table has nothing about it yet
             self.set_unsupported(name, found.is_some());
-            if before.as_ref() == found {
+            if before.map(|(format, _)| format) == found.map(|(format, _)| *format) {
                 continue;
             }
             match found {
-                Some(format) => {
+                Some((format, _)) => {
                     let format = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
                     tracing::warn!(connection = %connection, segment = %name, format = %format, supportedFormat = 1, "a segment uses an unsupported metadata format");
                 }
@@ -1487,7 +1487,7 @@ impl Segments {
         &self,
         segs: &Keys,
         failed: &HashSet<String>,
-        unsupported: &HashMap<String, Option<u64>>,
+        unsupported: &HashMap<String, (Option<u64>, bool)>,
         seen: &HashMap<String, SdkMeta>,
     ) {
         for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {

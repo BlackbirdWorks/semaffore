@@ -201,14 +201,14 @@ async fn the_format_of_the_new_content_stands_after_a_reload() {
     let rows = [
         (
             "not read, then fixed",
-            MetaRead::Unsupported(Some(2)),
+            MetaRead::Unsupported(Some(2), false),
             announced(1),
             Member,
         ),
         (
             "read, then not",
             announced(1),
-            MetaRead::Unsupported(Some(2)),
+            MetaRead::Unsupported(Some(2), false),
             NotMember,
         ),
     ];

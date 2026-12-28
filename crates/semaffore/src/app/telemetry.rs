@@ -196,6 +196,12 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
 }
 
 /// Runs `run` with the hook of [`log_panics`] installed first: the whole of the program runs under it, `check` too.
+///
+/// ```
+/// use semaffore::app::under_panic_hook;
+///
+/// assert_eq!(under_panic_hook(|| 7), 7);
+/// ```
 pub fn under_panic_hook<T>(run: impl FnOnce() -> T) -> T {
     log_panics();
     run()
