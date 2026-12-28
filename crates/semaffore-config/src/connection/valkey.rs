@@ -1,6 +1,5 @@
 //! The `valkey` connection: its settings and every rule of the bootstrap file about them.
 
-use std::collections::BTreeMap;
 use std::time;
 
 use serde::Deserialize;
@@ -188,7 +187,9 @@ impl ValkeyConnection {
         }
         valkey_options::check(
             &format!("connections.{name}.client"),
-            self.client.iter().map(|(key, value)| (key.as_str(), value)),
+            self.client
+                .iter()
+                .map(|(key, value)| (self.client.position(key), key.as_str(), value)),
             errs,
         );
         // `Dialer.Timeout` is written as a mapping in the block
@@ -362,7 +363,7 @@ impl ValkeyConnection {
         .collect()
     }
 
-    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+    pub(super) fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
         (&self.client, &[])
     }
 }

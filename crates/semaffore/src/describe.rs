@@ -4,10 +4,10 @@
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
 use http::header::HeaderName;
-use semaffore_config::{Bootstrap, Sampler, Tracing};
+use semaffore_config::{Bootstrap, Sampler, Tracing, shown_header_name};
 use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::field;
 use url::Url;
 
@@ -378,11 +378,11 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
 ///
 /// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
 /// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
-/// padding. semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
+/// padding, and one that looks like a secret is told by its place ([`shown_header_name`]). semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
 /// this is stricter about names and follows what is sent.
 fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<String>, usize) {
     let mut all = BTreeSet::new();
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for signal in signals.into_iter().flatten() {
         // as the exporter: the variable of the signal wins over the general one
         for (name, value) in semaffore_otel::export_headers(signal, variables) {
@@ -390,13 +390,16 @@ fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<Strin
                 && !value.is_empty()
                 && !value.starts_with('=')
             {
-                names.insert(name.clone());
+                let position = semaffore_otel::header_position(signal, variables, &name);
+                names.insert(name.clone(), shown_header_name(&name, position));
             }
             all.insert(name);
         }
     }
     let left_out = all.len().saturating_sub(names.len());
-    (names.into_iter().collect(), left_out)
+    let mut shown: Vec<String> = names.into_values().collect();
+    shown.sort_unstable();
+    (shown, left_out)
 }
 
 /// Why no span can leave although tracing was asked for (Go `nothingLeaves`).

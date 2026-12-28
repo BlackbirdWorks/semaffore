@@ -116,7 +116,7 @@ impl Walk {
     /// One key of the mapping at `path`: `false` where it was written before.
     fn first(&mut self, seen: &mut Vec<String>, path: &str, key: &str, at: Id) -> bool {
         if seen.iter().any(|one| one == key) {
-            let path = format!("{path}.{}", shown_key(key));
+            let path = format!("{path}.{}", shown_key(key, self.tree.position_of(at)));
             self.fault(&path, at, "duplicate name: key written twice");
             return false;
         }
@@ -138,7 +138,7 @@ impl Walk {
             if !self.first(&mut seen, path, &key, key_id) {
                 continue;
             }
-            let child = format!("{path}.{}", shown_key(&key));
+            let child = format!("{path}.{}", shown_key(&key, self.tree.position_of(key_id)));
             if let Some((_, nested)) = block.nested.iter().find(|(name, _)| *name == key) {
                 if !is_null(&self.tree, value) {
                     self.block(&child, nested, value);
@@ -161,7 +161,10 @@ impl Walk {
     }
 
     fn unknown(&mut self, path: &str, key: &str, at: Id) {
-        let reason = format!("unknown key: {}", go_quoted(&shown_key(key)));
+        let reason = format!(
+            "unknown key: {}",
+            go_quoted(&shown_key(key, self.tree.position_of(at)))
+        );
         self.fault(path, at, &reason);
     }
 

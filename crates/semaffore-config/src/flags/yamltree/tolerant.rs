@@ -13,7 +13,7 @@ use super::{
 };
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
-use crate::{UNWRITTEN, schema, shown_key};
+use crate::{UNWRITTEN, schema, shown_chosen, shown_key};
 
 /// The keys that say which kind a mapping of a document without a schema is: nothing else of it can be judged without
 /// them. A file with a schema names the one of each mapping there.
@@ -407,9 +407,13 @@ impl<'t> Reading<'t> {
         }
         // names of the bootstrap file can hold a secret
         let here = match &item.key {
-            Some((key, _)) => {
+            Some((key, id)) => {
                 let name = if self.tree.bootstrap {
-                    shown_key(key)
+                    if matches!(at, At::Known(schema::Node::Map(_))) {
+                        shown_chosen(key, self.tree.position_of(*id))
+                    } else {
+                        shown_key(key, self.tree.position_of(*id))
+                    }
                 } else {
                     key.clone()
                 };

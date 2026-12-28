@@ -1,9 +1,6 @@
 //! The `s3` connection: its settings and every rule of the bootstrap file about them.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
-use yaml_serde::Value;
 
 use super::{ClientBlock, Serves};
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
@@ -102,7 +99,7 @@ impl S3Connection {
         entry.refuse_key(errs);
     }
 
-    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+    pub(super) fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
         (&self.client, Self::APPLIED_CLIENT)
     }
 }

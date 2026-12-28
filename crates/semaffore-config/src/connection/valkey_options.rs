@@ -155,7 +155,7 @@ const KEEP_ALIVE: &[Field] = &[
 /// Refuses each key of the block at `path` that names no field.
 pub(super) fn check<'a>(
     path: &str,
-    block: impl Iterator<Item = (&'a str, &'a Value)>,
+    block: impl Iterator<Item = (Option<usize>, &'a str, &'a Value)>,
     errs: &mut Vec<ConfigError>,
 ) {
     walk(path, block, CLIENT, errs);
@@ -163,15 +163,15 @@ pub(super) fn check<'a>(
 
 fn walk<'a>(
     path: &str,
-    block: impl Iterator<Item = (&'a str, &'a Value)>,
+    block: impl Iterator<Item = (Option<usize>, &'a str, &'a Value)>,
     fields: &[Field],
     errs: &mut Vec<ConfigError>,
 ) {
-    let mut block: Vec<(&str, &Value)> = block.collect();
-    block.sort_unstable_by_key(|(key, _)| *key);
+    let mut block: Vec<(Option<usize>, &str, &Value)> = block.collect();
+    block.sort_unstable_by_key(|(_, key, _)| *key);
     let mut named: Vec<(&str, &str)> = Vec::new();
-    for (key, value) in block {
-        let shown = shown_key(key);
+    for (position, key, value) in block {
+        let shown = shown_key(key, position);
         let at = format!("{path}.{shown}");
         // `name:value` written without the blank is one name, which is none of the fields
         let found = fields.iter().find(|field| field.0 == key || field.1 == key);
@@ -274,10 +274,10 @@ fn period(value: &Value, min: u64, max: u64, range: &str) -> Option<String> {
     (!within).then(|| format!("expected a duration from {range}"))
 }
 
-fn entries(mapping: &Mapping) -> impl Iterator<Item = (&str, &Value)> {
-    mapping
-        .iter()
-        .filter_map(|(key, value)| Some((key.as_str()?, value)))
+fn entries(mapping: &Mapping) -> impl Iterator<Item = (Option<usize>, &str, &Value)> {
+    (1_usize..)
+        .zip(mapping.iter())
+        .filter_map(|(at, (key, value))| Some((Some(at), key.as_str()?, value)))
 }
 
 /// The names closest to `key`, best first, of those that a block can set.

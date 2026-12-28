@@ -32,14 +32,22 @@ fn owned(paths: &[&str]) -> Vec<String> {
     (14, (0..10).map(|n| format!("f.x{n:02}")).collect())
 )]
 #[case::a_long_path_is_cut_at_128_bytes(
+    format!("{}: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n", "n".repeat(200)),
+    (1, vec!["n".repeat(128)])
+)]
+// semaphore tells both names; here they look like secrets
+#[case::a_long_key_is_told_by_its_place(
     flag(&format!("  {}: 1\n", "n".repeat(200))),
-    (1, vec![format!("f.{}", "n".repeat(126))])
+    (1, vec!["f.key 3 of the block (200 characters)".to_owned()])
 )]
 #[case::a_long_path_is_cut_at_a_character_boundary_and_nothing_follows_it(
     format!("? {}\n: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n", "\u{e9}".repeat(100)),
     (1, vec!["\u{e9}".repeat(64)])
 )]
-#[case::a_control_character_is_a_space(flag("  \"a\\tb\": 1\n"), (1, vec!["f.a b".to_owned()]))]
+#[case::a_control_character_is_told_by_its_place(
+    flag("  \"a\\tb\": 1\n"),
+    (1, vec!["f.key 3 of the block (3 characters)".to_owned()])
+)]
 fn flag_files_list_unknown_keys_in_the_order_of_semaphore(
     #[case] input: String,
     #[case] want: (usize, Vec<String>),
@@ -76,5 +84,5 @@ fn a_byte_order_mark_inside_a_value_of_a_segments_file_is_kept() {
     let (got, unknown) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     let members: Vec<_> = got.segments.iter().map(|s| s.members.clone()).collect();
     assert_eq!(members, [Some(vec!["x \u{feff}y".to_owned()])]);
-    assert_eq!(unknown.paths(), ["\u{feff}unused"]);
+    assert_eq!(unknown.paths(), ["key 3 of the block (7 characters)"]);
 }

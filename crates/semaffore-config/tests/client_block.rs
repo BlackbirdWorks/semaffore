@@ -79,7 +79,7 @@ fn refusal(block: &str) -> Option<String> {
 #[case::a_value_written_into_the_name(
     "maxFlushDelay:{M}",
     Some(
-        "maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
+        "key 1 of the block (30 characters): unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
     )
 )]
 #[case::an_option_that_yaml_cannot_carry(

@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
-use crate::{UNWRITTEN, shown_key};
+use crate::{Names, UNWRITTEN, shown_chosen};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -54,6 +54,7 @@ impl Bootstrap {
         }
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
+        parsed.names = Names::of(&tree);
         let (mut errs, sources) = overrides.apply(&mut parsed);
         errs.extend(Connection::unusable_startup(&tree));
         // a load takes the first of what the relay cannot run without
@@ -142,7 +143,9 @@ impl Bootstrap {
             .flatten()
             .filter_map(|(name, _)| name.as_str())
             .collect();
-        let written = standing.unwrap_or_else(|| parsed.clone());
+        parsed.names = tree.as_ref().map(Names::of).unwrap_or_default();
+        let mut written = standing.unwrap_or_else(|| parsed.clone());
+        written.names = parsed.names.clone();
         let together = written.together(overrides, &declared, &rule_places);
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
@@ -262,7 +265,9 @@ impl Bootstrap {
             .chain(sources.map(|source| &mut source.connection))
             .chain(used)
             .collect();
+        let names = self.names.clone();
         let told = told_apart(
+            |name| names.connection(name),
             self.connections
                 .keys()
                 .chain(self.unusable_connections.keys())
@@ -275,7 +280,7 @@ impl Bootstrap {
                 name.clone_from(shown);
             }
         }
-        let told = told_apart(self.exporters.keys());
+        let told = told_apart(|name| names.exporter(name), self.exporters.keys());
         renamed(&mut self.exporters, &told);
     }
 
@@ -375,13 +380,14 @@ impl Bootstrap {
                 )
             })
         });
-        let exporters = self.exporters.iter().flat_map(|(name, exporter)| {
+        let names = &self.names;
+        let exporters = self.exporters.iter().flat_map(move |(name, exporter)| {
             let own = exporter.connection.iter().map(|c| ("connection", c));
             let read = exporter.read_connection.iter().filter(|c| !c.is_empty());
             own.chain(read.map(|c| ("readConnection", c)))
                 .map(move |(key, connection)| {
                     (
-                        format!("exporters.{}.{key}", shown_key(name)),
+                        format!("exporters.{}.{key}", names.exporter(name)),
                         connection.as_str(),
                     )
                 })
@@ -404,7 +410,7 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
-            connection.check_declared(&shown_key(name), &mut errs, &mut refused);
+            connection.check_declared(&self.names.connection(name), &mut errs, &mut refused);
         }
         for (_, connection) in self.connection_refs() {
             if !known(connection) {
@@ -412,7 +418,7 @@ impl Bootstrap {
                     "connection",
                     format!(
                         "{:?} is not a connection of the file",
-                        shown_key(connection)
+                        self.names.connection(connection)
                     ),
                 ));
             }
@@ -498,7 +504,7 @@ impl Bootstrap {
             if let Some(connection) = self.connections.get(&source.connection) {
                 let entry = SourceEntry {
                     base: &base,
-                    connection: &shown_key(&source.connection),
+                    connection: &self.names.connection(&source.connection),
                     key,
                     prefix,
                 };
@@ -664,14 +670,15 @@ fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
 fn bad_names(root: &Value) -> Vec<ConfigError> {
     let mut errs = Vec::new();
     for block in ["connections", "exporters"] {
-        let mut names: Vec<&str> = IgnoredKey::get(root, block)
+        let mut names: Vec<(&str, usize)> = IgnoredKey::get(root, block)
             .and_then(Value::as_mapping)
             .into_iter()
             .flatten()
             .filter_map(|(name, _)| name.as_str())
+            .zip(1..)
             .collect();
         names.sort_unstable();
-        for name in names {
+        for (name, at) in names {
             let why = if name == "default" {
                 "name \"default\" is reserved"
             } else if !valid_name(name) {
@@ -680,7 +687,7 @@ fn bad_names(root: &Value) -> Vec<ConfigError> {
                 continue;
             };
             errs.push(ConfigError::invalid(
-                format!("{block}.{}", shown_key(name)),
+                format!("{block}.{}", shown_chosen(name, Some(at))),
                 why,
             ));
         }
@@ -707,7 +714,10 @@ fn unusable_used(root: &Value) -> Vec<ConfigError> {
         .into_iter()
         .filter(|(name, _)| used.contains(&name.as_str()))
         .map(|(name, kind)| {
-            ConfigError::not_supported(format!("connections.{}.type: {kind}", shown_key(&name)))
+            ConfigError::not_supported(format!(
+                "connections.{}.type: {kind}",
+                Names::of(root).connection(&name)
+            ))
         })
         .collect()
 }
@@ -745,19 +755,22 @@ impl Checked {
     }
 }
 
-/// Each of `names` as it may be told ([`shown_key`]), two of them never alike: they are the keys of the checked
+/// Each of `names` as it may be told ([`Names`]), two of them never alike: they are the keys of the checked
 /// part. A name that is told whole keeps itself, another one that is cut to the same text gets a number.
-fn told_apart<'a>(names: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
+fn told_apart<'a>(
+    show: impl Fn(&str) -> String,
+    names: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, String> {
     let names: BTreeSet<&String> = names.collect();
     let mut taken: BTreeSet<String> = names
         .iter()
-        .filter(|name| shown_key(name) == ***name)
+        .filter(|name| show(name) == ***name)
         .map(|name| (*name).clone())
         .collect();
     names
         .into_iter()
         .map(|name| {
-            let shown = shown_key(name);
+            let shown = show(name);
             if shown == *name {
                 return (name.clone(), shown);
             }

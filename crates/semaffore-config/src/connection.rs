@@ -54,28 +54,70 @@ pub struct Serves {
 /// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
 /// # Ok::<(), yaml_serde::Error>(())
 /// ```
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
-pub struct ClientBlock(BTreeMap<String, Value>);
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ClientBlock {
+    values: BTreeMap<String, Value>,
+    /// The keys in the order of the file: a key that is not told is named by its place.
+    written: Vec<String>,
+}
+
+impl ClientBlock {
+    /// The place of `key` in the block as written, from 1.
+    pub(crate) fn position(&self, key: &str) -> Option<usize> {
+        let at = self.written.iter().position(|one| one == key)?;
+        Some(at.saturating_add(1))
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientBlock {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Block;
+        impl<'de> serde::de::Visitor<'de> for Block {
+            type Value = ClientBlock;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<ClientBlock, A::Error> {
+                let mut block = ClientBlock::default();
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    if block.values.insert(key.clone(), value).is_none() {
+                        block.written.push(key);
+                    }
+                }
+                Ok(block)
+            }
+        }
+        deserializer.deserialize_map(Block)
+    }
+}
 
 impl std::ops::Deref for ClientBlock {
     type Target = BTreeMap<String, Value>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.values
     }
 }
 
 impl std::ops::DerefMut for ClientBlock {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.values
     }
 }
 
 impl std::fmt::Debug for ClientBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_set()
-            .entries(self.0.keys().map(|key| shown_key(key)))
+            .entries(
+                self.values
+                    .keys()
+                    .map(|key| shown_key(key, self.position(key))),
+            )
             .finish()
     }
 }
@@ -178,9 +220,7 @@ impl Connection {
     }
 
     /// The `client` block, and the keys of it that are applied.
-    pub(crate) fn client_block(
-        &self,
-    ) -> Option<(&BTreeMap<String, Value>, &'static [&'static str])> {
+    pub(crate) fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),
             Self::Valkey(valkey) => Some(valkey.client_block()),

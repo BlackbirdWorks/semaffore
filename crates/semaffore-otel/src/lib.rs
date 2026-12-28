@@ -108,6 +108,28 @@ pub fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<String, S
         .map_or_default(parse_headers)
 }
 
+/// Where the entry of the header `name` stands in the list that [`export_headers`] reads for `signal`, from 1; of two
+/// entries the one that is sent.
+///
+/// ```
+/// let variables = semaffore_otel::Variables::read(|name| {
+///     (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "a=1,b=2".to_owned())
+/// });
+/// assert_eq!(semaffore_otel::header_position("TRACES", &variables, "b"), Some(2));
+/// ```
+#[must_use]
+pub fn header_position(signal: &str, variables: &Variables, name: &str) -> Option<usize> {
+    let list = variables
+        .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
+        .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))?;
+    let entries: Vec<&str> = list.split(',').collect();
+    let at = entries.iter().rposition(|pair| {
+        pair.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    })?;
+    Some(at.saturating_add(1))
+}
+
 /// The resource of the relay, built without reading process environment globals.
 pub(crate) fn resource(
     service_name: Option<&str>,

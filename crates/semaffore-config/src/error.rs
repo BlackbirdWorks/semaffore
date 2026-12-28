@@ -196,7 +196,7 @@ impl YamlError {
         }
     }
 
-    /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a field name ([`shown_key`](crate::shown_key)) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
@@ -235,7 +235,7 @@ impl YamlError {
             let name = field
                 .split_once('`')
                 .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name, None));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),

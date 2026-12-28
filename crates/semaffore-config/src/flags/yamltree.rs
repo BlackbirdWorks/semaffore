@@ -28,7 +28,9 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError, YamlFault};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, schema, shown_key};
+use crate::{
+    ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, looks_like_secret, schema, shown_chosen, shown_key,
+};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -166,6 +168,19 @@ impl ReadError {
         let mut marked = self.marked();
         marked.node = marked.node.or(Some(id));
         Self::Marked(Box::new(marked))
+    }
+
+    /// The error of an unknown key that looks like a secret, naming its place in its mapping in place of it.
+    fn hiding(self, name: &str, position: impl FnOnce() -> Option<usize>) -> Self {
+        match self {
+            Self::Decode(message)
+                if message.starts_with("unknown field") && looks_like_secret(name) =>
+            {
+                let told = shown_key(name, position());
+                Self::Decode(message.replacen(&format!("`{name}`"), &format!("`{told}`"), 1))
+            }
+            other @ (Self::Decode(_) | Self::Reason(_) | Self::Marked(_)) => other,
+        }
     }
 
     fn is_unknown_field(&self) -> bool {
@@ -688,10 +703,34 @@ impl Tree {
         }
     }
 
+    /// The place of the key node `key` in the mapping that holds it, from 1.
+    fn position_of(&self, key: Id) -> Option<usize> {
+        self.nodes.iter().find_map(|node| match node {
+            Node::Map(pairs, _) => {
+                let at = pairs.iter().position(|(one, _)| *one == key)?;
+                Some(at.saturating_add(1))
+            }
+            _ => None,
+        })
+    }
+
+    /// The path of an unknown key: the last step is that key.
     fn path_text(&self, path: &[Step]) -> String {
         let mut text = String::new();
-        for step in path {
-            let whole = match self.named(*step) {
+        for (at, step) in path.iter().enumerate() {
+            let told = match *step {
+                Step::Key(id) if at.saturating_add(1) == path.len() => match self.named(*step) {
+                    Named::Key(key) if looks_like_secret(key) => {
+                        Some(shown_key(key, self.position_of(id)))
+                    }
+                    Named::Key(_) | Named::Index(_) => None,
+                },
+                Step::Key(_) | Step::Index(_) => None,
+            };
+            let named = told
+                .as_deref()
+                .map_or_else(|| self.named(*step), Named::Key);
+            let whole = match named {
                 Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
                 Named::Key(key) => {
                     (text.is_empty() || push_capped(&mut text, ".")) && push_capped(&mut text, key)
@@ -1434,9 +1473,13 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
-        seed.deserialize(key)
-            .map(Some)
-            .map_err(|error: ReadError| error.in_node(value).at(self.parent.tree.place(key_id)))
+        seed.deserialize(key).map(Some).map_err(|error: ReadError| {
+            let name = self.value.as_ref().map_or("", |entry| entry.1);
+            error
+                .hiding(name, || self.parent.tree.position_of(key_id))
+                .in_node(value)
+                .at(self.parent.tree.place(key_id))
+        })
     }
 
     fn next_value_seed<T: de::DeserializeSeed<'de>>(
@@ -1785,13 +1828,19 @@ impl Tree {
     }
 }
 
-/// Each key of `path` as [`shown_key`] allows.
+/// Each key of `path` as [`shown_chosen`] allows.
 fn shown_keys(path: &mut [PathStep]) {
     for step in path {
         if let PathStep::Key(key) = step {
-            *key = shown_key(key);
+            // every step of a fault's path is a mapping that was gone into: a setting, or a name the owner chose
+            *key = shown_chosen(key, None);
         }
     }
+}
+
+/// Whether the file of `schema` holds API keys beside its names.
+fn beside_keys(schema: &schema::Node) -> bool {
+    std::ptr::eq(schema, schema::SET_FILE) || std::ptr::eq(schema, schema::FLAG_SET_DOCUMENT)
 }
 
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
@@ -1800,8 +1849,8 @@ fn told_fault(
     bootstrap: bool,
     schema: Option<&'static schema::Node>,
 ) -> ConfigError {
-    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
-    if bootstrap {
+    // names of the bootstrap file and of a flag set file can hold a secret; flag keys keep their `:`
+    if bootstrap || schema.is_some_and(beside_keys) {
         shown_keys(&mut marked.path);
     }
     // a reason of the tree itself is about the document, not about a value that does not fit
@@ -2211,7 +2260,7 @@ impl Tree {
                     return PathStep::Key(String::new());
                 };
                 PathStep::Key(if hidden {
-                    shown_key(&scalar.text)
+                    shown_chosen(&scalar.text, self.position_of(key))
                 } else {
                     scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
                 })
@@ -2242,7 +2291,15 @@ impl Tree {
         above: Option<usize>,
         (key, hidden): (Id, bool),
     ) -> (String, bool) {
-        let mut path = vec![self.step_name(Step::Key(key), hidden)];
+        let hidden = hidden || self.schema.is_some_and(beside_keys);
+        let own = match self.nodes.get(self.target(key)) {
+            // the key itself is refused, so it is told as an unknown one
+            Some(Node::Scalar(scalar)) if hidden => {
+                PathStep::Key(shown_key(&scalar.text, self.position_of(key)))
+            }
+            _ => self.step_name(Step::Key(key), hidden),
+        };
+        let mut path = vec![own];
         path.extend(self.steps_above(steps, above, hidden));
         let kept = self.schema.map_or(path.len(), |root| {
             root.told(path.iter().rev().map(PathStep::step))

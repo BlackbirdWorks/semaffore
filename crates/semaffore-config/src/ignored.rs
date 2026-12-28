@@ -136,7 +136,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .ignored_keys()
                 .into_iter()
                 .map(|key| IgnoredKey::Connection {
-                    name: shown_key(name),
+                    name: file.names.connection(name),
                     key,
                 }),
         );
@@ -148,8 +148,8 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .keys()
                 .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
-                    name: shown_key(name),
-                    key: shown_key(key),
+                    name: file.names.connection(name),
+                    key: shown_key(key, client.position(key)),
                 }),
         );
     }
@@ -158,7 +158,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 /// The exporters of a kind with no adapter, and the keys of the served ones that nothing acts on.
 fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     let whole = |name: &str| IgnoredKey::Exporter {
-        name: shown_key(name),
+        name: file.names.exporter(name),
         key: None,
     };
     out.extend(
@@ -184,7 +184,7 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         ] {
             if set {
                 out.push(IgnoredKey::Exporter {
-                    name: shown_key(name),
+                    name: file.names.exporter(name),
                     key: Some(key),
                 });
             }

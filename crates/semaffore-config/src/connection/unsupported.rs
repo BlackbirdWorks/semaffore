@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 
 use yaml_serde::Value;
 
+use crate::Names;
 use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::rules::{STARTUP_FAIL, STARTUP_NOT_SUPPORTED};
 use crate::segments::{Mode, SegmentDefinition};
-use crate::shown_key;
 
 /// The connection types of semaphore with no adapter here: the names of [`Connection::Unsupported`].
 const NOT_YET_TYPES: &[&str] = &[
@@ -69,7 +69,7 @@ pub(super) fn startup_faults(root: &Value) -> Vec<ConfigError> {
                 _ => STARTUP_NOT_SUPPORTED,
             };
             Some(ConfigError::invalid(
-                format!("connections.{}.startup", shown_key(name)),
+                format!("connections.{}.startup", Names::of(root).connection(name)),
                 reason,
             ))
         })

@@ -136,6 +136,8 @@ pub struct Bootstrap {
     /// The settings that hold a URL as the file wrote them, for a reload to compare.
     #[serde(skip)]
     pub written: Written,
+    #[serde(skip)]
+    pub(crate) names: crate::Names,
 }
 
 /// The settings that hold a URL, as the file wrote them: semaphore compares that text in a reload, and the fields of

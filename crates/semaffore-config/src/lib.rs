@@ -13,6 +13,7 @@ mod overrides;
 pub mod rules;
 mod scalar;
 pub mod schema;
+mod secretname;
 mod segments;
 mod setfile;
 mod spanattr;
@@ -57,6 +58,8 @@ pub use flags::{
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
+pub(crate) use secretname::{Names, shown_chosen};
+pub use secretname::{looks_like_secret, shown_header_name, shown_key};
 pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
@@ -130,10 +133,4 @@ pub fn shown_name(name: &str) -> String {
         .take(SHOWN)
         .flat_map(escaped)
         .collect()
-}
-
-/// An unknown or ignored key, as it may be told: up to its first `:`, and as [`shown_name`]. In a flow mapping,
-/// `password:value` written without the blank is one key, which holds the value.
-fn shown_key(key: &str) -> String {
-    shown_name(key.split_once(':').map_or(key, |(before, _)| before))
 }
