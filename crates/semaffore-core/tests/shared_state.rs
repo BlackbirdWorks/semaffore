@@ -962,3 +962,81 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again()
         task.await.unwrap();
     }
 }
+
+const NEXT: &str = "segments:\n  - {name: held, connection: v, mode: lookup}\n  - {name: snap, connection: v, mode: snapshot}\n# next\n";
+
+// a new content of a segments file whose definition of a name no flag set takes any more (an earlier file defines it)
+// kept the state of the one before: it is released as soon as no flag set holds a segment that shares it
+#[tokio::test]
+async fn what_a_new_content_kept_and_no_flag_set_takes_is_released() {
+    for watched_while_held in [false, true] {
+        let rig = rig();
+        rig.store.script_init([]);
+        let first = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+        refresh_held(&first, None).await;
+        let next = listing(&rig.setup, &[("a.yaml", STATIC_HELD), ("b.yaml", NEXT)]).await;
+        let kept = [next];
+        if watched_while_held {
+            served(&[Arc::clone(&kept[0]), Arc::clone(&first)]).await;
+            assert_eq!(
+                work(&rig, &[Arc::clone(&first)]).members_held,
+                3,
+                "while held"
+            );
+        }
+        drop(first);
+        served(&kept).await;
+        assert_eq!(
+            work(&rig, &kept).members_held,
+            1,
+            "the snapshot alone, watched while held: {watched_while_held}"
+        );
+    }
+}
+
+// semaphore `carryOf`: a new content of a segments file keeps the set of a snapshot definition that is unchanged, the
+// interval of its version aside
+#[tokio::test]
+async fn a_new_content_of_a_segments_file_loads_only_the_snapshots_that_changed() {
+    const SLOW: &str = "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 45s}}\n";
+    let cases = [
+        ("another segment changed", FILE, SMALL, 0),
+        (
+            "only the version interval changed",
+            SLOW,
+            "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 50s}}\n",
+            0,
+        ),
+        (
+            "the definition changed",
+            FILE,
+            "segments:\n  - {name: snap, connection: v, mode: snapshot, missingKey: unknown}\n",
+            1,
+        ),
+    ];
+    for (name, earlier, next, loads) in cases {
+        let rig = rig();
+        let first = listing(&rig.setup, &[("b.yaml", earlier)]).await;
+        let before = rig.store.set_reads();
+        let second = listing(&rig.setup, &[("b.yaml", next)]).await;
+        assert_eq!(rig.store.set_reads() - before, loads, "{name}");
+        drop(first);
+        assert_eq!(
+            ask(&second, "snap", "carol").await,
+            SegmentState::Member,
+            "{name}"
+        );
+    }
+}
+
+// the set that a new content kept for a definition which no flag set takes is released as any other
+#[tokio::test]
+async fn a_snapshot_set_that_a_new_content_kept_and_no_flag_set_takes_is_released() {
+    let rig = rig();
+    rig.store.script_init([]);
+    let first = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+    let kept = [listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", NEXT)]).await];
+    drop(first);
+    served(&kept).await;
+    assert_eq!(work(&rig, &kept).members_held, 0);
+}

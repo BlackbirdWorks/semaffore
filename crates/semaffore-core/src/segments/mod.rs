@@ -303,6 +303,8 @@ struct LookupSegment {
     state: Arc<ConnState>,
     /// A flag set took it since it was last forgotten ([`Segments::release_unheld`]).
     taken: AtomicBool,
+    /// Its `kept` is the one of an earlier content of the file, to be released even when no flag set takes this one.
+    inherited: AtomicBool,
 }
 
 impl std::ops::Deref for LookupSegment {
@@ -503,6 +505,10 @@ struct SnapshotSegment {
     file: Option<FileId>,
     /// As [`LookupSegment::taken`].
     taken: AtomicBool,
+    /// What a reload compares to keep the set; `None` for a segment that no definition wrote.
+    definition: Option<SegmentDefinition>,
+    /// Its set was kept from an earlier content and no flag set took it yet: the first one that does keeps it.
+    carried: AtomicBool,
     /// The first load in flight: those that find the set not loaded share its result.
     first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
     /// As [`LookupSegment::state`].
@@ -933,7 +939,13 @@ impl Segments {
         }
         let _one_at_a_time = self.states.adopting();
         for (name, seg) in &self.lookups {
-            if Arc::strong_count(seg) == 1 && seg.taken.swap(false, Ordering::AcqRel) {
+            if Arc::strong_count(seg) > 1 {
+                continue;
+            }
+            let taken = seg.taken.swap(false, Ordering::AcqRel);
+            // what was kept from an earlier content is left once no segment that shares it is held either
+            let left = !seg.in_use() && seg.inherited.swap(false, Ordering::AcqRel);
+            if taken || left {
                 self.forget(name);
             }
         }
@@ -966,6 +978,7 @@ impl Segments {
             let mut seen = lock(&snap.seen_version);
             snap.members.store(Arc::new(None));
             *seen = None;
+            snap.carried.store(false, Ordering::Release);
             *lock(&snap.said) = None;
             for flag in [
                 &snap.loaded,
@@ -1328,6 +1341,7 @@ impl Segments {
                     sharers: Mutex::default(),
                 }),
                 taken: AtomicBool::new(false),
+                inherited: AtomicBool::new(false),
             }),
         );
     }
@@ -1339,6 +1353,7 @@ impl Segments {
     /// share them: a call that is still out on the earlier one settles the breaker, a probe included, and the holder
     /// reads the set once for both.
     fn keep_state(&mut self, earlier: &Self) {
+        self.keep_sets(earlier);
         for (name, seg) in &mut self.lookups {
             let Some(old) = earlier.lookups.get(name) else {
                 continue;
@@ -1357,6 +1372,7 @@ impl Segments {
             }
             if held {
                 new.kept = Arc::clone(&old.kept);
+                *new.inherited.get_mut() = true;
                 let mut sharers = lock(&old.kept.sharers);
                 sharers.retain(|s| {
                     s.strong_count() > 0 && !std::ptr::eq(s.as_ptr(), Arc::as_ptr(old))
@@ -1364,6 +1380,42 @@ impl Segments {
                 sharers.push(Arc::downgrade(old));
                 sharers.push(Arc::downgrade(seg));
             }
+        }
+    }
+
+    /// The snapshot part of [`Segments::keep_state`] (semaphore `carryOf`): an unchanged definition that a flag set
+    /// holds starts with the set and the version of the earlier content, so the store is not asked for it again.
+    fn keep_sets(&mut self, earlier: &Self) {
+        for (name, snap) in &mut self.snapshots {
+            let held = earlier.snapshots.get(name);
+            let Some(old) = held.filter(|old| Arc::strong_count(old) > 1) else {
+                continue;
+            };
+            let Some(new) = Arc::get_mut(snap).filter(|new| new.definition == old.definition) else {
+                continue;
+            };
+            // the members are published under this lock, so they and the version are of one read
+            let seen = lock(&old.seen_version);
+            if !old.loaded.load(Ordering::Acquire) || old.unsupported.load(Ordering::Acquire) {
+                continue;
+            }
+            let members = old.members.load_full();
+            if members.is_some() {
+                lock(&new.generations).push(Arc::downgrade(&members));
+            }
+            new.members.store(members);
+            (*lock(&new.seen_version)).clone_from(&seen);
+            for (to, from) in [
+                (&mut new.loaded, &old.loaded),
+                (&mut new.failing, &old.failing),
+                (&mut new.broken, &old.broken),
+                (&mut new.overdue, &old.overdue),
+                (&mut new.missing, &old.missing),
+            ] {
+                *to.get_mut() = from.load(Ordering::Acquire);
+            }
+            *new.taken.get_mut() = true;
+            *new.carried.get_mut() = true;
         }
     }
 
@@ -1376,6 +1428,8 @@ impl Segments {
                 state,
                 said: Mutex::default(),
                 file: None,
+                definition: None,
+                carried: AtomicBool::new(false),
                 taken: AtomicBool::new(false),
                 first: Mutex::default(),
                 spec,
