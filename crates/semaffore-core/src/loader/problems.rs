@@ -1085,6 +1085,10 @@ impl Loader {
         build: &BuildState,
     ) -> bool {
         let none_fresh = had_problem && build.fresh == 0;
+        // semaphore `variantOf`: with no file of it read now the flag set file is told once, not file by file
+        if none_fresh {
+            self.pass.told_whole.insert(def.label.clone());
+        }
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = self.sets.state(&def.name).is_none();
@@ -1205,7 +1209,17 @@ impl Loader {
     pub(super) fn place_report(&self) -> PlaceReport {
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass.problems {
-            let (file, reason) = told_as(name, problem);
+            // semaphore `fileProblem`: a flag set that is served lists each of its unusable files by itself
+            let alone = problem.prefix_of.is_none()
+                && problem
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| !self.pass.told_whole.contains(owner));
+            let (file, reason) = if alone {
+                (name.as_str(), problem.reason.clone())
+            } else {
+                told_as(name, problem)
+            };
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
                 reason,

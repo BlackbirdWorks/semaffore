@@ -1646,6 +1646,13 @@ impl Gather {
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
         // problem of its own keeps that report (the sort is stable, the losers come last)
+        // semaphore `pick`: a flag set file that lost a claim is told once, its files are not
+        let lost: HashSet<&str> = losers.iter().map(|file| file.file.as_str()).collect();
+        place.invalid.retain(|told| {
+            let owner = told.file.split_once(" / ").map(|(owner, _)| owner);
+            owner.is_none_or(|owner| !lost.contains(owner))
+        });
+        drop(lost);
         place.invalid.extend(losers);
         place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
         place.invalid.dedup_by(|a, b| a.file == b.file);

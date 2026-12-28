@@ -10854,7 +10854,12 @@ async fn a_lost_name_with_other_keys_leaves_nothing(#[case] steps: &[(&str, &str
         } else {
             double.files().remove("g.yaml");
         }
-        let text = one_file_set(name, key, "g.yaml", 3 * (step + 1));
+        let text = one_file_set(
+            name,
+            key,
+            "g.yaml",
+            3_usize.saturating_mul(step.saturating_add(1)),
+        );
         double.put("sets/y.yaml", &text);
         hand.read(0).await;
     }
@@ -10881,7 +10886,10 @@ async fn a_key_lost_to_another_source_leaves_nothing(
     hand.read(1).await;
     assert_eq!(read_by_both(&hand), [Some("y".to_owned()), None], "served");
     double.put("sets/x.yaml", &one_file_set(name, key, file, 3));
-    other.put("sets/holder.yaml", &one_file_set("holder", key, "f.yaml", 0));
+    other.put(
+        "sets/holder.yaml",
+        &one_file_set("holder", key, "f.yaml", 0),
+    );
     hand.read(0).await;
     hand.read(1).await;
     let holder = Some("holder".to_owned());
@@ -10895,4 +10903,38 @@ async fn a_key_lost_to_another_source_leaves_nothing(
     hand.read(0).await;
     hand.read(1).await;
     assert_eq!(read_by_both(&hand), [None, None]);
+}
+
+/// `/info` lists every unusable file of a flag set that is served (semaphore `fileProblem`), and a flag set file
+/// none of whose files can be read once (`variantOf`).
+#[rstest]
+#[case::served_beside_three_broken_files(
+    &["b1.yaml", "b2.yaml", "b3.yaml", "f.yaml"],
+    &["c0/sets/x.yaml / flags c0/b1.yaml", "c0/sets/x.yaml / flags c0/b2.yaml", "c0/sets/x.yaml / flags c0/b3.yaml"]
+)]
+#[case::no_file_of_it_readable(&["b1.yaml", "b2.yaml", "b3.yaml"], &["c0/sets/x.yaml"])]
+#[tokio::test]
+async fn every_unusable_file_of_a_flag_set_is_listed(
+    #[case] files: &[&str],
+    #[case] want: &[&str],
+) {
+    let entries = ["  - key: ", &files.join("\n  - key: "), "\n"].concat();
+    let set = format!("name: x\npublic: true\nflags:\n{entries}");
+    let double = Double::new(&set, ONE);
+    for file in ["b1.yaml", "b2.yaml", "b3.yaml"] {
+        double.put(file, "one: [");
+    }
+    let mut hand = Hand::new(&[double]);
+    hand.read(0).await;
+    let report = hand.status.report();
+    let told: Vec<&str> = report
+        .place
+        .invalid
+        .iter()
+        .map(|f| f.file.as_str())
+        .collect();
+    assert_eq!(
+        (told.as_slice(), report.place.invalid_count),
+        (want, want.len())
+    );
 }
