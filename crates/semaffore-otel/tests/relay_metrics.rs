@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+pub mod common;
+
 use semaffore_testhelpers::FixedClock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -19,7 +21,7 @@ use semaffore_core::{
     UsageError, UsageLedger,
 };
 use semaffore_eval::RuleFailure;
-use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_otel::RuntimeMetrics;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
 const EPOCH: FixedClock = FixedClock::epoch();
@@ -167,22 +169,9 @@ fn two_places() -> LoadReport {
     }
 }
 
-fn settings() -> Settings {
-    Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_state_of_the_relay_is_exported() {
-    let settings = settings();
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
@@ -282,16 +271,7 @@ async fn the_state_of_the_relay_is_exported() {
 /// The durations of the calls to the stores, under the names of the client libraries of semaphore.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_calls_to_the_stores_are_timed() {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
@@ -350,16 +330,7 @@ async fn the_calls_to_the_stores_are_timed() {
 /// The segment counts are by connection, and a segment that two flag sets hold is counted once.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_segment_counts_are_exported_by_connection() {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
@@ -487,16 +458,7 @@ async fn the_lookups_refused_by_the_concurrency_limit_are_counted() {
 /// each name once.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
@@ -572,16 +534,7 @@ fn rig() -> Rig {
 
 #[cfg(test)]
 fn rig_with(call: CallBound) -> Rig {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
