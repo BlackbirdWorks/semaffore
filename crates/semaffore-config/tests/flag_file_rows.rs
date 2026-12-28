@@ -4,6 +4,7 @@
 //! time. `flag_file_gaps.jsonl` lists every row on which this reader differs, with the reason; a row that stops
 //! differing fails the test. The two files with sizes that do not belong in the repository are built here.
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -108,33 +109,34 @@ fn flag_file_rows_agree_with_the_go_relay() {
 
 /// The two rows of the Go run that are too large for a fixture: a hundred thousand anchors and a 600 000 byte scalar are
 /// served by the Go relay, and so by this reader, which holds each file once.
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "reads files of hundreds of kilobytes, too slow for Miri; natively checked"
-)]
-fn large_flag_files_are_served_as_the_go_relay_serves_them() {
+const HEAD: &str = "variations: {a: 1}, defaultRule: {variation: a}";
+
+fn anchors() -> String {
     let anchors = (0..100_000)
         .map(|n| format!("&a{n} 1"))
         .collect::<Vec<_>>()
         .join(", ");
+    format!("d: {{{HEAD}, zz: [{anchors}]}}\nf: {{{HEAD}}}\n")
+}
+
+fn long_scalar() -> String {
     let long = "x".repeat(600_000);
-    let head = "variations: {a: 1}, defaultRule: {variation: a}";
-    for (name, text, key) in [
-        (
-            "anchors",
-            format!("d: {{{head}, zz: [{anchors}]}}\nf: {{{head}}}\n"),
-            "f",
-        ),
-        (
-            "long scalar",
-            format!("f: {{variations: {{a: '{long}'}}, defaultRule: {{variation: a}}}}\n"),
-            "f",
-        ),
-    ] {
-        let served = read(&text).unwrap_or_default();
-        assert!(served.contains_key(key), "{name}: served {}", served.len());
-    }
+    format!("f: {{variations: {{a: '{long}'}}, defaultRule: {{variation: a}}}}\n")
+}
+
+#[rstest]
+#[case::anchors(anchors(), "f")]
+#[case::long_scalar(long_scalar(), "f")]
+#[cfg_attr(
+    miri,
+    ignore = "reads files of hundreds of kilobytes, too slow for Miri; natively checked"
+)]
+fn large_flag_files_are_served_as_the_go_relay_serves_them(
+    #[case] text: String,
+    #[case] key: &str,
+) {
+    let served = read(&text).unwrap_or_default();
+    assert!(served.contains_key(key), "served {}", served.len());
 }
 
 /// One flag of the shape the review used: four variations, ten rules with a two-entry percentage, a default rule.
@@ -192,106 +194,92 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
     );
 }
 
-/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3. The
-/// anchors sit under a key of a valid flag that no field reads, so each text reaches the expansion; a control with a
-/// few levels of the same anchors is read. The large anchors are refused even when a field uses only small ones:
-/// `semaphore` follows every alias of the file (`checkYAMLNode`).
+const TOO_BIG: &str = "the document is too deep or too large";
+
+/// Nine aliases of the level below on each level.
+fn bomb(levels: u8) -> String {
+    let mut bomb = String::from("ignored: {b0: &b0 [x]");
+    for n in 1..levels {
+        let row = vec![format!("*b{}", n.saturating_sub(1)); 9].join(", ");
+        let _ = write!(bomb, ", b{n}: &b{n} [{row}]");
+    }
+    bomb.push('}');
+    bomb
+}
+
+/// Each level merges the one below twice.
+fn merge(levels: u8) -> String {
+    let mut merge = String::from("ignored: {m0: &m0 {k0: 1}");
+    for n in 1..levels {
+        let below = n.saturating_sub(1);
+        let _ = write!(
+            merge,
+            ", m{n}: &m{n} {{<<: [*m{below}, *m{below}], k{n}: 1}}"
+        );
+    }
+    merge.push('}');
+    merge
+}
+
+/// A valid flag that holds `kind` under a key that no field reads.
+fn anchored(kind: &str) -> String {
+    format!("a: {{{HEAD}, {kind}}}\n")
+}
+
+/// A cycle in a field that is read: the decoder fails at it, before the flag check (`flag_file_faults.jsonl`).
 #[test]
-fn alias_bombs_are_refused() {
-    let head = "variations: {a: 1}, defaultRule: {variation: a}";
-    let bomb = |levels| {
-        let mut bomb = String::from("ignored: {b0: &b0 [x]");
-        for n in 1..levels {
-            let row = vec![format!("*b{}", n - 1); 9].join(", ");
-            let _ = write!(bomb, ", b{n}: &b{n} [{row}]");
-        }
-        bomb.push('}');
-        bomb
-    };
-    let merge = |levels| {
-        let mut merge = String::from("ignored: {m0: &m0 {k0: 1}");
-        for n in 1..levels {
-            let _ = write!(
-                merge,
-                ", m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
-                n - 1,
-                n - 1
-            );
-        }
-        merge.push('}');
-        merge
-    };
-    let (small_bomb, bomb) = (bomb(4), bomb(12));
-    let (small_merge, merge) = (merge(4), merge(40));
-    let anchors = |kind: &str| format!("a: {{{head}, {kind}}}\n");
-    let too_big = "the document is too deep or too large";
-    let cases = [
-        (
-            "alias bomb",
-            format!("{}f: {{{head}, metadata: {{m: *b11}}}}\n", anchors(&bomb)),
-            Some(too_big),
-        ),
-        (
-            "alias bomb in a variation",
-            format!(
-                "{}f: {{variations: {{a: *b11}}, defaultRule: {{variation: a}}}}\n",
-                anchors(&bomb)
-            ),
-            Some(too_big),
-        ),
-        (
-            "alias bomb, small control",
-            format!(
-                "{}f: {{{head}, metadata: {{m: *b2}}}}\n",
-                anchors(&small_bomb)
-            ),
-            None,
-        ),
-        (
-            "merge bomb",
-            format!("{}f: {{<<: *m39, {head}}}\n", anchors(&merge)),
-            Some(too_big),
-        ),
-        (
-            "merge bomb, small control",
-            format!("{}f: {{<<: *m3, {head}}}\n", anchors(&small_merge)),
-            None,
-        ),
-    ];
-    // a cycle in a field that is read: the decoder fails at it, before the flag check (`flag_file_faults.jsonl`)
-    let cycle = format!("f: &f {{{head}, metadata: {{m: &c [*c, *c]}}}}\n");
+fn a_sequence_cycle_is_refused() {
+    let cycle = format!("f: &f {{{HEAD}, metadata: {{m: &c [*c, *c]}}}}\n");
     let got = semaffore_testhelpers::flags(&cycle);
     assert!(
         matches!(
             got,
             Err(ConfigError::Read(ReadFault::Decode { line: None }))
         ),
-        "sequence cycle: {got:?}"
+        "{got:?}"
     );
-    // Miri takes about an hour to count the large bombs out: it reads the small controls and the cycle, the native runs
-    // all of them. The unsafe code under this reader (`semaffore-yaml`) has its own tests under Miri
-    let large = [
-        ("large bomb, small use", &bomb),
-        ("large merge, unused", &merge),
-    ];
-    for (name, text) in large.into_iter().filter(|_| !cfg!(miri)) {
-        let text = format!("{}f: {{{head}}}\n", anchors(text));
-        let got = semaffore_testhelpers::flags(&text);
-        assert!(
-            matches!(got, Err(ConfigError::Read(ReadFault::Unchecked))),
-            "{name}: {got:?}"
-        );
-    }
-    for (name, text, want) in cases
-        .into_iter()
-        .filter(|(_, _, want)| !cfg!(miri) || want.is_none())
-    {
-        match (semaffore_testhelpers::flags(&text), want) {
-            (Ok(_), None) => {}
-            (Err(ConfigError::Invalid { reason, .. }), Some(want)) => {
-                assert_eq!(reason, want, "{name}");
-            }
-            (got, want) => panic!("{name}: want {want:?}, got {got:?}"),
-        }
+}
+
+/// The large anchors are refused even when a field uses only small ones: `semaphore` follows every alias of the file
+/// (`checkYAMLNode`).
+#[rstest]
+#[case::large_bomb_small_use(bomb(12))]
+#[case::large_merge_unused(merge(40))]
+#[cfg_attr(miri, ignore = "about an hour under Miri; natively checked")]
+fn large_anchors_are_refused(#[case] kind: String) {
+    let text = format!("{}f: {{{HEAD}}}\n", anchored(&kind));
+    let got = semaffore_testhelpers::flags(&text);
+    assert!(
+        matches!(got, Err(ConfigError::Read(ReadFault::Unchecked))),
+        "{got:?}"
+    );
+}
+
+#[rstest]
+#[case::alias_bomb_small_control(
+    format!("{}f: {{{HEAD}, metadata: {{m: *b2}}}}\n", anchored(&bomb(4)))
+)]
+#[case::merge_bomb_small_control(format!("{}f: {{<<: *m3, {HEAD}}}\n", anchored(&merge(4))))]
+fn small_alias_controls_are_read(#[case] text: String) {
+    let got = semaffore_testhelpers::flags(&text);
+    assert!(got.is_ok(), "{got:?}");
+}
+
+/// An alias bomb and a merge bomb are refused by the alias ratio of yaml.v3. The anchors sit under a key of a valid flag
+/// that no field reads, so each text reaches the expansion; the controls with a few levels of the same anchors are read.
+// Miri takes about an hour to count the large bombs out: it reads the small controls and the cycle, the native runs all
+// of them. The unsafe code under this reader (`semaffore-yaml`) has its own tests under Miri
+#[rstest]
+#[case::alias_bomb(format!("{}f: {{{HEAD}, metadata: {{m: *b11}}}}\n", anchored(&bomb(12))))]
+#[case::alias_bomb_in_a_variation(format!(
+    "{}f: {{variations: {{a: *b11}}, defaultRule: {{variation: a}}}}\n",
+    anchored(&bomb(12))
+))]
+#[case::merge_bomb(format!("{}f: {{<<: *m39, {HEAD}}}\n", anchored(&merge(40))))]
+#[cfg_attr(miri, ignore = "about an hour under Miri; natively checked")]
+fn alias_bombs_are_refused(#[case] text: String) {
+    match semaffore_testhelpers::flags(&text) {
+        Err(ConfigError::Invalid { reason, .. }) => assert_eq!(reason, TOO_BIG),
+        got => panic!("want the refusal, got {got:?}"),
     }
 }
