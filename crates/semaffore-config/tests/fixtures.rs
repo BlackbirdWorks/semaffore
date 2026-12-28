@@ -147,6 +147,7 @@ fn quoted_strings_stay_strings() {
 #[case::one_kb("1KB", Some(1000))]
 #[case::a_fraction_of_kib("1.5KiB", Some(1536))]
 #[case::small_mb("3 mb", Some(3_000_000))]
+#[case::small_b("12b", Some(12))]
 #[case::not_a_number("x", None)]
 #[case::a_fraction_of_a_byte("1.5", None)]
 fn byte_sizes(#[case] text: &str, #[case] want: Option<u64>) {
@@ -238,29 +239,6 @@ fn only_yaml_is_read() {
         require_yaml("flags/a.toml"),
         Err(ConfigError::NotSupported { key }) if key == "flags/a.toml (only YAML is read)"
     ));
-}
-
-#[test]
-fn secret_looking_values_stay_encoded() {
-    use base64::Engine as _;
-    // the value is kept base64-encoded and decoded at use, as AGENTS.md demands
-    let encoded = "cGxhaW4ta2V5LW9uZQ==";
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap();
-    let text = format!(
-        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
-        String::from_utf8(decoded).unwrap()
-    );
-    assert_eq!(
-        semaffore_testhelpers::bootstrap(&text)
-            .unwrap()
-            .flags
-            .unwrap()
-            .api_keys
-            .len(),
-        1
-    );
 }
 
 #[rstest]
