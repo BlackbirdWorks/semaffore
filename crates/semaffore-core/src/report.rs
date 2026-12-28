@@ -37,6 +37,7 @@
 //!             file: "control/flagsets/new.yaml".to_owned(),
 //!             reason: "the object is empty".to_owned(),
 //!             kept_previous: false,
+//!             set_file: None,
 //!         }],
 //!         invalid_count: 1,
 //!         incomplete: vec![IncompleteSource {
@@ -217,12 +218,14 @@ impl ContentDigest {
 /// A flag set file that cannot be served as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidFile {
-    /// Connection and key of the flag set file.
+    /// Connection and key of the flag set file. For a file of a served flag set, that file is named after it.
     pub file: String,
     /// What is wrong, the redacted text of the log.
     pub reason: String,
     /// The flag set still serves its last good version.
     pub kept_previous: bool,
+    /// The flag set file that names it, when `file` is one of its files listed by itself.
+    pub set_file: Option<String>,
 }
 
 /// A place that the last pass could not list.

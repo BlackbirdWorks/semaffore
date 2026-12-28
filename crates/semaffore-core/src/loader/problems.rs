@@ -3,8 +3,8 @@
 use super::set_file::Refused;
 use super::{
     Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
-    SetAnswer, SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
-    listing::refused_entries, unusable_reason, without_files_reason,
+    SetAnswer, SetDef, SetRead, Standing, build::BuildState, child_label, label,
+    listing::MAX_PREFIX_KEYS, listing::refused_entries, unusable_reason, without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
@@ -1085,8 +1085,9 @@ impl Loader {
         build: &BuildState,
     ) -> bool {
         let none_fresh = had_problem && build.fresh == 0;
-        // semaphore `variantOf`: with no file of it read now the flag set file is told once, not file by file
-        if build.fresh == 0 {
+        // semaphore `variantOf`, `pick`: a flag set file is told once, not file by file, when no file of it is read now,
+        // when no flag file of it is there to serve, and when it only claims its keys
+        if build.fresh == 0 || build.lacks.flag_file || matches!(def.standing, Standing::BadKeys) {
             self.pass.told_whole.insert(def.label.clone());
         }
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
@@ -1211,12 +1212,11 @@ impl Loader {
         for (name, problem) in &self.pass.problems {
             // semaphore `fileProblem`: a flag set that is served lists each of its unusable files by itself
             // an entry that could not be listed is no child: it stays under its flag set file
-            let alone = problem.child
-                && problem
-                    .owner
-                    .as_ref()
-                    .is_some_and(|owner| !self.pass.told_whole.contains(owner));
-            let (file, reason) = if alone {
+            let set_file = problem
+                .owner
+                .as_ref()
+                .filter(|owner| problem.child && !self.pass.told_whole.contains(*owner));
+            let (file, reason) = if set_file.is_some() {
                 (name.as_str(), problem.reason.clone())
             } else {
                 told_as(name, problem)
@@ -1225,6 +1225,7 @@ impl Loader {
                 file: file.to_owned(),
                 reason,
                 kept_previous: problem.kept,
+                set_file: set_file.cloned(),
             });
         }
         PlaceReport {

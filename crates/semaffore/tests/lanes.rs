@@ -10905,27 +10905,43 @@ async fn a_key_lost_to_another_source_leaves_nothing(
     assert_eq!(read_by_both(&hand), [None, None]);
 }
 
-/// `/info` lists every unusable file of a flag set that is served (semaphore `fileProblem`), and a flag set file
-/// none of whose files can be read once (`variantOf`).
+/// `/info` lists every unusable file of a flag set that is served (semaphore `fileProblem`). A flag set file none of
+/// whose files can be read, or that only claims its keys, is listed once (`variantOf`, `pick`).
 #[rstest]
 #[case::served_beside_three_broken_files(
+    "public: true",
     &["b1.yaml", "b2.yaml", "b3.yaml", "f.yaml"],
     &["c0/sets/x.yaml / flags c0/b1.yaml", "c0/sets/x.yaml / flags c0/b2.yaml", "c0/sets/x.yaml / flags c0/b3.yaml"]
 )]
-#[case::no_file_of_it_readable(&["b1.yaml", "b2.yaml", "b3.yaml"], &["c0/sets/x.yaml"])]
+#[case::no_file_of_it_readable("public: true", &["b1.yaml", "b2.yaml", "b3.yaml"], &["c0/sets/x.yaml"])]
+#[case::not_served_for_a_repeated_api_key(
+    "apiKeys: [k, k]",
+    &["b1.yaml", "b2.yaml", "f.yaml"],
+    &["c0/sets/x.yaml"]
+)]
 #[tokio::test]
 async fn every_unusable_file_of_a_flag_set_is_listed(
+    #[case] keys: &str,
     #[case] files: &[&str],
     #[case] want: &[&str],
 ) {
-    let entries = ["  - key: ", &files.join("\n  - key: "), "\n"].concat();
-    let set = format!("name: x\npublic: true\nflags:\n{entries}");
-    let double = Double::new(&set, ONE);
+    let double = Double::new(&set_of_files(keys, files), ONE);
     for file in ["b1.yaml", "b2.yaml", "b3.yaml"] {
         double.put(file, "one: [");
     }
     let mut hand = Hand::new(&[double]);
     hand.read(0).await;
+    assert_listed(&hand, want);
+}
+
+/// The flag set file `x` that names `files` as its flag files.
+fn set_of_files(keys: &str, files: &[&str]) -> String {
+    let entries = ["  - key: ", &files.join("\n  - key: "), "\n"].concat();
+    format!("name: x\n{keys}\nflags:\n{entries}")
+}
+
+/// `/info` lists exactly the files `want`.
+fn assert_listed(hand: &Hand, want: &[&str]) {
     let report = hand.status.report();
     let told: Vec<&str> = report
         .place
@@ -10937,4 +10953,58 @@ async fn every_unusable_file_of_a_flag_set_is_listed(
         (told.as_slice(), report.place.invalid_count),
         (want, want.len())
     );
+}
+
+/// A segments file that reads is no flag file: a served flag set whose new flag files are all broken is listed once.
+#[tokio::test]
+async fn a_segments_file_does_not_list_broken_flag_files_one_by_one() {
+    let double = Double::new(SET, ONE);
+    let mut hand = Hand::new(&[Arc::clone(&double)]);
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(1), "served");
+    for file in ["b1.yaml", "b2.yaml", "b3.yaml"] {
+        double.put(file, "one: [");
+    }
+    double.put("seg/s.yaml", SEGMENTS);
+    let set = set_of_files("public: true", &["b1.yaml", "b2.yaml", "b3.yaml"]);
+    double.put(
+        "sets/x.yaml",
+        &format!("{set}segments:\n  - key: seg/s.yaml\n"),
+    );
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(1), "the last version stays");
+    assert_listed(&hand, &["c0/sets/x.yaml"]);
+}
+
+/// A flag set file that lost a claim is listed once, also when an object key holds the text that separates a flag set
+/// file from its files; the files of another flag set file whose key begins with that of the loser are listed still.
+#[rstest]
+#[case::the_loser_holds_the_separator("sets/team / x.yaml", None, &["c1/sets/team / x.yaml"])]
+#[case::another_file_begins_with_the_loser(
+    "sets/team.yaml",
+    Some("sets/team.yaml / y.yaml"),
+    &["c1/sets/team.yaml", "c1/sets/team.yaml / y.yaml / flags c1/b1.yaml"]
+)]
+#[tokio::test]
+async fn a_lost_flag_set_file_takes_its_own_files_only(
+    #[case] lost: &str,
+    #[case] other: Option<&str>,
+    #[case] want: &[&str],
+) {
+    let winner = Double::new(&keyed("x"), ONE);
+    let loser = Double::new(SET, ONE);
+    loser.files().remove("sets/x.yaml");
+    loser.put("b1.yaml", "one: [");
+    let set = |name: &str, key: &str| {
+        let keys = format!("apiKeys: [{key}]");
+        set_of_files(&keys, &["f.yaml", "b1.yaml"]).replacen('x', name, 1)
+    };
+    loser.put(lost, &set("z", &decoded(SERVED_KEY)));
+    if let Some(other) = other {
+        loser.put(other, &set("y", "k"));
+    }
+    let mut hand = Hand::new(&[winner, loser]);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_listed(&hand, want);
 }

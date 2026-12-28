@@ -1649,8 +1649,8 @@ impl Gather {
         // semaphore `pick`: a flag set file that lost a claim is told once, its files are not
         let lost: HashSet<&str> = losers.iter().map(|file| file.file.as_str()).collect();
         place.invalid.retain(|told| {
-            let owner = told.file.split_once(" / ").map(|(owner, _)| owner);
-            owner.is_none_or(|owner| !lost.contains(owner))
+            let set_file = told.set_file.as_deref();
+            set_file.is_none_or(|set_file| !lost.contains(set_file))
         });
         drop(lost);
         place.invalid.extend(losers);
