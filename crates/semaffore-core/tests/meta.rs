@@ -3,13 +3,14 @@
 //! pull again and a lookup segment forget its cached answers, no metadata means unmanaged, a declared version wins,
 //! a failed read marks the metadata stale and keeps what was read, a denied read turns the following off.
 
+use rstest::rstest;
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::segments_on;
 use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::{MetaRead, SdkMeta, Segments, Trace, meta_key};
+use semaffore_core::{MetaRead, SdkMeta, Segments, Trace, VersionSource, meta_key};
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
@@ -30,11 +31,12 @@ async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
 const SNAPSHOT: &str = "segments:\n  - {name: s, connection: v, mode: snapshot}\n";
 const LOOKUP: &str = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n";
 
-#[test]
-fn the_metadata_key_is_the_one_semaphore_makes() {
-    // `redisproto/defaultkey_test.go`: the default prefix and an own prefix
-    assert_eq!(meta_key("", "vip"), "semaphore:segment:{vip}:meta");
-    assert_eq!(meta_key("p:", "vip"), "p:{vip}:meta");
+// `redisproto/defaultkey_test.go`: the default prefix and an own prefix
+#[rstest]
+#[case::default_prefix("", "semaphore:segment:{vip}:meta")]
+#[case::own_prefix("p:", "p:{vip}:meta")]
+fn the_metadata_key_is_the_one_semaphore_makes(#[case] prefix: &str, #[case] want: &str) {
+    assert_eq!(meta_key(prefix, "vip"), want);
 }
 
 #[tokio::test]
@@ -101,104 +103,82 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
     assert_eq!(segments.meta_of("s"), None);
 }
 
+#[rstest]
+#[case::snapshot_with_version_key("segments:\n  - {name: s, connection: v, mode: snapshot, version: {key: ver}}\n", vec![VersionSource::Key], Vec::new(), false)]
+#[case::snapshot_with_version_value("segments:\n  - {name: s, connection: v, mode: snapshot, version: {value: '1'}}\n", vec![VersionSource::Unversioned], Vec::new(), true)]
+#[case::lookup_with_version_key("segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n", Vec::new(), vec![VersionSource::Key], false)]
+#[case::lookup_with_version_value("segments:\n  - {name: s, connection: v, mode: lookup, version: {value: '1'}}\n", Vec::new(), vec![VersionSource::Unversioned], false)]
 #[tokio::test]
-async fn a_declared_version_wins_over_the_convention() {
-    use semaffore_core::VersionSource;
-    struct Row {
-        name: &'static str,
-        yaml: &'static str,
-        // what `/info` says the version comes from: never the metadata
-        snapshots: Vec<VersionSource>,
-        lookups: Vec<VersionSource>,
-    }
-    let rows = [
-        Row {
-            name: "snapshot with version.key",
-            snapshots: vec![VersionSource::Key],
-            lookups: Vec::new(),
-            yaml: "segments:\n  - {name: s, connection: v, mode: snapshot, version: {key: ver}}\n",
-        },
-        Row {
-            name: "snapshot with version.value",
-            snapshots: vec![VersionSource::Unversioned],
-            lookups: Vec::new(),
-            yaml: "segments:\n  - {name: s, connection: v, mode: snapshot, version: {value: '1'}}\n",
-        },
-        Row {
-            name: "lookup with version.key",
-            snapshots: Vec::new(),
-            lookups: vec![VersionSource::Key],
-            yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
-        },
-        Row {
-            name: "lookup with version.value",
-            snapshots: Vec::new(),
-            lookups: vec![VersionSource::Unversioned],
-            yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {value: '1'}}\n",
-        },
-    ];
-    for row in rows {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set(SET, &["alice"]);
-        store.put_meta(META, announced(1));
-        let (segments, _) = segments_on(row.yaml, &store);
-        store.put_version("ver", "1");
-        assert_eq!(pass(&segments).await, 0, "{}", row.name);
-        assert_eq!(ask(&segments, "s", "alice").await, Member, "{}", row.name);
-        // the metadata is read, so that the format and the writer's settings are known (semaphore `metaKeyOf`)
-        assert_eq!(
-            segments.meta_of("s").and_then(|status| status.meta.version),
-            Some(1),
-            "{}",
-            row.name
-        );
-        // `/info` does not call it the source of the version
-        let info = segments.info();
-        let sources = |states: &[semaffore_core::SnapshotState]| -> Vec<VersionSource> {
-            states.iter().map(|state| state.source.clone()).collect()
-        };
-        assert_eq!(sources(&info.snapshots), row.snapshots, "{}", row.name);
-        assert_eq!(sources(&info.lookups), row.lookups, "{}", row.name);
-        // and it is no version: a change of it alone drops nothing and pulls nothing
-        store.put_set(SET, &["bob"]);
-        store.put_meta(META, announced(2));
-        let loads = segments.stats().snapshot_loads;
-        assert_eq!(pass(&segments).await, 0, "{}", row.name);
-        // a snapshot with a fixed value is read in full at every pass
-        if row.name != "snapshot with version.value" {
-            assert_eq!(segments.stats().snapshot_loads, loads, "{}", row.name);
-            assert_eq!(ask(&segments, "s", "alice").await, Member, "{}", row.name);
-        }
+async fn a_declared_version_wins_over_the_convention(
+    #[case] yaml: &str,
+    // what `/info` says the version comes from: never the metadata
+    #[case] snapshots: Vec<VersionSource>,
+    #[case] lookups: Vec<VersionSource>,
+    #[case] fixed_snapshot: bool,
+) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let (segments, _) = segments_on(yaml, &store);
+    store.put_version("ver", "1");
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+    // the metadata is read, so that the format and the writer's settings are known (semaphore `metaKeyOf`)
+    assert_eq!(
+        segments.meta_of("s").and_then(|status| status.meta.version),
+        Some(1)
+    );
+    // `/info` does not call it the source of the version
+    let info = segments.info();
+    let sources = |states: &[semaffore_core::SnapshotState]| -> Vec<VersionSource> {
+        states.iter().map(|state| state.source.clone()).collect()
+    };
+    assert_eq!(sources(&info.snapshots), snapshots);
+    assert_eq!(sources(&info.lookups), lookups);
+    // and it is no version: a change of it alone drops nothing and pulls nothing
+    store.put_set(SET, &["bob"]);
+    store.put_meta(META, announced(2));
+    let loads = segments.stats().snapshot_loads;
+    assert_eq!(pass(&segments).await, 0);
+    // a snapshot with a fixed value is read in full at every pass
+    if !fixed_snapshot {
+        assert_eq!(segments.stats().snapshot_loads, loads);
+        assert_eq!(ask(&segments, "s", "alice").await, Member);
     }
 }
 
 /// Go reads the metadata of every segment, so a set in a format that is not read is not asked, whatever version the
 /// definition declares.
+#[rstest]
+#[case::snapshot_with_version_key(
+    "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {key: ver}}\n"
+)]
+#[case::snapshot_with_version_value(
+    "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {value: '1'}}\n"
+)]
+#[case::lookup_with_version_key(
+    "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {key: ver}}\n"
+)]
+#[case::lookup_with_version_value(
+    "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {value: '1'}}\n"
+)]
 #[tokio::test]
-async fn a_declared_version_does_not_hide_an_unsupported_format() {
-    let rows = [
-        "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {key: ver}}\n",
-        "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {value: '1'}}\n",
-        "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {key: ver}}\n",
-        "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {value: '1'}}\n",
-    ];
-    for yaml in rows {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set(SET, &["alice"]);
-        store.put_version("ver", "1");
-        store.put_meta(META, MetaRead::Unsupported(Some(9), false));
-        let (segments, _) = segments_on(yaml, &store);
-        pass(&segments).await;
-        let got = segments
-            .prefetch_traced(&[("s", "alice")], &Trace::off())
-            .await;
-        let state = semaffore_rules::SegmentLookup::state(
-            &got,
-            "s",
-            Some(&serde_json::Value::String("alice".to_owned())),
-        );
-        assert_eq!(state, SegmentState::Unknown, "{yaml}");
-    }
+async fn a_declared_version_does_not_hide_an_unsupported_format(#[case] yaml: &str) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_version("ver", "1");
+    store.put_meta(META, MetaRead::Unsupported(Some(9), false));
+    let (segments, _) = segments_on(yaml, &store);
+    pass(&segments).await;
+    let got = segments
+        .prefetch_traced(&[("s", "alice")], &Trace::off())
+        .await;
+    let state = semaffore_rules::SegmentLookup::state(
+        &got,
+        "s",
+        Some(&serde_json::Value::String("alice".to_owned())),
+    );
+    assert_eq!(state, SegmentState::Unknown);
 }
 
 #[tokio::test]

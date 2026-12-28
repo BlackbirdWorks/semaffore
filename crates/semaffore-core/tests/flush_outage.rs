@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_core::{
     AttemptId, BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, Settlement,
     TimerWaiter, UsageError, UsageLedger, UsageRecord, UsageSink,
@@ -234,57 +235,36 @@ impl UsageSink for OneInTime {
 }
 
 /// Go `sendOrder`: a store too slow for all flag sets in one flush leaves none of them out for good.
+#[rstest]
+#[case::two_sets(&[("a", 1), ("b", 1)], &["a", "b", "a", "b"])]
+#[case::three_sets(&[("a", 1), ("b", 1), ("c", 1)], &["a", "b", "c", "a", "b", "c"])]
+#[case::four_sets(&[("a", 1), ("b", 1), ("c", 1), ("d", 1)], &["a", "b", "c", "d", "a", "b", "c", "d"])]
+#[case::a_set_of_two_chunks_does_not_keep_the_flush_to_itself(&[("a", 501), ("b", 1)], &["a", "b", "a", "b"])]
 #[tokio::test(start_paused = true)]
-async fn every_flag_set_of_a_slow_store_is_written_in_turn() {
-    struct Case {
-        name: &'static str,
-        /// The flag sets and how many flags each has.
-        sets: &'static [(&'static str, usize)],
-        want: &'static [&'static str],
-    }
-    let cases = [
-        Case {
-            name: "two sets",
-            sets: &[("a", 1), ("b", 1)],
-            want: &["a", "b", "a", "b"],
-        },
-        Case {
-            name: "three sets",
-            sets: &[("a", 1), ("b", 1), ("c", 1)],
-            want: &["a", "b", "c", "a", "b", "c"],
-        },
-        Case {
-            name: "four sets",
-            sets: &[("a", 1), ("b", 1), ("c", 1), ("d", 1)],
-            want: &["a", "b", "c", "d", "a", "b", "c", "d"],
-        },
-        Case {
-            name: "a set of two chunks does not keep the flush to itself",
-            sets: &[("a", 501), ("b", 1)],
-            want: &["a", "b", "a", "b"],
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = OneInTime::new(20_000);
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<OneInTime>::clone(&sink),
-            FlushSettings::default(),
-        );
-        for round in (0..).take(case.want.len()) {
-            for (set, flags) in case.sets {
-                let names: Vec<String> = (0..*flags).map(|n| format!("f{n:03}")).collect();
-                let held = ledger.retain(set, names.iter().map(String::as_str));
-                for name in &names {
-                    held.count(name, round);
-                }
+async fn every_flag_set_of_a_slow_store_is_written_in_turn(
+    // The flag sets and how many flags each has.
+    #[case] sets: &[(&str, usize)],
+    #[case] want: &[&str],
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = OneInTime::new(20_000);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<OneInTime>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in (0..).take(want.len()) {
+        for (set, flags) in sets {
+            let names: Vec<String> = (0..*flags).map(|n| format!("f{n:03}")).collect();
+            let held = ledger.retain(set, names.iter().map(String::as_str));
+            for name in &names {
+                held.count(name, round);
             }
-            flusher.flush(&TimerWaiter).await;
         }
-        assert_eq!(*sink.written.lock().unwrap(), case.want, "{}", case.name);
+        flusher.flush(&TimerWaiter).await;
     }
+    assert_eq!(*sink.written.lock().unwrap(), want);
 }
 
 /// `onExhausted: drop`: a slow flush that ends between two batches drops nothing, and the warning says so.
@@ -503,91 +483,65 @@ fn count_many(ledger: &UsageLedger, flag_set: &str, flags: usize, now: i64) {
 
 /// Four chunks of which three fit into one flush, all used again in each interval: the fourth is where the next
 /// flush of its set starts.
+#[rstest]
+#[case::alone(false)]
+#[case::beside_another_set(true)]
 #[tokio::test(start_paused = true)]
-async fn the_last_chunk_of_a_large_flag_set_is_written_by_the_second_flush() {
-    struct Case {
-        name: &'static str,
-        other: bool,
-    }
-    let cases = [
-        Case {
-            name: "alone",
-            other: false,
-        },
-        Case {
-            name: "beside another set",
-            other: true,
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Steady::new(8);
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<Steady>::clone(&sink),
-            FlushSettings::default(),
-        );
-        for round in 1..=2 {
-            count_many(&ledger, "s", 2_000, round);
-            if case.other {
-                count(&ledger, "t", round);
-            }
-            flusher.flush(&TimerWaiter).await;
+async fn the_last_chunk_of_a_large_flag_set_is_written_by_the_second_flush(#[case] other: bool) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Steady::new(8);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Steady>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in 1..=2 {
+        count_many(&ledger, "s", 2_000, round);
+        if other {
+            count(&ledger, "t", round);
         }
-        // both uses of each of the last 500 flags, each once
-        assert_eq!(sink.uses(1_500, 2_000), 1_000, "{}", case.name);
-        assert_eq!(flusher.stats().dropped(), 0, "{}", case.name);
+        flusher.flush(&TimerWaiter).await;
     }
+    // both uses of each of the last 500 flags, each once
+    assert_eq!(sink.uses(1_500, 2_000), 1_000);
+    assert_eq!(flusher.stats().dropped(), 0);
 }
 
 /// `onExhausted: drop` drops when the retries of the entry are over, not because the flush ran out of time (Go
 /// `exportBatch`: a retry that the end of the flush stops keeps the batch).
+#[rstest]
+#[case::budget_left(300, 0)]
+#[case::max_elapsed_spent_by_the_cut_attempt(30, 1)]
 #[tokio::test(start_paused = true)]
-async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_are_over() {
-    struct Case {
-        name: &'static str,
-        max_elapsed: u64,
-        dropped: i64,
-    }
-    let cases = [
-        Case {
-            name: "budget left",
-            max_elapsed: 300,
-            dropped: 0,
+async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_are_over(
+    #[case] max_elapsed: u64,
+    #[case] dropped: i64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_elapsed: Duration::from_secs(max_elapsed),
+            on_exhausted: OnExhausted::Drop,
+            ..RetrySettings::default()
         },
-        Case {
-            name: "maxElapsed spent by the cut attempt",
-            max_elapsed: 30,
-            dropped: 1,
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let settings = FlushSettings {
-            retry: RetrySettings {
-                max_elapsed: Duration::from_secs(case.max_elapsed),
-                on_exhausted: OnExhausted::Drop,
-                ..RetrySettings::default()
-            },
-            ..FlushSettings::default()
-        };
-        let sink = Steady::new(20);
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<Steady>::clone(&sink),
-            settings,
-        );
-        count(&ledger, "a", 100);
-        count(&ledger, "b", 100);
-        flusher.flush(&TimerWaiter).await;
-        assert_eq!(flusher.stats().dropped(), case.dropped, "{}", case.name);
-        flusher.flush(&TimerWaiter).await;
-        let written = i64::try_from(sink.applied.lock().unwrap().len()).unwrap();
-        assert_eq!(written, 2 - case.dropped, "{}", case.name);
-        assert_eq!(flusher.owed_count(), 0, "{}", case.name);
-    }
+        ..FlushSettings::default()
+    };
+    let sink = Steady::new(20);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Steady>::clone(&sink),
+        settings,
+    );
+    count(&ledger, "a", 100);
+    count(&ledger, "b", 100);
+    flusher.flush(&TimerWaiter).await;
+    assert_eq!(flusher.stats().dropped(), dropped);
+    flusher.flush(&TimerWaiter).await;
+    let written = i64::try_from(sink.applied.lock().unwrap().len()).unwrap();
+    assert_eq!(written, 2_i64.saturating_sub(dropped));
+    assert_eq!(flusher.owed_count(), 0);
 }
 
 /// The last flush at shutdown is over when the drain window is: a question that gets no answer takes a share of the
@@ -658,50 +612,55 @@ impl UsageSink for HungSet {
 
 /// One flag set that the store never answers: the others are written within two flushes, nothing is dropped, every
 /// count lands once, and the failure and its end are told once each.
+#[rstest]
+#[case::unmarked(false)]
+#[case::marked(true)]
 #[tokio::test(start_paused = true)]
-async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() {
-    for marked in [false, true] {
-        let log = capture_logs();
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(HungSet {
-            marked,
-            healed: AtomicBool::new(false),
-            applied: Mutex::default(),
-        });
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<HungSet>::clone(&sink),
-            FlushSettings::default(),
-        );
-        for round in 1..=4 {
-            for set in ["a", "b", "c"] {
-                // an hour apart, so each round stays a record of its own
-                count(&ledger, set, round * 3600);
-            }
-            flusher.flush(&TimerWaiter).await;
-            let healthy = sink.applied.lock().unwrap().len();
-            let due = usize::try_from(round - 1).unwrap() * 2;
-            assert!(healthy >= due, "marked {marked}, flush {round}: {healthy}");
+async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes(
+    #[case] marked: bool,
+) {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(HungSet {
+        marked,
+        healed: AtomicBool::new(false),
+        applied: Mutex::default(),
+    });
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<HungSet>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in 1..=4_i64 {
+        for set in ["a", "b", "c"] {
+            // an hour apart, so each round stays a record of its own
+            count(&ledger, set, round.saturating_mul(3600));
         }
-        sink.healed.store(true, Ordering::SeqCst);
         flusher.flush(&TimerWaiter).await;
-        flusher.flush(&TimerWaiter).await;
-        let mut got = sink.applied.lock().unwrap().clone();
-        got.sort_unstable();
-        let want: Vec<(String, i64)> = ["a", "b", "c"]
-            .iter()
-            .flat_map(|set| [1, 2, 3, 4].map(|hour| ((*set).to_owned(), hour * 3600)))
-            .collect();
-        assert_eq!(got, want, "marked {marked}");
-        assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (0, 0));
-        assert_eq!(log.lines_with("the export failed"), 1, "marked {marked}");
-        assert_eq!(
-            log.lines_with("the exporter exports again"),
-            1,
-            "marked {marked}"
-        );
+        let healthy = sink.applied.lock().unwrap().len();
+        let due = usize::try_from(round.saturating_sub(1))
+            .unwrap()
+            .saturating_mul(2);
+        assert!(healthy >= due, "marked {marked}, flush {round}: {healthy}");
     }
+    sink.healed.store(true, Ordering::SeqCst);
+    flusher.flush(&TimerWaiter).await;
+    flusher.flush(&TimerWaiter).await;
+    let mut got = sink.applied.lock().unwrap().clone();
+    got.sort_unstable();
+    let want: Vec<(String, i64)> = ["a", "b", "c"]
+        .iter()
+        .flat_map(|set| [1_i64, 2, 3, 4].map(|hour| ((*set).to_owned(), hour.saturating_mul(3600))))
+        .collect();
+    assert_eq!(got, want, "marked {marked}");
+    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (0, 0));
+    assert_eq!(log.lines_with("the export failed"), 1, "marked {marked}");
+    assert_eq!(
+        log.lines_with("the exporter exports again"),
+        1,
+        "marked {marked}"
+    );
 }
 
 /// Every write of flag set `a` sends nothing and ends at the deadline it is given.

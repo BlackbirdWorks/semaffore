@@ -7,6 +7,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::*;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     Change, ChangeFeed, ChangeLane, FlagMap, FlagSetState, InProcess, PUBLIC_NAME, Registry,
@@ -19,6 +20,9 @@ const ONE: &str = "{version: '1'}";
 const TWO: &str = "{version: '2'}";
 const THREE: &str = "{version: '3'}";
 const SPANNED: &str = "{version: '1', spanAttributes: {requestHeaders: [x-a]}}";
+const PLAIN: &str = "{variations: {a: 1}, defaultRule: {variation: a}}";
+const SEGMENT: &str = "{variations: {a: 2}, targeting: [{query: 'targetingKey in segment(\"beta\")', variation: a}], defaultRule: {variation: a}}";
+const WIDE: &str = "{variations: {a: 5000000000}, defaultRule: {variation: a}}";
 
 /// The flags of a flag set: `(key, flag)`, the flag as YAML.
 type Table<'a> = &'a [(&'a str, &'a str)];
@@ -111,101 +115,51 @@ async fn drain(lane: &mut ChangeLane) -> Vec<(String, Vec<String>)> {
 
 /// `TestStreams_MergeKeepsTheNetEffect`, `TestStreams_UndoneChangeStillTellsSSE` and
 /// `TestStreams_RelayOnlyChangeIsNotTold`.
+#[rstest]
+#[case::added_then_updated(&[&[][..], &[("k", ONE)], &[("k", TWO)]], &["added:k=2"], true)]
+#[case::updated_twice(&[&[("k", ONE)][..], &[("k", TWO)], &[("k", THREE)]], &["updated:k=1>3"], true)]
+#[case::updated_then_deleted(&[&[("k", ONE)][..], &[("k", TWO)], &[]], &["deleted:k=1"], true)]
+#[case::deleted_then_added(&[&[("k", ONE)][..], &[], &[("k", TWO)]], &["updated:k=1>2"], true)]
+#[case::added_then_deleted_undone(&[&[][..], &[("k", ONE)], &[]], &[], true)]
+#[case::updated_and_back_undone(&[&[("k", ONE)][..], &[("k", TWO)], &[("k", ONE)]], &[], true)]
+#[case::span_attributes_alone(&[&[("k", ONE)][..], &[("k", SPANNED)]], &[], false)]
+#[case::span_attributes_and_another_flag(&[&[("k", ONE), ("m", ONE)][..], &[("k", SPANNED), ("m", TWO)]], &["updated:m=1>2"], true)]
+#[case::span_attributes_then_a_change_that_is_seen(&[&[("k", ONE)][..], &[("k", SPANNED)], &[("k", TWO)]], &["updated:k=1>2"], true)]
 #[tokio::test]
-async fn waiting_changes_merge_to_their_net_effect() {
-    struct Case {
-        name: &'static str,
-        steps: &'static [Table<'static>],
-        want: &'static [&'static str],
-        sse: bool,
+async fn waiting_changes_merge_to_their_net_effect(
+    #[case] steps: &[Table<'_>],
+    #[case] net: &[&str],
+    #[case] sse_told: bool,
+) {
+    let rig = Rig::new();
+    rig.serve(&[("x", steps[0])]);
+    let mut sse = rig.feed.subscribe(Transport::Sse);
+    let mut socket = rig.feed.subscribe(Transport::WebSocket);
+    for step in &steps[1..] {
+        rig.serve(&[("x", step)]);
     }
-    let cases = [
-        Case {
-            name: "added then updated",
-            steps: &[&[], &[("k", ONE)], &[("k", TWO)]],
-            want: &["added:k=2"],
-            sse: true,
-        },
-        Case {
-            name: "updated twice",
-            steps: &[&[("k", ONE)], &[("k", TWO)], &[("k", THREE)]],
-            want: &["updated:k=1>3"],
-            sse: true,
-        },
-        Case {
-            name: "updated then deleted",
-            steps: &[&[("k", ONE)], &[("k", TWO)], &[]],
-            want: &["deleted:k=1"],
-            sse: true,
-        },
-        Case {
-            name: "deleted then added",
-            steps: &[&[("k", ONE)], &[], &[("k", TWO)]],
-            want: &["updated:k=1>2"],
-            sse: true,
-        },
-        Case {
-            name: "added then deleted: undone",
-            steps: &[&[], &[("k", ONE)], &[]],
-            want: &[],
-            sse: true,
-        },
-        Case {
-            name: "updated and back: undone",
-            steps: &[&[("k", ONE)], &[("k", TWO)], &[("k", ONE)]],
-            want: &[],
-            sse: true,
-        },
-        Case {
-            name: "span attributes alone",
-            steps: &[&[("k", ONE)], &[("k", SPANNED)]],
-            want: &[],
-            sse: false,
-        },
-        Case {
-            name: "span attributes and another flag",
-            steps: &[&[("k", ONE), ("m", ONE)], &[("k", SPANNED), ("m", TWO)]],
-            want: &["updated:m=1>2"],
-            sse: true,
-        },
-        Case {
-            name: "span attributes, then a change that is seen",
-            steps: &[&[("k", ONE)], &[("k", SPANNED)], &[("k", TWO)]],
-            want: &["updated:k=1>2"],
-            sse: true,
-        },
-    ];
-    for case in cases {
-        let rig = Rig::new();
-        rig.serve(&[("x", case.steps[0])]);
-        let mut sse = rig.feed.subscribe(Transport::Sse);
-        let mut socket = rig.feed.subscribe(Transport::WebSocket);
-        for step in &case.steps[1..] {
-            rig.serve(&[("x", step)]);
-        }
-        rig.serve(&[
-            ("marker", &[("m", ONE)]),
-            ("x", case.steps[case.steps.len() - 1]),
-        ]);
-        let mut want: Vec<(String, Vec<String>)> = Vec::new();
-        if !case.want.is_empty() {
-            let flags = case.want.iter().map(|text| (*text).to_owned()).collect();
-            want.push(("x".to_owned(), flags));
-        }
-        want.push(("marker".to_owned(), vec!["added:m=1".to_owned()]));
-        assert_eq!(drain(&mut socket).await, want, "{}", case.name);
-        let told: Vec<String> = drain(&mut sse)
-            .await
-            .into_iter()
-            .map(|(set, _)| set)
-            .collect();
-        let want: &[&str] = if case.sse {
-            &["x", "marker"]
-        } else {
-            &["marker"]
-        };
-        assert_eq!(told, want, "{}", case.name);
+    rig.serve(&[
+        ("marker", &[("m", ONE)]),
+        ("x", steps[steps.len().saturating_sub(1)]),
+    ]);
+    let mut want: Vec<(String, Vec<String>)> = Vec::new();
+    if !net.is_empty() {
+        let flags = net.iter().map(|text| (*text).to_owned()).collect();
+        want.push(("x".to_owned(), flags));
     }
+    want.push(("marker".to_owned(), vec!["added:m=1".to_owned()]));
+    assert_eq!(drain(&mut socket).await, want);
+    let told: Vec<String> = drain(&mut sse)
+        .await
+        .into_iter()
+        .map(|(set, _)| set)
+        .collect();
+    let want: &[&str] = if sse_told {
+        &["x", "marker"]
+    } else {
+        &["marker"]
+    };
+    assert_eq!(told, want);
 }
 
 /// `TestStreams_ManyFlagSetsWaitWithoutLoss` and `TestStreams_EveryFlagSetIsToldItsNewestState`.
@@ -263,25 +217,26 @@ async fn waiting_public_changes_die_with_the_withdrawal() {
 
 /// semaphore: a flag set that is created and withdrawn while its event waits nets to no event, so names that come and
 /// go do not pile up in front of a reader that is not reading.
+#[rstest]
+#[case::sse(Transport::Sse)]
+#[case::web_socket(Transport::WebSocket)]
 #[tokio::test]
-async fn a_flag_set_that_came_and_went_unread_leaves_nothing_waiting() {
-    for transport in [Transport::Sse, Transport::WebSocket] {
-        let rig = Rig::new();
+async fn a_flag_set_that_came_and_went_unread_leaves_nothing_waiting(#[case] transport: Transport) {
+    let rig = Rig::new();
+    rig.serve(&[("a", &[("k", ONE)])]);
+    let mut lane = rig.feed.subscribe(transport);
+    for at in 0..3 {
+        let name = format!("set-{at}");
+        rig.serve(&[("a", &[("k", ONE)]), (&name, &[("k", ONE)])]);
         rig.serve(&[("a", &[("k", ONE)])]);
-        let mut lane = rig.feed.subscribe(transport);
-        for at in 0..3 {
-            let name = format!("set-{at}");
-            rig.serve(&[("a", &[("k", ONE)]), (&name, &[("k", ONE)])]);
-            rig.serve(&[("a", &[("k", ONE)])]);
-        }
-        assert_eq!(lane.waiting(), 0, "{transport:?}");
-        // a flag set that was served before is still told that its flags are gone, and the order stays
-        rig.serve(&[("a", &[("k", TWO)])]);
-        rig.serve(&[]);
-        let told = drain(&mut lane).await;
-        let want = vec![("a".to_owned(), vec!["deleted:k=1".to_owned()])];
-        assert_eq!(told, want, "{transport:?}");
     }
+    assert_eq!(lane.waiting(), 0);
+    // a flag set that was served before is still told that its flags are gone, and the order stays
+    rig.serve(&[("a", &[("k", TWO)])]);
+    rig.serve(&[]);
+    let told = drain(&mut lane).await;
+    let want = vec![("a".to_owned(), vec!["deleted:k=1".to_owned()])];
+    assert_eq!(told, want);
 }
 
 #[tokio::test]
@@ -396,78 +351,51 @@ fn a_key_identifier_holds_for_the_publications_of_its_registry() {
 
 /// semaphore `ws_notice_refused_test.go` and `ws_notice_wide_test.go`: a side that an in-process client cannot
 /// evaluate is in its refused form, without its rules, and the other side is the flag as it is.
+#[rstest]
+#[case::gains_a_segment(PLAIN, SEGMENT, [false, true])]
+#[case::loses_a_segment(SEGMENT, PLAIN, [true, false])]
+#[case::becomes_wide(PLAIN, WIDE, [false, true])]
+#[case::becomes_narrow(WIDE, PLAIN, [true, false])]
 #[tokio::test]
-async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused() {
-    const PLAIN: &str = "{variations: {a: 1}, defaultRule: {variation: a}}";
-    const SEGMENT: &str = "{variations: {a: 2}, targeting: [{query: 'targetingKey in segment(\"beta\")', variation: a}], defaultRule: {variation: a}}";
-    const WIDE: &str = "{variations: {a: 5000000000}, defaultRule: {variation: a}}";
-    struct Case {
-        name: &'static str,
-        before: &'static str,
-        after: &'static str,
-        refused: [bool; 2],
-    }
-    for case in [
-        Case {
-            name: "gains a segment",
-            before: PLAIN,
-            after: SEGMENT,
-            refused: [false, true],
-        },
-        Case {
-            name: "loses a segment",
-            before: SEGMENT,
-            after: PLAIN,
-            refused: [true, false],
-        },
-        Case {
-            name: "becomes wide",
-            before: PLAIN,
-            after: WIDE,
-            refused: [false, true],
-        },
-        Case {
-            name: "becomes narrow",
-            before: WIDE,
-            after: PLAIN,
-            refused: [true, false],
-        },
-    ] {
-        let rig = Rig::new();
-        let serve = |text: &str| {
-            let prepared = flag(text);
-            let queries = Queries::for_flags([prepared.flag()]);
-            let terms: BTreeMap<_, _> =
-                std::iter::once(("k".to_owned(), queries.segment_terms(&prepared)))
-                    .filter(|(_, terms)| !terms.is_empty())
-                    .collect();
-            let set = FlagSetState::shared(
-                "a".to_owned(),
-                vec![ApiKey::from("a".to_owned())],
-                (
-                    Arc::new(FlagMap::from([("k".to_owned(), prepared.into())])),
-                    Arc::new(queries),
-                ),
-                "1".to_owned(),
-                Arc::clone(&rig.failures),
-            )
-            .with_segments(terms, None);
-            let previous = rig.registry.load();
-            rig.registry.store(Snapshot::after(&previous, vec![set]));
-        };
-        serve(case.before);
-        let mut lane = rig.feed.subscribe(Transport::WebSocket);
-        serve(case.after);
-        let change = lane.next().await.expect("a change");
-        let update = change.difference.updated.get("k").expect(case.name);
-        let shown = [&update.before, &update.after].map(|side| {
-            let text = side
-                .definition("k", &InProcess::default())
-                .expect("JSON form");
-            let text = String::from_utf8_lossy(&text).into_owned();
-            assert!(!text.contains("segment(\\\"beta"), "{}: {text}", case.name);
-            text.contains("semaphore_in_process_refused")
-        });
-        assert_eq!(shown, case.refused, "{}", case.name);
-    }
+async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused(
+    #[case] before: &str,
+    #[case] after: &str,
+    #[case] refused: [bool; 2],
+) {
+    let rig = Rig::new();
+    let serve = |text: &str| {
+        let prepared = flag(text);
+        let queries = Queries::for_flags([prepared.flag()]);
+        let terms: BTreeMap<_, _> =
+            std::iter::once(("k".to_owned(), queries.segment_terms(&prepared)))
+                .filter(|(_, terms)| !terms.is_empty())
+                .collect();
+        let set = FlagSetState::shared(
+            "a".to_owned(),
+            vec![ApiKey::from("a".to_owned())],
+            (
+                Arc::new(FlagMap::from([("k".to_owned(), prepared.into())])),
+                Arc::new(queries),
+            ),
+            "1".to_owned(),
+            Arc::clone(&rig.failures),
+        )
+        .with_segments(terms, None);
+        let previous = rig.registry.load();
+        rig.registry.store(Snapshot::after(&previous, vec![set]));
+    };
+    serve(before);
+    let mut lane = rig.feed.subscribe(Transport::WebSocket);
+    serve(after);
+    let change = lane.next().await.expect("a change");
+    let update = change.difference.updated.get("k").expect("updated");
+    let shown = [&update.before, &update.after].map(|side| {
+        let text = side
+            .definition("k", &InProcess::default())
+            .expect("JSON form");
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(!text.contains("segment(\\\"beta"), "{text}");
+        text.contains("semaphore_in_process_refused")
+    });
+    assert_eq!(shown, refused);
 }

@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::count;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -129,54 +130,39 @@ async fn a_read_only_refusal_stops_the_flush_and_keeps_the_counts_owed() {
     assert_eq!(flusher.stats().read_only(), 3);
 }
 
+#[rstest]
+#[case::keep(OnExhausted::Keep, 1, 0)]
+#[case::drop(OnExhausted::Drop, 0, 1)]
 #[tokio::test]
-async fn an_unavailable_store_is_retried_then_kept_or_dropped_as_configured() {
-    struct Row {
-        name: &'static str,
-        on_exhausted: OnExhausted,
-        kept: i64,
-        dropped: i64,
-    }
-    let rows = [
-        Row {
-            name: "keep",
-            on_exhausted: OnExhausted::Keep,
-            kept: 1,
-            dropped: 0,
+async fn an_unavailable_store_is_retried_then_kept_or_dropped_as_configured(
+    #[case] on_exhausted: OnExhausted,
+    #[case] kept: i64,
+    #[case] dropped: i64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(1),
+            max_backoff: Duration::from_millis(2),
+            max_elapsed: Duration::from_secs(1),
+            on_exhausted,
         },
-        Row {
-            name: "drop",
-            on_exhausted: OnExhausted::Drop,
-            kept: 0,
-            dropped: 1,
-        },
-    ];
-    for row in rows {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(MemoryUsageSink::new());
-        let waiter = Arc::new(ManualWaiter::new());
-        let settings = FlushSettings {
-            retry: RetrySettings {
-                max_attempts: 3,
-                initial_backoff: Duration::from_millis(1),
-                max_backoff: Duration::from_millis(2),
-                max_elapsed: Duration::from_secs(1),
-                on_exhausted: row.on_exhausted,
-            },
-            ..FlushSettings::default()
-        };
-        let flusher = flusher(&ledger, &sink, settings);
-        count(&ledger, "s", "a", 1);
-        sink.script([Err(UsageError::Unavailable); 3]);
-        // two backoffs between three attempts: the test lets them resolve
-        waiter.tick();
-        waiter.tick();
-        flusher.flush(&*waiter).await;
-        assert_eq!(waiter.waits(), 2, "{}", row.name);
-        assert_eq!(flusher.state().usage_dropped, row.dropped, "{}", row.name);
-        flusher.flush(&*waiter).await;
-        assert_eq!(total(&sink, "s", "a"), row.kept, "{}", row.name);
-    }
+        ..FlushSettings::default()
+    };
+    let flusher = flusher(&ledger, &sink, settings);
+    count(&ledger, "s", "a", 1);
+    sink.script([Err(UsageError::Unavailable); 3]);
+    // two backoffs between three attempts: the test lets them resolve
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(waiter.waits(), 2);
+    assert_eq!(flusher.state().usage_dropped, dropped);
+    flusher.flush(&*waiter).await;
+    assert_eq!(total(&sink, "s", "a"), kept);
 }
 
 #[tokio::test]
@@ -231,70 +217,46 @@ fn quick_retry() -> FlushSettings {
     }
 }
 
+/// What was sent and what is left after a lost answer.
+struct Sent {
+    batches: usize,
+    written: i64,
+    dropped: i64,
+    owed: i64,
+}
+
 /// Go `resolve` / `settleEarlier`: a lost answer is never resent before the store is asked.
+#[rstest]
+#[case::applied_and_lost_not_resent(true, Settlement::Applied, Sent { batches: 1, written: 3, dropped: 0, owed: 0 })]
+#[case::not_applied_and_lost_resent_once(false, Settlement::NotApplied, Sent { batches: 1, written: 3, dropped: 0, owed: 0 })]
+#[case::marker_gone_and_old_not_resent_counted_as_dropped(true, Settlement::Expired, Sent { batches: 1, written: 0, dropped: 3, owed: 0 })]
 #[tokio::test]
-async fn a_lost_answer_is_settled_by_the_marker_before_any_resend() {
-    struct Row {
-        name: &'static str,
-        applied: bool,
-        settlement: Settlement,
-        batches: usize,
-        written: i64,
-        dropped: i64,
-        owed: i64,
+async fn a_lost_answer_is_settled_by_the_marker_before_any_resend(
+    #[case] applied: bool,
+    #[case] settlement: Settlement,
+    #[case] want: Sent,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    count(&ledger, "s", "a", 100);
+    count(&ledger, "s", "a", 101);
+    count(&ledger, "s", "a", 102);
+    if applied {
+        sink.apply_when_lost();
     }
-    let rows = [
-        Row {
-            name: "applied and lost: not resent",
-            applied: true,
-            settlement: Settlement::Applied,
-            batches: 1,
-            written: 3,
-            dropped: 0,
-            owed: 0,
-        },
-        Row {
-            name: "not applied and lost: resent once",
-            applied: false,
-            settlement: Settlement::NotApplied,
-            batches: 1,
-            written: 3,
-            dropped: 0,
-            owed: 0,
-        },
-        Row {
-            name: "marker gone and old: not resent, counted as dropped",
-            applied: true,
-            settlement: Settlement::Expired,
-            batches: 1,
-            written: 0,
-            dropped: 3,
-            owed: 0,
-        },
-    ];
-    for row in rows {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(MemoryUsageSink::new());
-        let waiter = Arc::new(ManualWaiter::new());
-        let flusher = flusher(&ledger, &sink, quick_retry());
-        count(&ledger, "s", "a", 100);
-        count(&ledger, "s", "a", 101);
-        count(&ledger, "s", "a", 102);
-        if row.applied {
-            sink.apply_when_lost();
-        }
-        sink.script([Err(UsageError::Lost(AttemptId(1)))]);
-        sink.settlements([row.settlement]);
-        waiter.tick();
-        flusher.flush(&*waiter).await;
-        assert_eq!(sink.settled(), 1, "{}", row.name);
-        assert_eq!(sink.batches().len(), row.batches, "{}", row.name);
-        assert_eq!(flusher.stats().written(), row.written, "{}", row.name);
-        assert_eq!(flusher.state().usage_dropped, row.dropped, "{}", row.name);
-        assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
-        if row.settlement == Settlement::Applied {
-            assert_eq!(total(&sink, "s", "a"), 3, "{}: counted once", row.name);
-        }
+    sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+    sink.settlements([settlement]);
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(sink.settled(), 1);
+    assert_eq!(sink.batches().len(), want.batches);
+    assert_eq!(flusher.stats().written(), want.written);
+    assert_eq!(flusher.state().usage_dropped, want.dropped);
+    assert_eq!(flusher.owed_count(), want.owed);
+    if settlement == Settlement::Applied {
+        assert_eq!(total(&sink, "s", "a"), 3, "counted once");
     }
 }
 
@@ -327,69 +289,48 @@ async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     assert_eq!(flusher.owed_count(), 0);
 }
 
+/// What a parked chunk leaves after the store answered.
+#[derive(Debug, PartialEq)]
+struct Parked {
+    written: i64,
+    dropped: i64,
+    owed: i64,
+    sends: usize,
+}
+
 /// Go `settleEarlier` on a later flush: a chunk that was not applied goes again, once; one whose marker may have expired
 /// is never sent again and is counted as dropped.
+#[rstest]
+#[case::not_applied(Settlement::NotApplied, Parked { written: 1, dropped: 0, owed: 0, sends: 1 })]
+#[case::expired(Settlement::Expired, Parked { written: 0, dropped: 1, owed: 0, sends: 0 })]
 #[tokio::test]
-async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_flush() {
-    #[derive(Debug, PartialEq)]
-    struct Want {
-        written: i64,
-        dropped: i64,
-        owed: i64,
-        sends: usize,
-    }
-    struct Row {
-        name: &'static str,
-        settlement: Settlement,
-        want: Want,
-    }
-    let rows = [
-        Row {
-            name: "not applied",
-            settlement: Settlement::NotApplied,
-            want: Want {
-                written: 1,
-                dropped: 0,
-                owed: 0,
-                sends: 1,
-            },
-        },
-        Row {
-            name: "expired",
-            settlement: Settlement::Expired,
-            want: Want {
-                written: 0,
-                dropped: 1,
-                owed: 0,
-                sends: 0,
-            },
-        },
-    ];
-    for row in rows {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(MemoryUsageSink::new());
-        let waiter = Arc::new(ManualWaiter::new());
-        let flusher = flusher(&ledger, &sink, quick_retry());
-        count(&ledger, "s", "a", 100);
-        // the answer is lost and nothing was applied
-        sink.script([Err(UsageError::Lost(AttemptId(1)))]);
-        sink.settlements([Settlement::Unknown; 2]);
-        waiter.tick();
-        waiter.tick();
-        flusher.flush(&*waiter).await;
-        assert_eq!(flusher.owed_count(), 1, "{}: parked", row.name);
-        sink.settlements([row.settlement]);
-        flusher.flush(&*waiter).await;
-        // a further flush sends nothing again
-        flusher.flush(&*waiter).await;
-        let got = Want {
-            written: total(&sink, "s", "a"),
-            dropped: flusher.stats().dropped(),
-            owed: flusher.owed_count(),
-            sends: sink.batches().len(),
-        };
-        assert_eq!(got, row.want, "{}", row.name);
-    }
+async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_flush(
+    #[case] settlement: Settlement,
+    #[case] want: Parked,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    count(&ledger, "s", "a", 100);
+    // the answer is lost and nothing was applied
+    sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+    sink.settlements([Settlement::Unknown; 2]);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(flusher.owed_count(), 1, "parked");
+    sink.settlements([settlement]);
+    flusher.flush(&*waiter).await;
+    // a further flush sends nothing again
+    flusher.flush(&*waiter).await;
+    let got = Parked {
+        written: total(&sink, "s", "a"),
+        dropped: flusher.stats().dropped(),
+        owed: flusher.owed_count(),
+        sends: sink.batches().len(),
+    };
+    assert_eq!(got, want);
 }
 
 /// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
@@ -524,67 +465,40 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
 }
 
 /// The default bound is the Go relay's: four times `maxEventInMemory`, at least 50,000 records.
+#[rstest]
+#[case::under_the_floor(1, 2, 0)]
+#[case::one_over_the_floor(1, 50_001, 1)]
+#[case::over_four_times_the_setting(12_501, 50_005, 1)]
 #[tokio::test]
-async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
-    struct Case {
-        name: &'static str,
-        max_in_memory: usize,
-        records: usize,
-        want_dropped: i64,
-    }
-    let cases = [
-        Case {
-            name: "under the floor",
-            max_in_memory: 1,
-            records: 2,
-            want_dropped: 0,
-        },
-        Case {
-            name: "one over the floor",
-            max_in_memory: 1,
-            records: 50_001,
-            want_dropped: 1,
-        },
-        Case {
-            name: "over four times the setting",
-            max_in_memory: 12_501,
-            records: 50_005,
-            want_dropped: 1,
-        },
-    ];
-    for case in cases {
-        let Case {
-            max_in_memory,
-            records,
-            ..
-        } = case;
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(MemoryUsageSink::new());
-        let settings = FlushSettings {
-            max_in_memory,
-            ..FlushSettings::default()
-        };
-        let flusher = flusher(&ledger, &sink, settings);
-        sink.script([Err(UsageError::ReadOnly); 6]);
-        // one record for each flag and hour: a few flags, a new hour for each drain, so the ledger stays small
-        let flags: Vec<String> = (0..records.min(10_001)).map(|n| n.to_string()).collect();
-        let mut left = records;
-        let mut at = 100_i64;
-        while left > 0 {
-            for flag in flags.iter().take(left) {
-                count(&ledger, "s", flag, at);
-            }
-            at = at.saturating_add(3600);
-            left = left.saturating_sub(flags.len());
-            flusher.flush(&ManualWaiter::new()).await;
+async fn owed_records_are_bounded_as_the_queue_of_the_go_relay(
+    #[case] max_in_memory: usize,
+    #[case] records: usize,
+    #[case] want_dropped: i64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let settings = FlushSettings {
+        max_in_memory,
+        ..FlushSettings::default()
+    };
+    let flusher = flusher(&ledger, &sink, settings);
+    sink.script([Err(UsageError::ReadOnly); 6]);
+    // one record for each flag and hour: a few flags, a new hour for each drain, so the ledger stays small
+    let flags: Vec<String> = (0..records.min(10_001)).map(|n| n.to_string()).collect();
+    let mut left = records;
+    let mut at = 100_i64;
+    while left > 0 {
+        for flag in flags.iter().take(left) {
+            count(&ledger, "s", flag, at);
         }
-        assert_eq!(
-            (flusher.state().usage_dropped, flusher.state().usage_lost),
-            (case.want_dropped, 0),
-            "{}",
-            case.name
-        );
+        at = at.saturating_add(3600);
+        left = left.saturating_sub(flags.len());
+        flusher.flush(&ManualWaiter::new()).await;
     }
+    assert_eq!(
+        (flusher.state().usage_dropped, flusher.state().usage_lost),
+        (want_dropped, 0)
+    );
 }
 
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
@@ -675,39 +589,26 @@ impl UsageSink for Silent {
     }
 }
 
+#[rstest]
+#[case::the_store_does_not_answer(Arc::new(Silent), 2)]
+#[case::the_store_confirms(Arc::new(MemoryUsageSink::new()), 0)]
 #[tokio::test]
-async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
-    struct Case {
-        name: &'static str,
-        input: Arc<dyn UsageSink>,
-        want: i64,
-    }
-    let cases = [
-        Case {
-            name: "the store does not answer",
-            input: Arc::new(Silent),
-            want: 2,
-        },
-        Case {
-            name: "the store confirms",
-            input: Arc::new(MemoryUsageSink::new()),
-            want: 0,
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let settings = FlushSettings {
-            drain_timeout: Duration::from_millis(50),
-            ..FlushSettings::default()
-        };
-        let flusher = Flusher::new("usage", Arc::clone(&ledger), case.input, settings);
-        count(&ledger, "one", "a", 5);
-        count(&ledger, "two", "b", 6);
-        let (stop, stopped) = watch::channel(false);
-        stop.send(true).unwrap();
-        flusher.run(&ManualWaiter::new(), stopped).await;
-        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
-    }
+async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed(
+    #[case] input: Arc<dyn UsageSink>,
+    #[case] want: i64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let settings = FlushSettings {
+        drain_timeout: Duration::from_millis(50),
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), input, settings);
+    count(&ledger, "one", "a", 5);
+    count(&ledger, "two", "b", 6);
+    let (stop, stopped) = watch::channel(false);
+    stop.send(true).unwrap();
+    flusher.run(&ManualWaiter::new(), stopped).await;
+    assert_eq!(flusher.owed_count(), want);
 }
 
 /// A sink that loses the answer of the write, and then cannot say what happened or does not answer at all.
@@ -744,95 +645,77 @@ impl UsageSink for LostAnswer {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
-    #[derive(Debug, PartialEq)]
-    struct Owed {
-        parked: i64,
-        after_the_cut: i64,
-        after_the_next_flush: i64,
-    }
-    struct Case {
-        name: &'static str,
-        want: Owed,
-    }
-    let cases = [Case {
-        name: "the store hangs, then confirms the write",
-        want: Owed {
-            parked: 1,
-            after_the_cut: 1,
-            after_the_next_flush: 0,
-        },
-    }];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(LostAnswer::default());
-        let waiter = Arc::new(ManualWaiter::new());
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<LostAnswer>::clone(&sink),
-            quick_retry(),
-        );
-        count(&ledger, "s", "a", 100);
-        waiter.tick();
-        waiter.tick();
-        flusher.flush(&*waiter).await;
-        let parked = flusher.owed_count();
-
-        sink.hangs.store(true, Ordering::SeqCst);
-        let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
-        assert!(
-            matches!(cut, Err(tokio::time::error::Elapsed { .. })),
-            "{}: the settlement never ends: {cut:?}",
-            case.name
-        );
-        let after_the_cut = flusher.owed_count();
-
-        sink.hangs.store(false, Ordering::SeqCst);
-        sink.answers.store(true, Ordering::SeqCst);
-        flusher.flush(&*waiter).await;
-        let got = Owed {
-            parked,
-            after_the_cut,
-            after_the_next_flush: flusher.owed_count(),
-        };
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+#[derive(Debug, PartialEq)]
+struct Owed {
+    parked: i64,
+    after_the_cut: i64,
+    after_the_next_flush: i64,
 }
 
+#[rstest]
+#[case::the_store_hangs_then_confirms_the_write(Owed { parked: 1, after_the_cut: 1, after_the_next_flush: 0 })]
 #[tokio::test(start_paused = true)]
-async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledger_holds() {
-    struct Case {
-        name: &'static str,
-        want: i64,
-    }
-    let cases = [Case {
-        name: "one use parked, two more counted, the store hangs",
-        want: 3,
-    }];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(LostAnswer::default());
-        let waiter = ManualWaiter::new();
-        let flusher = Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<LostAnswer>::clone(&sink),
-            quick_retry(),
-        );
-        count(&ledger, "s", "a", 100);
-        waiter.tick();
-        waiter.tick();
-        flusher.flush(&waiter).await;
-        sink.hangs.store(true, Ordering::SeqCst);
-        count(&ledger, "s", "a", 101);
-        count(&ledger, "s", "a", 102);
-        let (stop, stopped) = watch::channel(false);
-        stop.send(true).unwrap();
-        flusher.run(&waiter, stopped).await;
-        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
-    }
+async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut(#[case] want: Owed) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(LostAnswer::default());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<LostAnswer>::clone(&sink),
+        quick_retry(),
+    );
+    count(&ledger, "s", "a", 100);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    let parked = flusher.owed_count();
+
+    sink.hangs.store(true, Ordering::SeqCst);
+    let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
+    assert!(
+        matches!(cut, Err(tokio::time::error::Elapsed { .. })),
+        "the settlement never ends: {cut:?}"
+    );
+    let after_the_cut = flusher.owed_count();
+
+    sink.hangs.store(false, Ordering::SeqCst);
+    sink.answers.store(true, Ordering::SeqCst);
+    flusher.flush(&*waiter).await;
+    let got = Owed {
+        parked,
+        after_the_cut,
+        after_the_next_flush: flusher.owed_count(),
+    };
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::one_use_parked_two_more_counted_the_store_hangs(3)]
+#[tokio::test(start_paused = true)]
+async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledger_holds(
+    #[case] want: i64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(LostAnswer::default());
+    let waiter = ManualWaiter::new();
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<LostAnswer>::clone(&sink),
+        quick_retry(),
+    );
+    count(&ledger, "s", "a", 100);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&waiter).await;
+    sink.hangs.store(true, Ordering::SeqCst);
+    count(&ledger, "s", "a", 101);
+    count(&ledger, "s", "a", 102);
+    let (stop, stopped) = watch::channel(false);
+    stop.send(true).unwrap();
+    flusher.run(&waiter, stopped).await;
+    assert_eq!(flusher.owed_count(), want);
 }
 
 /// A sink that loses the answer for the flag set "lost", refuses "refused", holds "held" until `gate` has a permit and
@@ -873,73 +756,53 @@ impl UsageSink for Gated {
 
 /// `queued` of `/info` is what the relay still owes (semaphore: handed less exported and dropped), each record once,
 /// also while a flush runs.
+#[rstest]
+#[case::a_written_chunk_is_not_queued(&[("a", 3), ("held", 2)], 2, 0)]
+#[case::a_parked_chunk_and_the_chunk_handed_back_behind_it_are_queued_once(&[("held", 2), ("lost", FLAGS_PER_CHUNK + 1)], 503, 501)]
+#[case::a_dropped_chunk_is_not_queued(&[("refused", 4), ("held", 2)], 2, 0)]
 #[tokio::test(start_paused = true)]
-async fn queued_counts_each_record_that_is_still_owed_once() {
-    struct Case {
-        name: &'static str,
-        // the flag sets and their numbers of flags, in the order in which they are sent
-        sets: &'static [(&'static str, usize)],
-        during: u64,
-        after: u64,
-    }
-    let cases = [
-        Case {
-            name: "a written chunk is not queued",
-            sets: &[("a", 3), ("held", 2)],
-            during: 2,
-            after: 0,
-        },
-        Case {
-            name: "a parked chunk and the chunk handed back behind it are queued once",
-            sets: &[("held", 2), ("lost", FLAGS_PER_CHUNK + 1)],
-            during: 503,
-            after: 501,
-        },
-        Case {
-            name: "a dropped chunk is not queued",
-            sets: &[("refused", 4), ("held", 2)],
-            during: 2,
-            after: 0,
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let sink = Arc::new(Gated {
-            holding: tokio::sync::Notify::new(),
-            gate: tokio::sync::Semaphore::new(0),
-        });
-        let waiter = Arc::new(ManualWaiter::new());
-        // two retries of the lost answer
-        waiter.tick();
-        waiter.tick();
-        let flusher = Arc::new(Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<Gated>::clone(&sink),
-            quick_retry(),
-        ));
-        // "held" is sent after the sets that must be settled before the state is read
-        let held = if case.sets.iter().any(|(set, _)| *set > "held") {
-            "zz-held"
-        } else {
-            "held"
-        };
-        for (set, flags) in case.sets {
-            let set = if *set == "held" { held } else { set };
-            for n in 0..*flags {
-                count(&ledger, set, &format!("flag-{n:05}"), 10);
-            }
+async fn queued_counts_each_record_that_is_still_owed_once(
+    // the flag sets and their numbers of flags, in the order in which they are sent
+    #[case] sets: &[(&str, usize)],
+    #[case] during: u64,
+    #[case] after: u64,
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(Gated {
+        holding: tokio::sync::Notify::new(),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let waiter = Arc::new(ManualWaiter::new());
+    // two retries of the lost answer
+    waiter.tick();
+    waiter.tick();
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Gated>::clone(&sink),
+        quick_retry(),
+    ));
+    // "held" is sent after the sets that must be settled before the state is read
+    let held = if sets.iter().any(|(set, _)| *set > "held") {
+        "zz-held"
+    } else {
+        "held"
+    };
+    for (set, flags) in sets {
+        let set = if *set == "held" { held } else { set };
+        for n in 0..*flags {
+            count(&ledger, set, &format!("flag-{n:05}"), 10);
         }
-        let flush = {
-            let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
-            tokio::spawn(async move { flusher.flush(&*waiter).await })
-        };
-        sink.holding.notified().await;
-        assert_eq!(flusher.state().queued, case.during, "during: {}", case.name);
-        sink.gate.add_permits(1);
-        flush.await.unwrap();
-        assert_eq!(flusher.state().queued, case.after, "after: {}", case.name);
     }
+    let flush = {
+        let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
+        tokio::spawn(async move { flusher.flush(&*waiter).await })
+    };
+    sink.holding.notified().await;
+    assert_eq!(flusher.state().queued, during, "during");
+    sink.gate.add_permits(1);
+    flush.await.unwrap();
+    assert_eq!(flusher.state().queued, after, "after");
 }
 
 /// A tracer that reads `queued` when the flush sets its record count: the records have left `owed` and no chunk is
