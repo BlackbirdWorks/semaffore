@@ -415,31 +415,36 @@ mod rows {
         decoded(key).chars().skip(1).collect()
     }
 
+    /// The reloads of the admin keys, in order.
+    const RELOADS: [&[&str]; 3] = [&[ADMIN, SHARED], &[], &[PLAIN]];
+
     /// semaphore `deriveRouting` and `userKeyAuth`: on a client route an admin key gets the answer of an unknown key,
     /// also when a flag set defines it too; a reload of the admin keys moves what is refused.
     #[rstest]
-    #[case::flag_set_key(&[ADMIN, SHARED], text(PLAIN), StatusCode::OK)]
-    #[case::admin_key(&[ADMIN, SHARED], text(ADMIN), StatusCode::UNAUTHORIZED)]
-    #[case::admin_and_flag_set_key(&[ADMIN, SHARED], text(SHARED), StatusCode::UNAUTHORIZED)]
-    #[case::same_length(&[ADMIN, SHARED], text(OTHER), StatusCode::UNAUTHORIZED)]
-    #[case::one_byte_short(&[ADMIN, SHARED], cut(ADMIN), StatusCode::UNAUTHORIZED)]
-    #[case::one_byte_long(&[ADMIN, SHARED], format!("{}x", text(ADMIN)), StatusCode::UNAUTHORIZED)]
-    #[case::flag_set_key_cut(&[ADMIN, SHARED], cut(PLAIN), StatusCode::UNAUTHORIZED)]
-    #[case::longer_than_any_key(&[ADMIN, SHARED], text(PLAIN).repeat(2), StatusCode::UNAUTHORIZED)]
-    #[case::no_admin_keys_flag_set_key(&[], text(PLAIN), StatusCode::OK)]
-    #[case::no_admin_keys_shared_key(&[], text(SHARED), StatusCode::OK)]
-    #[case::no_admin_keys_former_admin_key(&[], text(ADMIN), StatusCode::UNAUTHORIZED)]
-    #[case::new_admin_key_flag_set_key(&[PLAIN], text(PLAIN), StatusCode::UNAUTHORIZED)]
-    #[case::new_admin_key_shared_key(&[PLAIN], text(SHARED), StatusCode::OK)]
+    #[case::flag_set_key(0, text(PLAIN), StatusCode::OK)]
+    #[case::admin_key(0, text(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::admin_and_flag_set_key(0, text(SHARED), StatusCode::UNAUTHORIZED)]
+    #[case::same_length(0, text(OTHER), StatusCode::UNAUTHORIZED)]
+    #[case::one_byte_short(0, cut(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::one_byte_long(0, format!("{}x", text(ADMIN)), StatusCode::UNAUTHORIZED)]
+    #[case::flag_set_key_cut(0, cut(PLAIN), StatusCode::UNAUTHORIZED)]
+    #[case::longer_than_any_key(0, text(PLAIN).repeat(2), StatusCode::UNAUTHORIZED)]
+    #[case::no_admin_keys_flag_set_key(1, text(PLAIN), StatusCode::OK)]
+    #[case::no_admin_keys_shared_key(1, text(SHARED), StatusCode::OK)]
+    #[case::no_admin_keys_former_admin_key(1, text(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::new_admin_key_flag_set_key(2, text(PLAIN), StatusCode::UNAUTHORIZED)]
+    #[case::new_admin_key_shared_key(2, text(SHARED), StatusCode::OK)]
     #[tokio::test]
     async fn an_admin_key_is_answered_as_an_unknown_key(
-        #[case] held: &[&str],
+        #[case] round: usize,
         #[case] key: String,
         #[case] want: StatusCode,
     ) {
-        // every row reloads the admin keys of a relay that started with these
+        // the rows of a round are asked after its reload and every reload before it
         let (app, registry) = guarded(&[ADMIN, SHARED]);
-        registry.set_admin_keys(held.iter().map(|k| ApiKey::from(decoded(k))).collect());
+        for held in &RELOADS[..=round] {
+            registry.set_admin_keys(held.iter().map(|k| ApiKey::from(decoded(k))).collect());
+        }
         let request = post(ONE, &[("x-api-key", key.as_bytes())]);
         let (status, body) = answer(&app, request).await;
         assert_eq!(status, want);
