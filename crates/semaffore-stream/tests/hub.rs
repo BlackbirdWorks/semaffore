@@ -154,15 +154,15 @@ enum Held {
 /// A date changes no publication number: the event of an earlier date that still waits is not sent after the state of a
 /// later one was told.
 #[rstest]
-#[case::resumed_behind(Held::Behind, true, Queued::None)]
-#[case::resumed_at_the_state(Held::AtTheState, false, Queued::None)]
+#[case::resumed_behind(Held::Behind, true, false)]
+#[case::resumed_at_the_state(Held::AtTheState, false, false)]
 // nothing was told: the event is the only one the client may get
-#[case::not_resumed(Held::Nothing, false, Queued::TheEarlier)]
+#[case::not_resumed(Held::Nothing, false, true)]
 #[tokio::test]
 async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
     #[case] held: Held,
     #[case] caught_up: bool,
-    #[case] queued: Queued,
+    #[case] earlier_waits: bool,
 ) {
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
@@ -184,10 +184,7 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
         Held::AtTheState => Some(new.id()),
         Held::Nothing => None,
     };
-    let queued = match queued {
-        Queued::None => Vec::new(),
-        Queued::TheEarlier => vec![old.id()],
-    };
+    let queued: Vec<String> = earlier_waits.then(|| old.id()).into_iter().collect();
     let hub = Arc::new(Hub::default());
     let mut client = hub.subscribe("a", false);
     hub.publish("a", &old);
@@ -203,13 +200,6 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
         vec![new.id()]
     };
     assert_eq!(waiting(&hub, &mut client).await, want);
-}
-
-/// What still waits after the client began.
-#[derive(Clone, Copy)]
-enum Queued {
-    None,
-    TheEarlier,
 }
 
 /// A flag set `a` with two scheduled steps, in 2000 and 2030.
