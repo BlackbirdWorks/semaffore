@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use common::{answer, server, source};
+use common::{answer, connection, file_credentials, server, source_of};
 use rstest::rstest;
 use semaffore_core::{Elapsed, Limit, Source, SourceError};
 
@@ -18,7 +18,7 @@ use semaffore_core::{Elapsed, Limit, Source, SourceError};
 async fn a_read_keeps_nothing_of_the_object() {
     let steps = ["v1", "v1", "v2"].map(|body| answer(200, &format!("ETag: \"{body}\"\r\n"), body));
     let (endpoint, requests) = server(steps.to_vec()).await;
-    let source = source(&endpoint, "").await;
+    let source = source_of(&connection(&endpoint, &file_credentials())).await;
     let mut bodies = Vec::new();
     for _ in 0..3 {
         bodies.push(source.read("f.json").await.unwrap().body);
@@ -62,7 +62,8 @@ async fn a_listing_that_was_cut_is_forgotten_with_its_place(
         server([FIRST, LAST].map(|body| answer(200, "", body)).to_vec()).await;
     let seconds = Seconds::default();
     let limit = Arc::new(Limit::new(1, Arc::new(seconds.clone())));
-    let source = source(&endpoint, "").await.with_limit(limit);
+    let settings = connection(&endpoint, &file_credentials());
+    let source = source_of(&settings).await.with_limit(limit);
     assert_eq!(source.list("p/").await.err(), Some(SourceError::Throttled));
     if forget {
         source.forget_listing("p/");

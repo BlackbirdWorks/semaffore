@@ -30,6 +30,11 @@ const W3C_FIELDS: &[&str] = &["baggage", "traceparent", "tracestate"];
 #[case::unset_defaults_to_w3c_tracecontext_and_baggage(None, W3C_FIELDS)]
 #[case::empty_defaults_to_w3c_tracecontext_and_baggage(Some(""), W3C_FIELDS)]
 #[case::tracecontext_only(Some("tracecontext"), &["traceparent", "tracestate"])]
+#[case::b3_single_header(Some("b3"), &["b3"])]
+#[case::b3multi_headers(
+    Some("b3multi"),
+    &["x-b3-flags", "x-b3-sampled", "x-b3-spanid", "x-b3-traceid"]
+)]
 #[case::tracecontext_baggage_and_b3multi(
     Some("tracecontext,baggage,b3multi"),
     &[

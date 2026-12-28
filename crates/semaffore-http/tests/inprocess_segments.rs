@@ -951,7 +951,9 @@ async fn a_set_in_an_unsupported_format_is_not_written_for_the_in_process_client
     let _ = tokio::time::timeout(Duration::ZERO, relay.states.members_installed()).await;
     let alice = json!(r#"(targetingKey in ["alice"])"#);
 
-    relay.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    relay
+        .store
+        .put_meta(META, MetaRead::Unsupported(Some(2), false));
     relay.put("s", &["dora"]);
     assert_eq!(relay.poll().await, 0, "not pulled");
     let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
@@ -969,7 +971,9 @@ async fn a_set_in_an_unsupported_format_is_not_written_for_the_in_process_client
     assert!(text.contains("dora"), "{text}");
 
     let never = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
-    never.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    never
+        .store
+        .put_meta(META, MetaRead::Unsupported(Some(2), false));
     never.put("s", &["alice"]);
     never.segments.follow_meta().await;
     assert_eq!(never.segments.refresh().await, 1, "not read");

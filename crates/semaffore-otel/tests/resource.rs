@@ -93,17 +93,23 @@ fn resource_attributes_and_precedence(
     }
 }
 
-#[test]
-fn resource_attributes_never_expose_command_args_or_secrets() {
+#[rstest]
+#[case::headers_only(Some("relay"), false)]
+#[case::headers_and_endpoint_token(None, true)]
+fn resource_attributes_never_expose_command_args_or_secrets(
+    #[case] service: Option<&str>,
+    #[case] include_endpoint: bool,
+) {
     let secret_header = decode("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
     let secret_endpoint = decode("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
     let header_pair = format!("x-api-key={secret_header}");
     let endpoint_url = format!("https://collector.invalid:4318?token={secret_endpoint}");
-    let variables = vars(&[
-        ("OTEL_EXPORTER_OTLP_HEADERS", header_pair.as_str()),
-        ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint_url.as_str()),
-    ]);
-    let res = build_resource(None, "1.0.0", &variables);
+    let mut pairs = vec![("OTEL_EXPORTER_OTLP_HEADERS", header_pair.as_str())];
+    if include_endpoint {
+        pairs.push(("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint_url.as_str()));
+    }
+    let variables = vars(&pairs);
+    let res = build_resource(service, "1.0.0", &variables);
     assert_eq!(attr(&res, "process.command_args"), None);
     assert_eq!(attr(&res, "process.command_line"), None);
     let shown: String = res

@@ -86,3 +86,6 @@ hand crates/semaffore-config/tests/fuzz_seeds/FuzzSegmentsDocument-empty-static-
 hand crates/semaffore-eval/tests/fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-http/tests/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-rules/tests/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-eval/tests/fixtures/engine/*.yaml one flag per file that a case of the engine tests loads; input written by hand, holds no answer of semaphore
+hand crates/semaffore-eval/tests/fixtures/enrichment/*.yaml one flag per file that a case of the enrichment tests loads; input written by hand, holds no answer of semaphore
+hand crates/semaffore-eval/tests/fixtures/schedule_stages/*.yaml one flag per file that a case of the schedule stage tests loads; input written by hand, holds no answer of semaphore

@@ -13,11 +13,7 @@ use serde_json::json;
 #[case::a_list_of_whole_numbers("n in [1, 2, 3]", Match::Yes, 4)]
 #[case::a_list_of_numbers("f in [1.5, 2.5]", Match::Yes, 3)]
 #[case::a_long_text(r#"text co "y""#, Match::No, 101)]
-fn the_steps_of_a_query_grow_with_the_work_it_takes(
-    #[case] text: &str,
-    #[case] want: Match,
-    #[case] steps: usize,
-) {
+fn evaluate_counted(#[case] text: &str, #[case] want: Match, #[case] steps: usize) {
     let long = "x".repeat(6_400);
     let attributes = json!({"text": long, "n": 3, "f": 1.5});
     let attributes = attributes.as_object().unwrap();

@@ -4,7 +4,7 @@
 pub mod common;
 
 use rstest::rstest;
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings};
+use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Settings};
 
 fn settings(endpoint: &str) -> Settings {
     Settings {
@@ -42,6 +42,13 @@ fn an_unusable_endpoint_is_not_quoted(#[case] endpoint: String) {
         .build()
         .unwrap();
     let metrics = RuntimeMetrics::otlp(&settings(&endpoint), handle.handle()).err();
+    let refused = || {
+        Some(OtelError::Exporter(
+            "the endpoint is not usable (check the endpoint and its variables; the value is not shown)"
+                .to_owned(),
+        ))
+    };
+    assert_eq!((&traces, &metrics), (&refused(), &refused()));
     for text in [traces, metrics]
         .into_iter()
         .flatten()

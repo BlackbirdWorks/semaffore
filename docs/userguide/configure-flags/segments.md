@@ -89,7 +89,6 @@ segments:
   resolver:
     default:
       normalize: trimLower
-      # main / after v0.3.0; on v0.3.0 omit or use breakerFailures/breakerCooldown/noBreaker
       breaker:
         enabled: true
         failures: 5

@@ -6,7 +6,7 @@ pub mod common;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use common::{STATIC, answer, connection, source_of};
+use common::{answer, connection, file_credentials, source_of};
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::rstest;
@@ -23,7 +23,7 @@ async fn source(steps: &[(u16, &str)]) -> S3Source {
         .map(|(status, body)| answer(*status, "ETag: \"e\"\r\n", body))
         .collect();
     let endpoint = common::server(steps).await.0;
-    let mut settings = connection(&endpoint, STATIC);
+    let mut settings = connection(&endpoint, &file_credentials());
     settings.bucket = Some("hidden-bucket".to_owned());
     source_of(&settings).await
 }
@@ -140,6 +140,7 @@ fn failed() -> SourceError {
 /// service names a throttle or a signature that will be good again; a missing bucket is a refusal too, not a missing key.
 #[rstest]
 #[case::access_denied(403, "AccessDenied", denied(), denied())]
+#[case::another_client_error(400, "InvalidRequest", denied(), denied())]
 #[case::a_missing_bucket(404, "NoSuchBucket", denied(), denied())]
 #[case::a_404_that_names_no_bucket(
     404,
@@ -147,6 +148,7 @@ fn failed() -> SourceError {
     SourceError::NotFound,
     SourceError::failed("bucket not found")
 )]
+#[case::a_bucket_of_another_region(301, "PermanentRedirect", denied(), denied())]
 #[case::a_301_without_that_code(301, "Other", denied(), denied())]
 #[case::a_308(308, "Other", denied(), denied())]
 #[case::the_redirect_code_with_another_status(307, "PermanentRedirect", denied(), denied())]

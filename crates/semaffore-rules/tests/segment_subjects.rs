@@ -5,8 +5,7 @@
 
 use rstest::rstest;
 use semaffore_rules::{
-    EvalContext, EvalError, Match, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
-    SegmentStatus,
+    EvalContext, EvalError, Match, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -27,15 +26,18 @@ impl SegmentLookup for Everyone {
 }
 
 #[rstest]
-#[case::or_another_term(r#"company.id in segment("s") or plan eq "pro""#, Match::Yes)]
-#[case::the_term_alone(r#"company.id in segment("s")"#, Match::No)]
-#[case::and_another_term(r#"company.id in segment("s") and plan eq "pro""#, Match::No)]
-#[case::under_not(r#"not (company.id in segment("s"))"#, Match::Yes)]
-#[case::json_logic(r#"{"inSegment":[{"var":"company.id"},"s"]}"#, Match::No)]
-#[case::json_logic_under_not(r#"{"!":[{"inSegment":[{"var":"company.id"},"s"]}]}"#, Match::Yes)]
-fn a_segment_subject_behind_a_value_that_is_not_an_object_is_missing(
+#[case::or_another_term(r#"company.id in segment("s") or plan eq "pro""#, Ok(Match::Yes))]
+#[case::the_term_alone(r#"company.id in segment("s")"#, Ok(Match::No))]
+#[case::and_another_term(r#"company.id in segment("s") and plan eq "pro""#, Ok(Match::No))]
+#[case::under_not(r#"not (company.id in segment("s"))"#, Ok(Match::Yes))]
+#[case::json_logic(r#"{"inSegment":[{"var":"company.id"},"s"]}"#, Ok(Match::No))]
+#[case::json_logic_under_not(r#"{"!":[{"inSegment":[{"var":"company.id"},"s"]}]}"#, Ok(Match::Yes))]
+// a comparison on such a path still fails the rule
+#[case::eq(r#"company.id eq "x" or plan eq "pro""#, Err(EvalError::NotAnObject))]
+#[case::pr(r#"company.id pr or plan eq "pro""#, Err(EvalError::NotAnObject))]
+fn evaluate_takes_a_subject_behind_a_value_that_is_not_an_object_as_missing(
     #[case] rule: &str,
-    #[case] want: Match,
+    #[case] want: Result<Match, EvalError>,
     #[values(json!("acme"), json!(7), json!(["a"]))] company: Value,
 ) {
     let mut attributes = Map::new();
@@ -43,17 +45,5 @@ fn a_segment_subject_behind_a_value_that_is_not_an_object_is_missing(
     attributes.insert("plan".to_owned(), json!("pro"));
     let ctx = EvalContext::new(&attributes, "u", false);
     let got = Query::parse_rule(rule).unwrap().evaluate(&ctx, &Everyone);
-    assert_eq!(got, Ok(want));
-}
-
-#[rstest]
-#[case::eq(r#"company.id eq "x" or plan eq "pro""#)]
-#[case::pr(r#"company.id pr or plan eq "pro""#)]
-fn a_comparison_on_such_a_path_still_fails_the_rule(#[case] rule: &str) {
-    let mut attributes = Map::new();
-    attributes.insert("company".to_owned(), json!("acme"));
-    attributes.insert("plan".to_owned(), json!("pro"));
-    let ctx = EvalContext::new(&attributes, "u", false);
-    let got = Query::parse_rule(rule).unwrap().evaluate(&ctx, &NoSegments);
-    assert_eq!(got, Err(EvalError::NotAnObject));
+    assert_eq!(got, want);
 }

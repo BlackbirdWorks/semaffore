@@ -498,7 +498,11 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
     registry.store(Snapshot::new(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     for (round, meta, count) in [
-        ("both unsupported", Some(MetaRead::Unsupported(Some(2))), 2),
+        (
+            "both unsupported",
+            Some(MetaRead::Unsupported(Some(2), false)),
+            2,
+        ),
         ("read again", None, 0),
     ] {
         for name in ["snap", "look"] {
@@ -665,7 +669,7 @@ async fn the_events_of_the_lookups_are_counted_and_timed() {
     ];
     assert_eq!(events(), expect(&closed), "the probe closes");
     let key = semaffore_core::meta_key("", "look");
-    store.put_meta(&key, MetaRead::Unsupported(Some(2)));
+    store.put_meta(&key, MetaRead::Unsupported(Some(2), false));
     let mut lines = PassLines::default();
     segments
         .watch_pass_lines("v", Due::ALL, None, &mut lines)

@@ -20,7 +20,6 @@ fn deep_flow_nesting_is_refused(#[case] open: &str, #[case] close: &str, #[case]
     );
 }
 
-/// Set files without a document are refused; a null document is a set file with nothing in it.
 /// How the Go relay reads it: refused as a set file, refused as no YAML at all, or a set file with nothing in it.
 enum Read {
     Refused,
@@ -28,6 +27,7 @@ enum Read {
     Empty,
 }
 
+/// Set files without a document are refused; a null document is a set file with nothing in it.
 #[rstest]
 #[case::no_bytes("", Read::Refused)]
 #[case::blank_lines("\n\n", Read::Refused)]
@@ -72,13 +72,6 @@ fn a_set_file_behind_a_comment_is_read_with_every_line_break(#[case] input: &str
         matches!(&got, Ok(file) if file.name.as_deref() == Some("s")),
         "{got:?}"
     );
-}
-
-/// `yaml.v3` finds no token in a tab: it is not YAML, not an empty file.
-#[test]
-fn a_set_file_of_a_tab_is_not_yaml() {
-    let got = SetFile::from_yaml("\t\n");
-    assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}");
 }
 
 /// A flag file without a document has no flags, unless `yaml.v3` refuses a tab in it.

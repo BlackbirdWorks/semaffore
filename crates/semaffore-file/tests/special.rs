@@ -112,6 +112,7 @@ fn full_directory(path: &Path) -> bool {
 #[rstest]
 #[case::a_fifo_at_lock_holds_the_lock("LOCK", Make(fifo), true)]
 #[case::a_directory_at_lock("LOCK", Make(directory), false)]
+#[case::a_socket_at_lock("LOCK", Make(socket), false)]
 #[case::a_fifo_at_version("VERSION", Make(fifo), false)]
 #[case::a_directory_at_version("VERSION", Make(directory), false)]
 #[case::a_fifo_at_snapshot_json_is_replaced("snapshot.json", Make(fifo), true)]

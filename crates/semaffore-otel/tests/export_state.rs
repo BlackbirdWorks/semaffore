@@ -179,17 +179,25 @@ async fn export_state_transitions_and_15_minute_reminder(
     assert!(!recovered.contains(lines.first), "{recovered}");
 }
 
-#[test]
-fn http_error_status_is_logged_without_collector_url_or_body() {
+// one process for each row: the exporter logs from a thread of its own, so the subscriber is the process-wide one
+#[rstest]
+#[case::status_404_is_logged_without_url_or_body("404 Not Found", "httpStatus=404")]
+#[case::status_401_is_logged_without_url_or_body("401 Unauthorized", "httpStatus=401")]
+fn http_error_status_is_logged_without_collector_url_or_body(
+    #[case] status_line: &'static str,
+    #[case] want_field: &str,
+) {
+    if !common::own_process() {
+        return;
+    }
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
-    // global: the exporter logs from a thread of its own
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let (endpoint, rx, handle) = common::collector("404 Not Found");
+    let (endpoint, rx, handle) = common::collector(status_line, "secret-body!");
     let settings = Settings {
         endpoint: Some(endpoint.clone()),
         ..common::settings()
@@ -207,7 +215,7 @@ fn http_error_status_is_logged_without_collector_url_or_body() {
         1,
         "{text}"
     );
-    assert!(text.contains("httpStatus=404"), "{text}");
+    assert!(text.contains(want_field), "{text}");
     assert!(!text.contains("secret-body!"), "{text}");
     assert!(!text.contains(&endpoint), "{text}");
 }

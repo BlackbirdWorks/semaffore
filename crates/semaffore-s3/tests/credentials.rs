@@ -222,6 +222,24 @@ fn no_block() -> Row {
     reads("", chain(), vec![object()], vec![signed(CHAIN_ID, false)])
 }
 
+fn type_chain() -> Row {
+    reads(
+        "    credentials: {type: chain}\n",
+        chain(),
+        vec![object()],
+        vec![signed(CHAIN_ID, false)],
+    )
+}
+
+fn default_session() -> Row {
+    dead_sts(reads(
+        web_identity("", TOKEN_FILE),
+        Vec::new(),
+        vec![issued("AssumeRoleWithWebIdentity"), object()],
+        vec![web_identity_call("semaffore"), signed(ISSUED_ID, true)],
+    ))
+}
+
 fn irsa() -> Row {
     let environment = vec![
         ("AWS_ROLE_ARN", ROLE.to_owned()),
@@ -281,10 +299,8 @@ fn no_token_file() -> Row {
     ))
 }
 
-fn assumed_role() -> Row {
-    let more = format!(
-        "      externalId: {{fromEnv: EXTERNAL}}\n      stsEndpoint: |\n        {SCRIPTED}\n"
-    );
+fn assumed_role(sts_endpoint: &str) -> Row {
+    let more = format!("      externalId: {{fromEnv: EXTERNAL}}\n      {sts_endpoint}\n");
     dead_sts(reads(
         assume_role(&more),
         chain(),
@@ -294,12 +310,11 @@ fn assumed_role() -> Row {
 }
 
 // semaphore gives its S3 client no endpoint of the environment: the address is the one of the region
-fn no_endpoint() -> Row {
-    let environment = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
-        .map(|name| (name, SCRIPTED.to_owned()))
-        .into_iter()
-        .chain([("HTTPS_PROXY", DEAD.to_owned())])
-        .collect();
+fn no_endpoint(variable: &'static str) -> Row {
+    let environment = vec![
+        (variable, SCRIPTED.to_owned()),
+        ("HTTPS_PROXY", DEAD.to_owned()),
+    ];
     let credentials = format!("{STATIC_BLOCK}    retry: {{maxAttempts: 1}}\n");
     Row {
         region_only: Some(NO_REGION),
@@ -334,13 +349,11 @@ fn region_web_identity() -> Row {
 }
 
 // semaphore builds its clients by hand and takes the variants from the client block alone
-fn endpoint_variants() -> Row {
+fn endpoint_variant(variable: &'static str) -> Row {
     let more = format!("      stsEndpoint: {SCRIPTED}\n    retry: {{maxAttempts: 1}}\n");
-    let variants = ["AWS_USE_FIPS_ENDPOINT", "AWS_USE_DUALSTACK_ENDPOINT"]
-        .map(|name| (name, "true".to_owned()));
     reads(
         assume_role(&more),
-        [chain(), variants.to_vec()].concat(),
+        [chain(), vec![(variable, "true".to_owned())]].concat(),
         vec![issued("AssumeRole"), object()],
         vec![role_call(None), signed(ISSUED_ID, true)],
     )
@@ -385,17 +398,24 @@ fn write_token(test: &str) {
 // the SDK reads its environment from the process, so each row runs in a process of its own: this same test
 #[rstest]
 #[case::no_block_is_the_default_chain(no_block())]
+#[case::type_chain(type_chain())]
 #[case::type_chain_finds_a_web_identity_token_file_as_irsa_sets_it(irsa())]
 #[case::static_wins_over_the_environment(static_over_environment())]
 #[case::static_with_a_session_token(static_session())]
+#[case::web_identity(default_session())]
 #[case::web_identity_with_a_session_name(named_session())]
 #[case::web_identity_that_the_token_service_refuses(refused_identity())]
 #[case::web_identity_whose_token_file_is_not_there(no_token_file())]
-#[case::an_assumed_role_with_the_endpoint_written_as_a_block_scalar(assumed_role())]
-#[case::no_endpoint_the_endpoint_variables_are_not_read(no_endpoint())]
+#[case::an_assumed_role_with_the_chain_as_its_source(assumed_role("stsEndpoint: SCRIPTED"))]
+#[case::a_token_service_endpoint_written_as_a_block_scalar(assumed_role(
+    "stsEndpoint: |\n        SCRIPTED"
+))]
+#[case::no_endpoint_aws_endpoint_url_s3_is_not_read(no_endpoint("AWS_ENDPOINT_URL_S3"))]
+#[case::no_endpoint_aws_endpoint_url_is_not_read(no_endpoint("AWS_ENDPOINT_URL"))]
 #[case::no_sts_endpoint_an_assumed_role_does_not_read_the_endpoint_variables(region_assumed_role())]
 #[case::no_sts_endpoint_web_identity_does_not_read_the_endpoint_variables(region_web_identity())]
-#[case::the_fips_and_dual_stack_variables_are_not_read(endpoint_variants())]
+#[case::the_fips_variable_is_not_read(endpoint_variant("AWS_USE_FIPS_ENDPOINT"))]
+#[case::the_dual_stack_variable_is_not_read(endpoint_variant("AWS_USE_DUALSTACK_ENDPOINT"))]
 #[case::web_identity_asks_again_after_invalid_identity_token(retried_identity())]
 #[tokio::test]
 async fn the_credentials_block_decides_who_signs(#[case] row: Row) {
