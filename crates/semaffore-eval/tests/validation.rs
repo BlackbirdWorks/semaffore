@@ -131,42 +131,48 @@ fn step_findings(step: &str) -> Result<Vec<(String, FindingKind)>, ConfigError> 
         .collect())
 }
 
+fn with_query(query: &str) -> String {
+    format!("{{date: 2030-01-01T00:00:00Z, targeting: [{{name: held, query: '{query}'}}]}}")
+}
+
 /// semaphore `validateScheduledSegments`: the query of every rule of every step, with or without a date.
 #[rstest]
-#[case::a_new_rule(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: vip, query: 'plan eqq "pro" and targetingKey in segment("beta")', variation: b}]}"#, "invalid query")]
-#[case::a_rule_the_step_changes(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: held, query: 'plan eqq "pro" and targetingKey in segment("beta")'}]}"#, "invalid query")]
-#[case::a_step_without_a_date(r#"{targeting: [{name: vip, query: 'plan eqq "pro" and targetingKey in segment("beta")', variation: b}]}"#, "invalid query")]
-#[case::a_disabled_rule(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: vip, disable: true, query: 'plan eqq "pro" and targetingKey in segment("beta")'}]}"#, "invalid query")]
+#[case::a_new_rule(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: vip, query: 'plan eqq "pro" and targetingKey in segment("beta")', variation: b}]}"#, Some("invalid query"))]
+#[case::a_rule_the_step_changes(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: held, query: 'plan eqq "pro" and targetingKey in segment("beta")'}]}"#, Some("invalid query"))]
+#[case::a_step_without_a_date(r#"{targeting: [{name: vip, query: 'plan eqq "pro" and targetingKey in segment("beta")', variation: b}]}"#, Some("invalid query"))]
+#[case::a_disabled_rule(r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: vip, disable: true, query: 'plan eqq "pro" and targetingKey in segment("beta")'}]}"#, Some("invalid query"))]
 #[case::a_malformed_segment_call(
     r"{date: 2030-01-01T00:00:00Z, targeting: [{name: held, query: 'k in segment (beta)'}]}",
-    "invalid query"
+    Some("invalid query")
 )]
-#[case::a_segment_term_in_the_default_rule(r#"{date: 2030-01-01T00:00:00Z, defaultRule: {query: 'targetingKey in segment("beta")', variation: a}}"#, "segment terms are not allowed in the defaultRule")]
+#[case::a_segment_term_in_the_default_rule(r#"{date: 2030-01-01T00:00:00Z, defaultRule: {query: 'targetingKey in segment("beta")', variation: a}}"#, Some("segment terms are not allowed in the defaultRule"))]
 #[case::json_logic_that_does_not_decode(
     r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: held, query: '{"==": [{"var": "a"}, 1]'}]}"#,
-    "invalid jsonlogic query"
+    Some("invalid jsonlogic query")
 )]
 #[case::a_bad_in_segment(
     r#"{date: 2030-01-01T00:00:00Z, targeting: [{name: held, query: '{"inSegment": ["x"]}'}]}"#,
-    "invalid"
+    Some("invalid")
 )]
-fn a_broken_query_of_a_scheduled_step_is_refused(#[case] step: &str, #[case] want: &str) {
-    let found = step_findings(step).unwrap();
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "scheduledRollout[0]");
-    assert!(found[0].1.to_string().starts_with(want), "{}", found[0].1);
-}
-
-#[rstest]
-#[case::a_typo_without_a_segment(r#"plan eqq "pro""#)]
-#[case::segment_as_a_name(r#"segment eqq "pro""#)]
-#[case::segment_call_inside_a_text(r#"name eqq "in segment(x)""#)]
-#[case::a_word_that_ends_in_segment(r"userSegment (x)")]
-#[case::a_segment_term(r#"targetingKey in segment("beta")"#)]
-#[case::in_segment_of_json_logic(r#"{"inSegment": [{"var": "a"}, "beta"]}"#)]
-#[case::in_segment_as_a_value(r#"{"==": [{"var": "a"}, "inSegment"]}"#)]
-fn a_step_query_that_semaphore_takes_is_accepted(#[case] query: &str) {
-    let step =
-        format!("{{date: 2030-01-01T00:00:00Z, targeting: [{{name: held, query: '{query}'}}]}}");
-    assert_eq!(step_findings(&step).unwrap(), []);
+// steps that semaphore takes
+#[case::a_typo_without_a_segment(with_query(r#"plan eqq "pro""#), None)]
+#[case::segment_as_a_name(with_query(r#"segment eqq "pro""#), None)]
+#[case::segment_call_inside_a_text(with_query(r#"name eqq "in segment(x)""#), None)]
+#[case::a_word_that_ends_in_segment(with_query(r"userSegment (x)"), None)]
+#[case::a_segment_term(with_query(r#"targetingKey in segment("beta")"#), None)]
+#[case::in_segment_of_json_logic(with_query(r#"{"inSegment": [{"var": "a"}, "beta"]}"#), None)]
+#[case::in_segment_as_a_value(with_query(r#"{"==": [{"var": "a"}, "inSegment"]}"#), None)]
+fn validate_flag_file_of_a_scheduled_step(
+    #[case] step: impl AsRef<str>,
+    #[case] want: Option<&str>,
+) {
+    let found = step_findings(step.as_ref()).unwrap();
+    assert_eq!(found.len(), usize::from(want.is_some()), "{found:?}");
+    for (path, kind) in &found {
+        assert_eq!(path, "scheduledRollout[0]");
+        assert!(
+            kind.to_string().starts_with(want.unwrap_or_default()),
+            "{kind}"
+        );
+    }
 }

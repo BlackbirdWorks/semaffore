@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use rstest::rstest;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -76,46 +75,42 @@ fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
     [("jsonlogic_structured", logic), ("query_structured", query)]
 }
 
-#[rstest]
-#[case::jsonlogic_structured("jsonlogic_structured")]
-#[case::query_structured("query_structured")]
+#[test]
 #[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
-fn the_golden_seeds_are_the_rules_of_the_golden_files(#[case] target: &str) {
-    let want = seeds()
-        .into_iter()
-        .find_map(|(name, want)| (name == target).then_some(want))
-        .unwrap();
+fn the_golden_seeds_are_the_rules_of_the_golden_files() {
     let write = std::env::var_os("SEMAFFORE_WRITE_SEEDS").is_some();
-    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fuzz/corpus")
-        .join(target);
-    let have: BTreeMap<String, String> = std::fs::read_dir(&corpus)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("golden-"))
-        .map(|name| {
-            let content = std::fs::read_to_string(corpus.join(&name)).unwrap();
-            (name, content)
-        })
-        .collect();
-    if write {
-        for name in have.keys() {
-            std::fs::remove_file(corpus.join(name)).unwrap();
+    for (target, want) in seeds() {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus")
+            .join(target);
+        let have: BTreeMap<String, String> = std::fs::read_dir(&corpus)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("golden-"))
+            .map(|name| {
+                let content = std::fs::read_to_string(corpus.join(&name)).unwrap();
+                (name, content)
+            })
+            .collect();
+        if write {
+            for name in have.keys() {
+                std::fs::remove_file(corpus.join(name)).unwrap();
+            }
+            for (name, content) in &want {
+                std::fs::write(corpus.join(name), content).unwrap();
+            }
+        } else {
+            let differ = want
+                .iter()
+                .filter(|(name, content)| have.get(*name) != Some(content))
+                .count();
+            assert!(
+                differ == 0 && have.len() == want.len(),
+                "{target}: {differ} of {} golden seeds are missing or stale, {} on disk; write them again with \
+                 SEMAFFORE_WRITE_SEEDS=1",
+                want.len(),
+                have.len()
+            );
         }
-        for (name, content) in &want {
-            std::fs::write(corpus.join(name), content).unwrap();
-        }
-    } else {
-        let differ = want
-            .iter()
-            .filter(|(name, content)| have.get(*name) != Some(content))
-            .count();
-        assert!(
-            differ == 0 && have.len() == want.len(),
-            "{target}: {differ} of {} golden seeds are missing or stale, {} on disk; write them again with \
-             SEMAFFORE_WRITE_SEEDS=1",
-            want.len(),
-            have.len()
-        );
     }
 }

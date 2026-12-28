@@ -113,12 +113,13 @@ impl Segments {
         .collect()
     }
 
-    /// The label of the format of a segment that is not read for it, and whether the last read failed.
-    pub(super) fn own_unsupported_of(&self, name: &str) -> Option<(String, bool)> {
+    /// The label of the format of a segment that is not read for it, whether the last read failed, and whether the
+    /// writer marked a change as pending.
+    pub(super) fn own_unsupported_of(&self, name: &str) -> Option<(String, bool, bool)> {
         let table = lock(&self.meta);
-        table.unsupported.get(name).map(|format| {
+        table.unsupported.get(name).map(|&(format, pending)| {
             let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
-            (label, table.failed.contains(name))
+            (label, table.failed.contains(name), pending)
         })
     }
 

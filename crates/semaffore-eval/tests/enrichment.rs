@@ -40,20 +40,34 @@ const QUERY: (&str, &str) = ("query", include_str!("fixtures/enrichment/query.ya
 const LOGIC: (&str, &str) = ("logic", include_str!("fixtures/enrichment/logic.yaml"));
 const SEGMENT: (&str, &str) = ("segment", include_str!("fixtures/enrichment/segment.yaml"));
 const DATED: (&str, &str) = ("dated", include_str!("fixtures/enrichment/dated.yaml"));
+const SPLIT: (&str, &str) = (
+    "split",
+    r"
+split:
+  bucketingKey: team
+  variations: {on: true, off: false}
+  defaultRule: {percentage: {on: 100, off: 0}}
+",
+);
 const REQUEST: &str = r#"{"user":"al","plan":"free","org":{"tier":"tin"},"semaphore":{"currentDateTime":"2020-01-01T00:00:00Z"}}"#;
+const SPLIT_REQUEST: &str = r#"{"team":""}"#;
 const ENRICHMENT: &str = r#"{"user":"bob","plan":"paid","org":{"tier":"gold"},"semaphore":{"currentDateTime":"2026-01-01T00:00:00Z"}}"#;
 
 #[rstest]
-#[case::query_without_enrichment(QUERY, "{}", "off")]
-#[case::query_with_enrichment(QUERY, ENRICHMENT, "on")]
-#[case::logic_without_enrichment(LOGIC, "{}", "off")]
-#[case::logic_with_enrichment(LOGIC, ENRICHMENT, "on")]
-#[case::segment_without_enrichment(SEGMENT, "{}", "off")]
-#[case::segment_with_enrichment(SEGMENT, ENRICHMENT, "on")]
-#[case::dated_without_enrichment(DATED, "{}", "SdkDefault")]
-#[case::dated_with_enrichment(DATED, ENRICHMENT, "on")]
-fn every_reader_of_an_attribute_sees_the_enrichment_over_the_request(
+#[case::query_without_enrichment(QUERY, REQUEST, "{}", "off")]
+#[case::query_with_enrichment(QUERY, REQUEST, ENRICHMENT, "on")]
+#[case::logic_without_enrichment(LOGIC, REQUEST, "{}", "off")]
+#[case::logic_with_enrichment(LOGIC, REQUEST, ENRICHMENT, "on")]
+#[case::segment_without_enrichment(SEGMENT, REQUEST, "{}", "off")]
+#[case::segment_with_enrichment(SEGMENT, REQUEST, ENRICHMENT, "on")]
+#[case::dated_without_enrichment(DATED, REQUEST, "{}", "SdkDefault")]
+#[case::dated_with_enrichment(DATED, REQUEST, ENRICHMENT, "on")]
+// the attribute a flag's `bucketingKey` names; the request's one is empty, which a flag that splits users cannot use
+#[case::the_bucketing_key_of_the_request(SPLIT, SPLIT_REQUEST, "{}", "SdkDefault")]
+#[case::the_bucketing_key_in_the_enrichment(SPLIT, SPLIT_REQUEST, r#"{"team":"a"}"#, "on")]
+fn evaluate_reads_the_enrichment_over_the_request(
     #[case] flag: (&str, &str),
+    #[case] request: &str,
     #[case] layer: &str,
     #[case] want: &str,
 ) {
@@ -63,7 +77,7 @@ fn every_reader_of_an_attribute_sees_the_enrichment_over_the_request(
     let outcome = evaluate(
         &flag,
         name,
-        &context(REQUEST, layer),
+        &context(request, layer),
         EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
     );
     assert_eq!(outcome.variation, want);
@@ -75,7 +89,7 @@ fn every_reader_of_an_attribute_sees_the_enrichment_over_the_request(
 #[case::a_new_and_a_shared_name(r#"{"b":1,"d":4}"#, r#"{"a":0,"d":9}"#, r#"{"a":0,"b":1,"d":9}"#)]
 #[case::a_shared_name(r#"{"b":1,"d":4}"#, r#"{"d":8}"#, r#"{"b":1,"d":8}"#)]
 #[case::no_request_attributes("{}", r#"{"d":8}"#, r#"{"d":8}"#)]
-fn the_merged_attributes_are_one_map_with_the_enrichment_on_top(
+fn merged_attributes_are_one_map_with_the_enrichment_on_top(
     #[case] request: &str,
     #[case] enrichment: &str,
     #[case] want: &str,
@@ -83,30 +97,4 @@ fn the_merged_attributes_are_one_map_with_the_enrichment_on_top(
     let ctx = context(request, enrichment);
     let got = serde_json::to_string(&ctx.merged_attributes()).unwrap();
     assert_eq!(got, want);
-}
-
-/// The attribute a flag's `bucketingKey` names is read like any other: the one of the enrichment wins.
-// the request's key is empty, which a flag that splits users cannot use
-#[rstest]
-#[case::no_enrichment("{}", "SdkDefault")]
-#[case::the_key_in_the_enrichment(r#"{"team":"a"}"#, "on")]
-fn the_bucketing_key_is_read_from_the_enrichment_over_the_request(
-    #[case] enrichment: &str,
-    #[case] want: &str,
-) {
-    let text = r"
-split:
-  bucketingKey: team
-  variations: {on: true, off: false}
-  defaultRule: {percentage: {on: 100, off: 0}}
-";
-    let flags = semaffore_testhelpers::flags(text).unwrap().0;
-    let flag = PreparedFlag::new(flags["split"].clone(), &Queries::for_flags(flags.values()));
-    let outcome = evaluate(
-        &flag,
-        "split",
-        &context(r#"{"team":""}"#, enrichment),
-        EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
-    );
-    assert_eq!(outcome.variation, want);
 }

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
@@ -17,7 +18,10 @@ use semaffore_otel::{OtelTracer, Settings, Variables};
 const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 /// Answer one request with a redirect to `location`; gives back the head of the request.
-fn redirecting_collector(location: String) -> (String, std::thread::JoinHandle<String>) {
+fn redirecting_collector(
+    status_line: &'static str,
+    location: String,
+) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
@@ -42,7 +46,7 @@ fn redirecting_collector(location: String) -> (String, std::thread::JoinHandle<S
         let mut body = vec![0_u8; length];
         stream.read_exact(&mut body).unwrap();
         let reply = format!(
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status_line}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(reply.as_bytes()).unwrap();
         head
@@ -50,15 +54,23 @@ fn redirecting_collector(location: String) -> (String, std::thread::JoinHandle<S
     (address, handle)
 }
 
-#[test]
-fn a_redirect_is_refused_and_told() {
+// one process for each row: the export runs on a thread of the SDK, so the subscriber is the process-wide one
+#[rstest]
+#[case::status_301("301 Moved Permanently")]
+#[case::status_302("302 Found")]
+#[case::status_303("303 See Other")]
+#[case::status_307("307 Temporary Redirect")]
+#[case::status_308("308 Permanent Redirect")]
+fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
+    if !common::own_process() {
+        return;
+    }
     let token = String::from_utf8(STANDARD.decode(COLLECTOR_TOKEN).unwrap()).unwrap();
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
-    // the export runs on a thread of the SDK
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
     let second = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -66,7 +78,7 @@ fn a_redirect_is_refused_and_told() {
         "http://localhost:{}/elsewhere",
         second.local_addr().unwrap().port()
     );
-    let (endpoint, first) = redirecting_collector(location.clone());
+    let (endpoint, first) = redirecting_collector(status_line, location.clone());
     let settings = Settings {
         endpoint: Some(endpoint.clone()),
         variables: Variables::read(|variable| {
@@ -78,7 +90,7 @@ fn a_redirect_is_refused_and_told() {
     drop(tracer.background(Component::FlagSource, "poll"));
     let _ = tracer.shutdown(Duration::from_secs(30));
     // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
-    // ends, so the row fails on the head instead of waiting for ever
+    // ends, so the test fails on the head instead of waiting for ever
     drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
     let head = first.join().unwrap();
     assert!(head.contains(&format!("x-token: {token}")));

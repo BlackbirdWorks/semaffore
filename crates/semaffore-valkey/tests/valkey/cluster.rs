@@ -1460,7 +1460,30 @@ async fn replica_reads_in_a_cluster_take_the_snapshot_reads_to_the_primary() {
     assert_eq!(store.version("ver").await, Ok(Some("v:7".to_owned())));
     let replica_calls =
         |command: &str| -> u64 { servers.iter().skip(1).map(|s| s.calls(command)).sum() };
-    for command in ["sscan", "scard", "get"] {
+    // many keys, more than go out at once: the metadata by `HMGET`, each answer at its place
+    let names: Vec<String> = (0..40).map(|i| format!("ver{i}")).collect();
+    for (at, name) in names.iter().enumerate() {
+        assert_eq!(primary.cli(&["SET", name, &at.to_string()]), "OK");
+    }
+    let metas: Vec<String> = (0..40).map(|i| format!("meta{i}")).collect();
+    let watched = store.watch(&names, &metas).await.unwrap();
+    let versions: Vec<_> = watched.versions.into_iter().map(Result::ok).collect();
+    let want: Vec<_> = (0..40).map(|i| Some(Some(format!("v:{i}")))).collect();
+    assert_eq!(versions, want);
+    assert_eq!(watched.meta.len(), 40);
+    let primary_hmget = primary.calls("hmget");
+    assert!(primary_hmget >= 40, "{primary_hmget} HMGET on the primary");
+    for command in ["sscan", "scard", "get", "hmget"] {
+        assert_eq!(replica_calls(command), 0, "{command} went to a replica");
+    }
+    // reads that start while the connection is first dialled go to the primary too
+    for attempt in 0..5 {
+        let early = connect(&nodes, "", &replica_reads()).await;
+        assert_eq!(early.size(&key).await, Ok(Some(WHOLE)), "size {attempt}");
+        let version = early.version("ver").await;
+        assert_eq!(version, Ok(Some("v:7".to_owned())), "version {attempt}");
+    }
+    for command in ["scard", "get"] {
         assert_eq!(replica_calls(command), 0, "{command} went to a replica");
     }
     let segments = segments(

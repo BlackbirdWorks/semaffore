@@ -18,54 +18,55 @@ fn shown(name: &str, attribute: &str) -> String {
 }
 
 #[rstest]
-#[case::one_term(r#"targetingKey in segment("s")"#, r#"(targetingKey in ["s-member"])"#)]
+#[case::one_term(
+    r#"targetingKey in segment("s")"#,
+    Ok(r#"(targetingKey in ["s-member"])"#)
+)]
 #[case::under_not(
     r#"not (targetingKey in segment("s"))"#,
-    r#"not ((targetingKey in ["s-member"]))"#
+    Ok(r#"not ((targetingKey in ["s-member"]))"#)
 )]
 #[case::two_terms(
     r#"targetingKey in segment("a") or email in segment("b") and age gt 3"#,
-    r#"(targetingKey in ["a-member"]) or (email in ["b-member"]) and age gt 3"#
+    Ok(r#"(targetingKey in ["a-member"]) or (email in ["b-member"]) and age gt 3"#)
 )]
 #[case::blanks(
     "age  gt   3  and\ttargetingKey in segment(\"s\")",
-    r#"age gt 3 and (targetingKey in ["s-member"])"#
+    Ok(r#"age gt 3 and (targetingKey in ["s-member"])"#)
 )]
-#[case::a_nested_attribute(r#"user.email in segment("s")"#, r#"(user.email in ["s-member"])"#)]
-#[case::no_term_the_text_as_written("age  gt   3", "age  gt   3")]
-fn the_terms_are_replaced_by_position(#[case] rule: &str, #[case] want: &str) {
-    let got = inline_segments(rule, |name, attribute| Ok::<_, ()>(shown(name, attribute)));
-    assert_eq!(got.as_deref(), Ok(want));
-}
-
-#[rstest]
-#[case::a_dangling_and(r#"a in segment("s") and"#.to_owned())]
-#[case::an_empty_segment_name(r#"a in segment("")"#.to_owned())]
-#[case::a_name_without_quotes("a in segment(s)".to_owned())]
-#[case::an_empty_rule(String::new())]
-#[case::over_the_byte_limit(format!(r#"a in segment("s") and b eq "{}""#, "x".repeat(MAX_QUERY_BYTES)))]
-fn a_rule_that_does_not_parse_asks_for_nothing(#[case] rule: String) {
-    let mut asked = 0;
-    let got = inline_segments(&rule, |_, _| {
-        asked = 1;
-        Ok::<_, ()>(String::new())
+#[case::a_nested_attribute(r#"user.email in segment("s")"#, Ok(r#"(user.email in ["s-member"])"#))]
+#[case::no_term_the_text_as_written("age  gt   3", Ok("age  gt   3"))]
+// a rule that does not parse asks for nothing; `true`: the error of an empty rule
+#[case::a_dangling_and(r#"a in segment("s") and"#, Err(false))]
+#[case::an_empty_segment_name(r#"a in segment("")"#, Err(false))]
+#[case::a_name_without_quotes("a in segment(s)", Err(false))]
+#[case::an_empty_rule("", Err(true))]
+#[case::over_the_byte_limit(&format!(r#"a in segment("s") and b eq "{}""#, "x".repeat(MAX_QUERY_BYTES)), Err(false))]
+fn inline_segments_replaces_each_term_or_refuses(
+    #[case] rule: &str,
+    #[case] want: Result<&str, bool>,
+) {
+    let mut asked = false;
+    let got = inline_segments(rule, |name, attribute| {
+        asked = true;
+        Ok::<_, ()>(shown(name, attribute))
     });
-    assert!(matches!(got, Err(InlineError::Parse(_))));
-    assert_eq!(asked, 0);
-}
-
-#[test]
-fn an_empty_rule_is_the_empty_parse_error() {
-    assert_eq!(
-        inline_segments("", |_, _| Err(())),
-        Err(InlineError::Parse(ParseError::Empty))
-    );
+    match want {
+        Ok(text) => assert_eq!(got.as_deref(), Ok(text)),
+        Err(empty) => {
+            assert!(
+                matches!(&got, Err(InlineError::Parse(error)) if (*error == ParseError::Empty) == empty),
+                "{got:?}"
+            );
+            assert!(!asked);
+        }
+    }
 }
 
 #[rstest]
 #[case::alice("alice", true)]
-#[case::an_apostrophe("O'Neil", true)]
 #[case::a_space("a b", true)]
+#[case::an_apostrophe("O'Neil", true)]
 #[case::a_no_break_space("a\u{a0}b", true)]
 #[case::an_ideographic_space("a\u{3000}b", true)]
 #[case::a_combining_accent("e\u{301}", true)]
@@ -93,7 +94,7 @@ fn an_empty_rule_is_the_empty_parse_error() {
 #[case::a_fraction("1.50", false)]
 #[case::an_exponent("4E+1", false)]
 #[case::a_negative_fraction_with_exponent("-0.1e-7", false)]
-fn only_a_member_that_keeps_its_meaning_is_writable(#[case] id: &str, #[case] want: bool) {
+fn is_writable_only_for_a_member_that_keeps_its_meaning(#[case] id: &str, #[case] want: bool) {
     assert_eq!(is_writable(id), want);
     assert_eq!(MemberList::new([id]).is_ok(), want || id.is_empty());
 }
@@ -103,7 +104,7 @@ fn only_a_member_that_keeps_its_meaning_is_writable(#[case] id: &str, #[case] wa
 #[case::not_ascii_sorts_last(&["\u{e9}", "z"], "uid in [\"z\",\"\u{e9}\"]")]
 #[case::only_the_empty_id(&[""], "uid pr and not (uid pr)")]
 #[case::no_ids(&[], "uid pr and not (uid pr)")]
-fn a_list_is_sorted_and_tells_its_size(
+fn member_list_is_sorted_and_tells_its_size(
     #[case] ids: &[&str],
     #[case] want: &str,
 ) -> Result<(), NotWritable> {
@@ -134,7 +135,7 @@ impl SegmentLookup for Members {
 
 #[rstest]
 #[case::a_member(r#"uid in segment("s")"#)]
-#[case::an_empty_segment(r#"uid in segment("none")"#)]
+#[case::the_empty_segment(r#"uid in segment("none")"#)]
 #[case::not_a_member(r#"not (uid in segment("s"))"#)]
 #[case::not_the_empty_segment_and(r#"not (uid in segment("none")) and plan eq "p""#)]
 #[case::and_before_or(r#"plan eq "p" and uid in segment("s") or not (uid pr)"#)]

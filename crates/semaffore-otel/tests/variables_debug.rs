@@ -7,6 +7,10 @@ use semaffore_otel::Variables;
 
 #[rstest]
 #[case::no_variable_is_set(&[], "{}")]
+#[case::an_endpoint(
+    &["OTEL_EXPORTER_OTLP_ENDPOINT"],
+    r#"{"OTEL_EXPORTER_OTLP_ENDPOINT"}"#
+)]
 #[case::two_endpoints(
     &["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"],
     r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"}"#

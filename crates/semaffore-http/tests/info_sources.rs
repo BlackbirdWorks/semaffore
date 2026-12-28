@@ -335,8 +335,8 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
         })
     };
     for (name, read) in [
-        ("s2", MetaRead::Unsupported(Some(2))),
-        ("l1", MetaRead::Unsupported(Some(2))),
+        ("s2", MetaRead::Unsupported(Some(2), false)),
+        ("l1", MetaRead::Unsupported(Some(2), false)),
         ("l2", found("snapshot")),
     ] {
         store.put_meta(&meta_key("", name), read);
@@ -476,7 +476,8 @@ async fn a_declared_version_does_not_hide_the_writer_metadata() {
 /// metadata holds; a segment with no cache has none to follow.
 #[tokio::test]
 async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_with_a_cache() {
-    let unsupported = json!({"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false});
+    // the pending mark of the writer is told beside the format that is not read (semaphore `decodeMeta`)
+    let unsupported = json!({"format": "2", "formatUnsupported": true, "version": 0, "pending": true, "stale": false});
     let rows = [
         (
             "",
@@ -489,7 +490,7 @@ async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_wit
     ];
     for (settings, row) in rows {
         let yaml = format!("segments:\n  - {{name: s, connection: c, mode: lookup{settings}}}\n");
-        let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2)))]).await;
+        let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2), true))]).await;
         assert_eq!(states["lookups"], json!([row]), "{yaml}{states}");
     }
 }

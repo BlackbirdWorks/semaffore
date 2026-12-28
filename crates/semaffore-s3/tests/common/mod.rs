@@ -98,3 +98,23 @@ pub async fn source_of(connection: &S3Connection) -> S3Source {
 pub async fn source(endpoint: &str, settings: &str) -> S3Source {
     source_of(&connection(endpoint, &format!("{settings}{STATIC}"))).await
 }
+
+/// Static credentials read from a file that holds any value: the scripted server checks no signature.
+///
+/// # Panics
+/// When the file cannot be written.
+#[must_use]
+pub fn file_credentials() -> String {
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-credential");
+    // replaced whole: the tests run at once and all name it. The harness names a thread after its test.
+    let own = format!(
+        "{file}.{}",
+        std::thread::current().name().unwrap().replace(':', "-")
+    );
+    std::fs::write(&own, "test").unwrap();
+    std::fs::rename(own, file).unwrap();
+    format!(
+        "    credentials:\n      type: static\n      accessKeyId: {{fromFile: {file}}}\n      \
+         secretAccessKey: {{fromFile: {file}}}\n"
+    )
+}
