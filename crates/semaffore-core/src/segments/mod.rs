@@ -1391,7 +1391,8 @@ impl Segments {
             let Some(old) = held.filter(|old| Arc::strong_count(old) > 1) else {
                 continue;
             };
-            let Some(new) = Arc::get_mut(snap).filter(|new| new.definition == old.definition) else {
+            let Some(new) = Arc::get_mut(snap).filter(|new| new.definition == old.definition)
+            else {
                 continue;
             };
             // the members are published under this lock, so they and the version are of one read
