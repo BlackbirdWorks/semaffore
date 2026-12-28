@@ -881,8 +881,8 @@ mod rows {
 
     /// HTTP/1.1 is answered either way; HTTP/2 with prior knowledge only when the listener lists h2c.
     #[rstest]
-    #[case::the_listener_lists_h2c(true)]
-    #[case::the_listener_does_not_list_h2c(false)]
+    #[case::h2c_prior_knowledge_and_http1_are_both_answered_when_the_listener_lists_h2c(true)]
+    #[case::h2c_prior_knowledge_is_not_served_when_the_listener_does_not_list_h2c(false)]
     #[tokio::test]
     async fn h2c_prior_knowledge_is_served_as_the_listener_lists_it(#[case] h2c: bool) {
         let server = start(ListenLimits::api(h2c, DEFAULT_DRAIN)).await;

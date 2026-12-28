@@ -1496,16 +1496,16 @@ mod rows {
     /// One offer of a client, and what Go's `crypto/tls` (1.27) picks for it on an x86-64 or arm64 machine with AES
     /// instructions. No offer needs a second hello.
     #[rstest]
-    #[case::tls13_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1, group::SECP384R1], (AES_13, NamedGroup::X25519))]
-    #[case::tls13_chacha20_first(&TLS13, CHACHA_FIRST_13, &[group::X25519], (CHACHA_13, NamedGroup::X25519))]
-    #[case::tls13_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[group::SECP384R1, group::X25519], (AES_13, NamedGroup::secp384r1))]
-    #[case::tls13_p256_first(&TLS13, AES_FIRST_13, &[group::SECP256R1, group::X25519, group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
-    #[case::tls13_p384_alone(&TLS13, AES_FIRST_13, &[group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
-    #[case::tls13_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
-    #[case::tls13_x25519mlkem768(&TLS13, AES_FIRST_13, &[group::X25519MLKEM768, group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
-    #[case::tls12_aes_256_first(&TLS12, AES_FIRST_12, &[group::X25519, group::SECP384R1], (AES_12, NamedGroup::X25519))]
-    #[case::tls12_chacha20_first(&TLS12, CHACHA_FIRST_12, &[group::SECP256R1, group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
-    #[case::tls12_p384_alone(&TLS12, AES_FIRST_12, &[group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1, group::SECP384R1], (AES_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_chacha20_first(&TLS13, CHACHA_FIRST_13, &[group::X25519], (CHACHA_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[group::SECP384R1, group::X25519], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p256_first(&TLS13, AES_FIRST_13, &[group::SECP256R1, group::X25519, group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p384_alone(&TLS13, AES_FIRST_13, &[group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_x25519mlkem768(&TLS13, AES_FIRST_13, &[group::X25519MLKEM768, group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_aes_256_first(&TLS12, AES_FIRST_12, &[group::X25519, group::SECP384R1], (AES_12, NamedGroup::X25519))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_chacha20_first(&TLS12, CHACHA_FIRST_12, &[group::SECP256R1, group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_p384_alone(&TLS12, AES_FIRST_12, &[group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
     #[tokio::test]
     async fn a_handshake_negotiates_what_go_would(
         #[case] version: &'static SupportedProtocolVersion,

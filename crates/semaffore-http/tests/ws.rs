@@ -674,7 +674,7 @@ mod rows {
     #[case::same_host_with_a_path("http://relay.test:1031/.", NONE, false)]
     #[case::same_host_port_with_a_zero("http://relay.test:01031", NONE, false)]
     #[case::a_short_loopback("http://127.1", LOOPBACK, false)]
-    fn origin_allowed_answers_as_semaphore(
+    fn the_origin_rows_of_semaphore(
         #[case] origin: &str,
         #[case] allowed: &[&str],
         #[case] want: bool,

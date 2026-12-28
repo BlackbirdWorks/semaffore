@@ -424,7 +424,7 @@ fn invalid() -> ((StatusCode, String), EventCounts) {
 #[case::a_number_out_of_range(3, r#"{"events":[{"value":{"a":1e999}}]}"#.to_owned(), invalid())]
 #[case::the_events_of_foreign_flags_are_dropped_and_counted(3, list(&[FEATURE, FOREIGN, FOREIGN]), taken(3, 1))]
 #[tokio::test]
-async fn collect_limit_of_events(
+async fn the_limit_of_events_holds_before_anything_is_taken(
     #[case] limit: u64,
     #[case] body: String,
     #[case] want: ((StatusCode, String), EventCounts),
@@ -482,24 +482,26 @@ const LARGE: (StatusCode, &str) = (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE);
 const REFUSED: (StatusCode, &str) = (StatusCode::BAD_REQUEST, INVALID);
 /// `DefaultCollectorMaxBodyBytes` of semaphore.
 const DEFAULT_BYTES: usize = 16 << 20;
+/// The body limit of the rows of the small relay.
+const SMALL: u64 = 4096;
 
 /// `TestSettings_CollectorMaxBodyBytes`, and the answers of a relay of semaphore to a body it does not read.
 #[rstest]
-#[case::at_the_limit(ROOM, JSON, whole(2500), NONE_TAKEN)]
-#[case::one_byte_over(ROOM, JSON, whole(2501), LARGE)]
-#[case::chunked_at_the_limit(ROOM, JSON, chunked(2500), NONE_TAKEN)]
-#[case::chunked_one_byte_over(ROOM, JSON, chunked(2501), LARGE)]
-#[case::over_and_no_json(ROOM, Some("text/plain"), whole(2501), LARGE)]
+#[case::at_the_limit(SMALL, JSON, whole(4096), NONE_TAKEN)]
+#[case::one_byte_over(SMALL, JSON, whole(4097), LARGE)]
+#[case::chunked_at_the_limit(SMALL, JSON, chunked(4096), NONE_TAKEN)]
+#[case::chunked_one_byte_over(SMALL, JSON, chunked(4097), LARGE)]
+#[case::over_and_no_json(SMALL, Some("text/plain"), whole(4097), LARGE)]
 #[case::the_default_limit(CollectLimits::default().body_bytes, JSON, whole(DEFAULT_BYTES), NONE_TAKEN)]
 #[case::over_the_default_limit(CollectLimits::default().body_bytes, JSON, whole(DEFAULT_BYTES + 1), LARGE)]
-#[case::a_charset(ROOM, Some("application/json; charset=utf-8"), whole(100), NONE_TAKEN)]
-#[case::no_json(ROOM, Some("text/plain"), whole(100), REFUSED)]
-#[case::no_content_type(ROOM, None, whole(100), REFUSED)]
-#[case::no_body(ROOM, JSON, Body::empty(), (StatusCode::BAD_REQUEST, "{\"message\":\"Bad Request\"}\n"))]
+#[case::a_charset(SMALL, Some("application/json; charset=utf-8"), whole(100), NONE_TAKEN)]
+#[case::no_json(SMALL, Some("text/plain"), whole(100), REFUSED)]
+#[case::no_content_type(SMALL, None, whole(100), REFUSED)]
+#[case::no_body(SMALL, JSON, Body::empty(), (StatusCode::BAD_REQUEST, "{\"message\":\"Bad Request\"}\n"))]
 // as semaphore answers a body that it cannot read
-#[case::a_body_that_cannot_be_read(ROOM, JSON, broken(), (StatusCode::INTERNAL_SERVER_ERROR, "{\"message\":\"Internal Server Error\"}\n"))]
+#[case::a_body_that_cannot_be_read_is_answered_500(ROOM, JSON, broken(), (StatusCode::INTERNAL_SERVER_ERROR, "{\"message\":\"Internal Server Error\"}\n"))]
 #[tokio::test]
-async fn collect_body_and_its_type(
+async fn the_limit_of_the_body_and_its_type(
     #[case] body_bytes: u64,
     #[case] content_type: Option<&str>,
     #[case] body: Body,
@@ -556,7 +558,7 @@ const BAD_EVENT: &str = r#"{"kind":"feature","key":"pub","userKey":5}"#;
 #[case::no_exporter_of_tracking_events(Some((u64::MAX, Some(EventKind::Feature))), vec![TRACKED.into(), FEATURE.into()], 1)]
 #[case::no_exporter(None, vec![TRACKED.into(), FEATURE.into()], 0)]
 #[tokio::test]
-async fn collect_answer_counts_what_was_taken(
+async fn the_answer_counts_what_was_taken(
     #[case] sink: Option<(u64, Option<EventKind>)>,
     #[case] batch: Vec<String>,
     #[case] want: u64,
@@ -617,7 +619,7 @@ fn entries(count: usize) -> String {
 #[case::context_nested_3_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(3))), 0)]
 #[case::context_nested_4_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(4))), 1)]
 #[tokio::test]
-async fn collect_event_over_a_bound_is_dropped_and_counted(
+async fn an_event_over_a_bound_is_dropped_and_counted(
     #[case] event: String,
     #[case] oversized: u64,
 ) {
@@ -684,7 +686,7 @@ const UNAUTHORIZED: (StatusCode, &str) =
 #[case::a_bad_body_is_told_first("{".to_owned(), false, REFUSED)]
 #[case::the_key_became_an_admin_key(features(1), true, UNAUTHORIZED)]
 #[tokio::test]
-async fn collect_key_revoked_during_the_body(
+async fn a_key_revoked_during_the_body_is_refused(
     #[case] body: String,
     #[case] becomes_admin: bool,
     #[case] want: (StatusCode, &str),
@@ -847,7 +849,7 @@ async fn nothing_of_the_body_is_told() {
 #[case::put("PUT", "")]
 #[case::a_slash_after_the_path("POST", "/")]
 #[tokio::test]
-async fn collect_other_methods_and_paths_are_not_found(#[case] method: &str, #[case] after: &str) {
+async fn other_methods_and_paths_are_not_found(#[case] method: &str, #[case] after: &str) {
     let relay = relay(None, CollectLimits::default(), Vec::new());
     let request = Request::builder()
         .method(method)
@@ -1000,7 +1002,7 @@ fn deep() -> String {
 #[case::a_list_of_small_maps(one_event(&format!(r#""value":[{}]"#, vec![r#"{"":0}"#; 10_000].join(","))))]
 #[case::deep_maps(one_event(&format!(r#""metadata":{}"#, deep())))]
 #[case::a_repeated_name(meta_of(&format!("{{{}}}", vec![r#""a":0"#; 10_000].join(","))))]
-fn decode_events_holds_a_bounded_multiple_of_the_body(
+fn a_body_of_many_objects_holds_a_bounded_multiple_of_itself(
     #[case] body: String,
     #[values((false, 32, 0), (true, 48, 64 << 10))] exporter: (bool, u64, u64),
 ) {
@@ -1157,7 +1159,7 @@ fn metadata_entries() -> String {
 #[case::metadata_of_many_entries(metadata_entries(), 2048)]
 #[case::metadata_with_a_long_list(format!(r#""metadata":{{"a":[{}]}}"#, many("0", 100_000)), 2048)]
 #[case::metadata_with_a_long_string(format!(r#""metadata":{{"a":{}}}"#, text("v", 1 << 20)), 2048)]
-fn decode_events_cuts_a_member_over_its_bounds(#[case] member: String, #[case] most: usize) {
+fn a_member_over_its_bounds_is_cut_while_it_is_read(#[case] member: String, #[case] most: usize) {
     let batch = decoded(1, true, one_event(&member).as_bytes()).unwrap();
     let [event @ ClientEvent::Feature(kept)] = batch.events.as_slice() else {
         panic!("no feature event");
@@ -1176,7 +1178,7 @@ fn decode_events_cuts_a_member_over_its_bounds(#[case] member: String, #[case] m
 #[case::metadata(r#""metadata":{"a":[],"a":{}}"#)]
 #[case::an_escaped_name(r#""value":{"a":1,"\u0061":""}"#)]
 #[case::a_number_out_of_range(r#""value":[1e999]"#)]
-fn decode_events_checks_a_member_that_goes_nowhere(
+fn a_member_that_goes_nowhere_is_still_checked(
     #[case] member: &str,
     #[values(false, true)] takes: bool,
 ) {
@@ -1279,7 +1281,10 @@ fn kept_value(value: &str) -> Value {
     format!(r#"{{"a":{o},"a":null,"a":{o},"a":null,"c":1}}"#, o = object())
 )]
 #[case::a_merged_object(a(&object()), twice(&object()))]
-fn decode_events_counts_a_repeated_member_once(#[case] single: String, #[case] repeated: String) {
+fn a_repeated_member_counts_once_to_the_bound_of_a_value(
+    #[case] single: String,
+    #[case] repeated: String,
+) {
     assert_eq!(kept_value(&repeated), kept_value(&single));
 }
 
@@ -1288,7 +1293,7 @@ fn decode_events_counts_a_repeated_member_once(#[case] single: String, #[case] r
 #[rstest]
 #[case::merged_members(format!(r#"{{"a":{{"b":{v}}},"a":{{"c":{v}}}}}"#, v = long()))]
 #[case::copies_of_one_member(format!("{{{}}}", many(r#""a":{}"#, 10_000)))]
-fn decode_events_keeps_a_repeated_member_bounded(#[case] value: String) {
+fn a_repeated_member_stays_bounded(#[case] value: String) {
     let body = one_event(&format!(r#""value":{value}"#));
     let batch = decoded(1, true, body.as_bytes()).unwrap();
     let oversized = batch.events.iter().filter(|e| !e.within_bounds()).count();

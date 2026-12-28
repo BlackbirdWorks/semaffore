@@ -462,7 +462,7 @@ fn deep() -> Vec<u8> {
 #[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
 #[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
 #[case::deep_nesting(&deep(), None)]
-fn decode_flag_list_reads_as_semaphore(#[case] body: &[u8], #[case] want: Option<&[&str]>) {
+fn the_list_is_read_as_semaphore_reads_it(#[case] body: &[u8], #[case] want: Option<&[&str]>) {
     let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
     assert_eq!(decode_flag_list(body).ok(), want);
 }
@@ -490,7 +490,7 @@ fn padded(size: usize) -> String {
 #[case::over_the_limit(JSON, padded(BODY_LIMIT + 1), StatusCode::PAYLOAD_TOO_LARGE, Some(LARGE))]
 #[case::unknown_names_only(JSON, r#"{"flags":["nope"]}"#.to_owned(), StatusCode::OK, Some("{\"flags\":{}}\n"))]
 #[tokio::test]
-async fn flag_configuration_tells_a_body_as_semaphore_does(
+async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
     #[case] content_type: Option<&str>,
     #[case] body: String,
     #[case] status: StatusCode,
