@@ -37,8 +37,9 @@ mod telemetry;
 use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
-    Bounds, Held, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop, drain_delay, end_run,
-    join_bounded, start_watchdog, stop_tasks, tell_bounds,
+    Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
+    drain_delay, end_run, join_bounded, last_lines_written, start_watchdog, stop_tasks,
+    tell_bounds,
 };
 use shutdown::{Ended, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
@@ -325,6 +326,9 @@ pub struct Program {
     /// A second SIGTERM or SIGINT arrived during the run, at whatever stage of the shutdown, whether or not the run
     /// ends in [`RunError::HardStop`]: whoever sent it asked for the end at once, so nothing should be waited for long.
     pub second_signal: bool,
+    /// Called once, when the servers are down and the run still listens for signals: what it registers hears every
+    /// signal that the run no longer will. Not called when the run fails before it serves.
+    pub stopping: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// The bootstrap file, read and checked, with the log set up from it, and the signal that reloads it.
@@ -444,6 +448,7 @@ async fn run_logged(
             bound: parts.shutdown_timeout,
             drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
             second_signal: &mut program.second_signal,
+            stopping: program.stopping.take(),
         },
         hard_rx,
         signals.task,
