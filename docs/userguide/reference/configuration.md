@@ -1,6 +1,8 @@
 # Configuration reference
 
-The relay reads one YAML file, the bootstrap file. Name it in `SEMAPHORE_CONFIG`:
+This page lists every setting of the bootstrap file, with its default. Use it to look a setting up.
+
+The relay reads this one YAML file. Name it in `SEMAPHORE_CONFIG`:
 
 ```shell
 SEMAPHORE_CONFIG=bootstrap.yaml semaffore
@@ -195,7 +197,7 @@ How segments are written: [segments](../configure-flags/segments.md).
 | `segments.waitForStores` | boolean | `true` | `/readyz` waits for the first dial of each segment store in use, at most `startTimeout`. |
 | `segments.lru` | mapping | defaults | The answer cache of lookup segments; a segment's own `lru` wins. |
 | `segments.lru.maxEntries` | 1 or more | `10000` | Cached answers of a segment. |
-| `segments.lru.shards` | 1 or more | `16` | Locks of the cache; at most 4096, and never more than `maxEntries`. |
+| `segments.lru.shards` | 1 or more | `16` | Parts the cache is split into; at most 4096, and never more than `maxEntries`. |
 | `segments.lru.ttl` | duration | `30s` | Time a member is cached. |
 | `segments.lru.negativeTtl` | duration | `5s` | Time a non-member is cached. |
 | `segments.resolver` | mapping | defaults | How ids are looked up. |
@@ -245,7 +247,7 @@ twice.
 | `exporters.<name>.keyPrefix` | text without braces | `semaphore:usage` | Start of the usage keys. |
 | `exporters.<name>.meta` | mapping of texts | none | Accepted; a Valkey exporter does nothing with it. |
 | `exporters.<name>.flushInterval` | duration, 100ms or more | `60s` | Time between two writes. |
-| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`; after such an early send that failed, no other starts for a pause, and the records wait; the uses of one flag in one hour are one record. `flushInterval` is the wait between two writes, not a bound on delivery: the next write starts that long after the last one ended; a process killed without a shutdown loses what was not yet written, as with one exporter. |
+| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting writes them early. The uses of one flag in one hour are one record. A process killed without a shutdown loses what was not yet written. |
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |

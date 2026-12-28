@@ -1,6 +1,8 @@
 # Bootstrap keys & reload
 
-Quick reference of bootstrap keys, environment overrides, reload behavior, and keys from [Semaphore](https://github.com/BlackbirdWorks/semaphore) that Semaffore ignores or refuses.
+A short list of the bootstrap settings people change most, with defaults and environment variables. It also lists which settings can be reloaded without a restart.
+
+If you reuse a [Semaphore](https://github.com/BlackbirdWorks/semaphore) bootstrap file, check here which of its settings Semaffore ignores or refuses.
 
 ## Common keys and defaults
 
@@ -61,8 +63,8 @@ Semaffore rejects configs during **bootstrap validation** when the relay cannot 
 - `connections.<name>.tls.serverName` on Valkey
 - `connections.<name>.caBundleFile` on S3
 - `server.unixSocketPath` and `server.unixSocketMode`
-- Legacy flat breaker keys: `segments.resolver.default.breakerFailures`, `breakerCooldown`, `noBreaker` (use `breaker: {enabled, failures, cooldown}`)
-- Legacy stream keys: `server.ofrepEventStream`, boolean `server.streams.sse`, and boolean `server.streams.websocket` (use `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and `server.streams.websocket: {enabled}`)
+- Flat breaker keys: `segments.resolver.default.breakerFailures`, `breakerCooldown`, `noBreaker` (use `breaker: {enabled, failures, cooldown}`)
+- Stream keys: `server.ofrepEventStream`, boolean `server.streams.sse`, and boolean `server.streams.websocket` (use `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and `server.streams.websocket: {enabled}`)
 - Valkey `client` topology keys (`Standalone`, `ReplicaOnly`, `SendToReplicas`, `ReplicaSelector`, `ReadNodeSelector`, `ForceSingleClient`, `InitAddress`, `Sentinel`, `SelectDB`) and keys duplicating top-level fields (`Username`, `Password`, `AuthCredentialsFn`, `TLSConfig`, `DisableRetry`, `RetryDelay`, `DisableCache`, `AlwaysPipelining`, `BlockingPipeline`, `ConnWriteTimeout`)
 
 References to unsupported connections inside **loaded flag set files or segments files** do **not** stop startup: the loader refuses only the affected flag set and logs an `error` line.

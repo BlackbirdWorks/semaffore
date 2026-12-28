@@ -1,6 +1,8 @@
 # Flag format
 
-Flags are stored in YAML files read from an S3 bucket or a local directory. One file can define one flag or many. Each top-level key is a flag key.
+A flag is a named switch or value that your application asks for, so you can change behaviour without deploying code. You write flags in YAML files, in an S3 bucket or a local directory.
+
+One file can hold one flag or many; each top-level key is a flag name. There is nothing to turn on: the relay serves the files that your bootstrap file or flag set files list.
 
 ```yaml
 new-checkout:

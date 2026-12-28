@@ -1,8 +1,10 @@
 # Overview
 
-Semaffore is a fast, self-hosted feature flag relay written in Rust. It reads YAML flag definitions from an S3 bucket or a local directory, optionally resolves dynamic audience segments and exports usage counts through Valkey, and serves evaluations to applications over the OpenFeature Remote Evaluation Protocol (OFREP).
+Semaffore is a feature flag server that you run yourself. You write flags in YAML files, keep them in an S3 bucket or a local directory, and your applications ask the relay for values through [OpenFeature](https://openfeature.dev).
 
-It implements the S3 + Valkey relay use case of [Semaphore](https://github.com/BlackbirdWorks/semaphore) (parity baseline: Semaphore v1.16.0), so Semaphore bootstrap files, flag files, flag set files, and segments documents load for supported settings (see [Bootstrap keys & reload](reference/bootstrap-keys.md#keys-refused-at-startup) and [Differences from Semaphore](reference/differences-from-semaphore.md) for refused keys such as `breakerFailures` and stream-object differences).
+Use it to switch features on and off, or roll them out gradually, without deploying code. Valkey is optional, for audience lists and usage counts.
+
+It does the S3 and Valkey relay job of [Semaphore](https://github.com/BlackbirdWorks/semaphore), so Semaphore bootstrap files, flag files, flag set files and segments files load for supported settings. See [Bootstrap keys & reload](reference/bootstrap-keys.md#keys-refused-at-startup) and [Differences from Semaphore](reference/differences-from-semaphore.md) for what is refused.
 
 ```mermaid
 flowchart TB
@@ -38,9 +40,9 @@ Semaffore serves **OFREP and health probes only by default** (disabled routes an
 - **Supported documents**: YAML only (no JSON or TOML).
 - **Supported connections**: `file` (local directory), `s3` (AWS S3 or S3-compatible stores), and `valkey` (dynamic segments and usage export).
 - **Default routes**: OFREP single and bulk evaluation, plus `/health`, `/livez`, `/readyz`, and `/startupz`.
-- **Opt-in routes**: SSE (`server.streams.sse.enabled: true`) and WebSocket (`server.streams.websocket.enabled: true`) change streams; in-process evaluation (`GET /v1/flag/change`, `POST /v1/flag/configuration`) and data collector (`POST /v1/data/collector`, validated and dropped; no event exporter yet) via `server.inProcessEvaluation: true`.
+- **Opt-in routes**: SSE (`server.streams.sse.enabled: true`) and WebSocket (`server.streams.websocket.enabled: true`) change streams; in-process evaluation (`GET /v1/flag/change`, `POST /v1/flag/configuration`) and data collector (`POST /v1/data/collector`, events are checked and discarded) via `server.inProcessEvaluation: true`.
 - **Observability**: Structured stderr logs (`json` or `text`), `/info` JSON diagnostics on the ops listener, and OpenTelemetry OTLP (`http/protobuf`) traces and metrics.
-- **Out of scope**: Prometheus `/metrics`, admin API, `pprof`, `/v1/allflags`, deprecated `/ws/v1/flag/change`, Valkey Sentinel, unix sockets, event exporters, and notifiers. See [Differences from Semaphore](reference/differences-from-semaphore.md).
+- **Out of scope**: Prometheus `/metrics`, admin API, `pprof`, `/v1/allflags`, `/ws/v1/flag/change`, Valkey Sentinel, unix sockets, event exporters, and notifiers. See [Differences from Semaphore](reference/differences-from-semaphore.md).
 
 ## Where to go next
 
@@ -68,4 +70,4 @@ Semaffore serves **OFREP and health probes only by default** (disabled routes an
 
 ## Contributing / internals
 
-This site covers running and integrating Semaffore. Architecture notes, internals, release procedures, and the full engineering parity list live in [`docs/dev/`](https://github.com/BlackbirdWorks/semaffore/tree/main/docs/dev) in the repository.
+This site covers running and integrating Semaffore. Architecture notes, internals, release procedures, and the full list of differences live in [`docs/dev/`](https://github.com/BlackbirdWorks/semaffore/tree/main/docs/dev) in the repository.

@@ -1,6 +1,8 @@
 # OFREP & client caching
 
-Semaffore implements the OpenFeature Remote Evaluation Protocol (OFREP), so any standard OpenFeature OFREP provider connects with just a base URL and an API key.
+OFREP is the OpenFeature standard for asking a server for flag values over HTTP. Your application uses a standard OpenFeature library, and the relay decides each flag.
+
+It is always on. Give the library the relay's address and an API key (no key for public flag sets).
 
 | Setting | Value |
 | --- | --- |

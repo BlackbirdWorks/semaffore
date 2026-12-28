@@ -1,6 +1,8 @@
 # Stream limits
 
-Limits and slow-client protections for SSE (`GET /stream/v1/sse/flag/change`) and WebSocket (`GET /stream/v1/ws/flag/change`) change streams. Both transports are **off by default** (`404`).
+Change streams tell applications that flags have changed. These settings limit how many can be open and close clients that are too slow, so streams cannot use up the relay.
+
+Both kinds of stream are **off by default**; turn them on with `server.streams.sse.enabled: true` or `server.streams.websocket.enabled: true`. The limits have safe defaults.
 
 | Setting under `server.streams` | Default | Meaning |
 | --- | --- | --- |

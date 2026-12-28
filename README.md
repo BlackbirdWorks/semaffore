@@ -3,10 +3,11 @@
 [![codecov](https://codecov.io/gh/BlackbirdWorks/semaffore/graph/badge.svg)](https://codecov.io/gh/BlackbirdWorks/semaffore)
 [![CodeFactor](https://www.codefactor.io/repository/github/blackbirdworks/semaffore/badge)](https://www.codefactor.io/repository/github/blackbirdworks/semaffore)
 
-A fast, self-hosted Rust feature flag **relay proxy** targeting parity with
-[Semaphore](https://github.com/BlackbirdWorks/semaphore) (`v1.16.0` baseline). It reads YAML flag sets, flags, and
-segments from S3 or local files, resolves dynamic segments from Valkey, and serves applications over HTTP using standard
-[OpenFeature](https://openfeature.dev) SDKs and OFREP (OpenFeature Remote Evaluation Protocol).
+A fast, self-hosted Rust feature flag **relay proxy**: switch features on and off, or roll them out gradually, without
+deploying code. It reads YAML flag sets, flags, and segments from S3 or local files, resolves dynamic segments from
+Valkey, and serves applications over HTTP using standard [OpenFeature](https://openfeature.dev) SDKs and OFREP
+(OpenFeature Remote Evaluation Protocol). It does the S3 and Valkey relay job of
+[Semaphore](https://github.com/BlackbirdWorks/semaphore).
 
 **User guide:** [semaffore.blackbirdworks.dev](https://semaffore.blackbirdworks.dev/)
 
@@ -30,23 +31,20 @@ Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore).** **A Rust S
 
 ## Highlights
 
-- **YAML configuration**: reads Semaphore bootstrap files, flag set files, flag files, and segments documents for
-  supported settings (see schema differences such as `breaker` and stream objects in
-  [Differences from Semaphore](https://semaffore.blackbirdworks.dev/reference/differences-from-semaphore)), with offline
-  validation via `semaffore check`.
-- **S3 and local file flag sources**: polling, `SIGHUP` hot reload for sources and keys, `cacheDir` startup resilience,
-  and client-triggered config sync.
-- **Static, YAML, and Valkey dynamic segments**: lookup mode (circuit breaker, optional concurrency cap, sharded LRU
-  cache) and snapshot mode, shared across flag sets referencing the same definition file.
-- **Zero-downtime Valkey password rotation**: `password: {fromFile: /path}` re-reads the file
-  whenever a new client is built, without a restart or `SIGHUP`.
-- **Opt-in streams and in-process evaluation**: SSE/WebSocket change streams, in-process rule
-  delivery, and data collector ingestion stay off (`404`) unless enabled.
-- **Multi-tenant isolation**: explicit `apiKeys` or `public: true` per flag set file, separate API and ops listeners,
-  and secret references (`fromEnv`, `fromEnvB64`, `fromFile`).
-- **Observability and signed releases**: Valkey usage export, OpenTelemetry OTLP traces and metrics, Kubernetes probes,
-  `/info`, and signed distroless container images (`ghcr.io/blackbirdworks/semaffore`) and Linux `x86_64` / `arm64`
-  archives with cosign signatures, SPDX SBOMs, and provenance attestations.
+- **Flags in YAML**: keep them in S3 or a local directory; changes are picked up without a restart. Semaphore files
+  load for supported settings (see
+  [Differences from Semaphore](https://semaffore.blackbirdworks.dev/reference/differences-from-semaphore)).
+- **Check before you ship**: `semaffore check` finds mistakes in your files without connecting to any store.
+- **Audiences**: list user IDs in a file, or keep large and fast-changing lists in Valkey.
+- **Separate teams**: each flag set has its own API keys, or is explicitly public. Secrets come from environment
+  variables or files.
+- **Keeps going**: an optional disk copy of the flags (`cacheDir`) helps the relay start when the store is down, and a
+  Valkey password read from a file can be changed without a restart.
+- **Optional extras, off by default**: change streams that tell apps when to refetch, and in-process evaluation, where
+  the application decides flags itself.
+- **Operations**: health checks, `/info`, usage counts in Valkey, OpenTelemetry traces and metrics.
+- **Signed releases**: container image (`ghcr.io/blackbirdworks/semaffore`) and Linux `x86_64` / `arm64` archives with
+  cosign signatures, SBOMs, and provenance attestations.
 
 ## Quick start
 
