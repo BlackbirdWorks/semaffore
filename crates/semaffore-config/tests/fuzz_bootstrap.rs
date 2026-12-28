@@ -7,6 +7,7 @@ pub mod marker;
 #[path = "../../../fuzz/shared/secrets.rs"]
 pub mod secrets;
 
+use rstest::rstest;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -159,15 +160,17 @@ fn nested(open: &str, len: usize) -> String {
     open.chars().cycle().take(len).collect()
 }
 
-#[test]
+#[rstest]
+#[case::lists("[")]
+#[case::mappings("{a: ")]
+#[case::block_lists("- ")]
+#[case::explicit_keys("? ")]
 #[cfg_attr(miri, ignore = "too large for Miri")]
-fn a_nesting_of_the_longest_length_is_bounded() {
-    for open in OPENERS {
-        read(format!(
-            "version: 2\nserver: {}",
-            nested(open, NESTING_BYTES)
-        ));
-    }
+fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
+    read(format!(
+        "version: 2\nserver: {}",
+        nested(open, NESTING_BYTES)
+    ));
 }
 
 /// What the `bootstrap_yaml` target checks of a marker written into each regression.

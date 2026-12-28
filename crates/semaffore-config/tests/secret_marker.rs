@@ -1,6 +1,7 @@
 //! A secret written into the bootstrap file, in its place or in a wrong shape, shows in nothing the reading tells: no
 //! error, no `Debug` of an accepted document, no name of an ignored key.
 
+use rstest::rstest;
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 
 /// A plain word that stands for a secret.
@@ -335,174 +336,80 @@ fn a_key_below_a_secret_setting_is_never_told() {
     assert!(shown.is_empty(), "{} {shown:#?}", shown.len());
 }
 
-/// One entry with a name to judge.
-struct Named {
-    name: &'static str,
-    /// A connection beside the file one; `{L}` is a name of 64 characters.
-    connection: &'static str,
-    rest: &'static str,
-    /// The paths of the refusal; none when the file is read.
-    want: &'static [&'static str],
-}
-
-const NAMED: &[Named] = &[
-    Named {
-        name: "a connection",
-        connection: "Control: {type: file, path: d}",
-        rest: "",
-        want: &["connections.Control"],
-    },
-    Named {
-        name: "a connection with a reserved name",
-        connection: "default: {type: file, path: d}",
-        rest: "",
-        want: &["connections.default"],
-    },
-    Named {
-        name: "a connection with a name too long",
-        connection: "{L}: {type: file, path: d}",
-        rest: "",
-        want: &["connections.a234567890123456789012345678901234567890123456789012345678901234"],
-    },
-    Named {
-        name: "a connection with a number for a name",
-        connection: "1: {type: file, path: d}",
-        rest: "",
-        want: &["connections.1"],
-    },
-    Named {
-        name: "a connection with a control character",
-        connection: "\"a\\tb\": {type: file, path: d}",
-        rest: "",
-        want: &["connections.ab"],
-    },
-    Named {
-        name: "a connection with no adapter that flags use",
-        connection: "a:b: {type: http}",
-        rest: "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}",
-        want: &["connections.a"],
-    },
-    Named {
-        name: "a connection that breaks another rule too",
-        connection: "a:b: {type: valkey}",
-        rest: "",
-        want: &["connections.a"],
-    },
-    Named {
-        name: "an exporter",
-        connection: "",
-        rest: "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}",
-        want: &["exporters.Usage"],
-    },
-    Named {
-        name: "an exporter with a reserved name",
-        connection: "",
-        rest: "exporters: {default: {kind: valkey, eventType: usage, connection: fs}}",
-        want: &["exporters.default"],
-    },
-    Named {
-        name: "an exporter that does not decode",
-        connection: "",
-        rest: "exporters: {a:b: x}",
-        want: &["exporters.a"],
-    },
-    Named {
-        name: "an exporter of a kind with no adapter",
-        connection: "",
-        rest: "exporters: {a:b: {kind: file}}",
-        want: &["exporters.a"],
-    },
-    Named {
-        name: "both, each told",
-        connection: "B: {type: file, path: d}",
-        rest: "exporters: {C: {kind: file}}",
-        want: &["connections.B", "exporters.C"],
-    },
-    Named {
-        name: "the longest name",
-        connection: "a23456789012345678901234567890123456789012345678901234567890-23: {type: file, path: d}",
-        rest: "",
-        want: &[],
-    },
-];
-
 /// `validator.name` (`validate.go`): one rule for the name of a connection and of an exporter, told before anything else
 /// about the entry, so no later text holds a name that breaks it.
-#[test]
-fn a_bad_name_is_refused_before_anything_else_about_its_entry() {
+/// `connection` stands beside the file one, `{L}` in it is a name of 64 characters; `want` is the paths of the refusal,
+/// none when the file is read.
+#[rstest]
+#[case::a_connection("Control: {type: file, path: d}", "", &["connections.Control"])]
+#[case::a_connection_with_a_reserved_name("default: {type: file, path: d}", "", &["connections.default"])]
+#[case::a_connection_with_a_name_too_long("{L}: {type: file, path: d}", "", &["connections.a234567890123456789012345678901234567890123456789012345678901234"])]
+#[case::a_connection_with_a_number_for_a_name("1: {type: file, path: d}", "", &["connections.1"])]
+#[case::a_connection_with_a_control_character("\"a\\tb\": {type: file, path: d}", "", &["connections.ab"])]
+#[case::a_connection_with_no_adapter_that_flags_use("a:b: {type: http}", "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}", &["connections.a"])]
+#[case::a_connection_that_breaks_another_rule_too("a:b: {type: valkey}", "", &["connections.a"])]
+#[case::an_exporter("", "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.Usage"])]
+#[case::an_exporter_with_a_reserved_name("", "exporters: {default: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.default"])]
+#[case::an_exporter_that_does_not_decode("", "exporters: {a:b: x}", &["exporters.a"])]
+#[case::an_exporter_of_a_kind_with_no_adapter("", "exporters: {a:b: {kind: file}}", &["exporters.a"])]
+#[case::both_each_told("B: {type: file, path: d}", "exporters: {C: {kind: file}}", &["connections.B", "exporters.C"])]
+#[case::the_longest_name("a23456789012345678901234567890123456789012345678901234567890-23: {type: file, path: d}", "", &[])]
+fn a_bad_name_is_refused_before_anything_else_about_its_entry(
+    #[case] connection: &str,
+    #[case] rest: &str,
+    #[case] want: &[&str],
+) {
     let long = "a234567890123456789012345678901234567890123456789012345678901234";
-    for case in NAMED {
-        let beside = if case.connection.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", case.connection.replace("{L}", long))
-        };
-        let yaml = format!("{HEAD}connections: {{{FS}{beside}}}\n{}\n", case.rest);
-        let told = semaffore_testhelpers::bootstrap(&yaml)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-            .err()
-            .unwrap_or_default();
-        assert_eq!(
-            told.matches("does not match").count() + told.matches("is reserved").count(),
-            case.want.len(),
-            "{}: {told}",
-            case.name
-        );
-        for path in case.want {
-            assert!(told.contains(&format!("{path}: ")), "{}: {told}", case.name);
-        }
-        assert_eq!(
-            told.is_empty(),
-            case.want.is_empty(),
-            "{}: {told}",
-            case.name
-        );
+    let beside = if connection.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", connection.replace("{L}", long))
+    };
+    let yaml = format!("{HEAD}connections: {{{FS}{beside}}}\n{rest}\n");
+    let told = semaffore_testhelpers::bootstrap(&yaml)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+        .err()
+        .unwrap_or_default();
+    assert_eq!(
+        told.matches("does not match")
+            .count()
+            .saturating_add(told.matches("is reserved").count()),
+        want.len(),
+        "{told}"
+    );
+    for path in want {
+        assert!(told.contains(&format!("{path}: ")), "{told}");
     }
+    assert_eq!(told.is_empty(), want.is_empty(), "{told}");
 }
 
-#[test]
-fn an_unknown_key_beside_a_secret_keeps_its_place() {
-    struct Case {
-        name: &'static str,
-        yaml: &'static str,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "in a secret reference",
-            yaml: "version: 2\nconnections:\n  v: {type: valkey, addresses: ['h:1'], password: {other: x}}\n",
-            want: "connections.v",
-        },
-        Case {
-            name: "under auth",
-            yaml: "version: 2\nauth:\n  other: x\n",
-            want: "auth",
-        },
-    ];
-    for case in cases {
-        let error = semaffore_testhelpers::bootstrap(case.yaml)
-            .map(|_| ())
-            .map_err(|e| e.to_string());
-        let told = error.err().unwrap_or_default();
-        assert!(
-            told.contains(case.want) && told.contains("line"),
-            "{}: {told}",
-            case.name
-        );
-    }
+#[rstest]
+#[case::in_a_secret_reference(
+    "version: 2\nconnections:\n  v: {type: valkey, addresses: ['h:1'], password: {other: x}}\n",
+    "connections.v"
+)]
+#[case::under_auth("version: 2\nauth:\n  other: x\n", "auth")]
+fn an_unknown_key_beside_a_secret_keeps_its_place(#[case] yaml: &str, #[case] want: &str) {
+    let error = semaffore_testhelpers::bootstrap(yaml)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let told = error.err().unwrap_or_default();
+    assert!(told.contains(want) && told.contains("line"), "{told}");
 }
 
-#[test]
-fn a_glued_key_is_told_up_to_its_colon() {
-    struct Case {
-        name: &'static str,
-        /// What is told of a document.
-        told: fn(&str) -> String,
-        yaml: &'static str,
-        want: &'static str,
-    }
-    let bootstrap = |yaml: &str| match semaffore_testhelpers::bootstrap(yaml) {
+#[rstest]
+#[case::an_unknown_field("version: 2\nflags: {password:{M}}\n", "unknown field `password`")]
+#[case::a_control_character_and_a_long_name(
+    "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
+    "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`"
+)]
+#[case::an_unknown_client_option(
+    "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
+    "connections.v.client.password: unknown key"
+)]
+fn a_glued_key_is_told_up_to_its_colon(#[case] yaml: &str, #[case] want: &str) {
+    let told = match semaffore_testhelpers::bootstrap(&yaml.replace("{M}", MARKER)) {
         Ok(read) => format!(
             "{:?}",
             read.ignored
@@ -512,34 +419,7 @@ fn a_glued_key_is_told_up_to_its_colon() {
         ),
         Err(error) => error.to_string(),
     };
-    let cases = [
-        Case {
-            name: "an unknown field",
-            told: bootstrap,
-            yaml: "version: 2\nflags: {password:{M}}\n",
-            want: "unknown field `password`",
-        },
-        Case {
-            name: "a control character and a long name",
-            told: bootstrap,
-            yaml: "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
-            want: "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`",
-        },
-        Case {
-            name: "an unknown client option",
-            told: bootstrap,
-            yaml: "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
-            want: "connections.v.client.password: unknown key",
-        },
-    ];
-    for case in cases {
-        let told = (case.told)(&case.yaml.replace("{M}", MARKER));
-        assert!(
-            told.contains(case.want) && !told.contains(MARKER),
-            "{}: {told}",
-            case.name
-        );
-    }
+    assert!(told.contains(want) && !told.contains(MARKER), "{told}");
 }
 
 /// Flag and segments files hold no secret, and a key with a `:` is a legitimate one: an unknown field is told in full, as
@@ -555,17 +435,18 @@ fn an_unknown_field_of_a_flag_or_segments_file_keeps_its_colon() {
     assert_eq!(unknown.paths(), ["a:1", "a:2"]);
 }
 
-#[test]
-fn a_long_variable_name_is_cut_in_debug() {
-    for key in ["fromEnv", "fromEnvB64", "fromFile"] {
-        let name = format!("{}{MARKER}", "A".repeat(64));
-        let yaml = format!(
-            "{HEAD}connections: {{{FS}, v: {{type: valkey, addresses: ['h:1'], password: {{{key}: {name}}}}}}}\n"
-        );
-        let told = format!("{:?}", semaffore_testhelpers::bootstrap(&yaml));
-        assert!(
-            told.contains(&"A".repeat(64)) && !told.contains(MARKER),
-            "{key}: {told}"
-        );
-    }
+#[rstest]
+#[case::from_env("fromEnv")]
+#[case::from_env_b64("fromEnvB64")]
+#[case::from_file("fromFile")]
+fn a_long_variable_name_is_cut_in_debug(#[case] key: &str) {
+    let name = format!("{}{MARKER}", "A".repeat(64));
+    let yaml = format!(
+        "{HEAD}connections: {{{FS}, v: {{type: valkey, addresses: ['h:1'], password: {{{key}: {name}}}}}}}\n"
+    );
+    let told = format!("{:?}", semaffore_testhelpers::bootstrap(&yaml));
+    assert!(
+        told.contains(&"A".repeat(64)) && !told.contains(MARKER),
+        "{told}"
+    );
 }

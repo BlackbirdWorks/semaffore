@@ -1,6 +1,7 @@
 //! `client.retryMode` of an S3 connection: standard (default) or adaptive, anything else is refused when the client is built
 //! (as semaphore does: the file loads, the start fails; see `refused_config.rs` of the relay crate).
 
+use rstest::rstest;
 use semaffore_config::{Bootstrap, ConfigError};
 
 fn with_client(client: &str) -> Result<Bootstrap, ConfigError> {
@@ -9,52 +10,16 @@ fn with_client(client: &str) -> Result<Bootstrap, ConfigError> {
     ))
 }
 
-#[test]
-fn the_retry_mode_is_standard_or_adaptive() {
-    struct Row {
-        name: &'static str,
-        client: &'static str,
-        want: Option<&'static str>,
-    }
-    let rows = [
-        Row {
-            name: "none",
-            client: "{}",
-            want: None,
-        },
-        Row {
-            name: "standard",
-            client: "{retryMode: standard}",
-            want: None,
-        },
-        Row {
-            name: "empty is the default (`TestFactory_Set_ClientSectionRefused`: the switch has a \"\" case)",
-            client: "{retryMode: \"\"}",
-            want: None,
-        },
-        Row {
-            name: "adaptive",
-            client: "{retryMode: adaptive}",
-            want: None,
-        },
-        Row {
-            name: "null is the default",
-            client: "{retryMode: null}",
-            want: None,
-        },
-        Row {
-            name: "unknown loads; the build refuses it",
-            client: "{retryMode: bogus}",
-            want: None,
-        },
-        Row {
-            name: "not a string loads; the build refuses it",
-            client: "{retryMode: 3}",
-            want: None,
-        },
-    ];
-    for row in rows {
-        let got = with_client(row.client).err().map(|e| e.to_string());
-        assert_eq!(got.as_deref(), row.want, "{}", row.name);
-    }
+#[rstest]
+#[case::none("{}", None)]
+#[case::standard("{retryMode: standard}", None)]
+// `TestFactory_Set_ClientSectionRefused`: the switch has a "" case
+#[case::empty_is_the_default("{retryMode: \"\"}", None)]
+#[case::adaptive("{retryMode: adaptive}", None)]
+#[case::null_is_the_default("{retryMode: null}", None)]
+#[case::unknown_loads_and_the_build_refuses_it("{retryMode: bogus}", None)]
+#[case::not_a_string_loads_and_the_build_refuses_it("{retryMode: 3}", None)]
+fn a_file_with_any_retry_mode_loads(#[case] client: &str, #[case] want: Option<&str>) {
+    let got = with_client(client).err().map(|e| e.to_string());
+    assert_eq!(got.as_deref(), want);
 }

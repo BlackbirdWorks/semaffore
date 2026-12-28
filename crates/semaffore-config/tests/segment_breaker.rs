@@ -1,5 +1,6 @@
 //! The `breaker` block of a segment definition.
 
+use rstest::rstest;
 use semaffore_config::{ConfigError, SegmentsDocument, gojson};
 
 fn read(segment: &str) -> Option<ConfigError> {
@@ -19,40 +20,42 @@ fn refusal(error: ConfigError) -> (&'static str, String) {
     }
 }
 
-#[test]
-fn a_segment_breaker_block_is_read_strictly() {
-    let lookup = "connection: c, mode: lookup";
-    let decode = Some(("read", "decode error at line 4"));
-    let at = |path| Some(("invalid", path));
-    let rows = [
-        (lookup, "{enabled: false, failures: 3, cooldown: 2s}", None),
-        (lookup, "{}", None),
-        (lookup, "null", None),
-        (lookup, "{failure: 3}", decode),
-        (lookup, "{failures: 0}", at("segments[0].breaker.failures")),
-        // zero is refused, as in `segments.resolver.default.breaker`: it does not stand for the default
-        (lookup, "{cooldown: 0s}", decode),
-        (lookup, "{cooldown: soon}", decode),
-        (lookup, "false", decode),
-        ("connection: c", "{failures: 3}", at("segments[0].breaker")),
-        ("members: [u]", "{failures: 3}", at("segments[0].breaker")),
-    ];
-    for (head, block, want) in rows {
-        let got = read(&format!("{head}, breaker: {block}")).map(refusal);
-        let got = got.as_ref().map(|(variant, at)| (*variant, at.as_str()));
-        assert_eq!(got, want, "{head} {block}");
-    }
+const LOOKUP: &str = "connection: c, mode: lookup";
+const DECODE: Option<(&str, &str)> = Some(("read", "decode error at line 4"));
+const FAILURES: Option<(&str, &str)> = Some(("invalid", "segments[0].breaker.failures"));
+const BREAKER: Option<(&str, &str)> = Some(("invalid", "segments[0].breaker"));
+
+#[rstest]
+#[case::every_key(LOOKUP, "{enabled: false, failures: 3, cooldown: 2s}", None)]
+#[case::an_empty_block(LOOKUP, "{}", None)]
+#[case::null(LOOKUP, "null", None)]
+#[case::an_unknown_key(LOOKUP, "{failure: 3}", DECODE)]
+#[case::no_failures(LOOKUP, "{failures: 0}", FAILURES)]
+// zero is refused, as in `segments.resolver.default.breaker`: it does not stand for the default
+#[case::a_cooldown_of_zero(LOOKUP, "{cooldown: 0s}", DECODE)]
+#[case::a_cooldown_that_is_no_duration(LOOKUP, "{cooldown: soon}", DECODE)]
+#[case::not_a_block(LOOKUP, "false", DECODE)]
+#[case::a_segment_with_no_mode("connection: c", "{failures: 3}", BREAKER)]
+#[case::a_segment_of_members("members: [u]", "{failures: 3}", BREAKER)]
+fn a_segment_breaker_block_is_read_strictly(
+    #[case] head: &str,
+    #[case] block: &str,
+    #[case] want: Option<(&str, &str)>,
+) {
+    let got = read(&format!("{head}, breaker: {block}")).map(refusal);
+    let got = got.as_ref().map(|(variant, at)| (*variant, at.as_str()));
+    assert_eq!(got, want);
 }
 
 // a length outside a Go duration could not be read back from what it is written as
-#[test]
-fn a_length_that_no_duration_string_holds_is_refused() {
-    let longest = u64::try_from(i64::MAX).unwrap();
-    let rows = [(0, false), (1, true), (longest, true), (longest + 1, false)];
-    for (nanos, held) in rows {
-        let made = semaffore_config::Duration::of(std::time::Duration::from_nanos(nanos));
-        assert_eq!(made.is_some(), held, "{nanos}");
-    }
+#[rstest]
+#[case::zero(0, false)]
+#[case::one_nanosecond(1, true)]
+#[case::the_longest(i64::MAX.unsigned_abs(), true)]
+#[case::one_past_the_longest(i64::MAX.unsigned_abs().saturating_add(1), false)]
+fn a_length_that_no_duration_string_holds_is_refused(#[case] nanos: u64, #[case] held: bool) {
+    let made = semaffore_config::Duration::of(std::time::Duration::from_nanos(nanos));
+    assert_eq!(made.is_some(), held);
 }
 
 // semaphore has no such key: the JSON of a definition, whose hash is its identity on both relays, leaves it out

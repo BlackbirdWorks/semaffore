@@ -2,6 +2,7 @@
 //! semaphore): arbitrary bytes and generated YAML with anchors, aliases and merges: no panic, no hang. A crash found by
 //! a run becomes a row of `REGRESSIONS`.
 
+use rstest::rstest;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -105,50 +106,28 @@ fn explosive(levels: usize, fan: usize) -> String {
 }
 
 /// Small expansions are read, large ones are refused: both reach the aliases.
-#[test]
-fn an_alias_explosion_is_expanded_up_to_a_bound() {
-    struct Case {
-        levels: usize,
-        fan: usize,
-        accepted: bool,
-    }
-    let cases = [
-        Case {
-            levels: 2,
-            fan: 2,
-            accepted: true,
-        },
-        Case {
-            levels: 4,
-            fan: 5,
-            accepted: true,
-        },
-        Case {
-            levels: 10,
-            fan: 5,
-            accepted: false,
-        },
-        Case {
-            levels: 11,
-            fan: 5,
-            accepted: false,
-        },
-    ];
-    for Case {
-        levels,
-        fan,
-        accepted,
-    } in semaffore_testhelpers::sample(Vec::from(cases), 2)
-    {
-        let text = explosive(levels, fan);
-        assert_eq!(read(text.clone()), accepted, "{levels} levels of {fan}");
-        if !accepted {
-            let refusal = semaffore_testhelpers::flags(&text);
-            assert!(
-                matches!(&refusal, Err(ConfigError::Invalid { reason, .. }) if reason == "the document is too deep or too large"),
-                "{levels} levels of {fan}: {refusal:?}"
-            );
-        }
+#[rstest]
+#[case::levels_2_fan_2(2, 2, true)]
+// Miri runs one accepted and one refused case: an attribute above a `#[case]` applies to that case only, one below
+// the last case would apply to all of them
+#[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
+#[case::levels_4_fan_5(4, 5, true)]
+#[case::levels_10_fan_5(10, 5, false)]
+#[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
+#[case::levels_11_fan_5(11, 5, false)]
+fn an_alias_explosion_is_expanded_up_to_a_bound(
+    #[case] levels: usize,
+    #[case] fan: usize,
+    #[case] accepted: bool,
+) {
+    let text = explosive(levels, fan);
+    assert_eq!(read(text.clone()), accepted);
+    if !accepted {
+        let refusal = semaffore_testhelpers::flags(&text);
+        assert!(
+            matches!(&refusal, Err(ConfigError::Invalid { reason, .. }) if reason == "the document is too deep or too large"),
+            "{refusal:?}"
+        );
     }
 }
 
@@ -231,12 +210,14 @@ fn nested(open: &str, len: usize) -> String {
     open.chars().cycle().take(len).collect()
 }
 
-#[test]
+#[rstest]
+#[case::lists("[")]
+#[case::mappings("{a: ")]
+#[case::block_lists("- ")]
+#[case::explicit_keys("? ")]
 #[cfg_attr(miri, ignore = "too large for Miri")]
-fn a_nesting_of_the_longest_length_is_bounded() {
-    for open in OPENERS {
-        read(format!("f: {}", nested(open, NESTING_BYTES)));
-    }
+fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
+    read(format!("f: {}", nested(open, NESTING_BYTES)));
 }
 
 #[test]
