@@ -210,6 +210,9 @@ How segments are written: [segments](../configure-flags/segments.md).
 | `segments.resolver.default.concurrency` | mapping | no cap | Cap on lookup calls. |
 | `segments.resolver.default.concurrency.limit` | 0 or more | `0` (no cap) | Calls that run at once on one connection. A call over it follows `onError`. |
 
+A lookup segment can override the three `breaker` keys for itself, in its definition in the segments file: see
+[Circuit breaker](../configure-flags/segments.md#circuit-breaker).
+
 ## Usage exporter
 
 Counts of the evaluations, written to Valkey. Every Valkey exporter of the file runs, each with its own connection, queue and

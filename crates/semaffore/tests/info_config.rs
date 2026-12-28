@@ -1087,7 +1087,11 @@ async fn info_tells_the_entries_of_each_lookup_cache() {
             .want
             .iter()
             .map(|(name, entries)| {
-                serde_json::json!({"connection": "v", "name": name, "entries": entries})
+                // neither definition writes a `breaker`: the defaults are in force
+                serde_json::json!({
+                    "connection": "v", "name": name, "entries": entries,
+                    "breaker": {"enabled": true, "failures": 5, "cooldown": "10s"},
+                })
             })
             .collect();
         assert_eq!(

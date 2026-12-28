@@ -39,10 +39,14 @@ both:
 ";
 
 async fn rig(store: &Arc<MemoryStore>) -> Rig {
+    rig_of(store, SEGMENTS).await
+}
+
+async fn rig_of(store: &Arc<MemoryStore>, segments: &str) -> Rig {
     let files = [
         ("flagsets/s.yaml", SET.to_owned()),
         ("flags.yaml", FLAGS.to_owned()),
-        ("segs.yaml", SEGMENTS.to_owned()),
+        ("segs.yaml", segments.to_owned()),
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
@@ -179,5 +183,93 @@ async fn two_segments_in_one_rule_are_one_call_to_the_store() {
     )
     .await;
     assert_eq!(young["variant"], "b");
+    rig.stop().await;
+}
+
+// each row: the block of `gamma` in the changed file, and the calls a lookup of `gamma` then makes
+#[tokio::test]
+async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments() {
+    struct Row {
+        name: &'static str,
+        gamma: &'static str,
+        calls: u64,
+    }
+    let rows = [
+        Row {
+            name: "the settings change: closed",
+            gamma: "breaker: {failures: 2, cooldown: 1h}",
+            calls: 1,
+        },
+        Row {
+            name: "the definition changes: closed",
+            gamma: "missingKey: unknown, breaker: {failures: 1, cooldown: 1h}",
+            calls: 1,
+        },
+        Row {
+            name: "nothing but onError: open",
+            gamma: "onError: unknown, breaker: {failures: 1, cooldown: 1h}",
+            calls: 0,
+        },
+    ];
+    let segments = |gamma: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  \
+             - {{name: beta, connection: mem, mode: lookup, lru: {{enabled: false}}, breaker: {{failures: 1, cooldown: 1h}}}}\n  \
+             - {{name: gamma, connection: mem, mode: lookup, lru: {{enabled: false}}, {gamma}}}\n"
+        )
+    };
+    for row in rows {
+        let store = Arc::new(MemoryStore::new());
+        store.set_down(true);
+        let first = segments("breaker: {failures: 1, cooldown: 1h}");
+        let mut rig = Box::pin(rig_of(&store, &first)).await;
+        let context = json!({"targetingKey": "t", "userId": "alice"});
+        // the calls of one evaluation of `flag`
+        let asked = async |rig: &Rig, flag: &str| {
+            let before = store.calls();
+            single(rig, flag, context.clone()).await;
+            store.calls() - before
+        };
+        for flag in ["beta-only", "gamma-only"] {
+            assert_eq!(asked(&rig, flag).await, 1, "{}: {flag} opens", row.name);
+            assert_eq!(asked(&rig, flag).await, 0, "{}: {flag} is open", row.name);
+        }
+        std::fs::write(rig.dir.path().join("segs.yaml"), segments(row.gamma)).unwrap();
+        rig.loader.pass().await;
+        assert_eq!(asked(&rig, "beta-only").await, 0, "{}", row.name);
+        assert_eq!(asked(&rig, "gamma-only").await, row.calls, "{}", row.name);
+        rig.stop().await;
+    }
+}
+
+// a cached member stays a member when the breaker of its segment is open and the file changes elsewhere
+#[tokio::test]
+async fn a_changed_segments_file_keeps_the_answers_of_unchanged_segments() {
+    let segments = |gamma: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  \
+             - {{name: beta, connection: mem, mode: lookup, breaker: {{failures: 1, cooldown: 1h}}}}\n  \
+             - {{name: gamma, connection: mem, mode: lookup{gamma}}}\n"
+        )
+    };
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{beta}", &["alice"]);
+    let mut rig = Box::pin(rig_of(&store, &segments(""))).await;
+    let asked = async |rig: &Rig, id: &str| {
+        let context = json!({"targetingKey": "t", "userId": id});
+        single(rig, "beta-only", context).await["variant"].clone()
+    };
+    assert_eq!(asked(&rig, "alice").await, "a", "cached");
+    store.set_down(true);
+    assert_eq!(asked(&rig, "bob").await, "b", "opens the breaker");
+    let calls = store.calls();
+    std::fs::write(
+        rig.dir.path().join("segs.yaml"),
+        segments(", missingKey: unknown"),
+    )
+    .unwrap();
+    rig.loader.pass().await;
+    assert_eq!(asked(&rig, "alice").await, "a");
+    assert_eq!(store.calls(), calls, "answered by the cache");
     rig.stop().await;
 }

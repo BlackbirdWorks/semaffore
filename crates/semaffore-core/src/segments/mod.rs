@@ -279,10 +279,43 @@ fn bump(counter: &AtomicU64, by: usize) {
     counter.fetch_add(u64::try_from(by).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
+/// The breaker a lookup segment starts with, and what a reload compares to keep it.
+struct Guard {
+    breaker: Option<BreakerTuning>,
+    definition: Option<SegmentDefinition>,
+}
+
 struct LookupSegment {
     spec: LookupSpec,
     /// The definition declares a version, so the one of the metadata is not followed.
     declares_version: bool,
+    /// What was read and answered for it. Shared as the breaker is, see `Segments::keep_state`.
+    kept: Arc<Kept>,
+    /// The calls in flight. Shared only when the breaker is shared too, or a waiter could be told of a refusal by a
+    /// breaker that is not its own.
+    flights: Arc<Flights>,
+    /// `None` with `breaker.enabled: false`. Shared with the segment of an earlier content of the same file that it
+    /// was kept from, see `Segments::keep_state`.
+    breaker: Option<Arc<Breaker>>,
+    /// What a reload compares to keep the state; `None` for a segment that no definition wrote.
+    definition: Option<SegmentDefinition>,
+    /// The state of its connection, resolved when the segment is built: the request path takes no lock for it.
+    state: Arc<ConnState>,
+    /// A flag set took it since it was last forgotten ([`Segments::release_unheld`]).
+    taken: AtomicBool,
+}
+
+impl std::ops::Deref for LookupSegment {
+    type Target = Kept;
+
+    fn deref(&self) -> &Kept {
+        &self.kept
+    }
+}
+
+/// What a lookup segment holds of its store (semaphore `segState`), one for every content of a segments file that
+/// defines it the same way.
+struct Kept {
     /// The metadata is in a format that is not read: nothing is asked of the store and the answer is unknown.
     unsupported: AtomicBool,
     cache: ShardedLru,
@@ -296,18 +329,18 @@ struct LookupSegment {
     /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
-    /// `None` with `breaker.enabled: false`.
-    breaker: Option<Breaker>,
-    /// The reconnects of the store when the breaker last looked while open.
-    recovered: AtomicU64,
-    flights: Arc<Flights>,
-    /// The state of its connection, resolved when the segment is built: the request path takes no lock for it.
-    state: Arc<ConnState>,
-    /// A flag set took it since it was last forgotten ([`Segments::release_unheld`]).
-    taken: AtomicBool,
     /// The store's last answer was that it has no such set, and `missingKey` is `unknown`: told once for each change.
     absent: AtomicBool,
     oversize: OversizeLog,
+    /// The segments that share this, once a reload made it shared; empty while one segment has it.
+    sharers: Mutex<Vec<Weak<LookupSegment>>>,
+}
+
+impl Kept {
+    /// Does a flag set hold a segment that shares this? A segment that only its binding holds counts no more.
+    fn in_use(&self) -> bool {
+        lock(&self.sharers).iter().any(|s| s.strong_count() > 1)
+    }
 }
 
 /// A lookup segment whose lookups were refused, for the span of the lookups.
@@ -641,6 +674,11 @@ impl FileId {
         format!("{connection}/{key}")
     }
 
+    /// The same connection and key, whatever the content.
+    fn same_object(&self, other: &Self) -> bool {
+        self.0.0 == other.0.0
+    }
+
     fn has_digest(&self) -> bool {
         self.0.1.is_some()
     }
@@ -912,12 +950,16 @@ impl Segments {
         let mut connection = None;
         if let Some(seg) = self.lookups.get(name) {
             connection = Some(seg.spec.connection.as_str());
-            *lock(&seg.followed) = None;
-            let mut due = lock(&seg.hold_due);
-            seg.epoch.fetch_add(1, Ordering::AcqRel);
-            seg.cache.clear();
-            seg.held.store(Arc::new(None));
-            *due = None;
+            // what another content's segment still answers from stays
+            if !seg.in_use() {
+                *lock(&seg.followed) = None;
+                let mut due = lock(&seg.hold_due);
+                seg.unsupported.store(false, Ordering::Release);
+                seg.epoch.fetch_add(1, Ordering::AcqRel);
+                seg.cache.clear();
+                seg.held.store(Arc::new(None));
+                *due = None;
+            }
         }
         if let Some(snap) = self.snapshots.get(name) {
             connection = Some(snap.spec.connection.as_str());
@@ -939,7 +981,9 @@ impl Segments {
         let Some(connection) = connection else {
             return;
         };
-        self.set_unsupported(name, false);
+        if self.snapshots.contains_key(name) {
+            self.set_unsupported(name, false);
+        }
         {
             let mut table = lock(&self.meta);
             table.seen.remove(name);
@@ -1243,33 +1287,84 @@ impl Segments {
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let declares_version = spec.version_key.is_some();
-        self.insert_lookup(name, spec, declares_version);
+        let guard = Guard {
+            breaker: self.call.breaker(None),
+            definition: None,
+        };
+        self.insert_lookup(name, guard, spec, declares_version);
     }
 
-    fn insert_lookup(&mut self, name: &str, spec: LookupSpec, declares_version: bool) {
+    fn insert_lookup(
+        &mut self,
+        name: &str,
+        Guard {
+            breaker,
+            definition,
+        }: Guard,
+        spec: LookupSpec,
+        declares_version: bool,
+    ) {
         let cache = ShardedLru::new(spec.max_entries, spec.shards);
         let state = self.states.of(&spec.connection);
         self.lookups.insert(
             name.to_owned(),
             Arc::new(LookupSegment {
                 state,
-                breaker: self.call.breaker().map(Breaker::new),
-                recovered: AtomicU64::new(0),
+                breaker: breaker.map(Breaker::new).map(Arc::new),
+                definition,
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
                 spec,
                 declares_version,
-                cache,
-                held: ArcSwap::from_pointee(None),
-                unsupported: AtomicBool::new(false),
-                hold_due: Mutex::new(None),
-                followed: Mutex::new(None),
-                epoch: AtomicU64::new(0),
+                kept: Arc::new(Kept {
+                    cache,
+                    held: ArcSwap::from_pointee(None),
+                    unsupported: AtomicBool::new(false),
+                    hold_due: Mutex::new(None),
+                    followed: Mutex::new(None),
+                    epoch: AtomicU64::new(0),
+                    absent: AtomicBool::new(false),
+                    oversize: OversizeLog::default(),
+                    sharers: Mutex::default(),
+                }),
                 taken: AtomicBool::new(false),
-                absent: AtomicBool::new(false),
-                oversize: OversizeLog::default(),
             }),
         );
+    }
+
+    /// A lookup segment of a new content of a segments file keeps the state of the one of the `earlier` content when
+    /// its definition is unchanged, so a reload that changes one segment leaves the others as they are (semaphore
+    /// `resolver.PrepareReconfigure`): the cached answers, the held set and the version, while a flag set holds the
+    /// earlier one, and the breaker, while its settings are unchanged too; the calls in flight need both. The two
+    /// share them: a call that is still out on the earlier one settles the breaker, a probe included, and the holder
+    /// reads the set once for both.
+    fn keep_state(&mut self, earlier: &Self) {
+        for (name, seg) in &mut self.lookups {
+            let Some(old) = earlier.lookups.get(name) else {
+                continue;
+            };
+            // what no flag set holds was not kept fresh
+            let held = Arc::strong_count(old) > 1;
+            let Some(new) = Arc::get_mut(seg).filter(|new| new.definition == old.definition) else {
+                continue;
+            };
+            if old.breaker.as_ref().map(|b| b.tuning()) == new.breaker.as_ref().map(|b| b.tuning())
+            {
+                new.breaker.clone_from(&old.breaker);
+                if held {
+                    new.flights = Arc::clone(&old.flights);
+                }
+            }
+            if held {
+                new.kept = Arc::clone(&old.kept);
+                let mut sharers = lock(&old.kept.sharers);
+                sharers.retain(|s| {
+                    s.strong_count() > 0 && !std::ptr::eq(s.as_ptr(), Arc::as_ptr(old))
+                });
+                sharers.push(Arc::downgrade(old));
+                sharers.push(Arc::downgrade(seg));
+            }
+        }
     }
 
     /// Define a snapshot segment; it answers by `on_error` until [`Segments::refresh`] has loaded it.

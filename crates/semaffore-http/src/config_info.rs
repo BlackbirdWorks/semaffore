@@ -301,6 +301,17 @@ struct LookupCache {
     connection: String,
     name: String,
     entries: usize,
+    breaker: BreakerInForce,
+}
+
+/// The settings of the breaker of a lookup segment, the override of its definition applied: an addition over semaphore.
+#[derive(Serialize)]
+struct BreakerInForce {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failures: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cooldown: Option<semaffore_config::Duration>,
 }
 
 #[derive(Serialize)]
@@ -441,6 +452,13 @@ fn lookup_caches(bindings: &Bindings) -> Vec<LookupCache> {
             connection: seg.connection,
             name: seg.name,
             entries: seg.entries,
+            breaker: BreakerInForce {
+                enabled: seg.breaker.is_some(),
+                failures: seg.breaker.map(|b| b.failures()),
+                cooldown: seg
+                    .breaker
+                    .and_then(|b| semaffore_config::Duration::of(b.cooldown())),
+            },
         })
         .collect()
 }

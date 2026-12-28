@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::de::IntoDeserializer as _;
 use serde::{Deserialize, Serialize};
 
+use crate::bootstrap::BreakerSettings;
 use crate::error::{ConfigError, ReadFault};
 use crate::scalar::Duration;
 use crate::{Header, MEMBER, UnknownKeys};
@@ -158,6 +159,10 @@ pub struct SegmentDefinition {
     /// Cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lru: Option<SegmentLru>,
+    /// The circuit breaker of a lookup segment: each key written overrides `segments.resolver.default.breaker`. An
+    /// addition over semaphore, so it is left out of the JSON: it is no part of the identity of the definition.
+    #[serde(default, skip_serializing)]
+    pub breaker: Option<BreakerSettings>,
 }
 
 /// A segments file.
@@ -390,6 +395,7 @@ fn validate_static(broken: &mut Broken, path: &str, seg: &SegmentDefinition, mem
         ("missingKey", seg.missing_key.is_some()),
         ("version", seg.version.is_some()),
         ("lru", seg.lru.is_some()),
+        ("breaker", seg.breaker.is_some()),
     ] {
         if set {
             broken.add(
@@ -456,6 +462,9 @@ fn validate_dynamic(broken: &mut Broken, path: &str, seg: &SegmentDefinition) {
     if let Some(version) = &seg.version {
         validate_version(broken, &format!("{path}.version"), version);
     }
+    if let Some(breaker) = seg.breaker {
+        validate_breaker(broken, &format!("{path}.breaker"), mode, breaker);
+    }
     if let Some(lru) = &seg.lru {
         let here = format!("{path}.lru");
         if mode != Mode::Lookup {
@@ -469,6 +478,18 @@ fn validate_dynamic(broken: &mut Broken, path: &str, seg: &SegmentDefinition) {
                 broken.add(format!("{here}.{key}"), "must be at least 1");
             }
         }
+    }
+}
+
+fn validate_breaker(broken: &mut Broken, path: &str, mode: Mode, breaker: BreakerSettings) {
+    if mode != Mode::Lookup {
+        broken.add(
+            path,
+            "applies to lookup mode only: a snapshot segment holds its set in memory",
+        );
+    }
+    if breaker.failures.is_some_and(|n| n < 1) {
+        broken.add(format!("{path}.failures"), "must be at least 1");
     }
 }
 

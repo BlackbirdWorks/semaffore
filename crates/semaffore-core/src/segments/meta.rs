@@ -362,6 +362,9 @@ impl ConnState {
     }
 }
 
+/// Each binding that is held, with its place in the order they were made.
+type Units = HashMap<FileId, (u64, Weak<Segments>)>;
+
 /// The state of every connection, by name.
 ///
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
@@ -370,7 +373,7 @@ impl ConnState {
 pub struct ConnStates {
     conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
     /// The binding of each segments file that a flag set still holds.
-    units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
+    units: Arc<Mutex<Units>>,
     /// See [`ConnStates::adopting`].
     holders: Arc<Mutex<()>>,
     /// See [`ConnStates::members_installed`].
@@ -440,18 +443,29 @@ impl ConnStates {
 
     /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
     /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
-    pub(super) fn unit(&self, file: &FileId, make: impl FnOnce() -> Segments) -> Arc<Segments> {
+    /// `make` is given the binding that was made last of the other contents of the same file that are still held.
+    pub(super) fn unit(
+        &self,
+        file: &FileId,
+        make: impl FnOnce(Option<Arc<Segments>>) -> Segments,
+    ) -> Arc<Segments> {
         // a file whose content has no checksum cannot be told from another version of it
         if !file.has_digest() {
-            return Arc::new(make());
+            return Arc::new(make(None));
         }
         let mut units = lock(&self.units);
-        units.retain(|_, held| held.strong_count() > 0);
-        if let Some(unit) = units.get(file).and_then(Weak::upgrade) {
+        units.retain(|_, (_, held)| held.strong_count() > 0);
+        if let Some(unit) = units.get(file).and_then(|(_, held)| held.upgrade()) {
             return unit;
         }
-        let unit = Arc::new(make());
-        units.insert(file.clone(), Arc::downgrade(&unit));
+        let last = units
+            .iter()
+            .filter(|(id, _)| id.same_object(file))
+            .max_by_key(|(_, (turn, _))| *turn);
+        let turn = last.map_or(0, |(_, (turn, _))| turn.saturating_add(1));
+        let earlier = last.and_then(|(_, (_, held))| held.upgrade());
+        let unit = Arc::new(make(earlier));
+        units.insert(file.clone(), (turn, Arc::downgrade(&unit)));
         unit
     }
 
@@ -1364,7 +1378,7 @@ impl Segments {
         let verdict = state.observe(connection, pass.denied, pass.answered, now);
         self.apply_meta(connection, wanted, pass, verdict);
         let unread = if settle {
-            self.settle(connection, state)
+            self.settle(wanted, state)
         } else {
             0
         };
@@ -1419,10 +1433,12 @@ impl Segments {
                 Some(format) => table.unsupported.insert(name.clone(), *format),
                 None => table.unsupported.remove(name),
             };
+            // applied at every read, as semaphore does (`inspectSegmentList`): a content that a reload made shares the
+            // segment with the earlier one, which may have marked it, while this table has nothing about it yet
+            self.set_unsupported(name, found.is_some());
             if before.as_ref() == found {
                 continue;
             }
-            self.set_unsupported(name, found.is_some());
             match found {
                 Some(format) => {
                     let format = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
@@ -1520,20 +1536,19 @@ impl Segments {
         *due = None;
     }
 
-    /// Apply the versions the read found to the lookup segments of the connection. A denied connection keeps what its
-    /// segments follow: the cached answers live until their ttl. Returns how many segments could not be read.
-    fn settle(&self, connection: &str, state: &ConnState) -> usize {
+    /// Apply the versions the read found to the lookup segments it asked about, and to no other: a segment may share
+    /// what it holds with one of an earlier content, and this table says nothing of one it never read. A denied
+    /// connection keeps what its segments follow: the cached answers live until their ttl. Returns how many segments
+    /// could not be read.
+    fn settle(&self, wanted: &Keys, state: &ConnState) -> usize {
         if state.is_off() {
             return 0;
         }
         let mut unread = 0_usize;
-        for (name, seg) in &self.lookups {
-            if seg.declares_version
-                || seg.spec.meta_key.is_none()
-                || seg.spec.connection != connection
-            {
+        for (name, _) in wanted {
+            let Some(seg) = self.lookups.get(name).filter(|seg| !seg.declares_version) else {
                 continue;
-            }
+            };
             match self.meta_version(name) {
                 Err(_) => unread = unread.saturating_add(1),
                 Ok(token) => Self::follow(seg, token),

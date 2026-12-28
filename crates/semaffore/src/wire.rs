@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
-    FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
-    shown_name,
+    AdminKey, ApiKey, Bootstrap, BreakerSettings, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
+    Entry, ExporterKind, FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup,
+    Tls, ValkeyConnection, shown_name,
 };
 use thiserror::Error;
 
@@ -1033,7 +1033,8 @@ pub(crate) fn segment_setup(
     SegmentSetup {
         states: ConnStates::default(),
         call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
-            .with_breaker(breaker_tuning(bootstrap))
+            .with_breaker_off(breaker_tuning(bootstrap))
+            .with_breaker(breaker_on(bootstrap).then(|| breaker_tuning(bootstrap)))
             .with_concurrency(concurrency_limit(bootstrap)),
         stores,
         prefixes,
@@ -1071,22 +1072,28 @@ fn call_timeout(bootstrap: &Bootstrap) -> Duration {
         .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
 }
 
-/// The breaker of `segments.resolver.default.breaker`; `None` with `enabled: false`.
-fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
-    let breaker = bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|d| d.breaker);
-    if breaker.and_then(|b| b.enabled) == Some(false) {
-        return None;
-    }
-    Some(BreakerTuning::new(
+/// The settings of `segments.resolver.default.breaker`.
+fn breaker_tuning(bootstrap: &Bootstrap) -> BreakerTuning {
+    let breaker = default_breaker(bootstrap);
+    BreakerTuning::new(
         breaker.and_then(|b| b.failures),
         breaker
             .and_then(|b| b.cooldown)
             .map(semaffore_config::Duration::get),
-    ))
+    )
+}
+
+/// Is the breaker of the default block on? It is unless `enabled: false`.
+fn breaker_on(bootstrap: &Bootstrap) -> bool {
+    default_breaker(bootstrap).and_then(|b| b.enabled) != Some(false)
+}
+
+fn default_breaker(bootstrap: &Bootstrap) -> Option<BreakerSettings> {
+    bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default)
+        .and_then(|d| d.breaker)
 }
 
 /// `segments.resolver.default.concurrency.limit`; `None`, no cap, when unset or 0.
