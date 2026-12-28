@@ -60,7 +60,7 @@ impl Bootstrap {
         let (mut errs, sources) = overrides.apply(&mut parsed);
         errs.extend(Connection::unusable_startup(&tree, &parsed.names));
         // a load takes the first of what the relay cannot run without
-        let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
+        let (refused, rules) = parsed.validate_all(false, &BTreeSet::new(), &BTreeMap::new());
         match refused.into_iter().next() {
             Some(one) => errs.push(one),
             None => errs.extend(rules),
@@ -146,7 +146,7 @@ impl Bootstrap {
         let together = written.together(overrides, &declared, &rule_places);
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
-        let (refused, rules) = parsed.validate_all(true, &declared);
+        let (refused, rules) = parsed.validate_all(true, &declared, &places);
         errs.extend(refused.into_iter().chain(rules));
         parsed.layout_without_refused_roles(&lost, &places, &mut errs);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
@@ -205,7 +205,7 @@ impl Bootstrap {
             parsed.finish(tree);
         }
         // last: every text above is built with `Told`, and nothing after this holds a refused name
-        let renamed = hide_refused(&mut parsed);
+        let renamed = hide_refused(&mut parsed, &places);
         Checked {
             renamed,
             faults,
@@ -264,7 +264,7 @@ impl Bootstrap {
         places: &BTreeMap<String, Vec<usize>>,
     ) -> Vec<String> {
         let (_, sources) = overrides.apply(&mut self);
-        let (refused, rules) = self.validate_all(true, declared);
+        let (refused, rules) = self.validate_all(true, declared, places);
         refused
             .into_iter()
             .chain(rules)
@@ -370,6 +370,7 @@ impl Bootstrap {
         &self,
         every: bool,
         declared: &BTreeSet<&str>,
+        places: &BTreeMap<String, Vec<usize>>,
     ) -> (Vec<ConfigError>, Vec<ConfigError>) {
         let mut refused: Vec<ConfigError> = Vec::new();
         let mut errs: Vec<ConfigError> = Vec::new();
@@ -380,13 +381,14 @@ impl Bootstrap {
         for (name, connection) in &self.connections {
             connection.check_declared(self.connection_name(name), &mut errs, &mut refused);
         }
-        for (_, connection) in self.connection_refs() {
+        for (path, connection) in self.connection_refs() {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
                     "connection",
                     format!(
                         "\"{}\" is not a connection of the file",
-                        self.connection_name(connection)
+                        self.names
+                            .reference(&written_places(&path, places), connection)
                     ),
                 ));
             }
@@ -693,14 +695,22 @@ fn client_places(bootstrap: &mut Bootstrap) {
 /// compared holds one form. A name the schema accepts stays as written.
 ///
 /// Returns what was renamed among the declared connections, written name to told form.
-fn hide_refused(bootstrap: &mut Bootstrap) -> Renamed {
+fn hide_refused(bootstrap: &mut Bootstrap, places: &BTreeMap<String, Vec<usize>>) -> Renamed {
     let names = bootstrap.names.clone();
-    let connection = |name: &str| {
+    let told = |name: &str, how: &dyn Fn() -> String| {
         if name.is_empty() || name == UNWRITTEN {
             name.to_owned()
         } else {
-            names.connection(name).to_string()
+            how()
         }
+    };
+    let connection = |name: &str| told(name, &|| names.connection(name).to_string());
+    // a reference to no declared connection is told by where it stands itself
+    let reference = |path: &str, name: &str| {
+        told(name, &|| {
+            let written = written_places(path, places);
+            names.reference(&written, name).to_string()
+        })
     };
     let exporter = |name: &str| names.exporter(name).to_string();
     let renamed = names
@@ -725,24 +735,34 @@ fn hide_refused(bootstrap: &mut Bootstrap) -> Renamed {
     bootstrap.exporters = std::mem::take(&mut bootstrap.exporters)
         .into_iter()
         .map(|(name, mut one)| {
-            for reference in [&mut one.connection, &mut one.read_connection]
-                .into_iter()
-                .flatten()
-            {
-                *reference = connection(reference);
+            let name = exporter(&name);
+            for (key, value) in [
+                ("connection", &mut one.connection),
+                ("readConnection", &mut one.read_connection),
+            ] {
+                if let Some(value) = value {
+                    *value = reference(&format!("exporters.{name}.{key}"), value);
+                }
             }
-            (exporter(&name), one)
+            (name, one)
         })
         .collect();
-    let flags = bootstrap.flags.iter_mut();
-    let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
-    let sets = bootstrap.flag_sets.iter_mut();
-    let sources = sets.flat_map(|sets| sets.sources.iter_mut());
-    for reference in entries
-        .map(|entry| &mut entry.connection)
-        .chain(sources.map(|source| &mut source.connection))
-    {
-        *reference = connection(reference);
+    if let Some(flags) = &mut bootstrap.flags {
+        for (list, entries) in [
+            ("sources", &mut flags.sources),
+            ("segments", &mut flags.segments),
+        ] {
+            for (at, entry) in entries.iter_mut().enumerate() {
+                let path = format!("flags.{list}[{at}].connection");
+                entry.connection = reference(&path, &entry.connection);
+            }
+        }
+    }
+    if let Some(sets) = &mut bootstrap.flag_sets {
+        for (at, source) in sets.sources.iter_mut().enumerate() {
+            let path = format!("flagSets.sources[{at}].connection");
+            source.connection = reference(&path, &source.connection);
+        }
     }
     for key in &mut bootstrap.ignored {
         key.drop_written();

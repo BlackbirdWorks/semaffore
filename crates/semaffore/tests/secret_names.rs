@@ -7,6 +7,7 @@ use std::process::Command;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rstest::rstest;
+use semaffore_testhelpers::within_test_timeout;
 
 // Secret-looking names are kept encoded.
 const BASE64: &str = "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==";
@@ -309,4 +310,130 @@ fn a_segment_defined_twice_is_told_once_under_the_name_of_its_flag_set(#[case] s
         "warning: {set}: segment q, kept files/segs.yaml, skipped files/more.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded"
     );
     assert_eq!(twice, [want.as_str()], "{check}");
+}
+
+/// What `check` says of the folder `dir`, which it has to end within the test timeout.
+async fn checked(dir: &std::path::Path) -> String {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_semaffore"));
+    command
+        .args(["check", "bootstrap.yaml", "."])
+        .env_clear()
+        .current_dir(dir)
+        .kill_on_drop(true);
+    let output = within_test_timeout("check ends", command.output())
+        .await
+        .expect("run");
+    let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
+    told.push_str(&String::from_utf8_lossy(&output.stderr));
+    told
+}
+
+/// A few kilobytes of aliases that name a `client` block of 100 million keys.
+fn client_of_aliases() -> String {
+    let keys = |letter: char, value: &str| {
+        let all: Vec<String> = (1..=100)
+            .map(|at| format!("{letter}{at}: {value}"))
+            .collect();
+        format!("{{{}}}", all.join(", "))
+    };
+    format!(
+        "x-d: &d {}\nx-c: &c {}\nx-b: &b {}\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {}}}\n",
+        keys('d', "1"),
+        keys('c', "*d"),
+        keys('b', "*c"),
+        keys('a', "*b"),
+    )
+}
+
+/// The keys of a `client` block are kept up to a bound, so a file of aliases costs `check` no more than its size.
+#[rstest]
+#[case::in_the_bootstrap_file("version: 2\nBLOCK", SET)]
+#[case::in_a_flag_set_file(
+    "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n",
+    "public: true\nBLOCK"
+)]
+#[tokio::test]
+async fn check_ends_on_a_client_block_of_aliases(#[case] yaml: &str, #[case] set: &str) {
+    let block = client_of_aliases();
+    let dir = tempfile::tempdir().expect("a folder");
+    let yaml = yaml.replace("BLOCK", &block);
+    std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
+    std::fs::create_dir(dir.path().join("sets")).expect("created");
+    let set = set.replace("BLOCK", &block);
+    std::fs::write(dir.path().join("sets/one.yaml"), set).expect("written");
+    let told = checked(dir.path()).await;
+    assert!(told.contains("error: "), "{told}");
+}
+
+/// The line is that of the refused value, not of the first text of the file that is the same.
+#[rstest]
+#[case::a_set_name_that_is_also_a_key(
+    FILES_AND_SOURCES,
+    "apiKeys: [NAME]\nname: NAME\nflags:\n  - key: a.yaml\n",
+    &["sets/one.yaml", "<name on line 2 column 7>"]
+)]
+#[case::the_connection_of_an_entry_after_a_key(
+    FILES_AND_SOURCES,
+    "apiKeys: [NAME]\nflags:\n  - key: a.yaml\n    connection: NAME\n",
+    &["<name on line 4 column 17>"]
+)]
+#[case::the_first_of_two_sources(
+    "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: \"NAME\", prefix: a/}\n    - {connection: \"NAME\", prefix: b/}\n",
+    "public: true\n",
+    &["<name on line 6 column 20>", "flagSets.sources[0].connection, line 6"]
+)]
+#[case::the_second_of_two_sources(
+    "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: \"NAME\", prefix: a/}\n    - {connection: \"NAME\", prefix: b/}\n",
+    "public: true\n",
+    &["<name on line 7 column 20>", "flagSets.sources[1].connection, line 7"]
+)]
+#[tokio::test]
+async fn a_refused_value_is_told_by_its_own_line(
+    #[case] yaml: &str,
+    #[case] set: &str,
+    #[case] want: &[&str],
+) {
+    let name = decoded(BASE64);
+    let dir = tempfile::tempdir().expect("a folder");
+    let yaml = yaml.replace("NAME", &name);
+    std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
+    std::fs::create_dir(dir.path().join("sets")).expect("created");
+    let set = set.replace("NAME", &name);
+    std::fs::write(dir.path().join("sets/one.yaml"), set).expect("written");
+    let told = checked(dir.path()).await;
+    let found = told
+        .lines()
+        .any(|line| want.iter().all(|part| line.contains(part)));
+    assert!(found, "{want:?} on one line of {told}");
+    assert!(!told.contains(&name), "{told}");
+}
+
+const FILES_AND_SOURCES: &str = "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";
+
+/// Two flag set files with a refused name at one place each keep their own findings.
+#[rstest]
+#[case::the_first_file("sets/a.yaml")]
+#[case::the_second_file("sets/b.yaml")]
+#[tokio::test]
+async fn a_finding_of_a_refused_set_name_names_its_own_file(#[case] file: &str) {
+    let name = decoded(BASE64);
+    let dir = tempfile::tempdir().expect("a folder");
+    std::fs::write(dir.path().join("bootstrap.yaml"), FILES_AND_SOURCES).expect("written");
+    std::fs::create_dir(dir.path().join("sets")).expect("created");
+    for (set, own) in [("sets/a.yaml", "a"), ("sets/b.yaml", "b")] {
+        let text = format!(
+            "name: {name}\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: {own}.yaml\n  - key: {own}2.yaml\n"
+        );
+        std::fs::write(dir.path().join(set), text).expect("written");
+        for segments in [format!("{own}.yaml"), format!("{own}2.yaml")] {
+            std::fs::write(dir.path().join(segments), SEGMENTS).expect("written");
+        }
+    }
+    std::fs::write(dir.path().join("f.yaml"), FLAG).expect("written");
+    let told = checked(dir.path()).await;
+    let own = if file == "sets/a.yaml" { "a" } else { "b" };
+    let want = format!(
+        "warning: <name on line 1 column 7> of files/{file}: segment q, kept files/{own}.yaml, skipped files/{own}2.yaml: "
+    );
+    assert!(told.contains(&want), "{want} in {told}");
 }

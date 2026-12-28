@@ -38,6 +38,10 @@ const ALIAS_RATIO_HIGH: usize = 4_000_000;
 /// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
 const ALIAS_MIN_COUNT: usize = 100;
 const ALIAS_MIN_DECODES: usize = 1_000;
+/// The bytes of the keys of all `client` blocks that are kept with their places, and how many mappings below a block
+/// are walked for them.
+const MAX_CLIENT_KEY_BYTES: usize = 1 << 20;
+const MAX_CLIENT_DEPTH: usize = 3;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
 /// The struct name that tells the deserializer the values of the map are variation values.
@@ -392,6 +396,13 @@ struct Notes {
     count: usize,
 }
 
+/// The keys of the `client` blocks. Aliases can name one mapping any number of times over, so `left` bounds the bytes
+/// of all the keys that are kept: a key past it has no place, and is told as one whose place is not known.
+struct KeyWalk {
+    keys: Vec<(String, Place)>,
+    left: usize,
+}
+
 /// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
 /// copied once per key.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -743,43 +754,111 @@ impl Tree {
         }
     }
 
-    /// The keys of the mapping at `path` and of the mappings below it, `\0` between the steps of a nested one. No
-    /// setting is deeper than three steps.
-    fn keys_below(&self, path: &[&str], prefix: &str, into: &mut Vec<(String, Place)>) {
-        for (key, place) in self.written_keys(path) {
-            let joined = format!("{prefix}{key}");
-            // four steps lead to the block; an alias that names its own anchor ends here too
-            if path.len() < 6 {
-                let below: Vec<&str> = path.iter().copied().chain([key.as_str()]).collect();
-                self.keys_below(&below, &format!("{joined}\0"), into);
+    /// The node at `path`: a step is a key of a mapping or the index of a list.
+    fn node_at(&self, path: &[&str]) -> Option<Id> {
+        path.iter().try_fold(self.root?, |id, wanted| {
+            match self.nodes.get(self.target(id))? {
+                Node::Map(pairs, _) => pairs
+                    .iter()
+                    .find(|(key, _)| self.scalar_text(*key) == Some(wanted))
+                    .map(|(_, value)| *value),
+                Node::Seq(items, _) => items.get(wanted.parse::<usize>().ok()?).copied(),
+                Node::Open | Node::Scalar(_) | Node::Alias(_) => None,
             }
-            into.push((joined, place));
+        })
+    }
+
+    fn scalar_text(&self, id: Id) -> Option<&str> {
+        match self.nodes.get(self.target(id)) {
+            Some(Node::Scalar(scalar)) => Some(&scalar.text),
+            _ => None,
         }
+    }
+
+    /// The keys of the mapping `id` and of the mappings below it, `\0` between the steps of a nested one. No setting
+    /// is deeper than three steps.
+    fn keys_below(&self, id: Id, depth: usize, prefix: &str, walk: &mut KeyWalk) {
+        let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
+            return;
+        };
+        for (key, value) in pairs {
+            let text = self.scalar_text(*key).unwrap_or_default();
+            let cost = prefix.len().saturating_add(text.len()).saturating_add(1);
+            let Some(left) = walk.left.checked_sub(cost) else {
+                walk.left = 0;
+                return;
+            };
+            walk.left = left;
+            let joined = format!("{prefix}{text}");
+            // an alias that names its own anchor ends here too
+            if depth < MAX_CLIENT_DEPTH {
+                let below = format!("{joined}\0");
+                self.keys_below(*value, depth.saturating_add(1), &below, walk);
+            }
+            walk.keys.push((joined, self.key_place(*key)));
+        }
+    }
+
+    /// The values that name a connection, and the `name` of a flag set file: by key path, as written.
+    fn references(&self) -> BTreeMap<String, (String, Place)> {
+        let mut found = BTreeMap::new();
+        let mut add = |path: &[&str], told: String| {
+            if let Some(id) = self.node_at(path)
+                && let Some(text) = self.scalar_text(id)
+            {
+                found.insert(told, (text.to_owned(), self.key_place(id)));
+            }
+        };
+        add(&["name"], "name".to_owned());
+        let lists: [&[&str]; 5] = [
+            &["flags"],
+            &["segments"],
+            &["flags", "sources"],
+            &["flags", "segments"],
+            &["flagSets", "sources"],
+        ];
+        for list in lists {
+            let id = self.node_at(list).map(|id| self.target(id));
+            let Some(Node::Seq(items, _)) = id.and_then(|id| self.nodes.get(id)) else {
+                continue;
+            };
+            for index in 0..items.len() {
+                let at = index.to_string();
+                let path: Vec<&str> = list.iter().copied().chain([&*at, "connection"]).collect();
+                add(&path, format!("{}[{at}].connection", list.join(".")));
+            }
+        }
+        for (exporter, place) in self.written_keys(&["exporters"]) {
+            // the path as a text tells it
+            let name = Told::chosen(&exporter, place);
+            for key in ["connection", "readConnection"] {
+                let told = format!("exporters.{name}.{key}");
+                add(&["exporters", &exporter, key], told);
+            }
+        }
+        found
     }
 
     /// Where the file writes its names; read it before the repeated keys are dropped.
     fn names(&self) -> Names {
         let connections = self.written_keys(&["connections"]);
+        let mut walk = KeyWalk {
+            keys: Vec::new(),
+            left: MAX_CLIENT_KEY_BYTES,
+        };
         let clients = connections
             .iter()
             .map(|(name, _)| {
-                let mut keys = Vec::new();
-                self.keys_below(&["connections", name, "client"], "", &mut keys);
-                (name.clone(), keys)
+                if let Some(block) = self.node_at(&["connections", name, "client"]) {
+                    self.keys_below(block, 0, "", &mut walk);
+                }
+                (name.clone(), std::mem::take(&mut walk.keys))
             })
             .collect();
-        let mut anywhere = BTreeMap::new();
-        for (id, node) in self.nodes.iter().enumerate() {
-            if let Node::Scalar(scalar) = node {
-                anywhere
-                    .entry(scalar.text.clone())
-                    .or_insert_with(|| self.key_place(id));
-            }
-        }
         Names {
             connections,
             exporters: self.written_keys(&["exporters"]),
-            anywhere,
+            references: self.references(),
             clients,
         }
     }

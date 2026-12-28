@@ -38,6 +38,7 @@ Semaffore's parity baseline is **[Semaphore](https://github.com/BlackbirdWorks/s
 - **Duplicate segment names**: First definition wins and the flag set continues serving (matching Semaphore PR #856 on `main`, whereas Semaphore v1.16.0 takes the later file).
 - **HTTP/2 & URL checks**: URL validation uses WHATWG rules (`url` crate), and stalled HTTP/2 streams reset with `CANCEL` rather than `INTERNAL_ERROR`.
 - **Unknown and refused names**: Semaphore prints the name of every unknown key, connection and OTLP header. Semaffore never prints one that is unknown or refused; it shows the file and line instead (see [`semaffore check`](../tooling/check.md#keys-and-names-that-are-not-shown)).
+- **Unknown field paths**: Semaphore names each unknown field of a flag file or segments file as `<object hash>/<key path>`, with the key in the path. Semaffore names it as `<connection>/<file>: <key path>`, with the line and column where the key stands in its place, both under `unknownFields` on `/info` and in the warning log.
 - **Config error reporting**: Malformed bootstrap files format as `yaml: <path>: <reason> at line N column M`.
 - **`SIGHUP` on `flags` block**: Removing all API keys from `flags` drops the set immediately and re-serves it publicly only after a fresh pass reads the new block.
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).

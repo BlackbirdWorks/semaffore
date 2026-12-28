@@ -142,8 +142,8 @@ struct Names {
     connections: Vec<(String, Place)>,
     /// The keys of the `exporters` block, in the order of the file.
     exporters: Vec<(String, Place)>,
-    /// The first place of every other scalar: a reference to a name that no block declares.
-    anywhere: std::collections::BTreeMap<String, Place>,
+    /// The values that name a connection, and the `name` of a flag set file, with their places: by key path.
+    references: std::collections::BTreeMap<String, (String, Place)>,
     /// The keys of each `client` block, by connection.
     clients: std::collections::BTreeMap<String, Vec<(String, Place)>>,
 }
@@ -162,23 +162,43 @@ impl PartialEq for Names {
 }
 
 impl Names {
-    fn place_in(&self, block: &[(String, Place)], name: &str) -> Place {
+    fn place_in(block: &[(String, Place)], name: &str) -> Place {
         let declared = block.iter().find(|(one, _)| one == name);
-        declared
-            .map(|(_, place)| *place)
-            .or_else(|| self.anywhere.get(name).copied())
-            .unwrap_or_default()
+        declared.map_or_default(|(_, place)| *place)
     }
 
-    fn anywhere(&self, name: &str) -> Told<'static> {
-        Told::at(self.anywhere.get(name).copied().unwrap_or_default())
+    /// Where the value `name` at the key path `path` stands. A list that was read without some of its elements has the
+    /// later ones at a lower index, so the first one further down that writes the name stands for it.
+    fn value_place(&self, path: &str, name: &str) -> Place {
+        let written = |(text, _): &&(String, Place)| text == name;
+        let (list, rest) = path.split_once('[').unwrap_or((path, ""));
+        let (index, key) = rest.split_once(']').unwrap_or_default();
+        let index: usize = index.parse().unwrap_or_default();
+        let later = || {
+            (index..self.references.len())
+                .filter_map(|at| self.references.get(&format!("{list}[{at}]{key}")))
+                .find(written)
+        };
+        let exact = self.references.get(path).filter(written);
+        exact.or_else(later).map_or_default(|(_, place)| *place)
+    }
+
+    /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its
+    /// block are told alike, else by where this value stands.
+    fn reference<'a>(&self, path: &str, name: &'a str) -> Told<'a> {
+        let declared = self.connections.iter().any(|(one, _)| one == name);
+        if declared {
+            self.connection(name)
+        } else {
+            Told::chosen(name, self.value_place(path, name))
+        }
     }
 
     fn connection<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, self.place_in(&self.connections, name))
+        Told::chosen(name, Self::place_in(&self.connections, name))
     }
 
     fn exporter<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, self.place_in(&self.exporters, name))
+        Told::chosen(name, Self::place_in(&self.exporters, name))
     }
 }

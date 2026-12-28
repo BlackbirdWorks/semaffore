@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use semaffore_config::{
     ConfigError, Entry, Flags, MAX_FAULTS, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, UnreadEntry, as_folder, check_span_header, require_yaml,
+    UnknownKeys, UnreadEntry, as_folder, check_span_header, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, every_flag_fault};
 
@@ -686,10 +686,13 @@ impl Loader {
         // told of a set that is not built as well; one that is built says the same line, and each is told once
         if let Some(set) = set {
             let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
-            let name = SetFile::partial(&text)
-                .and_then(|fields| fields.name)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| crate::loader::stem(&set.1));
+            let written = SetFile::partial(&text).and_then(|fields| fields.name);
+            let name = match written.filter(|name| !name.is_empty()) {
+                Some(name) if valid_name(&name) => name,
+                // a refused name is the same text for every file that writes it at one place: the file goes with it
+                Some(told) => format!("{told} of {}", label(set)),
+                None => crate::loader::stem(&set.1),
+            };
             found.extend(defined_twice(&name, &definitions, &kept_in));
         }
         found

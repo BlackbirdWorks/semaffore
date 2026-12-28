@@ -358,6 +358,14 @@ pub struct UnknownFields {
 }
 
 impl UnknownFields {
+    /// Each path as `object/path`, which orders it and tells a change, and as `file: path`, which is told.
+    fn paths(&self) -> impl Iterator<Item = (String, String)> {
+        self.keys.paths().iter().map(|path| {
+            let id = format!("{}/{path}", self.name);
+            (id, format!("{}: {path}", self.file))
+        })
+    }
+
     /// The name of the object in the log.
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -384,20 +392,20 @@ impl UnknownFields {
 
 impl Loader {
     /// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
-    /// ten smallest `object/path` strings.
+    /// paths of the ten smallest objects, as `file: path`: a path names a line, so it goes with its file.
     pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
         ["flags", "segments"]
             .into_iter()
             .filter_map(|kind| {
                 let mut count = 0usize;
-                let mut fields: Vec<String> = Vec::new();
+                let mut paths: Vec<(String, String)> = Vec::new();
                 for object in objects.values().filter(|object| object.kind == kind) {
                     count = count.saturating_add(object.keys.count());
-                    let paths = object.keys.paths().iter();
-                    fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
+                    paths.extend(object.paths());
                 }
-                fields.sort_unstable();
-                fields.truncate(MAX_UNKNOWN_PATHS);
+                paths.sort_unstable();
+                paths.truncate(MAX_UNKNOWN_PATHS);
+                let fields = paths.into_iter().map(|(_, told)| told).collect();
                 (count > 0).then_some(UnknownSummary {
                     kind,
                     fields,
@@ -415,23 +423,20 @@ impl Loader {
     pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
         for kind in ["flags", "segments"] {
             let mut count = 0usize;
-            let mut fields: Vec<String> = Vec::new();
+            // each path under the name of its object, which tells a change, and as it is told, with its file
+            let mut paths: Vec<(String, String)> = Vec::new();
             let mut files: Vec<&str> = Vec::new();
             for object in objects.values().filter(|object| object.kind == kind) {
                 count = count.saturating_add(object.keys.count());
                 if object.keys.count() > 0 && files.len() < MAX_UNKNOWN_PATHS {
                     files.push(&object.file);
                 }
-                for path in object.keys.paths() {
-                    if fields.len() >= MAX_UNKNOWN_PATHS {
-                        break;
-                    }
-                    fields.push(format!("{}/{path}", object.name));
-                }
+                let room = MAX_UNKNOWN_PATHS.saturating_sub(paths.len());
+                paths.extend(object.paths().take(room));
             }
+            let (ids, fields): (Vec<String>, Vec<String>) = paths.into_iter().unzip();
             let last = told.get(kind);
-            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice())
-            {
+            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, ids.as_slice()) {
                 continue;
             }
             if count > 0 {
@@ -445,7 +450,7 @@ impl Loader {
                     "unknown fields cleared in flag files and segments files"
                 );
             }
-            told.insert(kind, (count, fields));
+            told.insert(kind, (count, ids));
         }
     }
 }

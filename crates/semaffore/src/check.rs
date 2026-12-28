@@ -188,23 +188,9 @@ pub fn command(
 const UNTOLD: &str = "<name on line ";
 
 /// A name that is not told stands for a line, so its own line of output names the file of that line, where it does not
-/// already: a flag set by the set file that writes its name, a connection by the bootstrap file.
+/// already: a connection by the bootstrap file.
 fn name_the_files(findings: &mut [Finding], bootstrap: &str) {
-    // the refusals of flag set names: each name as it is told, and its file
-    let sets: Vec<(String, String)> = findings
-        .iter()
-        .filter_map(|one| {
-            let (_, rest) = one.text.split_once("the flag set name \"")?;
-            let (name, _) = rest.split_once('"')?;
-            name.starts_with(UNTOLD)
-                .then(|| (name.to_owned(), one.file.clone()))
-        })
-        .collect();
     for finding in findings {
-        if let Some((name, file)) = sets.iter().find(|(name, _)| *name == finding.file) {
-            finding.file = format!("{name} of {file}");
-            continue;
-        }
         // a name of a connection leads the path of each file read through it
         let through = [&finding.file, &finding.text]
             .iter()

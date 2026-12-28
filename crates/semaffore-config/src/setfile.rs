@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::MEMBER;
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
-use crate::{Names, UNWRITTEN, valid_name};
+use crate::{Names, Told, UNWRITTEN, valid_name};
 
 /// One line of the flags or segments list of a flag set file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -40,13 +40,13 @@ pub fn as_folder(prefix: &mut String) {
 
 /// A `name` or `connection` that no bootstrap or flag set file may declare is told by where it stands, never by what
 /// it is: a secret can be written where a name belongs.
-fn unname(name: &mut Option<String>, names: &Names) {
+fn unname(name: &mut Option<String>, path: &str, names: &Names) {
     if let Some(name) = name
         && !name.is_empty()
         && name != UNWRITTEN
         && !valid_name(name)
     {
-        *name = names.anywhere(name).to_string();
+        *name = Told::at(names.value_place(path, name)).to_string();
     }
 }
 // semaphore tells a key or prefix that is not set by the empty string
@@ -298,11 +298,19 @@ impl SetFile {
     pub fn partial(text: &str) -> Option<Self> {
         let mut file: Self = ConfigError::partial(text)?;
         let names = ConfigError::read_names(text);
-        unname(&mut file.name, &names);
-        for entry in file.flags.iter_mut().chain(&mut file.segments) {
-            unname(&mut entry.connection, &names);
-        }
+        file.unname(&names);
         Some(file)
+    }
+
+    /// Every refused `name` and `connection` as it is told.
+    fn unname(&mut self, names: &Names) {
+        unname(&mut self.name, "name", names);
+        for (list, entries) in [("flags", &mut self.flags), ("segments", &mut self.segments)] {
+            for (at, entry) in entries.iter_mut().enumerate() {
+                let path = format!("{list}[{at}].connection");
+                unname(&mut entry.connection, &path, names);
+            }
+        }
     }
 
     /// The line of the deepest part of each path (`flags[1].connection`) that the text writes.
@@ -375,10 +383,7 @@ impl SetFile {
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
         let names = ConfigError::read_names(text);
-        unname(&mut file.name, &names);
-        for entry in file.flags.iter_mut().chain(&mut file.segments) {
-            unname(&mut entry.connection, &names);
-        }
+        file.unname(&names);
         Ok(file)
     }
 
@@ -396,7 +401,10 @@ impl SetFile {
     #[must_use]
     pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
         let names = ConfigError::read_names(text);
-        ConfigError::set_file_items::<Entry, 2>(text, ["flags", "segments"]).map(|list| {
+        let lists = ["flags", "segments"];
+        let mut list_names = lists.into_iter();
+        ConfigError::set_file_items::<Entry, 2>(text, lists).map(|list| {
+            let list_name = list_names.next().unwrap_or_default();
             list.into_iter()
                 .map(|(at, mut entry, lost)| {
                     let lost_one = |field: &str| lost.iter().any(|path| path == field);
@@ -411,7 +419,8 @@ impl SetFile {
                     if lost_one("prefix") {
                         entry.prefix = Some("x".to_owned());
                     }
-                    unname(&mut entry.connection, &names);
+                    let path = format!("{list_name}[{at}].connection");
+                    unname(&mut entry.connection, &path, &names);
                     SoundEntry { at, entry, unread }
                 })
                 .collect()
