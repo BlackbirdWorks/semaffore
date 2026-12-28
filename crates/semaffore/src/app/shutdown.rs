@@ -66,7 +66,9 @@ pub const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
 
 /// Whether the last lines have a bound from the start of their wait.
 ///
-/// Only [`super::Program::log_wait`] makes one, so the binary cannot bound the wait of a run that no second signal cut.
+/// Only [`super::Program::log_wait`] makes one, so no plain `bool` can be passed for it. The type holds no more than that:
+/// [`super::Program`] is public, so review holds that the binary passes the wait of its own run and sets no bound of its
+/// own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogWait {
     hard_stop: bool,

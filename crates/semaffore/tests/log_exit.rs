@@ -105,8 +105,8 @@ async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
         exited.is_some() || at_its_end(pid)
     })
     .await;
-    // that it gives the reader all the time it takes is the row of `last_lines_written` with no signal: the binary can
-    // only hand it the `Program::log_wait` of its run
+    // that the reader has all the time it takes is the row of `last_lines_written` with no signal; that `main` passes it
+    // the wait of its own run and sets no bound of its own is held by review, not by a row
     let left = exited.is_some();
     reader.set_read_timeout(Some(test_timeout())).unwrap();
     let mut bytes = Vec::new();
@@ -216,8 +216,10 @@ async fn kill(pid: u32, name: &str) {
         thread.is_some()
     })
     .await;
+    // no fallback to `pid`: a signal sent there may never be handled, and the row would fail without saying why
+    let thread = thread.expect("no thread of the relay waits for events or on a pipe");
     let status = Command::new("kill")
-        .args([format!("-{name}"), thread.unwrap_or(pid).to_string()])
+        .args([format!("-{name}"), thread.to_string()])
         .status()
         .unwrap();
     assert!(status.success(), "kill -{name}");
