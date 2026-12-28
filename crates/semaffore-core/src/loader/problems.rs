@@ -1086,7 +1086,7 @@ impl Loader {
     ) -> bool {
         let none_fresh = had_problem && build.fresh == 0;
         // semaphore `variantOf`: with no file of it read now the flag set file is told once, not file by file
-        if none_fresh {
+        if build.fresh == 0 {
             self.pass.told_whole.insert(def.label.clone());
         }
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
@@ -1210,7 +1210,8 @@ impl Loader {
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass.problems {
             // semaphore `fileProblem`: a flag set that is served lists each of its unusable files by itself
-            let alone = problem.prefix_of.is_none()
+            // an entry that could not be listed is no child: it stays under its flag set file
+            let alone = problem.child
                 && problem
                     .owner
                     .as_ref()
