@@ -2,6 +2,7 @@
 //! `FlagSetDocument::from_yaml`): no panic, no hang, and a file is read to what it says or refused. A crash found by a
 //! run becomes a row of `REGRESSIONS`.
 
+use rstest::rstest;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -198,12 +199,14 @@ fn nested(open: &str, len: usize) -> String {
     open.chars().cycle().take(len).collect()
 }
 
-#[test]
+#[rstest]
+#[case::lists("[")]
+#[case::mappings("{a: ")]
+#[case::block_lists("- ")]
+#[case::explicit_keys("? ")]
 #[cfg_attr(miri, ignore = "too large for Miri")]
-fn a_nesting_of_the_longest_length_is_bounded() {
-    for open in OPENERS {
-        read(format!("flags: {}", nested(open, NESTING_BYTES)));
-    }
+fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
+    read(format!("flags: {}", nested(open, NESTING_BYTES)));
 }
 
 #[test]
