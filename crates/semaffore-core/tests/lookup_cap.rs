@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     Attr, BreakerTuning, CallBound, ConnStates, ConnectionCounts, Parent, Prefetched, SegmentSetup,
     Segments, Span, SpanEnd, SpanKind, Store, Ticker, TimerWaiter, Trace, connection_counts,
@@ -116,67 +117,34 @@ async fn leave(rig: &Rig, segment: &str, id: &str) {
     assert_eq!(now(asked).await, None, "{segment} {id} waits");
 }
 
+// `second`: what the second of two calls at once gives before the store answers any.
+#[rstest]
+#[case::no_cap_by_default(0, None, 2, 0)]
+#[case::under_the_cap(2, None, 2, 0)]
+#[case::over_the_cap(1, Some(REFUSED), 1, 1)]
 #[tokio::test(start_paused = true)]
-async fn the_excess_answers_at_once_while_the_admitted_calls_finish() {
-    struct Case {
-        name: &'static str,
-        limit: usize,
-        /// What the second of two calls at once gives before the store answers any.
-        second: Option<Told>,
-        calls: usize,
-        refused: u64,
+async fn the_excess_answers_at_once_while_the_admitted_calls_finish(
+    #[case] limit: usize,
+    #[case] want_second: Option<Told>,
+    #[case] calls: usize,
+    #[case] refused: u64,
+) {
+    let rig = rig(limit);
+    let mut first = pin!(ask(&rig.segments, "s", "alice"));
+    assert_eq!(now(first.as_mut()).await, None);
+    let mut second = pin!(ask(&rig.segments, "s", "bob"));
+    let early = now(second.as_mut()).await;
+    assert_eq!(early, want_second);
+    rig.store.began(u32::try_from(calls).unwrap()).await;
+    rig.store.gate.add_permits(calls);
+    assert_eq!(first.await, MEMBER);
+    if early.is_none() {
+        assert_eq!(second.await, OTHER);
     }
-    let cases = [
-        Case {
-            name: "no cap by default",
-            limit: 0,
-            second: None,
-            calls: 2,
-            refused: 0,
-        },
-        Case {
-            name: "under the cap",
-            limit: 2,
-            second: None,
-            calls: 2,
-            refused: 0,
-        },
-        Case {
-            name: "over the cap",
-            limit: 1,
-            second: Some(REFUSED),
-            calls: 1,
-            refused: 1,
-        },
-    ];
-    for case in cases {
-        let rig = rig(case.limit);
-        let mut first = pin!(ask(&rig.segments, "s", "alice"));
-        assert_eq!(now(first.as_mut()).await, None, "{}", case.name);
-        let mut second = pin!(ask(&rig.segments, "s", "bob"));
-        let early = now(second.as_mut()).await;
-        assert_eq!(early, case.second, "{}", case.name);
-        rig.store.began(u32::try_from(case.calls).unwrap()).await;
-        rig.store.gate.add_permits(case.calls);
-        assert_eq!(first.await, MEMBER, "{}", case.name);
-        if early.is_none() {
-            assert_eq!(second.await, OTHER, "{}", case.name);
-        }
-        assert_eq!(
-            (rig.store.calls(), rig.refused()),
-            (case.calls, case.refused),
-            "{}",
-            case.name
-        );
-        rig.store.open.store(true, Ordering::SeqCst);
-        // a refusal is not cached, and the place is free again
-        assert_eq!(
-            ask(&rig.segments, "s", "carol").await,
-            OTHER,
-            "{}",
-            case.name
-        );
-    }
+    assert_eq!((rig.store.calls(), rig.refused()), (calls, refused));
+    rig.store.open.store(true, Ordering::SeqCst);
+    // a refusal is not cached, and the place is free again
+    assert_eq!(ask(&rig.segments, "s", "carol").await, OTHER);
 }
 
 #[tokio::test(start_paused = true)]
@@ -205,40 +173,45 @@ async fn the_cap_is_of_the_connection_and_shared_by_the_flag_sets() {
     assert_eq!(rig.counts("d").refused, 0);
 }
 
+/// How the call that holds the place ends.
+#[derive(Clone, Copy)]
+enum End {
+    Answered,
+    Panicked,
+    TimedOut,
+    Cancelled,
+}
+
+#[rstest]
+#[case::answered(End::Answered)]
+#[case::panicked(End::Panicked)]
+#[case::timed_out(End::TimedOut)]
+#[case::cancelled(End::Cancelled)]
 #[tokio::test(start_paused = true)]
-async fn the_place_is_free_when_its_call_is_over() {
-    #[derive(Debug, Clone, Copy)]
-    enum End {
-        Answered,
-        Panicked,
-        TimedOut,
-        Cancelled,
-    }
-    for end in [End::Answered, End::Panicked, End::TimedOut, End::Cancelled] {
-        let rig = rig(1);
-        // the request leaves; the call keeps its place
-        leave(&rig, "s", "alice").await;
-        rig.store.began(1).await;
-        assert_eq!(ask(&rig.segments, "s", "bob").await, REFUSED, "{end:?}");
-        match end {
-            End::Answered => rig.store.gate.add_permits(1),
-            End::Panicked => {
-                rig.store.panics.store(true, Ordering::SeqCst);
-                rig.store.gate.add_permits(1);
-            }
-            // the paused clock passes the bound of the call
-            End::TimedOut => {}
-            End::Cancelled => rig.states.end_calls().await,
+async fn the_place_is_free_when_its_call_is_over(#[case] end: End) {
+    let rig = rig(1);
+    // the request leaves; the call keeps its place
+    leave(&rig, "s", "alice").await;
+    rig.store.began(1).await;
+    assert_eq!(ask(&rig.segments, "s", "bob").await, REFUSED);
+    match end {
+        End::Answered => rig.store.gate.add_permits(1),
+        End::Panicked => {
+            rig.store.panics.store(true, Ordering::SeqCst);
+            rig.store.gate.add_permits(1);
         }
-        if !matches!(end, End::Cancelled) {
-            rig.states.calls_ended().await;
-        }
-        rig.store.panics.store(false, Ordering::SeqCst);
-        rig.store.open.store(true, Ordering::SeqCst);
-        // after `end_calls` a call is ended before it reaches the store, but it was let through
-        let _ = ask(&rig.segments, "s", "carol").await;
-        assert_eq!(rig.refused(), 1, "{end:?}");
+        // the paused clock passes the bound of the call
+        End::TimedOut => {}
+        End::Cancelled => rig.states.end_calls().await,
     }
+    if !matches!(end, End::Cancelled) {
+        rig.states.calls_ended().await;
+    }
+    rig.store.panics.store(false, Ordering::SeqCst);
+    rig.store.open.store(true, Ordering::SeqCst);
+    // after `end_calls` a call is ended before it reaches the store, but it was let through
+    let _ = ask(&rig.segments, "s", "carol").await;
+    assert_eq!(rig.refused(), 1);
 }
 
 #[tokio::test(start_paused = true)]
