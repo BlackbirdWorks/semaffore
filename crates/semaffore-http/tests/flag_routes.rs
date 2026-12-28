@@ -463,7 +463,11 @@ fn deep() -> Vec<u8> {
 #[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
 #[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
 #[case::deep_nesting(&deep(), None)]
-fn the_list_is_read_as_semaphore_reads_it(#[case] body: &[u8], #[case] want: Option<&[&str]>) {
+fn the_list_is_read_as_semaphore_reads_it(
+    #[case] body: &[u8],
+    // the list the body holds; none for one that is refused
+    #[case] want: Option<&[&str]>,
+) {
     let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
     assert_eq!(decode_flag_list(body).ok(), want);
 }

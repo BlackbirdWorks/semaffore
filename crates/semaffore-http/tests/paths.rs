@@ -91,7 +91,9 @@ where
 #[case::a_double_slash_and_a_trailing_slash("POST", "//ofrep/v1/evaluate/flags/", 404, 404, 404)]
 #[case::a_trailing_slash_after_a_flag("POST", "/ofrep/v1/evaluate/flags/a/", 404, 404, 404)]
 #[case::an_encoded_slash("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404)]
+// a dot segment at the end leaves no slash
 #[case::two_dots_at_the_end("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401)]
+// found by fuzzing: the cleaned path is the single route, whatever its key holds
 #[case::a_flag_key_of_quotes_and_a_dot(
     "POST",
     "/ofrep/v1/evaluate/flags/\"currentDateTime\"/.",
@@ -113,6 +115,7 @@ where
     401,
     401
 )]
+// decoded once: what is left is no name of a route
 #[case::an_escaped_percent_sign("GET", "/%2568ealth", 404, 404, 404)]
 #[case::two_percent_signs("GET", "/%%368ealth", 404, 404, 404)]
 #[tokio::test]

@@ -743,8 +743,8 @@ mod rows {
 
     /// Only the whole preface of HTTP/2 is HTTP/2: a request whose method is `PRI` is served as HTTP/1.1, and the write
     /// limit holds on for what the connection asks next.
-
     #[rstest]
+    // h2c, streams on the listener, the write limit that holds there
     #[case::with_streams(false, true, STREAM_WRITE_TIMEOUT)]
     #[case::h2c_with_streams(true, true, STREAM_WRITE_TIMEOUT)]
     #[case::without_streams(false, false, WRITE_TIMEOUT)]
