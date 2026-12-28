@@ -163,8 +163,10 @@ impl Bindings {
                 }
             }
             for snap in holder.snapshots.values() {
-                if self.sampled.insert(Arc::as_ptr(snap).addr())
-                    && let Some(set) = (**snap.members.load()).as_ref()
+                // by the members held: the old and the new content of a file share a set that did not change
+                let members = snap.members.load();
+                if let Some(set) = (**members).as_ref()
+                    && self.sampled.insert(Arc::as_ptr(&members).addr())
                 {
                     self.held_members = self.held_members.saturating_add(set.len());
                 }

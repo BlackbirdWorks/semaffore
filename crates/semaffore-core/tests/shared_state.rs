@@ -623,6 +623,22 @@ async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice()
     assert_eq!(bindings.held_members(), 3);
 }
 
+/// A segments file that changed hands the unchanged set on to its new content: flag sets that hold the old and the
+/// new content at once hold its members once.
+#[tokio::test]
+async fn a_set_that_old_and_new_content_of_a_file_share_is_counted_once() {
+    let rig = rig();
+    let before = "segments:\n  - {name: snap, connection: v, mode: snapshot}\n";
+    let after =
+        "segments:\n  - {name: snap, connection: v, mode: snapshot}\n  - {name: s, members: [x]}\n";
+    let old = flag_set(&rig.setup, before).await;
+    let new = flag_set(&rig.setup, after).await;
+    let mut bindings = Bindings::default();
+    bindings.add(&old);
+    bindings.add(&new);
+    assert_eq!(bindings.held_members(), 1);
+}
+
 #[tokio::test]
 async fn the_written_members_of_a_skipped_definition_are_not_held() {
     let rig = rig();
