@@ -371,7 +371,9 @@ impl ValkeyStore {
         call: Call<'_>,
         via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
-        let Call { trace, deadline } = call;
+        let Call {
+            trace, deadline, ..
+        } = call;
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
@@ -491,7 +493,12 @@ impl ValkeyStore {
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
-        let call = Call { trace, deadline };
+        let node_down = AtomicBool::new(false);
+        let call = Call {
+            trace,
+            deadline,
+            node_down: &node_down,
+        };
         if self.phases.refuses_at_once(now) {
             self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
             return Err(self.not_connected(trace));
@@ -532,6 +539,9 @@ impl ValkeyStore {
             self.plain_groups(commands, plain, call)
         );
         answers.extend(rest);
+        if node_down.load(Ordering::Relaxed) {
+            self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
+        }
         merge_groups(commands.len(), answers)
     }
 
@@ -558,6 +568,7 @@ impl ValkeyStore {
     async fn group(&self, commands: &[Command], indexes: Vec<usize>, call: Call<'_>) -> Group {
         let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
         let owner = self.owner_of(&chosen);
+        call.note_down(owner.as_deref());
         let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
         let answer = self.batch_retry(&chosen, false, call, via).await;
         (indexes, answer)
@@ -639,6 +650,7 @@ impl ValkeyStore {
             let held = nodes.iter_mut().find(
                 |(known, _)| matches!((known, &owner), (Some(a), Some(b)) if Arc::ptr_eq(a, b)),
             );
+            call.note_down(owner.as_deref());
             match held {
                 Some((_, list)) => list.extend(indexes),
                 None => nodes.push((owner, indexes)),
@@ -1390,6 +1402,16 @@ struct Call<'a> {
     trace: &'a Trace,
     /// The one deadline of the call.
     deadline: Instant,
+    /// Set when a node is known to be down, being dialled: its commands are refused at once.
+    node_down: &'a AtomicBool,
+}
+
+impl Call<'_> {
+    fn note_down(self, owner: Option<&Shard<GlideNode>>) {
+        if owner.is_some_and(Shard::is_down) {
+            self.node_down.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The places of the plain commands that one node is asked, and the node when it is known.
