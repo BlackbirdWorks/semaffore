@@ -54,12 +54,21 @@ pub struct Serves {
 /// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
 /// # Ok::<(), yaml_serde::Error>(())
 /// ```
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct ClientBlock {
     values: BTreeMap<String, Value>,
     /// The keys in the order of the file: a key that is not told is named by its place.
     written: Vec<String>,
 }
+
+/// As Go compares a map: the order of the keys is no part of what the block says.
+impl PartialEq for ClientBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl Eq for ClientBlock {}
 
 impl ClientBlock {
     /// The place of `key` in the block as written, from 1.

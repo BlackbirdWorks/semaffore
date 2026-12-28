@@ -707,7 +707,7 @@ fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
 /// exporter takes usage records only.
 fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     for (name, exporter) in &boot.exporters {
-        let path = format!("exporters.{}", boot.names.exporter(name));
+        let path = format!("exporters.{name}");
         if exporter.connection.as_deref().is_none_or(str::is_empty) {
             errs.push(invalid(
                 format!("{path}.connection"),
@@ -944,7 +944,7 @@ impl Bootstrap {
     /// The sections that are checked by value, after the typed read.
     pub(crate) fn validate_sections(&self, errs: &mut Vec<ConfigError>) {
         for (name, connection) in &self.connections {
-            connection.check(&self.names.connection(name), errs);
+            connection.check(name, errs);
         }
         if let Some(flags) = &self.flags {
             default_flag_set(flags, errs);

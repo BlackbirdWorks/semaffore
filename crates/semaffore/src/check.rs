@@ -343,10 +343,15 @@ async fn refused_findings(
             told.text = checked.written(&told.text);
         }
     }
+    // the lines below name what the file holds as written; a refused name is hidden in them as in the faults
+    for told in &mut beside {
+        told.text = part.told(&told.text);
+    }
     // a key that is refused is not told as ignored too
     beside.retain(|told| !refused_and_ignored(told, &found));
     found.extend(beside);
     found.extend(default_admin_key(&file, part));
+    let shown = part;
     let folder_given = arguments.folder.is_some() || !arguments.connection_folders.is_empty();
     let (part, skipped, keyed) = readable(&checked, part);
     for text in unchecked(&checked.lost, skipped, folder_given) {
@@ -360,13 +365,17 @@ async fn refused_findings(
     match folders(&part, arguments, &checked.lost) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for told in folder_findings(&file, &part, &folders).await {
+            for mut told in folder_findings(&file, &part, &folders).await {
+                told.text = shown.told(&told.text);
                 if !found.contains(&told) {
                     found.push(told);
                 }
             }
         }
         Err((severity, text)) => found.push(finding(severity, &file, text)),
+    }
+    for told in &mut found {
+        told.text = shown.told(&told.text);
     }
     found
 }
@@ -510,11 +519,11 @@ async fn bootstrap_faults(
         let wired = wire::offline_faults(part).await;
         let wired: Vec<String> = wired
             .into_iter()
-            .filter(|fault| !repeats(fault, &faults, &checked.lost))
+            .filter(|fault| !repeats(fault, &faults, &checked.lost, part))
             .filter(|fault| !on_unread_connection(fault, part, &checked.lost))
             .flat_map(|fault| {
                 let report = checked.written(&RunError::from(fault).report());
-                lines_told(text, &report)
+                lines_told(text, &part.told(&report))
             })
             .collect();
         for line in wired {
@@ -537,9 +546,13 @@ fn on_unread_connection(fault: &wire::WireError, part: &Bootstrap, lost: &[Strin
 }
 
 /// Is a refusal of the wiring already told by a rule of the file, or of a value that does not decode? Only the field it
-/// is about counts: another fault of the same connection is no reason to leave it out.
-fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
-    let named = |place: String| told.iter().any(|line| line.contains(&place));
+/// is about counts: another fault of the same connection is no reason to leave it out. The lines of `told` show a
+/// refused name as `part` hides it, and `lost` holds it as written.
+fn repeats(fault: &wire::WireError, told: &[String], lost: &[String], part: &Bootstrap) -> bool {
+    let named = |place: String| {
+        let place = part.told(&place);
+        told.iter().any(|line| line.contains(&place))
+    };
     let of = |name: &str, field: &str| {
         let path = format!("connections.{name}.{field}");
         lost.iter().any(|at| at.starts_with(&path)) || named(path)

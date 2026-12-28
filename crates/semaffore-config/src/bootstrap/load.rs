@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
-use crate::{Names, UNWRITTEN, shown_chosen};
+use crate::{Names, UNWRITTEN, replace_name, shown_chosen};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -111,14 +111,13 @@ impl Bootstrap {
         let Tolerant {
             value,
             faults,
-            mut lost,
+            lost,
             places,
             cut,
         } = read;
         // the rules are judged on a reading where what is refused still counts as written
         let standing = ConfigError::read_tolerant::<Self, AnyKeys>(text, true).0;
         let (standing, rule_places) = (standing.value, standing.places);
-        lost.extend(refused_paths(&faults));
         let tree = raw.map(|AnyKeys(tree)| tree);
         let mut errs: Vec<ConfigError> = Vec::new();
         if let Some(tree) = &tree {
@@ -199,7 +198,7 @@ impl Bootstrap {
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
-        parsed.names_as_told();
+        let rules = rules.into_iter().map(|line| parsed.told(&line)).collect();
         Checked {
             faults,
             rules,
@@ -236,44 +235,47 @@ impl Bootstrap {
         errs.extend(found.into_iter().filter(|e| !told.contains(&e.to_string())));
     }
 
-    /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can
-    /// hold `password:value` as a name, and what a check says of the rest of such a file names its connections.
-    fn names_as_told(&mut self) {
-        fn renamed<T>(map: &mut BTreeMap<String, T>, told: &BTreeMap<String, String>) {
-            *map = std::mem::take(map)
-                .into_iter()
-                .map(|(name, value)| (told.get(&name).cloned().unwrap_or(name), value))
-                .collect();
-        }
-        let flags = self.flags.iter_mut();
-        let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
-        let sets = self.flag_sets.iter_mut();
-        let sources = sets.flat_map(|sets| sets.sources.iter_mut());
-        let exporters = self.exporters.values_mut();
-        let used =
-            exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
-        let mut references: Vec<&mut String> = entries
-            .map(|entry| &mut entry.connection)
-            .chain(sources.map(|source| &mut source.connection))
-            .chain(used)
+    /// `text`, made of a reading of this file, as it may be shown: every name of a connection or an exporter that the
+    /// schema refuses and that looks like a secret, and every such reference to one, is replaced by its place and length.
+    /// For what is shown only: the file that was read keeps every name as written, so nothing is matched against the
+    /// answer but another shown text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nconnections:\n  My Files: {type: file, path: .}\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// let part = checked.part.expect("a mapping");
+    /// assert_eq!(part.told("connections.My Files: x"), "connections.key 1 of the block (8 characters): x");
+    /// ```
+    #[must_use]
+    pub fn told(&self, text: &str) -> String {
+        let connections = self
+            .connections
+            .keys()
+            .chain(self.unusable_connections.keys())
+            .map(String::as_str)
+            .chain(self.connection_refs().map(|(_, name)| name))
+            .map(|name| (name, self.names.connection(name)));
+        let exporters = self
+            .exporters
+            .keys()
+            .map(|name| (name.as_str(), self.names.exporter(name)));
+        let mut hidden: Vec<(&str, String)> = connections
+            .chain(exporters)
+            .filter(|(name, shown)| !name.is_empty() && name != shown)
             .collect();
-        let names = self.names.clone();
-        let told = told_apart(
-            |name| names.connection(name),
-            self.connections
-                .keys()
-                .chain(self.unusable_connections.keys())
-                .chain(references.iter().map(|name| &**name)),
-        );
-        renamed(&mut self.connections, &told);
-        renamed(&mut self.unusable_connections, &told);
-        for name in &mut references {
-            if let Some(shown) = told.get(name.as_str()) {
-                name.clone_from(shown);
-            }
-        }
-        let told = told_apart(|name| names.exporter(name), self.exporters.keys());
-        renamed(&mut self.exporters, &told);
+        // the longest first: a name can hold another one
+        hidden.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        hidden
+            .into_iter()
+            .fold(text.to_owned(), |text, (name, shown)| {
+                // a text that quotes a name escapes it
+                let quoted = name.escape_debug().to_string();
+                replace_name(&replace_name(&text, name, &shown), &quoted, &shown)
+            })
     }
 
     /// The broken rules of what is written together, of a reading where every refused value has a stand-in: the other
@@ -372,16 +374,12 @@ impl Bootstrap {
                 )
             })
         });
-        let names = &self.names;
-        let exporters = self.exporters.iter().flat_map(move |(name, exporter)| {
+        let exporters = self.exporters.iter().flat_map(|(name, exporter)| {
             let own = exporter.connection.iter().map(|c| ("connection", c));
             let read = exporter.read_connection.iter().filter(|c| !c.is_empty());
             own.chain(read.map(|c| ("readConnection", c)))
                 .map(move |(key, connection)| {
-                    (
-                        format!("exporters.{}.{key}", names.exporter(name)),
-                        connection.as_str(),
-                    )
+                    (format!("exporters.{name}.{key}"), connection.as_str())
                 })
         });
         block.chain(sets).chain(exporters)
@@ -402,7 +400,7 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
-            connection.check_declared(&self.names.connection(name), &mut errs, &mut refused);
+            connection.check_declared(name, &mut errs, &mut refused);
         }
         for (_, connection) in self.connection_refs() {
             if !known(connection) {
@@ -496,7 +494,7 @@ impl Bootstrap {
             if let Some(connection) = self.connections.get(&source.connection) {
                 let entry = SourceEntry {
                     base: &base,
-                    connection: &self.names.connection(&source.connection),
+                    connection: &source.connection,
                     key,
                     prefix,
                 };
@@ -653,8 +651,6 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
-/// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
 /// The connections that the file declares, one whose settings are refused too.
 fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
     tree.and_then(|tree| IgnoredKey::get(tree, "connections"))
@@ -665,6 +661,8 @@ fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
         .collect()
 }
 
+/// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
+/// A refused name is told as [`shown_key`](crate::shown_key) allows: a secret can be written where a name belongs.
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
     ConfigError::collect(bad_names(root))
 }
@@ -715,12 +713,7 @@ fn unusable_used(root: &Value) -> Vec<ConfigError> {
     Connection::unusable(root)
         .into_iter()
         .filter(|(name, _)| used.contains(&name.as_str()))
-        .map(|(name, kind)| {
-            ConfigError::not_supported(format!(
-                "connections.{}.type: {kind}",
-                Names::of(root).connection(&name)
-            ))
-        })
+        .map(|(name, kind)| ConfigError::not_supported(format!("connections.{name}.type: {kind}")))
         .collect()
 }
 
@@ -755,55 +748,6 @@ impl Checked {
     pub fn written(&self, path: &str) -> String {
         written_places(path, &self.places)
     }
-}
-
-/// Each of `names` as it may be told ([`Names`]), two of them never alike: they are the keys of the checked
-/// part. A name that is told whole keeps itself, another one that is cut to the same text gets a number.
-fn told_apart<'a>(
-    show: impl Fn(&str) -> String,
-    names: impl Iterator<Item = &'a String>,
-) -> BTreeMap<String, String> {
-    let names: BTreeSet<&String> = names.collect();
-    let mut taken: BTreeSet<String> = names
-        .iter()
-        .filter(|name| show(name) == ***name)
-        .map(|name| (*name).clone())
-        .collect();
-    names
-        .into_iter()
-        .map(|name| {
-            let shown = show(name);
-            if shown == *name {
-                return (name.clone(), shown);
-            }
-            let mut told = shown.clone();
-            let mut number = 1_usize;
-            while !taken.insert(told.clone()) {
-                number = number.saturating_add(1);
-                told = format!("{shown} ({number})");
-            }
-            (name.clone(), told)
-        })
-        .collect()
-}
-
-/// The key paths of the fields that `faults` tell as missing.
-fn refused_paths(faults: &[String]) -> Vec<String> {
-    faults
-        .iter()
-        .filter_map(|fault| {
-            let fault = fault.strip_prefix("yaml: ").unwrap_or(fault);
-            let (path, what) = fault.split_once(": ")?;
-            if path.contains(' ') {
-                return None;
-            }
-            let (field, _) = what
-                .strip_prefix("missing field `")
-                .and_then(|rest| rest.split_once('`'))?;
-            // the reader places the list of a `sentinel` block at its connection, whose own list is written
-            (field != "addresses").then(|| format!("{path}.{field}"))
-        })
-        .collect()
 }
 
 /// Is `path` the key path `part` or below it?

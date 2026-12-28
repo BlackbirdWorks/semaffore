@@ -20,8 +20,11 @@ impl<'de> Deserialize<'de> for Unread {
     }
 }
 
-/// The path of an ignored key. It holds names of the file, never a value: each name is held only up to its first `:`, at
-/// most 64 characters of it, without control characters.
+/// The path of an ignored key.
+///
+/// It holds names of the file, never a value: connection and exporter names as written (a
+/// text of a refused file is shown through [`Bootstrap::told`](crate::Bootstrap::told)), a key of a `client` block as
+/// [`shown_key`](crate::shown_key) allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IgnoredKey {
     /// A key of a fixed place.
@@ -136,7 +139,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .ignored_keys()
                 .into_iter()
                 .map(|key| IgnoredKey::Connection {
-                    name: file.names.connection(name),
+                    name: name.clone(),
                     key,
                 }),
         );
@@ -148,7 +151,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .keys()
                 .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
-                    name: file.names.connection(name),
+                    name: name.clone(),
                     key: shown_key(key, client.position(key)),
                 }),
         );
@@ -158,7 +161,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 /// The exporters of a kind with no adapter, and the keys of the served ones that nothing acts on.
 fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     let whole = |name: &str| IgnoredKey::Exporter {
-        name: file.names.exporter(name),
+        name: name.to_owned(),
         key: None,
     };
     out.extend(
@@ -184,7 +187,7 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         ] {
             if set {
                 out.push(IgnoredKey::Exporter {
-                    name: file.names.exporter(name),
+                    name: name.clone(),
                     key: Some(key),
                 });
             }

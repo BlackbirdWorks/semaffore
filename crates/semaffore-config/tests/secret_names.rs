@@ -6,7 +6,9 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::*;
 use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, looks_like_secret, schema, shown_header_name};
+use semaffore_config::{
+    Bootstrap, Overrides, looks_like_secret, schema, shown_header_name, valid_name,
+};
 
 // Secret-looking names are kept encoded.
 const UUID: &str = "M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm";
@@ -84,6 +86,42 @@ fn every_key_the_relay_knows_is_told() {
     assert_eq!(keys, Vec::<&str>::new());
 }
 
+/// A key that is taken out for being written twice keeps its place, and the keys after it keep theirs.
+#[test]
+fn places_are_those_of_the_file_when_a_key_is_written_twice() {
+    let (first, after) = (decoded(SPACED), decoded(USER_AT_HOST));
+    let yaml = format!(
+        "version: 2\nflags: {{sources: [], \"{first}\": 1, \"{first}\": 2, \"{after}\": 3}}\n"
+    );
+    let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
+    let told = format!("{:?} {:?}", checked.faults, checked.rules);
+    for (place, name) in [(3, &first), (4, &after)] {
+        let want = format!("key {place} of the block ({} characters)", name.len());
+        assert!(told.contains(&want), "{want} in {told}");
+    }
+}
+
+/// What is not read is listed under the names as written, so it is matched; only what is shown hides a name.
+#[test]
+fn what_is_not_read_is_listed_under_the_name_as_written() {
+    let name = decoded(SPACED);
+    let yaml = format!(
+        "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
+    );
+    let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
+    let lost = [
+        format!("connections.{name}.database"),
+        format!("connections.{name}.masterName"),
+    ];
+    for path in &lost {
+        assert!(checked.lost.contains(path), "{path} in {:?}", checked.lost);
+    }
+    let part = checked.part.expect("a mapping");
+    assert!(part.connections.contains_key(&name));
+    let told = format!("{:?} {:?}", checked.faults, checked.rules);
+    assert!(!told.contains(&name), "{told}");
+}
+
 proptest! {
     #[test]
     fn no_piece_of_a_secret_shaped_name_is_told(
@@ -95,6 +133,8 @@ proptest! {
             1 => format!("version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{\"{name}\": x}}}}\n"),
             _ => format!("version: 2\nconnections:\n  \"{name}\": {{type: file, path: .}}\n"),
         };
+        // a connection name the schema accepts is told whole
+        prop_assume!(place != 2 || !valid_name(&name));
         let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
         let started = Bootstrap::from_yaml_with(&yaml, &Overrides::default())
             .map_or_else(|error| format!("{error} {error:?}"), |read| format!("{read:?}"));

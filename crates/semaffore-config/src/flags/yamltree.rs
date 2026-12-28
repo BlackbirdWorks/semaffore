@@ -362,6 +362,8 @@ pub(super) struct Tree {
     skipped: BTreeSet<Id>,
     /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
     repeats: bool,
+    /// The place each key had in a mapping that a repeated key was taken out of.
+    written_at: HashMap<Id, usize>,
 }
 
 /// One step of the path from the root to the node being read.
@@ -648,6 +650,7 @@ impl Tree {
             schema: None,
             skipped: BTreeSet::new(),
             repeats: false,
+            written_at: HashMap::new(),
         }
     }
 
@@ -705,6 +708,9 @@ impl Tree {
 
     /// The place of the key node `key` in the mapping that holds it, from 1.
     fn position_of(&self, key: Id) -> Option<usize> {
+        if let Some(at) = self.written_at.get(&key) {
+            return Some(*at);
+        }
         self.nodes.iter().find_map(|node| match node {
             Node::Map(pairs, _) => {
                 let at = pairs.iter().position(|(one, _)| *one == key)?;
@@ -1828,16 +1834,6 @@ impl Tree {
     }
 }
 
-/// Each key of `path` as [`shown_chosen`] allows.
-fn shown_keys(path: &mut [PathStep]) {
-    for step in path {
-        if let PathStep::Key(key) = step {
-            // every step of a fault's path is a mapping that was gone into: a setting, or a name the owner chose
-            *key = shown_chosen(key, None);
-        }
-    }
-}
-
 /// Whether the file of `schema` holds API keys beside its names.
 fn beside_keys(schema: &schema::Node) -> bool {
     std::ptr::eq(schema, schema::SET_FILE) || std::ptr::eq(schema, schema::FLAG_SET_DOCUMENT)
@@ -1845,13 +1841,18 @@ fn beside_keys(schema: &schema::Node) -> bool {
 
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
 fn told_fault(
+    tree: &Tree,
     mut marked: Marked,
     bootstrap: bool,
     schema: Option<&'static schema::Node>,
 ) -> ConfigError {
+    // where the schema ends, judged on the keys as written
+    let kept = schema.map_or(marked.path.len(), |root| {
+        root.told(marked.path.iter().rev().map(PathStep::step))
+    });
     // names of the bootstrap file and of a flag set file can hold a secret; flag keys keep their `:`
     if bootstrap || schema.is_some_and(beside_keys) {
-        shown_keys(&mut marked.path);
+        tree.show_keys(&mut marked.path);
     }
     // a reason of the tree itself is about the document, not about a value that does not fit
     let fault = match &marked.error {
@@ -1861,9 +1862,6 @@ fn told_fault(
     };
     let mut message = path_text(&marked.path);
     let mut told = YamlError::told(&message, &marked.error.to_string());
-    let kept = schema.map_or(marked.path.len(), |root| {
-        root.told(marked.path.iter().rev().map(PathStep::step))
-    });
     if kept < marked.path.len() {
         // innermost first: what is kept is the tail
         message = path_text(
@@ -1887,6 +1885,42 @@ fn told_fault(
 }
 
 impl Tree {
+    /// Each key of the path of a fault, innermost first, as it may be told. Of the bootstrap file the name of a
+    /// connection or an exporter is told as [`shown_chosen`] allows, every other key as [`shown_key`] does. For a text
+    /// only: what is matched keeps the keys as written.
+    fn show_keys(&self, path: &mut [PathStep]) {
+        let block = match path.last() {
+            Some(PathStep::Key(block)) if self.bootstrap && is_named(block) => Some(block.clone()),
+            _ => None,
+        };
+        let name_at = path.len().checked_sub(2);
+        for (at, step) in path.iter_mut().enumerate() {
+            if let PathStep::Key(key) = step {
+                *key = match &block {
+                    Some(block) if Some(at) == name_at => {
+                        shown_chosen(key, self.place_of_name(block, key))
+                    }
+                    _ => shown_key(key, None),
+                };
+            }
+        }
+    }
+
+    /// The place of the entry `name` of the block `block` of the file itself, from 1.
+    fn place_of_name(&self, block: &str, name: &str) -> Option<usize> {
+        let entry = |id: Id, wanted: &str| {
+            match self.nodes.get(self.target(id)) {
+            Some(Node::Map(pairs, _)) => pairs.iter().find(|(key, _)| {
+                matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == wanted)
+            }),
+            _ => None,
+        }
+        };
+        let (_, value) = entry(self.root?, block)?;
+        let (key, _) = entry(*value, name)?;
+        self.position_of(*key)
+    }
+
     /// The line of what each `(flag, path)` names (`targeting[2]`, `defaultRule`, `scheduledRollout[0]`): the deepest
     /// part of it that the file writes. A list item that is null is no rule, so it is not counted.
     pub(super) fn lines_of<'a>(
@@ -2119,7 +2153,7 @@ pub(super) fn after_repeats(
         let (from, under) = above
             .and_then(|at| reached.get(at).copied())
             .unwrap_or((Some(ignored), false));
-        let at = from.and_then(|from| from.below.get(&tree.step_name(step, repeats.hidden)));
+        let at = from.and_then(|from| from.below.get(&tree.step_name(step)));
         reached.push((at, under || at.is_some_and(|at| at.ends)));
     }
     repeats
@@ -2153,7 +2187,7 @@ impl Tree {
         let notes = self.notes.borrow();
         for below in &notes.all {
             let above = part.path.iter().rev().cloned();
-            ignored.add(above.chain(below.iter().map(|step| self.step_name(*step, false))));
+            ignored.add(above.chain(below.iter().map(|step| self.step_name(*step))));
         }
     }
 
@@ -2186,6 +2220,7 @@ impl Tree {
                 Some(Node::Map(pairs, _)) => {
                     let mut written = BTreeSet::new();
                     let mut kept = Vec::with_capacity(pairs.len());
+                    let mut removed = false;
                     for (key, value) in pairs {
                         let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(*key)) else {
                             kept.push((*key, *value));
@@ -2195,10 +2230,18 @@ impl Tree {
                             kept.push((*key, *value));
                             inner.push((*value, Some(steps.len())));
                             steps.push((above, Step::Key(*key)));
-                        } else if found.len() == cap {
-                            past = past.saturating_add(1);
                         } else {
-                            found.push((above, *key));
+                            removed = true;
+                            if found.len() == cap {
+                                past = past.saturating_add(1);
+                            } else {
+                                found.push((above, *key));
+                            }
+                        }
+                    }
+                    if removed {
+                        for (at, (key, _)) in (1_usize..).zip(pairs) {
+                            self.written_at.entry(*key).or_insert(at);
                         }
                     }
                     if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
@@ -2251,19 +2294,15 @@ impl Tree {
         told
     }
 
-    /// A step of a path as it may be told.
-    fn step_name(&self, step: Step, hidden: bool) -> PathStep {
+    /// A step of a path as written.
+    fn step_name(&self, step: Step) -> PathStep {
         match step {
             Step::Index(at) => PathStep::Index(at),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
                     return PathStep::Key(String::new());
                 };
-                PathStep::Key(if hidden {
-                    shown_chosen(&scalar.text, self.position_of(key))
-                } else {
-                    scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
-                })
+                PathStep::Key(scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect())
             }
         }
     }
@@ -2273,18 +2312,18 @@ impl Tree {
         &self,
         steps: &[(Option<usize>, Step)],
         mut above: Option<usize>,
-        hidden: bool,
     ) -> Vec<PathStep> {
         let mut path = Vec::new();
         while let Some(&(parent, step)) = above.and_then(|at| steps.get(at)) {
-            path.push(self.step_name(step, hidden));
+            path.push(self.step_name(step));
             above = parent;
         }
         path
     }
 
     /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
-    /// that the schema of the document does not let be told, and whether one was cut.
+    /// that the schema of the document does not let be told, and whether one was cut. With `hidden`, for a file that
+    /// can hold a secret where a key stands, its keys are shown only as they may be.
     fn path_of(
         &self,
         steps: &[(Option<usize>, Step)],
@@ -2292,24 +2331,56 @@ impl Tree {
         (key, hidden): (Id, bool),
     ) -> (String, bool) {
         let hidden = hidden || self.schema.is_some_and(beside_keys);
-        let own = match self.nodes.get(self.target(key)) {
-            // the key itself is refused, so it is told as an unknown one
-            Some(Node::Scalar(scalar)) if hidden => {
-                PathStep::Key(shown_key(&scalar.text, self.position_of(key)))
-            }
-            _ => self.step_name(Step::Key(key), hidden),
-        };
-        let mut path = vec![own];
-        path.extend(self.steps_above(steps, above, hidden));
+        let mut path = vec![self.step_name(Step::Key(key))];
+        path.extend(self.steps_above(steps, above));
+        // where the schema ends, judged on the keys as written
         let kept = self.schema.map_or(path.len(), |root| {
             root.told(path.iter().rev().map(PathStep::step))
         });
         let cut = kept < path.len();
+        self.show_repeated(&mut path, key, hidden);
         let kept = path.split_off(path.len().saturating_sub(kept));
         let mut shown = String::new();
         push_capped(&mut shown, &path_text(&kept));
         (shown, cut)
     }
+
+    /// The keys of the path of the repeated key `key`, innermost first, as they may be told. A name the file accepts
+    /// (a connection, an exporter, a flag, a variation) is told whole; a setting that looks like a secret is not.
+    fn show_repeated(&self, path: &mut [PathStep], key: Id, hidden: bool) {
+        let named = self.schema.is_some_and(|root| {
+            let above = path.iter().skip(1).rev().map(PathStep::step);
+            let mut at = Some(root);
+            for step in above {
+                at = at.and_then(|node| node.below(step));
+            }
+            matches!(at, Some(schema::Node::Map(_)))
+        });
+        let accepted = named && !hidden;
+        let own_is_name = self.bootstrap
+            && path.len() == 2
+            && matches!(path.last(), Some(PathStep::Key(block)) if is_named(block));
+        if hidden {
+            self.show_keys(path);
+        }
+        // the key itself is told with its place
+        if let (Some(PathStep::Key(own)), Some(Node::Scalar(scalar))) =
+            (path.first_mut(), self.nodes.get(self.target(key)))
+            && !accepted
+        {
+            let at = self.position_of(key);
+            *own = if own_is_name {
+                shown_chosen(&scalar.text, at)
+            } else {
+                shown_key(&scalar.text, at)
+            };
+        }
+    }
+}
+
+/// Is `block` one whose entries the owner names?
+fn is_named(block: &str) -> bool {
+    block == "connections" || block == "exporters"
 }
 
 impl ConfigError {
@@ -2350,8 +2421,9 @@ impl ConfigError {
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader)
-                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, tree.schema))
+                T::deserialize(reader).map_err(|error| {
+                    told_fault(&tree, error.at(at).marked(), bootstrap, tree.schema)
+                })
             })
             .transpose()
     }
@@ -2374,7 +2446,7 @@ impl ConfigError {
             more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
         });
         let told = judged.faults.into_iter();
-        faults.extend(told.map(|marked| told_fault(marked, false, tree.schema).to_string()));
+        faults.extend(told.map(|marked| told_fault(&tree, marked, false, tree.schema).to_string()));
         faults.extend(more);
         faults
     }

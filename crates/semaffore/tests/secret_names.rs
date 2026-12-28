@@ -39,12 +39,22 @@ fn as_connection_name(name: &str) -> String {
 
 /// Everything the start and `check` say of the bootstrap file `yaml`, and of the flag set file when there is one.
 fn told(yaml: &str, set_file: Option<&str>) -> [String; 2] {
+    told_with(yaml, set_file, &[])
+}
+
+/// As [`told`], with more `files` in the folder.
+fn told_with(yaml: &str, set_file: Option<&str>, files: &[(&str, &str)]) -> [String; 2] {
     let dir = tempfile::tempdir().expect("a folder");
     let bootstrap = dir.path().join("bootstrap.yaml");
     std::fs::write(&bootstrap, yaml).expect("written");
     std::fs::create_dir(dir.path().join("sets")).expect("created");
     if let Some(text) = set_file {
         std::fs::write(dir.path().join("sets/one.yaml"), text).expect("written");
+    }
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("created");
+        std::fs::write(path, text).expect("written");
     }
     let run = |arguments: &[&std::ffi::OsStr]| {
         let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
@@ -114,4 +124,86 @@ fn a_typo_is_still_named(#[case] file: fn(&str) -> String, #[case] name: &str) {
     for output in told(&file(name), None) {
         assert!(output.contains(name), "{name} in {output}");
     }
+}
+
+/// A connection of a kind that is not dialled by a check, under `name`: the lines of a check name it.
+fn as_valkey_name(name: &str) -> String {
+    format!(
+        "version: 2\n{FILES}  \"{name}\": {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\n{SOURCES}"
+    )
+}
+
+#[rstest]
+#[case::a_user_and_a_host(USER_AT_HOST)]
+#[case::base64(BASE64)]
+fn a_refused_connection_name_is_not_told_by_a_line_that_names_the_connection(
+    #[case] encoded: &str,
+) {
+    let name = decoded(encoded);
+    for output in told(&as_valkey_name(&name), None) {
+        assert_hidden(&output, &name, "key 2");
+    }
+}
+
+/// A name the schema accepts is one the owner chose: `check` reads its folder and tells it whole.
+#[rstest]
+#[case::of_41_characters("flags-production-eu-west-1-primary-bucket".to_owned())]
+#[case::of_63_characters(format!("c{}", "-x".repeat(31)))]
+#[case::with_a_run_of_hex_digits(format!("cache-{}", "ab".repeat(8)))]
+fn the_files_of_an_accepted_connection_name_are_checked(#[case] name: String) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let bootstrap = dir.path().join("bootstrap.yaml");
+    // the unknown key is a fault of the file that has nothing to do with the connection
+    let yaml = format!(
+        "version: 2\nconnections:\n  {name}: {{type: file, path: .}}\nflags:\n  sources:\n    - {{connection: {name}, key: a.yaml}}\n  timeoutt: 1\n"
+    );
+    std::fs::write(&bootstrap, yaml).expect("written");
+    std::fs::write(dir.path().join("a.yaml"), "brokenflag: {variations: 7}\n").expect("written");
+    let folder = format!("{name}={}", dir.path().display());
+    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .args([
+            "check".as_ref(),
+            bootstrap.as_os_str(),
+            "--connection-folder".as_ref(),
+            std::ffi::OsStr::new(&folder),
+        ])
+        .env_clear()
+        .output()
+        .expect("run");
+    let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
+    told.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert!(!told.contains("names no flag connection"), "{told}");
+    assert!(told.contains("brokenflag"), "{told}");
+}
+
+const SET: &str = "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n";
+const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: q}\n";
+
+#[rstest]
+#[case::in_a_rule_of_a_flag(
+    "flags/a.yaml",
+    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, \"NAME\": 1, \"NAME\": 2}\n",
+    "key 3"
+)]
+#[case::in_a_segment(
+    "segs.yaml",
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: q, \"NAME\": 1, \"NAME\": 2}\n",
+    "key 3"
+)]
+fn a_repeated_secret_looking_key_is_told_by_its_place(
+    #[case] file: &str,
+    #[case] text: &str,
+    #[case] place: &str,
+) {
+    let name = decoded(BASE64);
+    let text = text.replace("NAME", &name);
+    let other = if file == "segs.yaml" {
+        ("flags/a.yaml", FLAG)
+    } else {
+        ("segs.yaml", SEGMENTS)
+    };
+    let yaml = format!("version: 2\n{FILES}{SOURCES}");
+    let [check, _] = told_with(&yaml, Some(SET), &[(file, &text), other]);
+    assert_hidden(&check, &name, place);
 }

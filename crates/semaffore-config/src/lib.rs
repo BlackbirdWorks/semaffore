@@ -135,22 +135,16 @@ pub fn shown_name(name: &str) -> String {
         .collect()
 }
 
-/// The most characters of a name the owner chooses (a connection, an exporter) that is told.
-const CHOSEN: usize = 40;
 /// A run of hex digits this long is taken for key material.
 const HEX_RUN: usize = 16;
 
-/// As [`looks_like_secret`] for a name the owner chooses: dots and up to 40 characters are told.
-fn chosen_name_looks_like_secret(name: &str) -> bool {
-    !is_fixed(name) && !plain(name, CHOSEN, "_.-")
-}
-
-/// As [`shown_key`] for a name the owner chooses.
+/// The name of a connection or an exporter as a text may tell it: a name the schema accepts ([`valid_name`]) is one the
+/// owner chose and the relay uses as a key, so it is told whole; a refused one is told as [`shown_key`] allows.
 fn shown_chosen(name: &str, position: Option<usize>) -> String {
-    if is_hidden(name) || !chosen_name_looks_like_secret(name) {
-        shown_name(name)
+    if valid_name(name) {
+        name.to_owned()
     } else {
-        hidden("key", position, name)
+        shown_key(name, position)
     }
 }
 
@@ -193,6 +187,28 @@ impl Names {
     }
 }
 
+/// `text` with `name` replaced by `shown` where it stands as a name: not as a part of a longer word.
+fn replace_name(text: &str, name: &str, shown: &str) -> String {
+    let before = |c: char| matches!(c, '.' | '"' | ' ' | '(');
+    let after = |c: char| matches!(c, '.' | '"' | ' ' | ':' | ',' | ')' | '[');
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, found) in text.match_indices(name) {
+        let (head, tail) = text.split_at(at);
+        if head.chars().next_back().is_none_or(before)
+            && tail
+                .strip_prefix(found)
+                .is_some_and(|rest| rest.chars().next().is_none_or(after))
+        {
+            out.push_str(head.get(done..).unwrap_or_default());
+            out.push_str(shown);
+            done = at.saturating_add(found.len());
+        }
+    }
+    out.push_str(text.get(done..).unwrap_or_default());
+    out
+}
+
 fn place(names: &[String], name: &str) -> Option<usize> {
     let at = names.iter().position(|one| one == name)?;
     Some(at.saturating_add(1))
@@ -202,11 +218,11 @@ fn is_fixed(name: &str) -> bool {
     name.is_empty() || name == "<<" || name == UNWRITTEN
 }
 
-fn plain(name: &str, most: usize, marks: &str) -> bool {
+fn plain(name: &str, most: usize) -> bool {
     name.chars().count() <= most
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
         && !name
             .split(|c: char| !c.is_ascii_hexdigit())
             .any(|run| run.len() >= HEX_RUN)

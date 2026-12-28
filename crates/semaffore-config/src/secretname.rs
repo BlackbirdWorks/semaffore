@@ -24,7 +24,7 @@ const SHORT: usize = 4;
 #[must_use]
 pub fn looks_like_secret(name: &str) -> bool {
     !is_fixed(name)
-        && !(plain(name, PLAIN, "_-")
+        && !(plain(name, PLAIN)
             && (name.chars().count() <= SHORT || name.chars().any(|c| c.is_ascii_alphabetic())))
 }
 
