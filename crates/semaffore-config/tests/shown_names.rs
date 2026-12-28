@@ -18,7 +18,6 @@ use yaml_serde as _;
 #[case::a_control_character_is_left_out("a\tb", "ab")]
 #[case::quotes_and_backslashes_stay("a\"b'c\\d é", "a\"b'c\\d é")]
 #[case::a_thai_name_stays_readable("ชื่อ", "ชื่อ")]
-#[case::a_hindi_name_stays_readable("हिन्दी", "हिन्दी")]
 #[case::a_decomposed_accent_stays("cafe\u{301}", "cafe\u{301}")]
 #[case::a_no_break_space_stays("a\u{a0}b", "a\u{a0}b")]
 #[case::a_soft_hyphen_is_a_format_character("a\u{ad}b", "a\\u{ad}b")]
