@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{LookupSpec, Normalize, Segments, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -41,30 +42,35 @@ fn segments(count: usize) -> Segments {
     segments
 }
 
+#[rstest]
+#[case::one(1)]
+#[case::at_the_scan_size(8)]
+#[case::one_over_the_scan_size(9)]
+#[case::twenty(20)]
 #[tokio::test]
-async fn answers_are_the_same_below_and_above_a_small_batch() {
-    for count in [1, 8, 9, 20] {
-        let segments = segments(count);
-        let names: Vec<String> = (0..count).map(|at| format!("s{at}")).collect();
-        // each pair twice: it is asked and answered once
-        let wanted: Vec<(&str, &str)> = names
-            .iter()
-            .chain(&names)
-            .map(|name| (name.as_str(), "alice"))
-            .collect();
-        let fetched = segments.prefetch_traced(&wanted, &Trace::off()).await;
-        let subject = Value::from("alice");
-        for (at, name) in names.iter().enumerate() {
-            let want = if at % 2 == 0 {
+async fn answers_are_the_same_below_and_above_a_small_batch(#[case] count: usize) {
+    let segments = segments(count);
+    let names: Vec<String> = (0..count).map(|at| format!("s{at}")).collect();
+    // each pair twice: it is asked and answered once
+    let wanted: Vec<(&str, &str)> = names
+        .iter()
+        .chain(&names)
+        .map(|name| (name.as_str(), "alice"))
+        .collect();
+    let fetched = segments.prefetch_traced(&wanted, &Trace::off()).await;
+    let subject = Value::from("alice");
+    let got: Vec<SegmentState> = names
+        .iter()
+        .map(|name| fetched.answer(name, Some(&subject)).state)
+        .collect();
+    let want: Vec<SegmentState> = (0..count)
+        .map(|at| {
+            if at % 2 == 0 {
                 SegmentState::Member
             } else {
                 SegmentState::NotMember
-            };
-            assert_eq!(
-                fetched.answer(name, Some(&subject)).state,
-                want,
-                "{count}: {name}"
-            );
-        }
-    }
+            }
+        })
+        .collect();
+    assert_eq!(got, want);
 }

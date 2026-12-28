@@ -3585,6 +3585,7 @@ dependencies = [
  "lru 0.19.2",
  "proptest",
  "radix_fmt",
+ "rstest",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",

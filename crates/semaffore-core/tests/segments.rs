@@ -5,6 +5,7 @@ use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
     LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Trace, default_key,
@@ -55,196 +56,132 @@ fn populated() -> Arc<MemoryStore> {
     store
 }
 
+#[rstest]
+#[case::set_member(Layout::Set, "s", MissingKey::NotMember, "alice", Member)]
+#[case::set_not_member(Layout::Set, "s", MissingKey::NotMember, "bob", NotMember)]
+#[case::keys_member(Layout::Keys, "k", MissingKey::NotMember, "alice", Member)]
+#[case::keys_not_member(Layout::Keys, "k", MissingKey::NotMember, "bob", NotMember)]
+// the set key is absent: notMember answers NotMember, unknown answers Unknown then onError (here unknown)
+#[case::absent_set_not_member(Layout::Set, "gone", MissingKey::NotMember, "alice", NotMember)]
+#[case::absent_set_unknown(Layout::Set, "gone", MissingKey::Unknown, "alice", Unknown)]
+// an existing set with missingKey unknown still answers NotMember for a non-member
+#[case::existing_set_unknown_non_member(Layout::Set, "s", MissingKey::Unknown, "bob", NotMember)]
 #[tokio::test]
-async fn hit_miss_and_missing_key_for_both_layouts() {
-    struct Row {
-        layout: Layout,
-        name: &'static str,
-        missing: MissingKey,
-        id: &'static str,
-        want: SegmentState,
-    }
-    let rows = [
-        Row {
-            layout: Layout::Set,
-            name: "s",
-            missing: MissingKey::NotMember,
-            id: "alice",
-            want: Member,
-        },
-        Row {
-            layout: Layout::Set,
-            name: "s",
-            missing: MissingKey::NotMember,
-            id: "bob",
-            want: NotMember,
-        },
-        Row {
-            layout: Layout::Keys,
-            name: "k",
-            missing: MissingKey::NotMember,
-            id: "alice",
-            want: Member,
-        },
-        Row {
-            layout: Layout::Keys,
-            name: "k",
-            missing: MissingKey::NotMember,
-            id: "bob",
-            want: NotMember,
-        },
-        // the set key is absent: notMember answers NotMember, unknown answers Unknown then onError (here unknown)
-        Row {
-            layout: Layout::Set,
-            name: "gone",
-            missing: MissingKey::NotMember,
-            id: "alice",
-            want: NotMember,
-        },
-        Row {
-            layout: Layout::Set,
-            name: "gone",
-            missing: MissingKey::Unknown,
-            id: "alice",
-            want: Unknown,
-        },
-        // an existing set with missingKey unknown still answers NotMember for a non-member
-        Row {
-            layout: Layout::Set,
-            name: "s",
-            missing: MissingKey::Unknown,
-            id: "bob",
-            want: NotMember,
-        },
-    ];
-    for row in rows {
-        let store = populated();
-        let (mut segments, _) = rig(&store);
+async fn hit_miss_and_missing_key_for_both_layouts(
+    #[case] layout: Layout,
+    #[case] name: &str,
+    #[case] missing: MissingKey,
+    #[case] id: &str,
+    #[case] want: SegmentState,
+) {
+    let store = populated();
+    let (mut segments, _) = rig(&store);
+    segments.add_lookup(name, spec(layout, name, missing, SegmentOnError::Unknown));
+    assert_eq!((ask(&segments, name, id).await, store.calls()), (want, 1));
+}
+
+#[rstest]
+#[case::unknown(SegmentOnError::Unknown, Unknown)]
+#[case::not_member(SegmentOnError::NotMember, NotMember)]
+#[case::member(SegmentOnError::Member, Member)]
+#[tokio::test]
+async fn store_error_follows_on_error(
+    #[values(Layout::Set, Layout::Keys)] layout: Layout,
+    #[case] on_error: SegmentOnError,
+    #[case] want: SegmentState,
+) {
+    let store = populated();
+    store.set_down(true);
+    let (mut segments, _) = rig(&store);
+    segments.add_lookup("s", spec(layout, "s", MissingKey::NotMember, on_error));
+    assert_eq!(ask(&segments, "s", "alice").await, want);
+    // a failure is not cached: the next evaluation asks again
+    store.set_down(false);
+    let again = ask(&segments, "s", "alice").await;
+    assert_eq!(store.calls(), 2);
+    assert_eq!(
+        again,
+        if layout == Layout::Set {
+            Member
+        } else {
+            NotMember
+        }
+    );
+}
+
+#[rstest]
+#[case::set(Layout::Set, "s")]
+#[case::keys(Layout::Keys, "k")]
+#[tokio::test]
+async fn cache_ttl_capacity_and_zero_calls(#[case] layout: Layout, #[case] name: &str) {
+    let store = populated();
+    let (mut segments, clock) = rig(&store);
+    let mut one = spec(layout, name, MissingKey::NotMember, SegmentOnError::Unknown);
+    one.max_entries = 2;
+    one.shards = 1; // one order over both entries
+    segments.add_lookup(name, one);
+    assert_eq!(ask(&segments, name, "alice").await, Member);
+    assert_eq!(ask(&segments, name, "alice").await, Member); // hit: no call
+    assert_eq!(store.calls(), 1);
+    let view = segments.stats();
+    assert_eq!(
+        (view.lru_hits, view.lru_misses, view.round_trips),
+        (1, 1, 1)
+    );
+    // a non-member lives for the negative ttl (5 s), a member for the ttl (30 s)
+    assert_eq!(ask(&segments, name, "bob").await, NotMember);
+    clock.advance(Duration::from_secs(6));
+    assert_eq!(ask(&segments, name, "alice").await, Member);
+    assert_eq!(store.calls(), 2); // bob expired and was asked again below, alice still cached
+    assert_eq!(ask(&segments, name, "bob").await, NotMember);
+    assert_eq!(store.calls(), 3);
+    clock.advance(Duration::from_secs(31));
+    assert_eq!(ask(&segments, name, "alice").await, Member);
+    assert_eq!(store.calls(), 4);
+    // capacity 2: a third id pushes the oldest out
+    assert_eq!(ask(&segments, name, "bob").await, NotMember);
+    assert_eq!(ask(&segments, name, "carol").await, NotMember);
+    let before = store.calls();
+    assert_eq!(ask(&segments, name, "alice").await, Member);
+    assert_eq!(store.calls(), before + 1);
+}
+
+#[rstest]
+#[case::one(1)]
+#[case::three(3)]
+#[case::ten(10)]
+#[tokio::test]
+async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts(#[case] count: usize) {
+    let store = Arc::new(MemoryStore::new());
+    let (mut segments, _) = rig(&store);
+    let mut wanted = Vec::new();
+    for n in 0..count {
+        let name = format!("seg-{n}");
+        let layout = if n % 2 == 0 {
+            Layout::Set
+        } else {
+            Layout::Keys
+        };
+        store.put_set(&default_key("", &name, Layout::Set), &["alice"]);
+        store.put_key(&format!("{}alice", default_key("", &name, Layout::Keys)));
         segments.add_lookup(
-            row.name,
-            spec(row.layout, row.name, row.missing, SegmentOnError::Unknown),
+            &name,
+            spec(layout, &name, MissingKey::Unknown, SegmentOnError::Unknown),
         );
-        assert_eq!(
-            ask(&segments, row.name, row.id).await,
-            row.want,
-            "{:?} {} {}",
-            row.layout,
-            row.name,
-            row.id
-        );
-        assert_eq!(store.calls(), 1);
+        wanted.push(name);
     }
-}
-
-#[tokio::test]
-async fn store_error_follows_on_error() {
-    let rows = [
-        (SegmentOnError::Unknown, Unknown),
-        (SegmentOnError::NotMember, NotMember),
-        (SegmentOnError::Member, Member),
-    ];
-    for layout in [Layout::Set, Layout::Keys] {
-        for (on_error, want) in rows {
-            let store = populated();
-            store.set_down(true);
-            let (mut segments, _) = rig(&store);
-            segments.add_lookup("s", spec(layout, "s", MissingKey::NotMember, on_error));
-            assert_eq!(ask(&segments, "s", "alice").await, want);
-            // a failure is not cached: the next evaluation asks again
-            store.set_down(false);
-            let again = ask(&segments, "s", "alice").await;
-            assert_eq!(store.calls(), 2);
-            assert_eq!(
-                again,
-                if layout == Layout::Set {
-                    Member
-                } else {
-                    NotMember
-                }
-            );
-        }
+    let pairs: Vec<(&str, &str)> = wanted.iter().map(|name| (name.as_str(), "alice")).collect();
+    let got = segments.prefetch_traced(&pairs, &Trace::off()).await;
+    for name in &wanted {
+        let state =
+            semaffore_rules::SegmentLookup::state(&got, name, Some(&serde_json::json!("alice")));
+        assert_eq!(state, Member);
     }
-}
-
-#[tokio::test]
-async fn cache_ttl_capacity_and_zero_calls() {
-    for layout in [Layout::Set, Layout::Keys] {
-        let store = populated();
-        let (mut segments, clock) = rig(&store);
-        let mut one = spec(
-            layout,
-            if layout == Layout::Set { "s" } else { "k" },
-            MissingKey::NotMember,
-            SegmentOnError::Unknown,
-        );
-        one.max_entries = 2;
-        one.shards = 1; // one order over both entries
-        let name = if layout == Layout::Set { "s" } else { "k" };
-        segments.add_lookup(name, one);
-        assert_eq!(ask(&segments, name, "alice").await, Member);
-        assert_eq!(ask(&segments, name, "alice").await, Member); // hit: no call
-        assert_eq!(store.calls(), 1);
-        let view = segments.stats();
-        assert_eq!(
-            (view.lru_hits, view.lru_misses, view.round_trips),
-            (1, 1, 1)
-        );
-        // a non-member lives for the negative ttl (5 s), a member for the ttl (30 s)
-        assert_eq!(ask(&segments, name, "bob").await, NotMember);
-        clock.advance(Duration::from_secs(6));
-        assert_eq!(ask(&segments, name, "alice").await, Member);
-        assert_eq!(store.calls(), 2); // bob expired and was asked again below, alice still cached
-        assert_eq!(ask(&segments, name, "bob").await, NotMember);
-        assert_eq!(store.calls(), 3);
-        clock.advance(Duration::from_secs(31));
-        assert_eq!(ask(&segments, name, "alice").await, Member);
-        assert_eq!(store.calls(), 4);
-        // capacity 2: a third id pushes the oldest out
-        assert_eq!(ask(&segments, name, "bob").await, NotMember);
-        assert_eq!(ask(&segments, name, "carol").await, NotMember);
-        let before = store.calls();
-        assert_eq!(ask(&segments, name, "alice").await, Member);
-        assert_eq!(store.calls(), before + 1);
-    }
-}
-
-#[tokio::test]
-async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
-    for count in [1_usize, 3, 10] {
-        let store = Arc::new(MemoryStore::new());
-        let (mut segments, _) = rig(&store);
-        let mut wanted = Vec::new();
-        for n in 0..count {
-            let name = format!("seg-{n}");
-            let layout = if n % 2 == 0 {
-                Layout::Set
-            } else {
-                Layout::Keys
-            };
-            store.put_set(&default_key("", &name, Layout::Set), &["alice"]);
-            store.put_key(&format!("{}alice", default_key("", &name, Layout::Keys)));
-            segments.add_lookup(
-                &name,
-                spec(layout, &name, MissingKey::Unknown, SegmentOnError::Unknown),
-            );
-            wanted.push(name);
-        }
-        let pairs: Vec<(&str, &str)> = wanted.iter().map(|name| (name.as_str(), "alice")).collect();
-        let got = segments.prefetch_traced(&pairs, &Trace::off()).await;
-        for name in &wanted {
-            let state = semaffore_rules::SegmentLookup::state(
-                &got,
-                name,
-                Some(&serde_json::json!("alice")),
-            );
-            assert_eq!(state, Member);
-        }
-        assert_eq!(store.calls(), 1, "{count} segments");
-        assert_eq!(segments.stats().round_trips, 1);
-        // all hits now: no call
-        let _ = segments.prefetch_traced(&pairs, &Trace::off()).await;
-        assert_eq!(store.calls(), 1, "{count} segments, all hits");
-    }
+    assert_eq!(store.calls(), 1);
+    assert_eq!(segments.stats().round_trips, 1);
+    // all hits now: no call
+    let _ = segments.prefetch_traced(&pairs, &Trace::off()).await;
+    assert_eq!(store.calls(), 1, "all hits");
 }
 
 #[tokio::test]
@@ -387,104 +324,80 @@ async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
 
 /// A call in which any command is answered with an error is a failed call in the tally (semaphore `LookupError` with
 /// `Failed > 0`: the span says `failed`), also when other commands of it were answered.
+#[rstest]
+#[case::all_answered(None, false, false, [Member, Member])]
+#[case::one_segment_answers_an_error(Some("semaphore:segment:{t}"), false, true, [Member, Unknown])]
+#[case::the_store_is_down(None, true, true, [Unknown, Unknown])]
 #[tokio::test]
-async fn a_partial_failure_is_a_failed_call_in_the_tally() {
-    struct Row {
-        name: &'static str,
-        refuse: Option<&'static str>,
-        down: bool,
-        want_failed: bool,
-        want: [SegmentState; 2],
+async fn a_partial_failure_is_a_failed_call_in_the_tally(
+    #[case] refuse: Option<&str>,
+    #[case] down: bool,
+    #[case] want_failed: bool,
+    #[case] want: [SegmentState; 2],
+) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{s}", &["alice"]);
+    store.put_set("semaphore:segment:{t}", &["alice"]);
+    if let Some(key) = refuse {
+        store.refuse_key(key);
     }
-    let rows = [
-        Row {
-            name: "all answered",
-            refuse: None,
-            down: false,
-            want_failed: false,
-            want: [Member, Member],
-        },
-        Row {
-            name: "one segment answers an error",
-            refuse: Some("semaphore:segment:{t}"),
-            down: false,
-            want_failed: true,
-            want: [Member, Unknown],
-        },
-        Row {
-            name: "the store is down",
-            refuse: None,
-            down: true,
-            want_failed: true,
-            want: [Unknown, Unknown],
-        },
-    ];
-    for row in rows {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set("semaphore:segment:{s}", &["alice"]);
-        store.put_set("semaphore:segment:{t}", &["alice"]);
-        if let Some(key) = row.refuse {
-            store.refuse_key(key);
-        }
-        store.set_down(row.down);
-        let (mut segments, _) = rig(&store);
-        for name in ["s", "t"] {
-            segments.add_lookup(
+    store.set_down(down);
+    let (mut segments, _) = rig(&store);
+    for name in ["s", "t"] {
+        segments.add_lookup(
+            name,
+            spec(
+                Layout::Set,
                 name,
-                spec(
-                    Layout::Set,
-                    name,
-                    MissingKey::NotMember,
-                    SegmentOnError::Unknown,
-                ),
-            );
-        }
-        let got = segments
-            .prefetch_traced(&[("s", "alice"), ("t", "alice")], &Trace::off())
-            .await;
-        let subject = serde_json::Value::String("alice".to_owned());
-        let have = [
-            semaffore_rules::SegmentLookup::state(&got, "s", Some(&subject)),
-            semaffore_rules::SegmentLookup::state(&got, "t", Some(&subject)),
-        ];
-        assert_eq!(have, row.want, "{}", row.name);
-        assert_eq!(got.tally().failed, row.want_failed, "{}", row.name);
+                MissingKey::NotMember,
+                SegmentOnError::Unknown,
+            ),
+        );
     }
+    let got = segments
+        .prefetch_traced(&[("s", "alice"), ("t", "alice")], &Trace::off())
+        .await;
+    let subject = serde_json::Value::String("alice".to_owned());
+    let have = [
+        semaffore_rules::SegmentLookup::state(&got, "s", Some(&subject)),
+        semaffore_rules::SegmentLookup::state(&got, "t", Some(&subject)),
+    ];
+    assert_eq!((have, got.tally().failed), (want, want_failed));
 }
 
 // semaphore `settle` and `deliver`: a lookup of a missing set is a healthy "unknown" only while the call succeeded; a
 // call that failed in another command leaves it failed like any lookup without an answer.
+#[rstest]
+#[case::the_call_succeeds(None, false)]
+#[case::another_command_fails(Some("t"), true)]
 #[tokio::test]
-async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
-    for (name, refused, want_failed) in [
-        ("the call succeeds", None, false),
-        ("another command fails", Some("t"), true),
-    ] {
-        let store = populated();
-        if let Some(segment) = refused {
-            store.refuse_key(&default_key("", segment, Layout::Set));
-        }
-        let (mut segments, _) = rig(&store);
-        for segment in ["gone", "t"] {
-            segments.add_lookup(
+async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed(
+    #[case] refused: Option<&str>,
+    #[case] want_failed: bool,
+) {
+    let store = populated();
+    if let Some(segment) = refused {
+        store.refuse_key(&default_key("", segment, Layout::Set));
+    }
+    let (mut segments, _) = rig(&store);
+    for segment in ["gone", "t"] {
+        segments.add_lookup(
+            segment,
+            spec(
+                Layout::Set,
                 segment,
-                spec(
-                    Layout::Set,
-                    segment,
-                    MissingKey::Unknown,
-                    SegmentOnError::Unknown,
-                ),
-            );
-        }
-        let got = segments
-            .prefetch_traced(&[("gone", "alice"), ("t", "alice")], &Trace::off())
-            .await;
-        let subject = serde_json::Value::String("alice".to_owned());
-        assert_eq!(
-            semaffore_rules::SegmentLookup::answer(&got, "gone", Some(&subject)).status
-                == SegmentStatus::StoreError,
-            want_failed,
-            "{name}"
+                MissingKey::Unknown,
+                SegmentOnError::Unknown,
+            ),
         );
     }
+    let got = segments
+        .prefetch_traced(&[("gone", "alice"), ("t", "alice")], &Trace::off())
+        .await;
+    let subject = serde_json::Value::String("alice".to_owned());
+    assert_eq!(
+        semaffore_rules::SegmentLookup::answer(&got, "gone", Some(&subject)).status
+            == SegmentStatus::StoreError,
+        want_failed
+    );
 }
