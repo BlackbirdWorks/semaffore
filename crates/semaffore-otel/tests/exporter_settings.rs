@@ -10,6 +10,20 @@ use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
 
+/// The header values of the header rows, base64.
+const GENERAL: &str = "Z2VuZXJhbC1oZWFkZXItdmFs";
+const SIGNAL: &str = "c2lnbmFsLWhlYWRlci12YWw=";
+
+/// `text` with the header values in place of `{general}` and `{signal}`.
+fn filled(text: &str) -> String {
+    let decoded = |value| {
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value);
+        String::from_utf8(bytes.unwrap()).unwrap()
+    };
+    text.replace("{general}", &decoded(GENERAL))
+        .replace("{signal}", &decoded(SIGNAL))
+}
+
 fn vars(pairs: &[(&str, &str)]) -> Variables {
     Variables::read(|name| {
         pairs
@@ -29,35 +43,39 @@ fn settings(endpoint: Option<String>, variables: Variables) -> Settings {
 
 #[rstest]
 #[case::general_headers_sent_when_signal_header_unset(
-    &[("OTEL_EXPORTER_OTLP_HEADERS", "x-team=general,x-env=dev")],
-    &["x-team: general", "x-env: dev"],
+    &[("OTEL_EXPORTER_OTLP_HEADERS", "x-team={general},x-env=dev")],
+    &["x-team: {general}", "x-env: dev"],
     &[]
 )]
 #[case::signal_headers_override_general_headers(
     &[
-        ("OTEL_EXPORTER_OTLP_HEADERS", "x-team=general"),
-        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace-key=signal"),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "x-team={general}"),
+        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace-key={signal}"),
     ],
-    &["x-trace-key: signal"],
-    &["x-team:", "general"]
+    &["x-trace-key: {signal}"],
+    &["x-team:", "{general}"]
 )]
 fn otlp_headers_reach_collector_and_signal_headers_win(
     #[case] pairs: &[(&str, &str)],
     #[case] sent: &[&str],
     #[case] absent: &[&str],
 ) {
-    let (endpoint, rx, handle) = common::collector("200 OK");
-    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(pairs))).unwrap();
+    let (endpoint, rx, handle) = common::collector("200 OK", "");
+    let pairs: Vec<(&str, String)> = pairs.iter().map(|(k, v)| (*k, filled(v))).collect();
+    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
     tracer.shutdown(Duration::from_secs(5)).unwrap();
     let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     handle.join().unwrap();
     let lower = head.to_ascii_lowercase();
     for header in sent {
-        assert!(lower.contains(header), "missing {header}");
+        let header = filled(header).to_ascii_lowercase();
+        assert!(lower.contains(&header), "missing {header}");
     }
     for header in absent {
-        assert!(!lower.contains(header), "general header leaked");
+        let header = filled(header).to_ascii_lowercase();
+        assert!(!lower.contains(&header), "general header leaked");
     }
 }
 

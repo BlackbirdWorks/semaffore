@@ -3,7 +3,7 @@
 
 pub mod common;
 
-use common::{answer, server, source};
+use common::{answer, connection, file_credentials, server, source_of};
 use rstest::rstest;
 use semaffore_core::Source;
 
@@ -17,7 +17,8 @@ async fn the_response_checksum_setting_reaches_the_client(
     #[case] want: bool,
 ) {
     let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
-    source(&endpoint, setting)
+    let settings = format!("{setting}{}", file_credentials());
+    source_of(&connection(&endpoint, &settings))
         .await
         .read("f.json")
         .await

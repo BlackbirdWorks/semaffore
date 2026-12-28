@@ -29,22 +29,27 @@ fn object(length: u64, declared: Option<u64>) -> Vec<u8> {
 
 // Go `storekit.ReadBody`: the bound holds by the declared length and by the bytes that come.
 #[rstest]
-#[case::the_header_names_the_limit(MAX_OBJECT_BYTES, Some(MAX_OBJECT_BYTES), Ok(MAX_OBJECT_BYTES))]
-#[case::the_header_names_one_byte_more_and_no_body_follows(
-    0, Some(MAX_OBJECT_BYTES + 1), Err(SourceError::TooLarge)
+#[case::the_header_names_the_limit(
+    object(MAX_OBJECT_BYTES, Some(MAX_OBJECT_BYTES)),
+    Ok(MAX_OBJECT_BYTES)
 )]
-#[case::no_header_a_body_of_the_limit(MAX_OBJECT_BYTES, None, Ok(MAX_OBJECT_BYTES))]
-#[case::no_header_a_body_of_one_byte_more(MAX_OBJECT_BYTES + 1, None, Err(SourceError::TooLarge))]
-#[case::the_body_ends_before_its_declared_length(3, Some(10), Err(SourceError::failed("body")))]
+#[case::the_header_names_one_byte_more_and_no_body_follows(
+    object(0, Some(MAX_OBJECT_BYTES + 1)), Err(SourceError::TooLarge)
+)]
+#[case::no_header_a_body_of_the_limit(object(MAX_OBJECT_BYTES, None), Ok(MAX_OBJECT_BYTES))]
+#[case::no_header_a_body_of_one_byte_more(object(MAX_OBJECT_BYTES + 1, None), Err(SourceError::TooLarge))]
+#[case::the_body_ends_before_its_declared_length(
+    object(3, Some(10)),
+    Err(SourceError::failed("body"))
+)]
 // an S3 store always sends one; semaphore takes the object without it
-#[case::no_etag(0, None, Ok(0))]
+#[case::no_etag(answer(200, "", "{}"), Ok(2))]
 #[tokio::test]
 async fn an_object_is_read_up_to_the_size_limit_and_no_further(
-    #[case] length: u64,
-    #[case] declared: Option<u64>,
+    #[case] answer: Vec<u8>,
     #[case] want: Result<u64, SourceError>,
 ) {
-    let (endpoint, _requests) = server(vec![object(length, declared)]).await;
+    let (endpoint, _requests) = server(vec![answer]).await;
     let got = source(&endpoint, "").await.read("f.json").await;
     assert_eq!(got.map(|o| u64::try_from(o.body.len()).unwrap()), want);
 }
@@ -181,7 +186,9 @@ enum Pass {
 // calls: heads, lists
 #[rstest]
 #[case::nothing_answered_yet(&[(404, ""), (200, NOTHING)], Pass::Unanswered, Ok(Vec::new()), (1, 1))]
-#[case::a_request_of_the_pass_succeeded(&[(404, "")], Pass::Reached, Ok(Vec::new()), (1, 0))]
+#[case::a_request_of_the_pass_succeeded(
+    &[(404, ""), (200, NOTHING)], Pass::Reached, Ok(Vec::new()), (1, 0)
+)]
 #[case::a_refused_head_object(
     &[(403, "")], Pass::Unanswered, Err(SourceError::Unseen { down: false }), (1, 0)
 )]

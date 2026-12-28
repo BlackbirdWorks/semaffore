@@ -6,7 +6,7 @@ pub mod common;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use common::{STATIC, answer, connection, source_of};
+use common::{answer, connection, file_credentials, source_of};
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::rstest;
@@ -23,7 +23,7 @@ async fn source(steps: &[(u16, &str)]) -> S3Source {
         .map(|(status, body)| answer(*status, "ETag: \"e\"\r\n", body))
         .collect();
     let endpoint = common::server(steps).await.0;
-    let mut settings = connection(&endpoint, STATIC);
+    let mut settings = connection(&endpoint, &file_credentials());
     settings.bucket = Some("hidden-bucket".to_owned());
     source_of(&settings).await
 }
