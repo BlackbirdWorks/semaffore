@@ -1,6 +1,7 @@
 //! The `retry` block of a Valkey connection (semaphore `TestConnection_Retry`): attempts 0 to 10 and a backoff up to
 //! 10s are accepted, a value past a bound is refused at its path.
 
+use rstest::rstest;
 use semaffore_config::Connection;
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n  c:\n    type: valkey\n    addresses: [\"cache.example.com:6379\"]\n";
@@ -18,52 +19,22 @@ fn read(retry: &str) -> Result<Block, String> {
         .map(|r| (r.attempts, r.backoff.map(semaffore_config::Duration::get))))
 }
 
-#[test]
-fn the_retry_block_is_checked_against_its_bounds() {
-    struct Row {
-        name: &'static str,
-        retry: &'static str,
-        want: Result<Block, &'static str>,
-    }
-    let rows = [
-        Row {
-            name: "absent",
-            retry: "",
-            want: Ok(None),
-        },
-        Row {
-            name: "empty block",
-            retry: "    retry: {}\n",
-            want: Ok(Some((None, None))),
-        },
-        Row {
-            name: "attempts 0",
-            retry: "    retry: {attempts: 0}\n",
-            want: Ok(Some((Some(0), None))),
-        },
-        Row {
-            name: "the bounds",
-            retry: "    retry: {attempts: 10, backoff: 10s}\n",
-            want: Ok(Some((Some(10), Some(std::time::Duration::from_secs(10))))),
-        },
-        Row {
-            name: "attempts past the bound",
-            retry: "    retry: {attempts: 11}\n",
-            want: Err(
-                "connections.c.retry.attempts: invalid value: expected an integer from 0 to 10",
-            ),
-        },
-        Row {
-            name: "backoff past the bound",
-            retry: "    retry: {backoff: 11s}\n",
-            want: Err(
-                "connections.c.retry.backoff: invalid value: expected a duration of at most 10s",
-            ),
-        },
-    ];
-    for row in rows {
-        let got = read(row.retry);
-        let want = row.want.map_err(str::to_owned);
-        assert_eq!(got, want, "{}", row.name);
-    }
+#[rstest]
+#[case::absent("", Ok(None))]
+#[case::empty_block("    retry: {}\n", Ok(Some((None, None))))]
+#[case::attempts_0("    retry: {attempts: 0}\n", Ok(Some((Some(0), None))))]
+#[case::the_bounds("    retry: {attempts: 10, backoff: 10s}\n", Ok(Some((Some(10), Some(std::time::Duration::from_secs(10))))))]
+#[case::attempts_past_the_bound(
+    "    retry: {attempts: 11}\n",
+    Err("connections.c.retry.attempts: invalid value: expected an integer from 0 to 10",)
+)]
+#[case::backoff_past_the_bound(
+    "    retry: {backoff: 11s}\n",
+    Err("connections.c.retry.backoff: invalid value: expected a duration of at most 10s",)
+)]
+fn the_retry_block_is_checked_against_its_bounds(
+    #[case] retry: &str,
+    #[case] want: Result<Block, &str>,
+) {
+    assert_eq!(read(retry), want.map_err(str::to_owned));
 }
