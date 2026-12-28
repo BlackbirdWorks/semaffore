@@ -64,14 +64,40 @@ pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 /// ```
 pub const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
 
+/// Whether the last lines have a bound from the start of their wait.
+///
+/// Only [`super::Program::log_wait`] makes one, so the binary cannot bound the wait of a run that no second signal cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogWait {
+    hard_stop: bool,
+}
+
+impl super::Program {
+    /// The wait for the last lines of this run: bounded from its start when a second signal ended the run.
+    ///
+    /// ```
+    /// let cut = semaffore::app::Program {
+    ///     second_signal: true,
+    ///     ..Default::default()
+    /// };
+    /// assert_ne!(cut.log_wait(), semaffore::app::Program::default().log_wait());
+    /// ```
+    #[must_use]
+    pub const fn log_wait(&self) -> LogWait {
+        LogWait {
+            hard_stop: self.second_signal,
+        }
+    }
+}
+
 /// Wait for `written`, the writes of the last lines, and say whether they ended well.
 ///
 /// They have all the time the reader takes, as in semaphore, which writes each line before it goes on. After a hard
-/// stop, or a signal of `stops`, they have [`HARD_STOP_LOG_WAIT`] more on `waiter`, so that a reader that takes
+/// stop (`wait`), or a signal of `stops`, they have [`HARD_STOP_LOG_WAIT`] more on `waiter`, so that a reader that takes
 /// nothing does not leave a process that only SIGKILL ends.
 ///
 /// ```
-/// use semaffore::app::last_lines_written;
+/// use semaffore::app::{Program, last_lines_written};
 /// use semaffore::signals::StopSignals;
 /// use semaffore_core::TimerWaiter;
 /// use tokio::signal::unix::Signal;
@@ -79,18 +105,19 @@ pub const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
 /// let no_stops: Option<(Signal, Signal)> = None;
-/// assert!(last_lines_written(false, no_stops, &TimerWaiter, async { true }).await);
+/// let wait = Program::default().log_wait();
+/// assert!(last_lines_written(wait, no_stops, &TimerWaiter, async { true }).await);
 /// # });
 /// ```
 pub async fn last_lines_written(
-    hard_stop: bool,
+    wait: LogWait,
     stops: Option<impl StopSignals>,
     waiter: &dyn Waiter,
     written: impl Future<Output = bool>,
 ) -> bool {
     let stop = async {
         match stops {
-            _ if hard_stop => {}
+            _ if wait.hard_stop => {}
             Some(mut stops) => stops.next().await,
             None => std::future::pending().await,
         }

@@ -119,9 +119,10 @@ fn run() -> ExitCode {
         .as_ref()
         .err()
         .map_or_else(String::new, |err| format!("semaffore: {}\n", err.report()));
+    let wait = program.log_wait();
     let log = program.log.take();
     let written = if let Ok(last) = last {
-        last.write(hard_stop, &reason, move || {
+        last.write(wait, &reason, move || {
             if let Some(log) = log {
                 log.write_out();
             }
@@ -170,7 +171,12 @@ impl LastWait {
     /// `reason` is still written.
     ///
     /// How long they have: [`app::last_lines_written`]. Returns whether the writes ended.
-    fn write(self, hard_stop: bool, reason: &str, queued: impl FnOnce() + Send + 'static) -> bool {
+    fn write(
+        self,
+        wait: app::LogWait,
+        reason: &str,
+        queued: impl FnOnce() + Send + 'static,
+    ) -> bool {
         let Self { runtime, stops } = self;
         let (done, mut written) = tokio::sync::oneshot::channel();
         let kept = reason.to_owned();
@@ -185,12 +191,9 @@ impl LastWait {
             say(reason);
             return false;
         };
-        let ended = runtime.block_on(app::last_lines_written(
-            hard_stop,
-            stops,
-            &TimerWaiter,
-            async { (&mut written).await.is_ok() },
-        ));
+        let ended = runtime.block_on(app::last_lines_written(wait, stops, &TimerWaiter, async {
+            (&mut written).await.is_ok()
+        }));
         if ended {
             let _ = writer.join();
         }

@@ -105,7 +105,8 @@ async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
         exited.is_some() || at_its_end(pid)
     })
     .await;
-    // that it gives the reader all the time it takes is the row of `last_lines_written` with no signal
+    // that it gives the reader all the time it takes is the row of `last_lines_written` with no signal: the binary can
+    // only hand it the `Program::log_wait` of its run
     let left = exited.is_some();
     reader.set_read_timeout(Some(test_timeout())).unwrap();
     let mut bytes = Vec::new();
@@ -614,7 +615,12 @@ async fn last_lines_written_is_bounded_only_after_a_stop(
     let waiter = ManualWaiter::new();
     let (stop, stopped) = oneshot::channel();
     let (read, written) = oneshot::channel::<()>();
-    let wait = last_lines_written(hard_stop, Some(Stops(Some(stopped))), &waiter, async {
+    let program = Program {
+        second_signal: hard_stop,
+        ..Program::default()
+    };
+    let stops = Some(Stops(Some(stopped)));
+    let wait = last_lines_written(program.log_wait(), stops, &waiter, async {
         written.await.is_ok()
     });
     // a signal is a dropped sender; else it is held until the writes ended
@@ -638,15 +644,18 @@ async fn last_lines_written_is_bounded_only_after_a_stop(
 /// The child of the row below.
 const STOPPING_CHILD: &str = "SEMAFFORE_TEST_STOPPING_CHILD";
 
-/// A second signal that comes once the run has let its caller register is heard by what it registered, however late the
-/// caller looks: no signal falls between the run and its program.
+/// A second signal that comes once the run has let its caller register is still heard by the run: the run stops
+/// listening only after that, so no signal falls between it and what the caller registered.
 #[tokio::test]
-async fn a_signal_after_the_servers_are_down_is_heard_by_what_the_program_registered() {
+async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() {
     if let Ok(file) = std::env::var(STOPPING_CHILD) {
         std::process::exit(stopping_child(std::path::PathBuf::from(file)).await);
     }
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
+    // a collector that never answers: it holds the end of the run open while the signal task takes the signal
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = collector.local_addr().unwrap();
     let config = dir.path().join("bootstrap.yaml");
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
     std::fs::write(
@@ -654,17 +663,20 @@ async fn a_signal_after_the_servers_are_down_is_heard_by_what_the_program_regist
         format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
              - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\nobservability:\n  tracing:\n    \
+             otlpEndpoint: \"http://{endpoint}\"\n",
             dir.path().display()
         ),
     )
     .unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "a_signal_after_the_servers_are_down_is_heard_by_what_the_program_registered",
+            "a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run",
             "--exact",
         ])
         .env(STOPPING_CHILD, &config)
+        // no export before the shutdown
+        .env("OTEL_BSP_SCHEDULE_DELAY", "3600000")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -682,17 +694,10 @@ async fn a_signal_after_the_servers_are_down_is_heard_by_what_the_program_regist
     assert_eq!((ready, code), (true, Some(0)));
 }
 
-/// Run the relay; in `stopping`, register for SIGINT and send one. Exit code 0 when the registration heard it.
+/// Run the relay and send it a second signal from `stopping`. Exit code 0 when the run heard it.
 async fn stopping_child(file: std::path::PathBuf) -> i32 {
-    let (registered, heard) = mpsc::channel();
     let mut program = Program {
-        stopping: Some(Box::new(move || {
-            let interrupt = signal(SignalKind::interrupt());
-            let sent = Command::new("kill")
-                .args(["-INT", &std::process::id().to_string()])
-                .status();
-            let _ = registered.send((interrupt, sent.is_ok_and(|status| status.success())));
-        })),
+        stopping: Some(Box::new(interrupt_until_delivered)),
         ..Program::default()
     };
     let (overrides, variables) = (Overrides::default(), Variables::default());
@@ -705,9 +710,29 @@ async fn stopping_child(file: std::path::PathBuf) -> i32 {
     );
     // a second signal may cut the last stages of the run: either end is the run's
     let _ = Box::pin(run).await;
-    let Ok((Ok(mut interrupt), true)) = heard.try_recv() else {
-        return 2;
-    };
-    within_test_timeout("the signal sent in `stopping`", interrupt.recv()).await;
-    0
+    if program.second_signal { 0 } else { 2 }
+}
+
+/// Send SIGINT to this process and return once every listener that is there has it, on a runtime of its own: the one of
+/// the caller stands still meanwhile.
+fn interrupt_until_delivered() {
+    let delivery = std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut interrupt = signal(SignalKind::interrupt()).unwrap();
+            // to this thread, which waits for `kill` in a call that `ThreadSanitizer` watches
+            let own = std::fs::read_link("/proc/thread-self").unwrap();
+            let status = Command::new("kill")
+                .arg("-INT")
+                .arg(own.file_name().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success(), "kill -INT");
+            within_test_timeout("the signal sent in `stopping`", interrupt.recv()).await;
+        });
+    });
+    delivery.join().unwrap();
 }

@@ -37,7 +37,7 @@ mod telemetry;
 use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
-    Bounds, HARD_STOP_LOG_WAIT, Held, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
+    Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
     drain_delay, end_run, join_bounded, last_lines_written, start_watchdog, stop_tasks,
     tell_bounds,
 };
