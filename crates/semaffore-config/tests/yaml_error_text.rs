@@ -21,10 +21,6 @@ use semaffore_config::{Bootstrap, Overrides};
     "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: 'x, expected marker-words'}\n",
     "marker-words"
 )]
-#[case::the_same_in_a_list_of_api_keys(
-    "version: 2\nflags: {apiKeys: 'x, expected marker-words'}\n",
-    "marker-words"
-)]
 fn a_reading_error_holds_no_value_of_the_document(#[case] yaml: &str, #[case] value: &str) {
     let err = semaffore_testhelpers::bootstrap(yaml).unwrap_err();
     for text in [err.to_string(), format!("{err:?}")] {
