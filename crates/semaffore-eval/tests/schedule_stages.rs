@@ -7,6 +7,7 @@ use semaffore_testhelpers::FixedClock;
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::Flag;
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
@@ -15,6 +16,7 @@ use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 // past the ready stages and the steps applied for one request
 const STEPS: usize = if cfg!(miri) { 20 } else { 2000 };
 const HALF: usize = STEPS / 2;
+const LOADED_HALFWAY: usize = HALF + 4;
 const FIRST: i64 = 1_900_000_000;
 
 fn second(of: i64) -> i128 {
@@ -91,45 +93,33 @@ fn per_date(flag: &Flag, at: i128, role: &str) -> String {
     answer(&PreparedFlag::new(stepped, &queries), at, role)
 }
 
-#[test]
-fn stages_are_bounded_and_each_step_is_applied_once() {
-    struct Case {
-        name: &'static str,
-        flag: PreparedFlag,
-        /// Stages held and steps applied to build them.
-        want: (usize, usize),
-    }
+// `want`: stages held and steps applied to build them
+#[rstest]
+#[case::before_the_first_date_the_next_three(|flag: Flag, queries: &Queries| PreparedFlag::new(flag, queries), (3, 3))]
+#[case::loaded_halfway_the_current_date_and_the_next_three(
+    |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(HALF))),
+    (4, LOADED_HALFWAY)
+)]
+#[case::advanced_halfway_the_steps_already_applied_are_not_applied_again(
+    |flag: Flag, queries: &Queries| {
+        PreparedFlag::new(flag, queries)
+            .advanced(second(date_of(HALF)))
+            .unwrap()
+    },
+    (4, LOADED_HALFWAY)
+)]
+#[case::loaded_after_the_last_date_the_current_one(
+    |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(STEPS))),
+    (1, STEPS)
+)]
+fn stages_are_bounded_and_each_step_is_applied_once(
+    #[case] prepare: fn(Flag, &Queries) -> PreparedFlag,
+    #[case] want: (usize, usize),
+) {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);
-    let from_start = PreparedFlag::new(flag.clone(), &queries);
-    let halfway = second(date_of(HALF));
-    let advanced = from_start.advanced(halfway).unwrap();
-    let cases = [
-        Case {
-            name: "before the first date: the next three",
-            flag: from_start,
-            want: (3, 3),
-        },
-        Case {
-            name: "loaded halfway: the current date and the next three",
-            flag: PreparedFlag::new_at(flag.clone(), &queries, halfway),
-            want: (4, HALF + 4),
-        },
-        Case {
-            name: "advanced halfway: the steps already applied are not applied again",
-            flag: advanced,
-            want: (4, HALF + 4),
-        },
-        Case {
-            name: "loaded after the last date: the current one",
-            flag: PreparedFlag::new_at(flag, &queries, second(date_of(STEPS))),
-            want: (1, STEPS),
-        },
-    ];
-    for case in cases {
-        let got = (case.flag.prepared_stages(), case.flag.steps_applied());
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+    let flag = prepare(flag, &queries);
+    assert_eq!((flag.prepared_stages(), flag.steps_applied()), want);
 }
 
 #[test]
@@ -165,9 +155,14 @@ fn every_date_answers_as_its_steps_applied_alone() {
     assert!(!late.is_prepared(second(date_of(1))));
 }
 
-#[test]
-fn blank_queries_and_shares_are_those_of_the_stage_of_the_date() {
-    let yaml = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {name: blank, query: '  ', percentage: {a: 100, b: 0}}\n  defaultRule: {percentage: {a: 100}}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      targeting:\n        - {name: blank, percentage: {a: 0, b: 100}}\n";
+#[rstest]
+#[case::before_the_step(second(1_000_000_000), "a ")]
+#[case::after_the_step(second(2_000_000_000), "b ")]
+fn blank_queries_and_shares_are_those_of_the_stage_of_the_date(
+    #[case] at: i128,
+    #[case] want: &str,
+) {
+    let yaml = include_str!("fixtures/schedule_stages/blank_query.yaml");
     let flag = semaffore_testhelpers::flags(yaml)
         .unwrap()
         .0
@@ -175,14 +170,6 @@ fn blank_queries_and_shares_are_those_of_the_stage_of_the_date() {
         .unwrap();
     let queries = Queries::for_flags([&flag]);
     let flag = PreparedFlag::new(flag, &queries);
-    for (name, at, want) in [
-        ("before the step", second(1_000_000_000), "a"),
-        ("after the step", second(2_000_000_000), "b"),
-    ] {
-        let got = answer(&flag, at, "none");
-        assert!(
-            got.starts_with(&format!("{want} ")) && got.contains("blank"),
-            "{name}: {got}"
-        );
-    }
+    let got = answer(&flag, at, "none");
+    assert!(got.starts_with(want) && got.contains("blank"), "{got}");
 }
