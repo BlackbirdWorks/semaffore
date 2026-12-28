@@ -122,7 +122,7 @@ segments:
   one starts empty and closed.
 - `GET /info` shows the settings in force for each lookup segment under `config.segmentBindings.lookups`.
 
-On `main` and releases **after `v0.3.0`**, legacy Semaphore flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused (`v0.3.0` still uses those flat keys). Breaker states (`closed`, `open`, `half_open`) are exported via the `semaffore.segment.breakers` OpenTelemetry gauge.
+Legacy Semaphore flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused. Breaker states (`closed`, `open`, `half_open`) are exported via the `semaffore.segment.breakers` OpenTelemetry gauge.
 
 ## Sharing and duplicate names
 

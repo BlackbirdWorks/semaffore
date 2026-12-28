@@ -33,7 +33,7 @@ flowchart TB
 
 ## What Semaffore serves (and what it skips)
 
-On `main` and releases after `v0.3.0`, Semaffore serves **OFREP and health probes only by default** (disabled routes answer `404`):
+Semaffore serves **OFREP and health probes only by default** (disabled routes answer `404`):
 
 - **Supported documents**: YAML only (no JSON or TOML).
 - **Supported connections**: `file` (local directory), `s3` (AWS S3 or S3-compatible stores), and `valkey` (dynamic segments and usage export).
@@ -41,10 +41,6 @@ On `main` and releases after `v0.3.0`, Semaffore serves **OFREP and health probe
 - **Opt-in routes**: SSE (`server.streams.sse.enabled: true`) and WebSocket (`server.streams.websocket.enabled: true`) change streams; in-process evaluation (`GET /v1/flag/change`, `POST /v1/flag/configuration`) and data collector (`POST /v1/data/collector`, validated and dropped; no event exporter yet) via `server.inProcessEvaluation: true`.
 - **Observability**: Structured stderr logs (`json` or `text`), `/info` JSON diagnostics on the ops listener, and OpenTelemetry OTLP (`http/protobuf`) traces and metrics.
 - **Out of scope**: Prometheus `/metrics`, admin API, `pprof`, `/v1/allflags`, deprecated `/ws/v1/flag/change`, Valkey Sentinel, unix sockets, event exporters, and notifiers. See [Differences from Semaphore](reference/differences-from-semaphore.md).
-
-::: warning Running `v0.3.0` (current `:latest`)
-On `v0.3.0`, SSE and WebSocket streams are **on by default** (turn them off with `server.streams.sse: false` and `server.streams.websocket: false`), `POST /v1/data/collector` and `GET /v1/flag/change` are **always served** (not behind `server.inProcessEvaluation`, so public flag sets or a keyless `flags:` block accept unauthenticated `POST /v1/data/collector` requests), and only `POST /v1/flag/configuration` is off unless `server.inProcessEvaluation: true`.
-:::
 
 ## Where to go next
 

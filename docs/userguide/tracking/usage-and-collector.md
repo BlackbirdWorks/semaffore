@@ -100,7 +100,7 @@ For full reader options and key-prefix settings (`usagestore.WithKeyPrefix(...)`
 
 ## Data collector (`POST /v1/data/collector`)
 
-GO Feature Flag providers send batched evaluation and tracking events to `POST /v1/data/collector`. On `main` and releases after `v0.3.0`, this route is **off by default** (`404`) and turns on with `server.inProcessEvaluation: true`. Because Semaffore has no event exporter yet:
+GO Feature Flag providers send batched evaluation and tracking events to `POST /v1/data/collector`. This route is **off by default** (`404`) and turns on with `server.inProcessEvaluation: true`. Because Semaffore has no event exporter yet:
 
 - Requests are authenticated by flag set API key, decoded, and validated against `server.collector.maxBodySize` (default `16 MiB`) and `server.collector.maxEvents` (default `20000`).
 - Validated events are dropped and Semaffore responds with `{"ingestedContentCount":0}`.

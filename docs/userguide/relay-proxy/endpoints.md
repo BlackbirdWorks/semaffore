@@ -15,10 +15,6 @@ Semaffore separates client traffic (**API listener**) from operational traffic (
 | `POST /v1/data/collector` | Accepts evaluation and tracking events from GO Feature Flag providers (**off by default, `404`**, unless `server.inProcessEvaluation: true`). Validated against `server.collector` limits and dropped (no event exporter exists yet); returns `{"ingestedContentCount":0}`. | Flag set API key (or none for public flag sets). |
 | `GET /health`, `/livez`, `/readyz`, `/startupz` | Health probes (also available on the ops listener). | None. |
 
-::: warning Version note: `v0.3.0` (current `:latest`) vs. `main`
-The defaults above describe `main` and releases after `v0.3.0`. On `v0.3.0`, SSE and WebSocket streams are **on by default** (disable with `server.streams.sse: false` and `server.streams.websocket: false`), `POST /v1/data/collector` and `GET /v1/flag/change` are **always served** (even on public flag sets), and only `POST /v1/flag/configuration` requires `server.inProcessEvaluation: true`.
-:::
-
 ### `Content-Type` and body limits
 
 - OFREP evaluation requests require `Content-Type: application/json` and a valid JSON object body. Default body limit: **`64 KiB`** (`server.evaluation.maxBodySize`, configurable from `1 byte` to `16 MiB`).

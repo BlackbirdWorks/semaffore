@@ -10,10 +10,10 @@ Pull the image from GitHub Container Registry:
 docker pull ghcr.io/blackbirdworks/semaffore:latest
 ```
 
-To pin a specific release, use the version tag (for example `v0.3.0`) or digest:
+To pin a specific release, use the version tag (for example `v1.0.0`) or digest:
 
 ```shell
-docker pull ghcr.io/blackbirdworks/semaffore:v0.3.0
+docker pull ghcr.io/blackbirdworks/semaffore:v1.0.0
 ```
 
 - Base image: distroless `cc` (glibc), runs as a non-root user.
@@ -49,7 +49,7 @@ docker run --rm -p 1031:1031 -p 127.0.0.1:1032:1032 \
 Download the archive for your architecture from [GitHub Releases](https://github.com/BlackbirdWorks/semaffore/releases) and unpack it onto your `PATH`:
 
 ```shell
-VERSION=v0.3.0
+VERSION=v1.0.0
 ARCH=x86_64 # or arm64
 VER_NUM="${VERSION#v}"
 curl -fLO "https://github.com/BlackbirdWorks/semaffore/releases/download/${VERSION}/semaffore_${VER_NUM}_Linux_${ARCH}.tar.gz"
@@ -78,7 +78,7 @@ Every signature and provenance attestation is produced by the repository's `rele
 ```shell
 IDENTITY=https://github.com/BlackbirdWorks/semaffore/.github/workflows/release.yaml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com
-VERSION=v0.3.0
+VERSION=v1.0.0
 
 # Container image
 cosign verify "ghcr.io/blackbirdworks/semaffore:${VERSION}" \

@@ -60,7 +60,6 @@ segments:
     maxIdBytes: 256
     default:
       normalize: trimLower
-      # main / after v0.3.0; on v0.3.0 omit or use breakerFailures/breakerCooldown/noBreaker
       breaker:
         enabled: true
         failures: 5
@@ -83,7 +82,7 @@ server:
 ```
 
 ::: warning Circuit breaker configuration
-On `main` and releases **after `v0.3.0`**, Semaffore uses the `breaker` sub-object (`enabled`, `failures`, `cooldown`) under `segments.resolver.default`, and flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused. On **`v0.3.0`**, use those flat keys (or omit them to use defaults).
+Semaffore uses the `breaker` sub-object (`enabled`, `failures`, `cooldown`) under `segments.resolver.default`, and flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused.
 :::
 
 ## 2. Flag set manifest (`flagsets/checkout.yaml`)
@@ -183,7 +182,7 @@ If you share a single connection for both segments and usage (as in the compact 
 ACL SETUSER semaffore on ><password> resetkeys ~semaphore:segment:* ~semaphore:usage:* resetchannels -@all +ping +info +client|setinfo +client|setname +client|id +cluster|slots +asking +smismember +exists +sscan +scard +hmget +get +multi +exec +hincrby +expireat +zadd +zremrangebyscore +persist +set
 ```
 
-On `main` and releases after `v0.3.0`, use `password: {fromFile: PATH}` to rotate a Valkey password without restarting or reloading (on `v0.3.0`, restart after changing the password) — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
+Use `password: {fromFile: PATH}` to rotate a Valkey password without restarting or reloading — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
 
 ## 7. Validate, upload, and start
 

@@ -27,7 +27,7 @@ flowchart TB
 - **One batch per lookup call**: wraps segment lookups in `MULTI`/`EXEC` unless `atomic: false` (unset defaults to atomic, matching Semaphore).
 - **Per-primary shard isolation**: on clusters, queries hash-slot primaries through per-node `Shard` clients (`shards.rs`) so one degraded node affects only its own slots; `MOVED`/`ASK` falls back through the cluster client and refreshes slots.
 - **Snapshots & version keys**: reads snapshot sets via `SSCAN` pages of 1,000 members and explicit version keys with `GET`.
-- **Live `{fromFile}` password rotation (`main` / after `v0.3.0`)**: `connector.rs` / `dial.rs` re-read `{fromFile: PATH}` whenever a new client is built (`fromEnv`/`fromEnvB64` are read at startup only).
+- **Live `{fromFile}` password rotation**: `connector.rs` / `dial.rs` re-read `{fromFile: PATH}` whenever a new client is built (`fromEnv`/`fromEnvB64` are read at startup only).
 - **Documented async lock exception**: `Endpoint::rebuild` takes an async lock only after a request hits no primary (never on a healthy connection); the client it constructs is lazy and background dialing is bounded by the connect timeout.
 - **Replica reads are for lookups only**: the relay itself reads from primaries. With `GlideOptions::read_from` the server is still asked whether it is a cluster, lookups follow the strategy, and `SSCAN`, `SCARD`, the version keys and the metadata go to the primary of each key (semaphore `isSnapshotCommand`): an `SSCAN` cursor belongs to one node, and replicas asked in turn give a part of the set with no error.
 - **Read-only replica awareness**: writes refused by a read-only replica surface as typed `StoreError::ReadOnly` (never retried, logged once, counted). Read-only endpoints (for example Global Datastore secondaries) are supported via `read_only_endpoint`.
@@ -49,7 +49,7 @@ flowchart TB
 - Uses the official `valkey-glide` Rust client rather than Go's `valkey-go`.
 - Refuses Valkey `sentinel` and `tls.serverName` (when TLS is enabled); ignores `pipelining` and `blockingPipeline` (GLIDE manages pipelining).
 - Network retry only applies when `atomic: false` and `retry.attempts != 0`; uses a fixed internal pause bounded by `lookupTimeout` rather than `retry.attempts`/`retry.backoff` counts directly.
-- Re-reads `{fromFile}` passwords on each new client (`main` / after `v0.3.0`; `v0.3.0` reads at startup only).
+- Re-reads `{fromFile}` passwords on each new client.
 
 ## Testing & links
 

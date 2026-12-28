@@ -12,7 +12,7 @@ segments from S3 or local files, resolves dynamic segments from Valkey, and serv
 
 ## Default routes
 
-On `main` and releases after `v0.3.0`, Semaffore serves OFREP and health probes only by default (disabled routes answer
+Semaffore serves OFREP and health probes only by default (disabled routes answer
 `404`):
 
 | Setting | Default | Routes on the API listener |
@@ -21,12 +21,6 @@ On `main` and releases after `v0.3.0`, Semaffore serves OFREP and health probes 
 | `server.inProcessEvaluation: true` | off | `POST /v1/data/collector`, `GET /v1/flag/change`, `POST /v1/flag/configuration` |
 | `server.streams.sse.enabled: true` | off | `GET /stream/v1/sse/flag/change` |
 | `server.streams.websocket.enabled: true` | off | `GET /stream/v1/ws/flag/change` |
-
-**Running `v0.3.0` (current `:latest` image until the next release):** SSE and WebSocket change streams are **on by
-default** (disable them with `server.streams.sse: false` and `server.streams.websocket: false`), `POST /v1/data/collector`
-and `GET /v1/flag/change` are **always served** (not gated by `server.inProcessEvaluation`, so public flag sets or a
-keyless `flags:` block accept unauthenticated `POST /v1/data/collector` requests), and only
-`POST /v1/flag/configuration` is off unless `server.inProcessEvaluation: true`.
 
 ## SDK status
 
@@ -44,9 +38,9 @@ Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore).** **A Rust S
   and client-triggered config sync.
 - **Static, YAML, and Valkey dynamic segments**: lookup mode (circuit breaker, optional concurrency cap, sharded LRU
   cache) and snapshot mode, shared across flag sets referencing the same definition file.
-- **Zero-downtime Valkey password rotation (`main` / after `v0.3.0`)**: `password: {fromFile: /path}` re-reads the file
-  whenever a new client is built, without a restart or `SIGHUP` (on `v0.3.0`, restart after changing the password).
-- **Opt-in streams and in-process evaluation (`main` / after `v0.3.0`)**: SSE/WebSocket change streams, in-process rule
+- **Zero-downtime Valkey password rotation**: `password: {fromFile: /path}` re-reads the file
+  whenever a new client is built, without a restart or `SIGHUP`.
+- **Opt-in streams and in-process evaluation**: SSE/WebSocket change streams, in-process rule
   delivery, and data collector ingestion stay off (`404`) unless enabled.
 - **Multi-tenant isolation**: explicit `apiKeys` or `public: true` per flag set file, separate API and ops listeners,
   and secret references (`fromEnv`, `fromEnvB64`, `fromFile`).

@@ -32,7 +32,7 @@ flowchart TB
 - **Separate API and Ops listeners**: ops serves probes and `/info` without API keys, rejects cross-site browser requests (`Sec-Fetch-Site: cross-site`) with `403`, and should never share `maxConnections` with `api`.
 - **Connection & TLS admission (`listen/`)**: `maxConnections` leaves extra connections queued in the kernel; on TLS listeners at capacity, handshakes aged 3 seconds or more close oldest-first so silent clients cannot pin slots. `tls.rs` reloads `certFile`/`keyFile` when files change.
 - **Panic catching & fixed `401` bodies**: handler panics are caught, logged, and returned as `500`. `401` responses use fixed JSON messages without echoing keys, distinguishing missing/malformed headers from unknown, disabled-colliding, or admin keys.
-- **Opt-in routes (`main` / after `v0.3.0`)**: only OFREP and probes register by default; `server.inProcessEvaluation: true` mounts `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector`, and `server.streams.{sse,websocket}.enabled: true` mount the change streams.
+- **Opt-in routes**: only OFREP and probes register by default; `server.inProcessEvaluation: true` mounts `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector`, and `server.streams.{sse,websocket}.enabled: true` mount the change streams.
 - **Bounded collector memory (`collect.rs`)**: enforces `maxBodySize` per request and per flag set, `4 * maxBodySize` globally for read buffers, and `maxBodySize` decoding at once (returning `503` when read buffers fill; `<45 * maxBodySize` worst-case transient memory derived from types). No event exporter exists yet, so accepted events are validated and dropped (`{"ingestedContentCount":0}`).
 - **Sharded `pretag` memo**: documented exception using a bounded sharded-lock LRU (`pretag.rs`) for bulk ETag pre-tagging without holding locks across `.await`.
 - **Hygiene in access logs & spans**: `access.rs` logs route templates only (no raw path, query, key, targeting key, flag key, or client address). `spanattr.rs` enforces the opt-in allowlist, 8 values/header, and 256 bytes/value cap.
@@ -49,7 +49,7 @@ flowchart TB
 
 ## Differences from Semaphore
 
-- **Default routes (`main` / after `v0.3.0`)**: OFREP and probes only; SSE, WebSocket, `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector` are opt-in (on `v0.3.0`, streams are on by default and `/v1/data/collector` + `/v1/flag/change` are always served).
+- **Default routes**: OFREP and probes only; SSE, WebSocket, `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector` are opt-in.
 - **Removed routes**: no `/v1/allflags`, deprecated `/ws/v1/flag/change`, Prometheus `/metrics`, admin API, or `pprof`.
 - **Collector backpressure & JSON depth**: returns `503` based on bounded read buffers (`maxInFlightSize` ignored) and rejects JSON nested deeper than ~125 levels (vs. 10,000 in Semaphore).
 - **Listener cap & HTTP/2 stalls**: adds `maxConnections`; resets stalled HTTP/2 streams with `CANCEL` (vs. `INTERNAL_ERROR`) and closes HTTP/2 connections carrying a change stream after a 10s write stall.

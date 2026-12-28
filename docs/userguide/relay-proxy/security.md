@@ -23,7 +23,7 @@ Secret references are supported for Valkey passwords, S3 `static` keys and `assu
 
 ## Rotating a Valkey password
 
-On `main` and releases **after `v0.3.0`**, a connection whose `password` is `{fromFile: PATH}` reads the file again whenever it makes a new client, so you can rotate the password with no restart and no `SIGHUP` (`fromEnv` and `fromEnvB64` are read at startup only). On **`v0.3.0`**, the password file is read at startup only — restart the relay after changing the password.
+A connection whose `password` is `{fromFile: PATH}` reads the file again whenever it makes a new client, so you can rotate the password with no restart and no `SIGHUP` (`fromEnv` and `fromEnvB64` are read at startup only).
 
 In this order, with a server ACL user:
 

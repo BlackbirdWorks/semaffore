@@ -47,7 +47,7 @@ data:
           prefix: flagsets/
     segments:
       waitForStores: true
-      # Defaults keep the circuit breaker on. On releases after v0.3.0, customize
+      # Defaults keep the circuit breaker on. Customize
       # with segments.resolver.default.breaker ({enabled, failures, cooldown}).
     server:
       listeners:
@@ -87,7 +87,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: semaffore
-          image: ghcr.io/blackbirdworks/semaffore:v0.3.0
+          image: ghcr.io/blackbirdworks/semaffore:v1.0.0
           env:
             - name: SEMAPHORE_CONFIG
               value: /etc/semaffore/bootstrap.yaml

@@ -38,7 +38,7 @@ flowchart LR
 ## Differences from Semaphore
 
 - Cleanly separated from HTTP/WebSocket transport handling.
-- Zero stream tasks exist when both `server.streams.sse.enabled` and `server.streams.websocket.enabled` are `false` (the default on `main` / after `v0.3.0`).
+- Zero stream tasks exist when both `server.streams.sse.enabled` and `server.streams.websocket.enabled` are `false` (the default).
 - Go to Rust map: `internal/relay/service/stream/limiter.go`, `keys.go`, `jitter.go` -> `limiter`; `sse_hub.go`, `resume.go` -> `hub`.
 
 ## Testing & links

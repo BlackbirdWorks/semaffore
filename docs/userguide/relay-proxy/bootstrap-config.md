@@ -132,14 +132,14 @@ segments:
     maxIdBytes: 256
     default:
       normalize: trimLower             # none | trimLower
-      # Optional (defaults keep the breaker on). main / after v0.3.0; on v0.3.0 omit or use breakerFailures/breakerCooldown/noBreaker
+      # Optional (defaults keep the breaker on).
       breaker:
         enabled: true                  # default true
         failures: 5
         cooldown: 10s
 ```
 
-`segments.resolver.default.breaker` is optional (omitting it keeps the breaker enabled with default thresholds). On `main` and releases **after `v0.3.0`**, Semaffore requires the `breaker` sub-object and refuses Semaphore's legacy flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) with an error naming the replacement. On **`v0.3.0`**, use those flat keys (or omit them to use defaults).
+`segments.resolver.default.breaker` is optional (omitting it keeps the breaker enabled with default thresholds). Semaffore refuses Semaphore's legacy flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) with an error naming the replacement.
 
 ## Server settings
 
@@ -161,7 +161,7 @@ server:
   versionHeader: true
   hideBanner: false
   streams:
-    # main / after v0.3.0 (both streams default to false; boolean sse/websocket and server.ofrepEventStream are refused)
+    # both streams default to false; boolean sse/websocket and server.ofrepEventStream are refused
     sse:
       enabled: true                    # shown enabled to illustrate options below; default is false
       publicUrl: https://flags.example.com
@@ -201,7 +201,7 @@ auth:
     - fromFile: /run/secrets/admin-key
 ```
 
-Connection credentials (such as Valkey `password`) accept all three forms (`fromFile` on a Valkey password is re-read whenever a new client is made on `main` / after `v0.3.0`; on `v0.3.0`, restart after changing it — see [Rotating a Valkey password](security.md#rotating-a-valkey-password)). Listener `server.listeners[].tls.{cert,key}` accept `fromEnv` and `fromEnvB64` only — `fromFile` is rejected there; use `certFile` and `keyFile` for mounted certificate and key files.
+Connection credentials (such as Valkey `password`) accept all three forms (`fromFile` on a Valkey password is re-read whenever a new client is made — see [Rotating a Valkey password](security.md#rotating-a-valkey-password)). Listener `server.listeners[].tls.{cert,key}` accept `fromEnv` and `fromEnvB64` only — `fromFile` is rejected there; use `certFile` and `keyFile` for mounted certificate and key files.
 
 ## Environment overrides
 

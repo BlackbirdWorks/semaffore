@@ -7,8 +7,8 @@ The relay notifies connected clients when flags in their flag set change or when
 | `GET /stream/v1/sse/flag/change` | `refetchEvaluation` events (OFREP) | `server.streams.sse.enabled: true` | OFREP clients, which refetch after receiving an event. |
 | `GET /stream/v1/ws/flag/change` | Changed flags (`added`, `updated`, `deleted`) | `server.streams.websocket.enabled: true` | GO Feature Flag clients. |
 
-::: info Schema change after `v0.3.0`
-On `main` and releases after `v0.3.0`, `server.streams.sse` and `server.streams.websocket` are objects (`{enabled: true/false}`), and `publicUrl` / `inactivityDelaySec` live under `server.streams.sse`. Boolean switches and `server.ofrepEventStream` are refused.
+::: info Stream settings are objects
+`server.streams.sse` and `server.streams.websocket` are objects (`{enabled: true/false}`), and `publicUrl` / `inactivityDelaySec` live under `server.streams.sse`. Boolean switches and `server.ofrepEventStream` are refused.
 :::
 
 The flag set is selected by the caller's API key (`X-API-Key`, `Authorization: Bearer`, or `?apiKey=`). Callers without a key receive updates for the public flag set (if one exists). Semaphore's deprecated `/ws/v1/flag/change` route is **not** served.
@@ -32,7 +32,6 @@ server:
     - {name: api, address: "127.0.0.1:1031"}
   streams:
     sse:
-      # main / after v0.3.0; on v0.3.0 SSE is on by default and uses server.ofrepEventStream.baseUrl
       enabled: true
       # Optional: address clients use to reach the relay; bulk OFREP responses then include `eventStreams`
       publicUrl: http://127.0.0.1:1031
@@ -89,7 +88,6 @@ A browser may open a WebSocket from the relay's own origin and from origins list
 server:
   streams:
     websocket:
-      # main / after v0.3.0
       enabled: true
     allowedOrigins:
       - https://app.example.com
@@ -100,7 +98,6 @@ server:
 ```yaml
 server:
   streams:
-    # main / after v0.3.0
     sse: {enabled: true}
     websocket: {enabled: true}
 ```

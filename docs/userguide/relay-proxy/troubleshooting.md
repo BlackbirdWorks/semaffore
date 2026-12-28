@@ -7,7 +7,7 @@ Start every investigation by running `semaffore check bootstrap.yaml ./bucket` (
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `no bootstrap file given: set SEMAPHORE_CONFIG` | Missing env var (or passed `--config`). | Semaffore takes no CLI config flags. Set `SEMAPHORE_CONFIG=/path/to/bootstrap.yaml`. |
-| Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Legacy flat breaker keys used on `main` / releases after `v0.3.0`. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). On `v0.3.0`, keep the flat keys. |
+| Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Legacy flat breaker keys used. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). |
 | Refused with `sentinel` or `unixSocketPath` | Unsupported deployment feature. | Remove `sentinel` and pass endpoint addresses in `addresses`; bind TCP listeners instead of a unix socket. |
 | Refused with S3 `caBundleFile` or Valkey `tls.serverName` | Unsupported TLS option. | Mount custom S3 CAs in the OS trust store; remove `tls.serverName` on Valkey. |
 | `yaml: <path>: ... at line N column M` | YAML syntax or unknown strict key. | Run `semaffore check` to see all faults at once rather than stopping at the first. |

@@ -19,7 +19,7 @@ Set `cacheDir` (or `SEMAPHORE_CACHE_DIR`) to persist a copy of the served flag d
 Important rules to know:
 
 - The saved copy holds API keys; keep the directory private (`0700`).
-- On `main` and releases after `v0.3.0`, a `cacheDir` written by **Semaphore** (or an older Semaffore format without source provenance) is **not** read: Semaffore leaves its files untouched (adding at most a `LOCK` file), logs one `warn`, and runs without a cache directory. Point Semaffore at an empty directory of its own.
+- A `cacheDir` written by **Semaphore** (or an older Semaffore format without source provenance) is **not** read: Semaffore leaves its files untouched (adding at most a `LOCK` file), logs one `warn`, and runs without a cache directory. Point Semaffore at an empty directory of its own.
 - The other way round too: an older relay and Semaphore do not read a `cacheDir` written in this format. Before a downgrade, give the older one an empty directory of its own.
 - For the bootstrap `flags` block, a saved copy is restored only when its `sources` and `segments` match the current config, and API-keyed vs. public mode matches.
 - For flag set files, a saved copy is restored only under a `flagSets.sources` prefix that equals or covers the prefix it was read under.
@@ -33,7 +33,7 @@ kill -HUP "$(pidof semaffore)"
 ```
 
 - Only `flagSets.sources`, the `flags` block (`flags.sources`, `flags.segments`, `flags.apiKeys`), and `auth.adminKeys` are reloaded live on `SIGHUP` (segments files, flag files, and flag set files themselves continue to reload automatically by polling). If reading or validation fails (for example a syntax error or missing `fromEnv` variable), the reload is rejected, the previous configuration stays in force, and an `error` line is logged. `/info`'s `lastRejected` and `semaffore.reloads.rejected` record admin-key errors during reload, so always check the error log for other reload failures.
-- On `main` and releases after `v0.3.0`, Valkey passwords configured with `{fromFile: PATH}` rotate without a restart or `SIGHUP` (on `v0.3.0`, restart after changing the password) — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
+- Valkey passwords configured with `{fromFile: PATH}` rotate without a restart or `SIGHUP` — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
 - Changes to `version`, `connections`, `cacheDir`, `startTimeout`, `flagSets.pollInterval`, `flagSets.jitter`, `flagSets.maxObjects`, the bootstrap `segments` block, `exporters`, `evaluation`, `observability`, or any `server.*` setting (`listeners`, `unixSocketPath`, `unixSocketMode`, `shutdown`, `ops`, `evaluation`, `hideBanner`, `versionHeader`, `allowContextDateTime`, `configSync`, `streams`, `inProcessEvaluation`, `collector`) require a full process restart and appear under `pendingRestart` in `/info`.
 - For the bootstrap `flags` block on `SIGHUP`:
   - Removed API keys are revoked immediately.

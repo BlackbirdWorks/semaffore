@@ -1,6 +1,6 @@
 # In-process evaluation
 
-An in-process GO Feature Flag provider fetches the flag configuration from the relay and evaluates flags locally in its own process. It polls `GET /v1/flag/change`, reads `POST /v1/flag/configuration`, and reports to `POST /v1/data/collector`. On `main` and releases after `v0.3.0`, all three routes are **off by default** (`404`); `server.inProcessEvaluation: true` (or `{enabled: true}`) turns them on.
+An in-process GO Feature Flag provider fetches the flag configuration from the relay and evaluates flags locally in its own process. It polls `GET /v1/flag/change`, reads `POST /v1/flag/configuration`, and reports to `POST /v1/data/collector`. All three routes are **off by default** (`404`); `server.inProcessEvaluation: true` (or `{enabled: true}`) turns them on.
 
 ## How segment inlining works
 

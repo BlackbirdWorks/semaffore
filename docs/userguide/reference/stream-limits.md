@@ -1,6 +1,6 @@
 # Stream limits
 
-Limits and slow-client protections for SSE (`GET /stream/v1/sse/flag/change`) and WebSocket (`GET /stream/v1/ws/flag/change`) change streams. Both transports are **off by default** (`404`) on `main` and releases after `v0.3.0`.
+Limits and slow-client protections for SSE (`GET /stream/v1/sse/flag/change`) and WebSocket (`GET /stream/v1/ws/flag/change`) change streams. Both transports are **off by default** (`404`).
 
 | Setting under `server.streams` | Default | Meaning |
 | --- | --- | --- |
@@ -55,7 +55,6 @@ server:
     - {name: api, address: ":1031"}
     - {name: ops, role: ops, address: "127.0.0.1:1032"}
   streams:
-    # main / after v0.3.0
     sse: {enabled: true}
     websocket: {enabled: true}
     maxConnections: 2000
