@@ -189,25 +189,34 @@ fn http_error_status_is_logged_without_collector_url_or_body() {
     // global: the exporter logs from a thread of its own
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let (endpoint, rx, handle) = common::collector("404 Not Found");
-    let settings = Settings {
-        endpoint: Some(endpoint.clone()),
-        ..common::settings()
-    };
-    let tracer = OtelTracer::otlp(&settings).unwrap();
-    drop(tracer.background(Component::FlagSource, "poll"));
-    let _ = tracer.shutdown(Duration::from_secs(5));
-    assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
-    handle.join().unwrap();
+    for (status_line, want_field) in [
+        ("404 Not Found", "httpStatus=404"),
+        ("401 Unauthorized", "httpStatus=401"),
+    ] {
+        log.clear();
+        let (endpoint, rx, handle) = common::collector(status_line);
+        let settings = Settings {
+            endpoint: Some(endpoint.clone()),
+            ..common::settings()
+        };
+        let tracer = OtelTracer::otlp(&settings).unwrap();
+        drop(tracer.background(Component::FlagSource, "poll"));
+        let _ = tracer.shutdown(Duration::from_secs(5));
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "{want_field}"
+        );
+        handle.join().unwrap();
 
-    let text = log.text();
-    assert_eq!(
-        text.matches("trace export is failing: spans are dropped until it recovers")
-            .count(),
-        1,
-        "{text}"
-    );
-    assert!(text.contains("httpStatus=404"), "{text}");
-    assert!(!text.contains("secret-body!"), "{text}");
-    assert!(!text.contains(&endpoint), "{text}");
+        let text = log.text();
+        assert_eq!(
+            text.matches("trace export is failing: spans are dropped until it recovers")
+                .count(),
+            1,
+            "{want_field}: {text}"
+        );
+        assert!(text.contains(want_field), "{want_field}: {text}");
+        assert!(!text.contains("secret-body!"), "{want_field}: {text}");
+        assert!(!text.contains(&endpoint), "{want_field}: {text}");
+    }
 }

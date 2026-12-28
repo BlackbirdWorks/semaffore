@@ -1,10 +1,11 @@
-//! Tests for OTLP exporter headers, timeouts from `Variables`, .
+//! Tests for OTLP exporter headers, timeouts from `Variables`, and instrumentation scope name.
 #![cfg(test)]
 
 pub mod common;
 
 use std::time::Duration;
 
+use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
@@ -78,6 +79,24 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     Duration::from_millis(150),
     Duration::from_millis(400)
 )]
+#[case::invalid_signal_timeout_falls_back_to_general(
+    &[
+        ("OTEL_EXPORTER_OTLP_TIMEOUT", "3000"),
+        ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "not-a-number"),
+        ("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "2s"),
+    ],
+    Duration::from_millis(3000),
+    Duration::from_millis(3000)
+)]
+#[case::zero_signal_timeout_falls_back_to_general(
+    &[
+        ("OTEL_EXPORTER_OTLP_TIMEOUT", "1800"),
+        ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "0"),
+        ("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "0"),
+    ],
+    Duration::from_millis(1800),
+    Duration::from_millis(1800)
+)]
 fn export_timeout_is_read_from_variables(
     #[case] pairs: &[(&str, &str)],
     #[case] traces: Duration,
@@ -95,4 +114,24 @@ fn export_timeout_is_read_from_variables(
     let metrics = semaffore_otel::RuntimeMetrics::otlp(&cfg, rt.handle()).unwrap();
     assert_eq!(metrics.export_timeout(), metrics_want);
     let _ = metrics.shutdown(Duration::from_millis(50));
+}
+
+#[rstest]
+#[case::flag_source_background_span_uses_semaphore_scope(Component::FlagSource, "poll")]
+#[case::exporter_background_span_uses_semaphore_scope(Component::Exporter, "flush")]
+#[case::segments_background_span_uses_semaphore_scope(Component::Segments, "snapshot refresh")]
+fn instrumentation_scope_name_is_semaphore(
+    #[case] component: Component,
+    #[case] work: &'static str,
+) {
+    let exporter = InMemorySpanExporter::default();
+    let tracer =
+        OtelTracer::with_simple_exporter(&settings(None, Variables::default()), exporter.clone());
+    drop(tracer.background(component, work));
+    let spans = exporter.get_finished_spans().unwrap();
+    let scopes: Vec<&str> = spans
+        .iter()
+        .map(|span| span.instrumentation_scope.name())
+        .collect();
+    assert_eq!(scopes, ["semaphore"]);
 }

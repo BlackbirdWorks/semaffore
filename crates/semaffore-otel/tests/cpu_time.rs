@@ -10,9 +10,12 @@ use semaffore_otel::{RuntimeMetrics, ticks_to_f64};
 
 #[rstest]
 #[case::zero(0, 0.0)]
+#[case::one(1, 1.0)]
+#[case::hundred(100, 100.0)]
 #[case::u32_max(u64::from(u32::MAX), 4_294_967_295.0)]
 #[case::high_bit_set(1_u64 << 32, 4_294_967_296.0)]
 #[case::high_and_low_halves((1_u64 << 32) | 0x01f4, 4_294_967_796.0)]
+#[case::multiple_high_bits_and_low_bits((3_u64 << 32) | 0x002a, 12_884_901_930.0)]
 fn ticks_to_f64_converts_64_bit_counters_in_two_halves(#[case] input: u64, #[case] want: f64) {
     assert_eq!(ticks_to_f64(input).to_bits(), want.to_bits());
 }

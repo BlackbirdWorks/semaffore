@@ -17,7 +17,10 @@ use semaffore_otel::{OtelTracer, Settings, Variables};
 const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 /// Answer one request with a redirect to `location`; gives back the head of the request.
-fn redirecting_collector(location: String) -> (String, std::thread::JoinHandle<String>) {
+fn redirecting_collector(
+    status_line: &'static str,
+    location: String,
+) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
@@ -42,7 +45,7 @@ fn redirecting_collector(location: String) -> (String, std::thread::JoinHandle<S
         let mut body = vec![0_u8; length];
         stream.read_exact(&mut body).unwrap();
         let reply = format!(
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status_line}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(reply.as_bytes()).unwrap();
         head
@@ -61,36 +64,45 @@ fn a_redirect_is_refused_and_told() {
     // the export runs on a thread of the SDK
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let second = TcpListener::bind("127.0.0.1:0").unwrap();
-    let location = format!(
-        "http://localhost:{}/elsewhere",
-        second.local_addr().unwrap().port()
-    );
-    let (endpoint, first) = redirecting_collector(location.clone());
-    let settings = Settings {
-        endpoint: Some(endpoint.clone()),
-        variables: Variables::read(|variable| {
-            (variable == "OTEL_EXPORTER_OTLP_HEADERS").then(|| format!("x-token={token}"))
-        }),
-        ..common::settings()
-    };
-    let tracer = OtelTracer::otlp(&settings).unwrap();
-    drop(tracer.background(Component::FlagSource, "poll"));
-    let _ = tracer.shutdown(Duration::from_secs(30));
-    // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
-    // ends, so the row fails on the head instead of waiting for ever
-    drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
-    let head = first.join().unwrap();
-    assert!(head.contains(&format!("x-token: {token}")));
+    for (name, status_line) in [
+        ("301", "301 Moved Permanently"),
+        ("302", "302 Found"),
+        ("303", "303 See Other"),
+        ("307", "307 Temporary Redirect"),
+        ("308", "308 Permanent Redirect"),
+    ] {
+        log.clear();
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = format!(
+            "http://localhost:{}/elsewhere",
+            second.local_addr().unwrap().port()
+        );
+        let (endpoint, first) = redirecting_collector(status_line, location.clone());
+        let settings = Settings {
+            endpoint: Some(endpoint.clone()),
+            variables: Variables::read(|variable| {
+                (variable == "OTEL_EXPORTER_OTLP_HEADERS").then(|| format!("x-token={token}"))
+            }),
+            ..common::settings()
+        };
+        let tracer = OtelTracer::otlp(&settings).unwrap();
+        drop(tracer.background(Component::FlagSource, "poll"));
+        let _ = tracer.shutdown(Duration::from_secs(30));
+        // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
+        // ends, so the row fails on the head instead of waiting for ever
+        drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
+        let head = first.join().unwrap();
+        assert!(head.contains(&format!("x-token: {token}")), "{name}");
 
-    // the export is over: a followed redirect would be waiting in the backlog
-    second.set_nonblocking(true).unwrap();
-    let reached = second.accept().map(|_| ()).map_err(|error| error.kind());
-    assert_eq!(reached, Err(ErrorKind::WouldBlock));
+        // the export is over: a followed redirect would be waiting in the backlog
+        second.set_nonblocking(true).unwrap();
+        let reached = second.accept().map(|_| ()).map_err(|error| error.kind());
+        assert_eq!(reached, Err(ErrorKind::WouldBlock), "{name}");
 
-    let text = log.text();
-    assert!(text.contains("error=\"redirect\""), "{text}");
-    assert!(text.contains("which is refused"), "{text}");
-    assert!(!text.contains(&location), "{text}");
-    assert!(!text.contains(&token), "{text}");
+        let text = log.text();
+        assert!(text.contains("error=\"redirect\""), "{name}: {text}");
+        assert!(text.contains("which is refused"), "{name}: {text}");
+        assert!(!text.contains(&location), "{name}: {text}");
+        assert!(!text.contains(&token), "{name}: {text}");
+    }
 }

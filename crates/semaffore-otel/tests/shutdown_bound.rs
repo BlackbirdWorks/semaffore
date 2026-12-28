@@ -46,6 +46,9 @@ const BOUND: Duration = Duration::from_millis(1000);
 
 // want: the bound each signal was given, in milliseconds
 #[rstest]
+#[case::traces_takes_zero_ms_so_metrics_gets_full_bound(
+    Some((Duration::ZERO, Ok(()))), true, (Some(1000), Some(1000))
+)]
 #[case::traces_takes_400_ms_so_metrics_gets_600_ms(
     Some((Duration::from_millis(400), Ok(()))), true, (Some(1000), Some(600))
 )]
