@@ -87,9 +87,10 @@ impl LastServed {
     /// semaphore `dropChangedUnserved`, for a file that lost a claim: what is held goes when the keys of the file are not
     /// the ones it is held under, which are those it was last restated with (semaphore `serveLastGood`).
     pub(super) fn withhold_rekeyed(&mut self, keys: &[ApiKey]) {
-        let changed = self
-            .state()
-            .is_some_and(|held| !(within(keys, &held.api_keys) && within(&held.api_keys, keys)));
+        // equal lists end early, as in `committed_under`: it spares a long list the comparison of every key
+        let changed = self.state().is_some_and(|held| {
+            held.api_keys != keys && !(within(keys, &held.api_keys) && within(&held.api_keys, keys))
+        });
         if changed {
             self.withhold();
         }

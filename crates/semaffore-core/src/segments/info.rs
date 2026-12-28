@@ -118,7 +118,8 @@ pub struct Bindings {
     live: HashSet<(Option<FileId>, String)>,
     counted: HashSet<(Option<FileId>, String)>,
     snapshots: BTreeMap<String, HeldSets>,
-    /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
+    /// What was already counted, by address. A lookup set and a snapshot that flag sets share is one segment, whatever
+    /// it holds by now; the members of a snapshot are also one set for the contents of a file that share them.
     sampled: HashSet<usize>,
     /// The caches that have a row.
     listed: HashSet<(usize, usize)>,
@@ -163,9 +164,11 @@ impl Bindings {
                 }
             }
             for snap in holder.snapshots.values() {
-                // by the members held: the old and the new content of a file share a set that did not change
+                // by the segment, which a refresh between two flag sets may have handed other members, and then by the
+                // members held: the old and the new content of a file share a set that did not change
                 let members = snap.members.load();
                 if let Some(set) = (**members).as_ref()
+                    && self.sampled.insert(Arc::as_ptr(snap).addr())
                     && self.sampled.insert(Arc::as_ptr(&members).addr())
                 {
                     self.held_members = self.held_members.saturating_add(set.len());

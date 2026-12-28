@@ -608,19 +608,44 @@ async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once() {
 
 #[tokio::test]
 async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice() {
-    let rig = rig();
-    let first = flag_set(&rig.setup, FILE).await;
-    let second = flag_set(&rig.setup, FILE).await;
-    refresh_held(&first, None).await;
-    let mut bindings = Bindings::default();
-    bindings.add(&first);
-    let mut lines = PassLines::default();
-    first
-        .watch_pass_lines("v", Due::ALL, None, &mut lines)
-        .await;
-    refresh_held(&first, None).await;
-    bindings.add(&second);
-    assert_eq!(bindings.held_members(), 3);
+    struct Case {
+        name: &'static str,
+        then: &'static [&'static str],
+        dave: SegmentState,
+    }
+    for case in [
+        Case {
+            name: "the same members are read",
+            then: &["carol"],
+            dave: SegmentState::NotMember,
+        },
+        Case {
+            name: "other members are read",
+            then: &["carol", "dave"],
+            dave: SegmentState::Member,
+        },
+    ] {
+        let rig = rig();
+        let first = flag_set(&rig.setup, FILE).await;
+        let second = flag_set(&rig.setup, FILE).await;
+        refresh_held(&first, None).await;
+        let mut bindings = Bindings::default();
+        bindings.add(&first);
+        rig.store.put_set("semaphore:segment:{snap}", case.then);
+        let mut lines = PassLines::default();
+        first
+            .watch_pass_lines("v", Due::ALL, None, &mut lines)
+            .await;
+        refresh_held(&first, None).await;
+        assert_eq!(
+            ask(&second, "snap", "dave").await,
+            case.dave,
+            "{}",
+            case.name
+        );
+        bindings.add(&second);
+        assert_eq!(bindings.held_members(), 3, "{}", case.name);
+    }
 }
 
 /// A segments file that changed hands the unchanged set on to its new content: flag sets that hold the old and the
