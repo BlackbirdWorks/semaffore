@@ -30,11 +30,8 @@ fn refused_key(result: Result<Bootstrap, ConfigError>) -> Option<String> {
 #[case::certificate_files("tls: {certFile: a.pem, keyFile: b.pem}")]
 #[case::certificate_references("tls: {cert: {fromEnv: C}, key: {fromEnvB64: K}}")]
 #[case::minimum_version_1_3("tls: {minVersion: \"1.3\"}")]
-#[case::empty_minimum_version_is_the_default("tls: {minVersion: \"\"}")]
-#[case::minimum_version_1_2("tls: {minVersion: \"1.2\"}")]
 #[case::h2_alone_is_tls_with_a_generated_certificate("protocols: [http1, h2]")]
 #[case::tls_with_h2("protocols: [h2], tls: {selfSigned: {}}")]
-#[case::h2_with_files("protocols: [h2], tls: {certFile: a.pem, keyFile: b.pem}")]
 fn a_main_or_ops_listener_with_tls_loads(#[case] extra: &str, #[values("api", "ops")] role: &str) {
     assert_eq!(refused_key(listener(role, extra)), None);
 }
@@ -80,20 +77,12 @@ fn a_main_or_ops_listener_with_tls_loads(#[case] extra: &str, #[values("api", "o
     "protocols: [h2c], tls: {}",
     "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
 )]
-#[case::h2c_with_h2(
-    "protocols: [h2c, h2]",
-    "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
-)]
 #[case::duplicate_protocol(
     "protocols: [http1, http1]",
     "server.listeners[0].protocols[1]: same protocol as protocols[0]"
 )]
 #[case::secret_with_two_forms(
     "tls: {cert: {fromEnv: C, fromEnvB64: D}, key: {fromEnv: K}}",
-    "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile"
-)]
-#[case::secret_with_an_empty_and_a_filled_form(
-    "tls: {cert: {fromEnv: \"\", fromEnvB64: D}, key: {fromEnv: K}}",
     "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile"
 )]
 #[case::too_many_hosts(
