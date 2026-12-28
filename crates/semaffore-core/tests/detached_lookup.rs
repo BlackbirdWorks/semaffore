@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     CallBound, ConnStates, LookupOutcome, LookupTimer, Prefetched, SegmentSetup, Segments, Store,
     TimerWaiter, Trace, connection_counts,
@@ -56,13 +57,10 @@ fn rig() -> Rig {
     states.time_lookups(Arc::<Timed>::clone(&timed));
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
         states: states.clone(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let definitions =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
@@ -130,126 +128,75 @@ async fn an_abandoned_call_that_answers_late_fills_the_cache() {
 }
 
 /// Five failures open the breaker, whether the clients waited for them or not.
+#[rstest]
+#[case::clients_that_wait(false)]
+#[case::clients_that_leave(true)]
 #[tokio::test(start_paused = true)]
-async fn five_calls_on_a_silent_store_open_the_breaker() {
-    struct Case {
-        name: &'static str,
-        leaves: bool,
-    }
-    let cases = [
-        Case {
-            name: "clients that wait",
-            leaves: false,
-        },
-        Case {
-            name: "clients that leave",
-            leaves: true,
-        },
-    ];
-    for case in cases {
-        let rig = rig();
-        for id in ["a", "b", "c", "d", "e"] {
-            if case.leaves {
-                leave(&rig.segments, id).await;
-            } else {
-                assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
-            }
+async fn five_calls_on_a_silent_store_open_the_breaker(#[case] leaves: bool) {
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        if leaves {
+            leave(&rig.segments, id).await;
+        } else {
+            assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
         }
-        rig.store.ended(5).await;
-        // the breaker is open: `onError`, at once and with no call
-        let got = ask(&rig.segments, "f").await;
-        assert_eq!(
-            (rig.store.calls(), got),
-            (5, (Member, 0, 0, false)),
-            "{}",
-            case.name
-        );
     }
+    rig.store.ended(5).await;
+    // the breaker is open: `onError`, at once and with no call
+    let got = ask(&rig.segments, "f").await;
+    assert_eq!((rig.store.calls(), got), (5, (Member, 0, 0, false)));
 }
 
+#[rstest]
+#[case::the_call_answers(true, (NotMember, 0, 1, false))]
+#[case::the_call_runs_over_its_bound_the_wait_is_that_of_one_call(false, (Member, 0, 1, true))]
 #[tokio::test(start_paused = true)]
-async fn a_waiter_keeps_the_call_of_a_request_that_left() {
-    struct Case {
-        name: &'static str,
-        answers: bool,
-        want: (SegmentState, u64, u64, bool),
+async fn a_waiter_keeps_the_call_of_a_request_that_left(
+    #[case] answers: bool,
+    #[case] want: (SegmentState, u64, u64, bool),
+) {
+    let rig = rig();
+    let ids = [("s", "bob")];
+    let mut patient = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+    {
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        start(first.as_mut()).await;
+        start(patient.as_mut()).await;
     }
-    let cases = [
-        Case {
-            name: "the call answers",
-            answers: true,
-            want: (NotMember, 0, 1, false),
-        },
-        Case {
-            name: "the call runs over its bound: the wait is that of one call",
-            answers: false,
-            want: (Member, 0, 1, true),
-        },
-    ];
-    for case in cases {
-        let rig = rig();
-        let ids = [("s", "bob")];
-        let mut patient = pin!(rig.segments.prefetch_traced(&ids, &OFF));
-        {
-            let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
-            start(first.as_mut()).await;
-            start(patient.as_mut()).await;
-        }
-        // others join and leave meanwhile: none starts a call of its own
-        leave(&rig.segments, "bob").await;
-        leave(&rig.segments, "bob").await;
-        if case.answers {
-            rig.store.gate.add_permits(1);
-        }
-        let got = told(&patient.await, "bob");
-        assert_eq!((rig.store.calls(), got), (1, case.want), "{}", case.name);
+    // others join and leave meanwhile: none starts a call of its own
+    leave(&rig.segments, "bob").await;
+    leave(&rig.segments, "bob").await;
+    if answers {
+        rig.store.gate.add_permits(1);
     }
+    let got = told(&patient.await, "bob");
+    assert_eq!((rig.store.calls(), got), (1, want));
 }
 
 /// The probe of a half-open breaker settles it although its request left.
+#[rstest]
+#[case::an_answer_closes_it(true, 7, (NotMember, 1, 0, false))]
+#[case::a_timeout_opens_it_again(false, 6, (Member, 0, 0, false))]
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_probe_settles_the_breaker() {
-    struct Case {
-        name: &'static str,
-        answers: bool,
-        calls: usize,
-        next: (SegmentState, u64, u64, bool),
+async fn an_abandoned_probe_settles_the_breaker(
+    #[case] answers: bool,
+    #[case] calls: usize,
+    #[case] next: (SegmentState, u64, u64, bool),
+) {
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
     }
-    let cases = [
-        Case {
-            name: "an answer closes it",
-            answers: true,
-            calls: 7,
-            next: (NotMember, 1, 0, false),
-        },
-        Case {
-            name: "a timeout opens it again",
-            answers: false,
-            calls: 6,
-            next: (Member, 0, 0, false),
-        },
-    ];
-    for case in cases {
-        let rig = rig();
-        for id in ["a", "b", "c", "d", "e"] {
-            assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
-        }
-        rig.store.ended(5).await;
-        rig.clock.advance(Duration::from_secs(3600));
-        leave(&rig.segments, "alice").await;
-        if case.answers {
-            rig.store.gate.add_permits(1);
-        }
-        rig.store.ended(1).await;
-        rig.store.open.store(true, Ordering::SeqCst);
-        let got = ask(&rig.segments, "f").await;
-        assert_eq!(
-            (rig.store.calls(), got),
-            (case.calls, case.next),
-            "{}",
-            case.name
-        );
+    rig.store.ended(5).await;
+    rig.clock.advance(Duration::from_secs(3600));
+    leave(&rig.segments, "alice").await;
+    if answers {
+        rig.store.gate.add_permits(1);
     }
+    rig.store.ended(1).await;
+    rig.store.open.store(true, Ordering::SeqCst);
+    let got = ask(&rig.segments, "f").await;
+    assert_eq!((rig.store.calls(), got), (calls, next));
 }
 
 /// A call whose task panics answers everyone who waits for it as a failed call, and is not made again for them.
@@ -276,97 +223,63 @@ async fn a_call_that_panics_fails_its_waiters() {
 }
 
 /// A call whose request left is timed and counted as any other, once.
+#[rstest]
+#[case::an_answer(true, LookupOutcome::Ok, 0, 0)]
+#[case::a_call_over_its_bound(false, LookupOutcome::Timeout, 5, 1)]
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_call_is_timed_and_counted() {
-    struct Case {
-        name: &'static str,
-        answers: bool,
-        outcome: LookupOutcome,
-        unknown: u64,
-        opened: u64,
-    }
-    let cases = [
-        Case {
-            name: "an answer",
-            answers: true,
-            outcome: LookupOutcome::Ok,
-            unknown: 0,
-            opened: 0,
-        },
-        Case {
-            name: "a call over its bound",
-            answers: false,
-            outcome: LookupOutcome::Timeout,
-            unknown: 5,
-            opened: 1,
-        },
-    ];
+async fn an_abandoned_call_is_timed_and_counted(
+    #[case] answers: bool,
+    #[case] outcome: LookupOutcome,
+    #[case] unknown: u64,
+    #[case] opened: u64,
+) {
     let took = Duration::from_millis(7);
-    for case in cases {
-        let rig = rig();
-        for id in ["a", "b", "c", "d", "e"] {
-            leave(&rig.segments, id).await;
-            let began = rig.store.began.acquire().await.map(SemaphorePermit::forget);
-            assert!(began.is_ok(), "{}: the call began", case.name);
-            rig.clock.advance(took);
-            if case.answers {
-                rig.store.gate.add_permits(1);
-            }
-            rig.store.ended(1).await;
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        leave(&rig.segments, id).await;
+        let began = rig.store.began.acquire().await.map(SemaphorePermit::forget);
+        assert!(began.is_ok(), "the call began");
+        rig.clock.advance(took);
+        if answers {
+            rig.store.gate.add_permits(1);
         }
-        let timed = rig
-            .timed
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let ran = ("c".to_owned(), took, case.outcome);
-        assert_eq!(timed, vec![ran; 5], "{}", case.name);
-        let counts = connection_counts([&Arc::new(rig.segments)]);
-        let got = counts.get("c").map(|counts| {
-            (
-                counts.unknown().map(|(_, n)| n).sum::<u64>(),
-                counts.unknown().find(|(why, _)| *why == "timeout"),
-                counts.transitions().find(|(to, _)| *to == "open"),
-            )
-        });
-        let want = (
-            case.unknown,
-            Some(("timeout", case.unknown)),
-            Some(("open", case.opened)),
-        );
-        assert_eq!(got, Some(want), "{}", case.name);
+        rig.store.ended(1).await;
     }
+    let timed = rig
+        .timed
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let ran = ("c".to_owned(), took, outcome);
+    assert_eq!(timed, vec![ran; 5]);
+    let counts = connection_counts([&Arc::new(rig.segments)]);
+    let got = counts.get("c").map(|counts| {
+        (
+            counts.unknown().map(|(_, n)| n).sum::<u64>(),
+            counts.unknown().find(|(why, _)| *why == "timeout"),
+            counts.transitions().find(|(to, _)| *to == "open"),
+        )
+    });
+    let want = (unknown, Some(("timeout", unknown)), Some(("open", opened)));
+    assert_eq!(got, Some(want));
 }
 
 /// A stop waits for the calls of requests that left: an owner sees each one to its answer or its bound.
+#[rstest]
+#[case::the_call_answers(true)]
+#[case::the_call_runs_over_its_bound(false)]
 #[tokio::test(start_paused = true)]
-async fn a_stop_waits_for_the_calls_of_requests_that_left() {
-    struct Case {
-        name: &'static str,
-        answers: bool,
+async fn a_stop_waits_for_the_calls_of_requests_that_left(#[case] answers: bool) {
+    let rig = rig();
+    leave(&rig.segments, "bob").await;
+    let mut stop = pin!(rig.states.calls_ended());
+    assert!(!over(stop.as_mut()).await, "a call is out");
+    if answers {
+        rig.store.gate.add_permits(1);
     }
-    let cases = [
-        Case {
-            name: "the call answers",
-            answers: true,
-        },
-        Case {
-            name: "the call runs over its bound",
-            answers: false,
-        },
-    ];
-    for case in cases {
-        let rig = rig();
-        leave(&rig.segments, "bob").await;
-        let mut stop = pin!(rig.states.calls_ended());
-        assert!(!over(stop.as_mut()).await, "{}: a call is out", case.name);
-        if case.answers {
-            rig.store.gate.add_permits(1);
-        }
-        stop.await;
-        // gone before the stop went on, not merely abandoned
-        let gone = rig.store.ended.available_permits();
-        assert_eq!((rig.store.calls(), gone), (1, 1), "{}", case.name);
-    }
+    stop.await;
+    // gone before the stop went on, not merely abandoned
+    let gone = rig.store.ended.available_permits();
+    assert_eq!((rig.store.calls(), gone), (1, 1));
 }

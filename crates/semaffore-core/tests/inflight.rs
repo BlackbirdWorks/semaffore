@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     Bindings, BoxFuture, Command, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, Trace,
 };
@@ -100,14 +101,9 @@ fn rig_on(yaml: &str, clock: &Arc<ManualTicker>) -> (Arc<Segments>, Arc<MemorySt
     });
     let shared: Arc<dyn Store> = Arc::<Gated>::clone(&gated);
     let setup = SegmentSetup {
-        states: semaffore_core::ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
@@ -172,65 +168,51 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
 
 /// A held set that is installed starts a new generation, as semaphore `RefreshHeld` does: an answer that was asked
 /// before it is neither cached nor joined, so it cannot come back when the set stops being held.
+// `ends_first`: The old call ends before the set stops being held; else a later lookup finds it still on its way.
+#[rstest]
+#[case::the_late_answer_is_not_cached(true)]
+#[case::the_old_call_is_not_joined(false)]
 #[tokio::test]
-async fn an_answer_older_than_a_held_set_does_not_come_back() {
-    struct Case {
-        name: &'static str,
-        /// The old call ends before the set stops being held; else a later lookup finds it still on its way.
-        ends_first: bool,
-    }
-    for case in [
-        Case {
-            name: "the late answer is not cached",
-            ends_first: true,
-        },
-        Case {
-            name: "the old call is not joined",
-            ends_first: false,
-        },
-    ] {
-        let clock = Arc::new(ManualTicker::default());
-        let (segments, store, gated) = rig_on(
-            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 3}}\n",
-            &clock,
-        );
-        let spawn = || {
-            let segments = Arc::clone(&segments);
-            tokio::spawn(async move { ask(&segments, "alice").await })
-        };
-        gated.armed.store(true, Ordering::SeqCst);
-        let early = spawn();
-        gated.entered.notified().await;
-        store.put_set(SET, &["bob"]);
-        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
-        let held = ask(&segments, "alice").await;
-        let (ended, running) = if case.ends_first {
+async fn an_answer_older_than_a_held_set_does_not_come_back(#[case] ends_first: bool) {
+    let clock = Arc::new(ManualTicker::default());
+    let (segments, store, gated) = rig_on(
+        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 3}}\n",
+        &clock,
+    );
+    let spawn = || {
+        let segments = Arc::clone(&segments);
+        tokio::spawn(async move { ask(&segments, "alice").await })
+    };
+    gated.armed.store(true, Ordering::SeqCst);
+    let early = spawn();
+    gated.entered.notified().await;
+    store.put_set(SET, &["bob"]);
+    assert_eq!(refresh_held(&segments, None).await, 0);
+    let held = ask(&segments, "alice").await;
+    let (ended, running) = if ends_first {
+        gated.release.notify_one();
+        (Some(early.await.unwrap()), None)
+    } else {
+        (None, Some(early))
+    };
+    // over the limit: the set is not held any more
+    store.put_set(SET, &["bob", "carol", "dave", "erin"]);
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(refresh_held(&segments, None).await, 0);
+    let later = spawn();
+    let first = match running {
+        Some(early) => {
+            // the runtime has one thread: the yield lets the later lookup ask or join
+            tokio::task::yield_now().await;
             gated.release.notify_one();
-            (Some(early.await.unwrap()), None)
-        } else {
-            (None, Some(early))
-        };
-        // over the limit: the set is not held any more
-        store.put_set(SET, &["bob", "carol", "dave", "erin"]);
-        clock.advance(Duration::from_secs(5));
-        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
-        let later = spawn();
-        let first = match running {
-            Some(early) => {
-                // the runtime has one thread: the yield lets the later lookup ask or join
-                tokio::task::yield_now().await;
-                gated.release.notify_one();
-                Some(early.await.unwrap())
-            }
-            None => ended,
-        };
-        assert_eq!(
-            (first, held, later.await.unwrap()),
-            (Some(Member), NotMember, NotMember),
-            "{}",
-            case.name
-        );
-    }
+            Some(early.await.unwrap())
+        }
+        None => ended,
+    };
+    assert_eq!(
+        (first, held, later.await.unwrap()),
+        (Some(Member), NotMember, NotMember)
+    );
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
