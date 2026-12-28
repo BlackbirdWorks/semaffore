@@ -3,9 +3,9 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -32,56 +32,33 @@ fn bounded<T>(name: &str, work: impl Future<Output = T>) -> T {
     done.unwrap()
 }
 
-/// Whether `mkfifo` made one; false when the machine has no such command.
+/// Whether one was made. No `mkfifo` command: a child of this process holds a copy of every open lock until its exec,
+/// and the rows that run at once open and drop the lock of a cache directory.
 fn fifo(path: &Path) -> bool {
-    Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .is_ok_and(|status| status.success())
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
 }
 
 fn socket(path: &Path) -> bool {
     std::os::unix::net::UnixListener::bind(path).is_ok()
 }
 
-#[test]
-fn a_flag_file_that_is_not_a_regular_file_is_refused_without_waiting() {
-    struct Case {
-        name: &'static str,
-        make: fn(&Path) -> bool,
+/// Makes something at the path; false when the machine can not.
+struct Make(fn(&Path) -> bool);
+
+#[rstest]
+#[case::a_fifo(Make(fifo))]
+#[case::a_directory(Make(|path| std::fs::create_dir(path).is_ok()))]
+#[case::a_socket(Make(socket))]
+#[case::a_link_to_a_device(Make(|path| std::os::unix::fs::symlink("/dev/zero", path).is_ok()))]
+fn a_flag_file_that_is_not_a_regular_file_is_refused_without_waiting(#[case] Make(make): Make) {
+    let root = tempfile::tempdir().unwrap();
+    if !make(&root.path().join("a.yaml")) {
+        return;
     }
-    let cases = [
-        Case {
-            name: "a fifo",
-            make: fifo,
-        },
-        Case {
-            name: "a directory",
-            make: |path| std::fs::create_dir(path).is_ok(),
-        },
-        Case {
-            name: "a socket",
-            make: socket,
-        },
-        Case {
-            name: "a link to a device",
-            make: |path| std::os::unix::fs::symlink("/dev/zero", path).is_ok(),
-        },
-    ];
-    for case in cases {
-        let root = tempfile::tempdir().unwrap();
-        if !(case.make)(&root.path().join("a.yaml")) {
-            continue;
-        }
-        let source = FileSource::new(root.path());
-        let got = bounded(case.name, source.read("a.yaml"));
-        assert_eq!(
-            got.map(|o| o.body),
-            Err(SourceError::Denied),
-            "{}",
-            case.name
-        );
-    }
+    let source = FileSource::new(root.path());
+    let got = bounded("read", source.read("a.yaml"));
+    assert_eq!(got.map(|o| o.body), Err(SourceError::Denied));
 }
 
 /// A look before the open could be of the file that was there a moment ago: the open itself must not wait.
@@ -123,70 +100,48 @@ fn a_flag_file_swapped_with_a_fifo_while_it_is_read_never_hangs_the_read() {
     assert_eq!(odd, [], "swapped");
 }
 
-#[test]
-fn a_cache_path_that_is_not_what_it_should_be_never_holds_a_save() {
-    struct Case {
-        name: &'static str,
-        /// Replace a path of a saved cache directory.
-        at: &'static str,
-        make: fn(&Path) -> bool,
-        saved: bool,
+fn directory(path: &Path) -> bool {
+    std::fs::create_dir(path).is_ok()
+}
+
+fn full_directory(path: &Path) -> bool {
+    std::fs::create_dir(path).is_ok() && std::fs::write(path.join("x"), "").is_ok()
+}
+
+/// Each row replaces the path `at` of a saved cache directory.
+#[rstest]
+#[case::a_fifo_at_lock_holds_the_lock("LOCK", Make(fifo), true)]
+#[case::a_directory_at_lock("LOCK", Make(directory), false)]
+#[case::a_socket_at_lock("LOCK", Make(socket), false)]
+#[case::a_fifo_at_version("VERSION", Make(fifo), false)]
+#[case::a_directory_at_version("VERSION", Make(directory), false)]
+#[case::a_fifo_at_snapshot_json_is_replaced("snapshot.json", Make(fifo), true)]
+#[case::an_empty_directory_at_snapshot_json_is_removed("snapshot.json", Make(directory), true)]
+#[case::a_full_directory_at_snapshot_json_stays("snapshot.json", Make(full_directory), false)]
+#[case::a_fifo_at_objects("objects", Make(fifo), false)]
+fn a_cache_path_that_is_not_what_it_should_be_never_holds_a_save(
+    #[case] at: &str,
+    #[case] Make(make): Make,
+    #[case] saved: bool,
+) {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    let mut first = state_dir(&cache);
+    assert!(bounded("first", first.save(&[])), "first");
+    drop(first);
+    let path = cache.join(at);
+    if path.is_dir() {
+        std::fs::remove_dir_all(&path).unwrap();
+    } else {
+        std::fs::remove_file(&path).unwrap();
     }
-    let dir: fn(&Path) -> bool = |path| std::fs::create_dir(path).is_ok();
-    let full: fn(&Path) -> bool =
-        |path| std::fs::create_dir(path).is_ok() && std::fs::write(path.join("x"), "").is_ok();
-    let case = |name, at, make, saved| Case {
-        name,
-        at,
-        make,
-        saved,
-    };
-    let cases = [
-        case("a fifo at LOCK holds the lock", "LOCK", fifo, true),
-        case("a directory at LOCK", "LOCK", dir, false),
-        case("a socket at LOCK", "LOCK", socket, false),
-        case("a fifo at VERSION", "VERSION", fifo, false),
-        case("a directory at VERSION", "VERSION", dir, false),
-        case(
-            "a fifo at snapshot.json is replaced",
-            "snapshot.json",
-            fifo,
-            true,
-        ),
-        case(
-            "an empty directory at snapshot.json is removed",
-            "snapshot.json",
-            dir,
-            true,
-        ),
-        case(
-            "a full directory at snapshot.json stays",
-            "snapshot.json",
-            full,
-            false,
-        ),
-        case("a fifo at objects", "objects", fifo, false),
-    ];
-    for case in cases {
-        let base = tempfile::tempdir().unwrap();
-        let cache = base.path().join("cache");
-        let mut first = state_dir(&cache);
-        assert!(bounded(case.name, first.save(&[])), "{}: first", case.name);
-        drop(first);
-        let path = cache.join(case.at);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).unwrap();
-        } else {
-            std::fs::remove_file(&path).unwrap();
-        }
-        if !(case.make)(&path) {
-            continue;
-        }
-        let mut state = state_dir(&cache);
-        let got = bounded(case.name, async {
-            let _ = state.restore().await;
-            state.save(&[]).await
-        });
-        assert_eq!(got, case.saved, "{}", case.name);
+    if !make(&path) {
+        return;
     }
+    let mut state = state_dir(&cache);
+    let got = bounded("save", async {
+        let _ = state.restore().await;
+        state.save(&[]).await
+    });
+    assert_eq!(got, saved);
 }

@@ -20,7 +20,6 @@ fn deep_flow_nesting_is_refused(#[case] open: &str, #[case] close: &str, #[case]
     );
 }
 
-/// Set files without a document are refused; a null document is a set file with nothing in it.
 /// How the Go relay reads it: refused as a set file, refused as no YAML at all, or a set file with nothing in it.
 enum Read {
     Refused,
@@ -28,6 +27,7 @@ enum Read {
     Empty,
 }
 
+/// Set files without a document are refused; a null document is a set file with nothing in it.
 #[rstest]
 #[case::no_bytes("", Read::Refused)]
 #[case::blank_lines("\n\n", Read::Refused)]

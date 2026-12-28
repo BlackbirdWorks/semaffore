@@ -107,8 +107,6 @@ fn flag_file_rows_agree_with_the_go_relay() {
     );
 }
 
-/// The two rows of the Go run that are too large for a fixture: a hundred thousand anchors and a 600 000 byte scalar are
-/// served by the Go relay, and so by this reader, which holds each file once.
 const HEAD: &str = "variations: {a: 1}, defaultRule: {variation: a}";
 
 fn anchors() -> String {
@@ -124,6 +122,8 @@ fn long_scalar() -> String {
     format!("f: {{variations: {{a: '{long}'}}, defaultRule: {{variation: a}}}}\n")
 }
 
+/// The two rows of the Go run that are too large for a fixture: a hundred thousand anchors and a 600 000 byte scalar are
+/// served by the Go relay, and so by this reader, which holds each file once.
 #[rstest]
 #[case::anchors(anchors(), "f")]
 #[case::long_scalar(long_scalar(), "f")]
