@@ -1,14 +1,13 @@
 //! Property tests of the percentage rollout (`FuzzPercentageRollout` in semaphore): the shares come from a flag file and
-//! the bucketing key from a request. A crash or a broken property found by a run becomes a row of `REGRESSIONS`.
+//! the bucketing key from a request. A crash or a broken property found by a run becomes a case of
+//! `the_go_seeds_serve_a_share`.
 
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use semaffore_eval::bucket::{MULTIPLIER, hash, percentage_variation};
 use semaffore_testhelpers::gofuzz;
-
-/// Rollouts that once broke a property, by name: flag key, bucketing key and the shares of `A`, `B`, `C`.
-const REGRESSIONS: &[(&str, &str, &str, [f64; 3])] = &[];
 
 fn shares(values: [f64; 3]) -> BTreeMap<String, f64> {
     ["A", "B", "C"]
@@ -52,13 +51,7 @@ fn share() -> impl Strategy<Value = f64> {
 }
 
 #[test]
-fn the_go_corpus_and_seeds_serve_a_share() {
-    struct Case {
-        name: &'static str,
-        flag: &'static str,
-        key: &'static str,
-        values: [f64; 3],
-    }
+fn the_go_corpus_serves_a_share() {
     let corpus = gofuzz::parse(include_str!(
         "fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932"
     ))
@@ -75,47 +68,16 @@ fn the_go_corpus_and_seeds_serve_a_share() {
     };
     let (key, flag) = (String::from_utf8_lossy(key), String::from_utf8_lossy(flag));
     serves_a_share("the go corpus", &flag, &key, [*a, *b, *c]);
-    let cases = [
-        Case {
-            name: "an uneven split",
-            flag: "my-flag",
-            key: "user-1",
-            values: [10.0, 80.0, 10.0],
-        },
-        Case {
-            name: "one share holds all",
-            flag: "my-flag",
-            key: "user-2",
-            values: [100.0, 0.0, 0.0],
-        },
-        Case {
-            name: "no flag key and no bucketing key",
-            flag: "",
-            key: "",
-            values: [33.3, 33.3, 33.4],
-        },
-        Case {
-            name: "a sum of one",
-            flag: "other-flag",
-            key: "user-3",
-            values: [0.5, 0.25, 0.25],
-        },
-        Case {
-            name: "a sum of one bucket",
-            flag: "my-flag",
-            key: "user-1",
-            values: [0.000_1, 0.0, 0.0],
-        },
-    ];
-    let regressions = REGRESSIONS.iter().map(|&(name, flag, key, values)| Case {
-        name,
-        flag,
-        key,
-        values,
-    });
-    for case in cases.into_iter().chain(regressions) {
-        serves_a_share(case.name, case.flag, case.key, case.values);
-    }
+}
+
+#[rstest]
+#[case::an_uneven_split("my-flag", "user-1", [10.0, 80.0, 10.0])]
+#[case::one_share_holds_all("my-flag", "user-2", [100.0, 0.0, 0.0])]
+#[case::no_flag_key_and_no_bucketing_key("", "", [33.3, 33.3, 33.4])]
+#[case::a_sum_of_one("other-flag", "user-3", [0.5, 0.25, 0.25])]
+#[case::a_sum_of_one_bucket("my-flag", "user-1", [0.000_1, 0.0, 0.0])]
+fn the_go_seeds_serve_a_share(#[case] flag: &str, #[case] key: &str, #[case] values: [f64; 3]) {
+    serves_a_share("seed", flag, key, values);
 }
 
 proptest! {

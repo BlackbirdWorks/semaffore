@@ -1,0 +1,9 @@
+f:
+  variations: {a: 1, b: 2}
+  targeting:
+    - {name: blank, query: '  ', percentage: {a: 100, b: 0}}
+  defaultRule: {percentage: {a: 100}}
+  scheduledRollout:
+    - date: 2030-01-01T00:00:00Z
+      targeting:
+        - {name: blank, percentage: {a: 0, b: 100}}

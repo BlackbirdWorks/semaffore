@@ -1,0 +1,6 @@
+scheduled:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2025-01-01T00:00:00Z
+      defaultRule: {variation: b}

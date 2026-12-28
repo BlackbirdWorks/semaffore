@@ -1,0 +1,3 @@
+static:
+  variations: {on: true, off: false}
+  defaultRule: {variation: on}

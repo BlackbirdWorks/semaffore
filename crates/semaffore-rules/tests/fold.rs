@@ -1,146 +1,46 @@
 //! Case-insensitive string operators lower-case rune by rune, as Go's `strings.ToLower` (rows of issue 49).
 
+use rstest::rstest;
 use semaffore_rules::{
     EvalContext, Folds, Match, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
     SegmentStatus, Subject, subject_ref,
 };
 use serde_json::{Map, Value, json};
 
-#[test]
-fn folds_per_character_as_go_does() {
-    struct Case {
-        name: &'static str,
-        rule: &'static str,
-        x: &'static str,
-        want: bool,
-    }
-    let cases = [
-        Case {
-            name: "eq, dotted capital I in the context",
-            rule: r#"x eq "i""#,
-            x: "\u{130}",
-            want: true,
-        },
-        Case {
-            name: "eq, dotted capital I in the rule",
-            rule: "x eq \"\u{130}\"",
-            x: "i",
-            want: true,
-        },
-        Case {
-            name: "ne",
-            rule: r#"x ne "i""#,
-            x: "\u{130}",
-            want: false,
-        },
-        Case {
-            name: "co",
-            rule: r#"x co "i""#,
-            x: "a\u{130}b",
-            want: true,
-        },
-        Case {
-            name: "sw",
-            rule: r#"x sw "i""#,
-            x: "\u{130}x",
-            want: true,
-        },
-        Case {
-            name: "ew",
-            rule: r#"x ew "i""#,
-            x: "x\u{130}",
-            want: true,
-        },
-        Case {
-            name: "in is case sensitive",
-            rule: r#"x in ["i"]"#,
-            x: "\u{130}",
-            want: false,
-        },
-        Case {
-            name: "capital sigma is always sigma",
-            rule: "x eq \"\u{3b1}\u{3c2}\"",
-            x: "\u{391}\u{3a3}",
-            want: false,
-        },
-        Case {
-            name: "capital sigma folds to sigma",
-            rule: "x eq \"\u{3b1}\u{3c3}\"",
-            x: "\u{391}\u{3a3}",
-            want: true,
-        },
-        Case {
-            name: "kelvin sign",
-            rule: r#"x eq "k""#,
-            x: "\u{212a}",
-            want: true,
-        },
-        Case {
-            name: "ascii capitals in the context",
-            rule: r#"x ew "@corp.example""#,
-            x: "Seven@CORP.Example",
-            want: true,
-        },
-        Case {
-            name: "ascii capitals in the rule",
-            rule: r#"x eq "PRO""#,
-            x: "pro",
-            want: true,
-        },
-        Case {
-            name: "ascii in lower case",
-            rule: r#"x sw "pro""#,
-            x: "professional",
-            want: true,
-        },
-    ];
-    for case in cases {
-        let attrs: Map<String, Value> = json!({"x": case.x})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let ctx = EvalContext::new(&attrs, "", false);
-        let got = Query::parse(case.rule).unwrap().matches(&ctx);
-        assert_eq!(got, Ok(case.want), "{}", case.name);
-    }
-}
-
-#[test]
-fn several_terms_that_read_one_attribute_fold_it_alike() {
-    struct Case {
-        name: &'static str,
-        rule: &'static str,
-        x: &'static str,
-        want: bool,
-    }
-    let cases = [
-        Case {
-            name: "upper case, all terms hold",
-            rule: r#"x sw "ab" and x co "bc" and x ew "cd" and x eq "abcd""#,
-            x: "ABcD",
-            want: true,
-        },
-        Case {
-            name: "upper case, only the last term holds",
-            rule: r#"x eq "zz" or x co "zz" or x ew "cd""#,
-            x: "ABcD",
-            want: true,
-        },
-        Case {
-            name: "two attributes keep their own forms",
-            rule: "x eq \"i\" and y eq \"b\" and x co \"i\"",
-            x: "\u{130}",
-            want: true,
-        },
-    ];
-    for case in cases {
-        let mut attributes = Map::new();
-        attributes.insert("x".to_owned(), json!(case.x));
-        attributes.insert("y".to_owned(), Value::from("B"));
-        let ctx = EvalContext::new(&attributes, "user", false);
-        let query = Query::parse(case.rule).unwrap_or_else(|e| panic!("{}: {e}", case.name));
-        assert_eq!(query.matches(&ctx), Ok(case.want), "{}", case.name);
-    }
+#[rstest]
+#[case::eq_dotted_capital_i_in_the_context(r#"x eq "i""#, "\u{130}", true)]
+#[case::eq_dotted_capital_i_in_the_rule("x eq \"\u{130}\"", "i", true)]
+#[case::ne(r#"x ne "i""#, "\u{130}", false)]
+#[case::co(r#"x co "i""#, "a\u{130}b", true)]
+#[case::sw(r#"x sw "i""#, "\u{130}x", true)]
+#[case::ew(r#"x ew "i""#, "x\u{130}", true)]
+#[case::in_is_case_sensitive(r#"x in ["i"]"#, "\u{130}", false)]
+#[case::capital_sigma_is_always_sigma("x eq \"\u{3b1}\u{3c2}\"", "\u{391}\u{3a3}", false)]
+#[case::capital_sigma_folds_to_sigma("x eq \"\u{3b1}\u{3c3}\"", "\u{391}\u{3a3}", true)]
+#[case::kelvin_sign(r#"x eq "k""#, "\u{212a}", true)]
+#[case::ascii_capitals_in_the_context(r#"x ew "@corp.example""#, "Seven@CORP.Example", true)]
+#[case::ascii_capitals_in_the_rule(r#"x eq "PRO""#, "pro", true)]
+#[case::ascii_in_lower_case(r#"x sw "pro""#, "professional", true)]
+// several terms that read one attribute fold it alike
+#[case::upper_case_all_terms_hold(
+    r#"x sw "ab" and x co "bc" and x ew "cd" and x eq "abcd""#,
+    "ABcD",
+    true
+)]
+#[case::upper_case_only_the_last_term_holds(r#"x eq "zz" or x co "zz" or x ew "cd""#, "ABcD", true)]
+#[case::two_attributes_keep_their_own_forms(
+    "x eq \"i\" and y eq \"b\" and x co \"i\"",
+    "\u{130}",
+    true
+)]
+fn matches_folds_per_character_as_go_does(#[case] rule: &str, #[case] x: &str, #[case] want: bool) {
+    let attrs: Map<String, Value> = json!({"x": x, "y": "B"})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let ctx = EvalContext::new(&attrs, "", false);
+    let got = Query::parse(rule).unwrap().matches(&ctx);
+    assert_eq!(got, Ok(want));
 }
 
 #[test]
@@ -188,47 +88,26 @@ impl SegmentLookup for Counted {
     }
 }
 
-#[test]
-fn each_segment_term_is_asked_once_and_the_status_is_of_all_terms() {
-    struct Case {
-        name: &'static str,
-        rule: &'static str,
-        asked: &'static [&'static str],
-        status: Option<SegmentStatus>,
-    }
-    let cases = [
-        Case {
-            name: "both needed",
-            rule: r#"key in segment("a") and key in segment("b")"#,
-            asked: &["a", "b"],
-            status: Some(SegmentStatus::StoreError),
-        },
-        Case {
-            name: "the second is decided without",
-            rule: r#"key in segment("a") or key in segment("b")"#,
-            asked: &["a", "b"],
-            status: Some(SegmentStatus::StoreError),
-        },
-        Case {
-            name: "decided before any term",
-            rule: r#"x eq "no" and key in segment("b")"#,
-            asked: &[],
-            status: None,
-        },
-    ];
+#[rstest]
+#[case::both_needed(r#"key in segment("a") and key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
+#[case::the_second_is_decided_without(r#"key in segment("a") or key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
+#[case::decided_before_any_term(r#"x eq "no" and key in segment("b")"#, &[], None)]
+fn evaluate_in_asks_each_segment_term_once_and_reports_the_status_of_all(
+    #[case] rule: &str,
+    #[case] asked: &[&str],
+    #[case] status: Option<SegmentStatus>,
+) {
     let attributes = Map::new();
     let ctx = EvalContext::new(&attributes, "user", false);
-    for case in cases {
-        let query = Query::parse(case.rule).unwrap_or_else(|e| panic!("{}: {e}", case.name));
-        let segments = Counted::default();
-        let got = query.evaluate_in(&ctx, &segments, &mut Folds::default());
-        assert_eq!(*segments.0.borrow(), case.asked, "{}", case.name);
-        assert_eq!(got.segment_status, case.status, "{}", case.name);
-    }
+    let query = Query::parse(rule).unwrap();
+    let segments = Counted::default();
+    let got = query.evaluate_in(&ctx, &segments, &mut Folds::default());
+    assert_eq!(*segments.0.borrow(), asked);
+    assert_eq!(got.segment_status, status);
 }
 
 #[test]
-fn a_subject_is_borrowed_from_the_context() {
+fn subject_ref_borrows_from_the_context() {
     let mut attributes = Map::new();
     attributes.insert("id".to_owned(), json!("u1"));
     attributes.insert("n".to_owned(), json!(5));

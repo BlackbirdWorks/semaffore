@@ -23,4 +23,5 @@ workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }

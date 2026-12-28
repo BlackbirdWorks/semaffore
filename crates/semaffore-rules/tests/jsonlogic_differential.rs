@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use rstest::rstest;
 use semaffore_testhelpers::rulecase::differential::{
     DATA_LIST_IN_WRITTEN_LIST, KNOWN, Known, OPERATION_IN_WRITTEN_LIST, answer, case, difference,
     key, known,
@@ -123,26 +124,26 @@ fn known_differences_are_as_listed() {
 }
 
 /// A `var` on its own in a written list is compared where the value it names cannot be a list.
-#[test]
-fn a_var_that_cannot_be_a_list_is_compared() {
+#[rstest]
+#[case::a_text("[1]", "a", None)]
+#[case::the_data_of_a_number_list("[1]", "", None)]
+#[case::a_name_not_there("[1]", "nobody", None)]
+#[case::a_name_not_there_over_a_data_list(r#"{"var":"items"}"#, "nobody", None)]
+#[case::a_list("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST))]
+#[case::an_object("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST))]
+#[case::the_data_of_a_nested_list("[[1]]", "", Some(DATA_LIST_IN_WRITTEN_LIST))]
+fn known_compares_a_var_that_cannot_be_a_list(
+    #[case] subject: &str,
+    #[case] name: &str,
+    #[case] want: Option<Known>,
+) {
     let context = json!({ "a": "x", "l": [1, 2], "o": { "k": 1 }, "items": [1] });
-    let in_list = |subject: &str, name: &str| {
-        format!(r#"{{"all":[{subject},{{"some":[[{{"var":"{name}"}}],{{"==":[1,1]}}]}}]}}"#)
-    };
-    let rows = [
-        ("[1]", "a", None),
-        ("[1]", "", None),
-        ("[1]", "nobody", None),
-        (r#"{"var":"items"}"#, "nobody", None),
-        ("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST)),
-        ("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST)),
-        ("[[1]]", "", Some(DATA_LIST_IN_WRITTEN_LIST)),
-    ];
-    for (subject, name, want) in rows {
-        let rule: Value = serde_json::from_str(&in_list(subject, name)).unwrap();
-        assert_eq!(known(&rule, &context), want, "{rule}");
-        if want.is_none() {
-            assert!(answer(&rule, &context).is_boolean(), "{rule}");
-        }
+    let rule: Value = serde_json::from_str(&format!(
+        r#"{{"all":[{subject},{{"some":[[{{"var":"{name}"}}],{{"==":[1,1]}}]}}]}}"#
+    ))
+    .unwrap();
+    assert_eq!(known(&rule, &context), want, "{rule}");
+    if want.is_none() {
+        assert!(answer(&rule, &context).is_boolean(), "{rule}");
     }
 }

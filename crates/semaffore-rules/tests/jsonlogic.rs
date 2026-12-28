@@ -5,7 +5,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
+use rstest::rstest;
 use semaffore_rules::jsonlogic::{
     MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, MAX_WEIGHT_PER_BYTE,
     Usage, WEIGHT_SLACK,
@@ -49,122 +51,178 @@ fn operators_follow_the_library() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn numbers_are_floats() {
-    // 2^53 + 1 is not a float: the Go context holds float64, so both sides read 2^53
-    let attrs = json!({"n": 9_007_199_254_740_993_i64});
-    assert_eq!(
-        run(r#"{"==":[{"var":"n"},9007199254740992]}"#, &attrs, "k"),
-        Ok(true)
-    );
-    assert_eq!(
-        run(r#"{"==":[{"var":"n"},9007199254740993]}"#, &attrs, "k"),
-        Ok(true)
-    );
+// 2^53 + 1 is not a float: the Go context holds float64, so both sides read 2^53
+#[rstest]
+#[case::numbers_are_floats_the_float(r#"{"==":[{"var":"n"},9007199254740992]}"#.to_owned(), Ok(true))]
+#[case::numbers_are_floats(r#"{"==":[{"var":"n"},9007199254740993]}"#.to_owned(), Ok(true))]
+// the library parses every value of a var before the lookup (`getVar`: `parseValues`): a substr of one operand fails
+#[case::a_trailing_var_operand_is_evaluated_before_the_lookup(
+    r#"{"var":["x",{"substr":["a"]},0]}"#.to_owned(),
+    Err(EvalError::JsonLogic)
+)]
+#[case::a_trailing_var_operand_of_null(r#"{"var":["x",null,0]}"#.to_owned(), Ok(true))]
+// the Go library has no limit: 100 000 steps of array operators per evaluation here
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
+#[case::within_the_steps(all_of_a_long_list(1), Ok(true))]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
+#[case::past_the_steps(all_of_a_long_list(2), Err(EvalError::JsonLogicLimit))]
+// a text that doubles on every step stops at the byte cap
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
+#[case::a_text_that_doubles(
+    r#"{"reduce":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25],
+        {"cat":[{"var":"accumulator"},{"var":"accumulator"}]},"x"]}"#
+        .to_owned(),
+    Err(EvalError::JsonLogicLimit)
+)]
+fn matches_a_context(#[case] query: String, #[case] want: Result<bool, EvalError>) {
+    let attrs = attributes(&json!({"n": 9_007_199_254_740_993_i64, "x": 1}));
+    let ctx = EvalContext::new(&attrs, "k", false);
+    assert_eq!(Query::parse(&query).unwrap().matches(&ctx), want);
 }
 
-#[test]
-fn recognition_follows_is_json_object() {
-    // evalcore.IsJSONObject: an object, or null, after JSON blanks; anything else is the query language
-    assert!(semaffore_rules::jsonlogic::is_json_logic(
-        " \n{\"var\":\"a\"}"
-    ));
-    assert!(semaffore_rules::jsonlogic::is_json_logic("null"));
-    assert!(!semaffore_rules::jsonlogic::is_json_logic("a eq 1"));
-    assert!(!semaffore_rules::jsonlogic::is_json_logic("{\"var\":"));
-    assert!(!semaffore_rules::jsonlogic::is_json_logic("[1]"));
+// evalcore.IsJSONObject: an object, or null, after JSON blanks; anything else is the query language
+#[rstest]
+#[case::an_object_after_blanks(" \n{\"var\":\"a\"}", true)]
+#[case::null("null", true)]
+#[case::the_query_language("a eq 1", false)]
+#[case::an_unfinished_object("{\"var\":", false)]
+#[case::an_array("[1]", false)]
+// past the reader limit of 128 it is still an object
+#[case::a_document_past_the_reader_limit(&nots(129), true)]
+fn is_json_logic_follows_is_json_object(#[case] text: &str, #[case] want: bool) {
+    assert_eq!(semaffore_rules::jsonlogic::is_json_logic(text), want);
 }
 
-#[test]
-fn load_errors() {
-    let rows: [(&str, &str, JsonLogicError); 7] = [
-        (
-            "empty object (ValidateJsonLogic)",
-            "{}",
-            JsonLogicError::Invalid,
-        ),
-        ("null (ValidateJsonLogic)", "null", JsonLogicError::Invalid),
-        (
-            "unknown operator (isOperator)",
-            r#"{"nope":[1]}"#,
-            JsonLogicError::Invalid,
-        ),
-        (
-            "unknown operator in a list",
-            r#"{"and":[{"nope":1}]}"#,
-            JsonLogicError::Invalid,
-        ),
-        (
-            "ValidateJsonLogic: ! of null",
-            r#"{"!":null}"#,
-            JsonLogicError::Invalid,
-        ),
-        (
-            "ValidateJsonLogic: !! of null",
-            r#"{"!!":null}"#,
-            JsonLogicError::Invalid,
-        ),
-        (
-            "ValidateJsonLogic: abs of null",
-            r#"{"abs":null}"#,
-            JsonLogicError::Invalid,
-        ),
-    ];
-    for (name, query, want) in rows {
-        assert_eq!(
-            Query::parse(query).err(),
-            Some(ParseError::JsonLogic(want)),
-            "{name}"
-        );
+// under Miri the deepest document is 1,000 levels: past every depth limit, without megabytes to read
+const DEEPEST: usize = if cfg!(miri) { 1000 } else { 100_000 };
+
+const LONG_DOCUMENT: usize = if cfg!(miri) { 10_001 } else { 200_000 };
+
+fn listed_nots(levels: usize) -> String {
+    format!("{}1{}", r#"{"!":["#.repeat(levels), "]}".repeat(levels))
+}
+
+/// `"ok"`, `"invalid"`, the name of the limit that was hit, or the text of any other error.
+fn parse_outcome(query: &str) -> String {
+    match Query::parse(query) {
+        Ok(_) => "ok".to_owned(),
+        Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => "invalid".to_owned(),
+        Err(ParseError::JsonLogic(JsonLogicError::Limit(error))) => error.limit.name().to_owned(),
+        Err(error) => error.to_string(),
     }
 }
 
-#[test]
-fn hostile_documents_do_not_blow_the_stack() {
-    // under Miri the deepest document is 1,000 levels: past every depth limit, without megabytes to read
-    let deepest = if cfg!(miri) { 1000 } else { 100_000 };
-    for depth in [10_usize, 60, 100, 120, 1000, deepest] {
-        let doc = format!("{}1{}", r#"{"!":["#.repeat(depth), "]}".repeat(depth));
-        // either it compiles within the depth limit or it is refused; it never overflows
-        let _ = Query::parse(&doc);
-    }
-    let deep = format!("{}1{}", r#"{"!":"#.repeat(100), "}".repeat(100));
-    assert!(matches!(
-        Query::parse(&deep),
-        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
-    ));
-    let elements = if cfg!(miri) { 10_001 } else { 200_000 };
-    let long = format!("{{\"and\":[{}]}}", vec!["true"; elements].join(","));
-    assert!(
-        matches!(
-            Query::parse(&long),
-            Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
-        ),
-        "long document must hit limit"
-    );
+/// `levels` of `!`, each one level of the JSON text.
+fn nots(levels: usize) -> String {
+    format!("{}1{}", r#"{"!":"#.repeat(levels), "}".repeat(levels))
 }
 
-#[test]
-fn nesting_limit_is_64_levels_of_arrays_and_objects() {
-    // one limit, measured on the JSON text: 64 levels load, 65 do not (the JSON reader's own limit is 128)
-    let nested = |levels: usize| format!("{}1{}", r#"{"!":"#.repeat(levels), "}".repeat(levels));
-    assert!(Query::parse(&nested(64)).is_ok());
-    assert!(matches!(
-        Query::parse(&nested(65)),
-        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
-    ));
-    let lists = |levels: usize| {
-        format!(
-            "{{\"in\":[1,{}1{}]}}",
-            "[".repeat(levels),
-            "]".repeat(levels)
-        )
-    };
-    assert!(Query::parse(&lists(62)).is_ok());
-    assert!(matches!(
-        Query::parse(&lists(63)),
-        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
-    ));
+/// An `in` over `levels` nested lists.
+fn lists(levels: usize) -> String {
+    format!(
+        "{{\"in\":[1,{}1{}]}}",
+        "[".repeat(levels),
+        "]".repeat(levels)
+    )
+}
+
+#[rstest]
+#[case::empty_object_validatejsonlogic("{}".to_owned(), "invalid")]
+#[case::null_validatejsonlogic("null".to_owned(), "invalid")]
+#[case::unknown_operator_isoperator(r#"{"nope":[1]}"#.to_owned(), "invalid")]
+#[case::unknown_operator_in_a_list(r#"{"and":[{"nope":1}]}"#.to_owned(), "invalid")]
+#[case::validatejsonlogic_not_of_null(r#"{"!":null}"#.to_owned(), "invalid")]
+#[case::validatejsonlogic_not_not_of_null(r#"{"!!":null}"#.to_owned(), "invalid")]
+#[case::validatejsonlogic_abs_of_null(r#"{"abs":null}"#.to_owned(), "invalid")]
+// ValidateJsonLogic: a null inside a list is skipped, a var with a null name is a var, several keys are data
+#[case::a_null_inside_a_list(r#"{"!":[null]}"#.to_owned(), "ok")]
+#[case::nulls_compared(r#"{"==":[null,null]}"#.to_owned(), "ok")]
+#[case::a_null_branch(r#"{"if":[{"var":"a"},1,null]}"#.to_owned(), "ok")]
+#[case::a_var_with_a_null_name(r#"{"var":null}"#.to_owned(), "ok")]
+#[case::several_keys_are_data(r#"{"and":[true,{"var":"a"}],"x":null}"#.to_owned(), "ok")]
+// kept written out, longer than the text
+#[case::a_name_that_is_a_number_is_still_a_rule(r#"{"var":1e300}"#.to_owned(), "ok")]
+// one limit, measured on the JSON text: 64 levels load, 65 do not (the JSON reader's own limit is 128)
+#[case::objects_at_the_nesting_limit(nots(64), "ok")]
+#[case::objects_past_it(nots(65), "nesting depth")]
+#[case::lists_at_the_nesting_limit(lists(62), "ok")]
+#[case::lists_past_it(lists(63), "nesting depth")]
+// the reader stops at 128 on its own; the answer is the nesting limit, not a syntax error
+#[case::a_document_past_the_reader_limit_says_so(nots(129), "nesting depth")]
+// it is refused, and never overflows
+#[case::the_deepest_hostile_document(listed_nots(DEEPEST), "nesting depth")]
+// each level of `{"!":[` is two levels of the text
+#[case::ten_hostile_levels(listed_nots(10), "ok")]
+#[case::sixty_hostile_levels(listed_nots(60), "nesting depth")]
+#[case::a_hundred_hostile_levels(listed_nots(100), "nesting depth")]
+#[case::a_hundred_and_twenty_hostile_levels(listed_nots(120), "nesting depth")]
+#[case::a_thousand_hostile_levels(listed_nots(1000), "nesting depth")]
+#[case::a_hundred_levels_of_objects(nots(100), "nesting depth")]
+#[case::a_long_document(format!(r#"{{"and":[{}]}}"#, many("true", LONG_DOCUMENT)), "number of tokens")]
+#[case::a_text_over_the_document_limit_is_refused_before_it_is_read(
+    format!("{{{}", "x".repeat(MAX_JSONLOGIC_BYTES)),
+    "length in bytes"
+)]
+// semaphore's `TestSegmentJSONLogicOperators` and its limit of terms
+#[case::testsegmentruleevaluatedwithoutvalidation_inside_an_iterator(
+format!(r#"{{"some":[[1],{x}]}}"#, x = in_seg("k", "a")),
+r#"invalid segment() term at $: inSegment is only allowed as the query or as an operand of and, or, ! and !!, not inside the operation "some""#
+)]
+#[case::compile_one_operand(
+r#"{"inSegment":[{"var":"a"}]}"#.to_owned(),
+r#"invalid segment() term at $.inSegment: want two operands: [{"var": "attribute"}, "segment-name"]"#
+)]
+#[case::compile_a_name_that_is_not_valid(
+r#"{"inSegment":[{"var":"a"},"Bad Name"]}"#.to_owned(),
+r#"invalid segment() term at $.inSegment[1]: invalid segment name "Bad Name": use 1 to 64 characters of a-z, 0-9, _ and -"#
+)]
+#[case::compile_the_attribute_is_not_a_var(
+r#"{"inSegment":["a","b"]}"#.to_owned(),
+r#"invalid segment() term at $.inSegment[0]: the attribute must be {"var": "name"}"#
+)]
+#[case::compile_not_in_a_leaf(
+format!(r#"{{"and":[{{"==":[1,{x}]}}]}}"#, x = in_seg("k", "a")),
+r#"invalid segment() term at $.and[0]: inSegment is only allowed as the query or as an operand of and, or, ! and !!, not inside the operation "==""#
+)]
+#[case::as_many_segment_terms_as_the_limit_are_taken(many_terms(32), "ok")]
+#[case::testsegmentrulewithtoomanyterms(
+    many_terms(33),
+    "invalid segment() term at $.or[32].inSegment: at most 32 segment terms in a query"
+)]
+fn parse(#[case] query: String, #[case] want: &str) {
+    assert_eq!(parse_outcome(&query), want);
+}
+
+#[rstest]
+#[case::too_many_nodes(format!(r#"{{"and":[{}]}}"#, many("true", MAX_JSONLOGIC_NODES + 1)), false)]
+#[case::too_long_a_text(
+    format!(r#"{{"in":[1,[{}]]}}"#, many("1", MAX_JSONLOGIC_BYTES)),
+    false
+)]
+#[case::a_long_list_of_plain_values_is_one_node(
+    format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000)),
+    true
+)]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
+fn compile_has_its_own_bounds(#[case] doc: String, #[case] loads: bool) {
+    let got = JsonLogic::compile(&doc).map(|_| ());
+    if loads {
+        assert_eq!(got, Ok(()));
+    } else {
+        assert!(matches!(got, Err(JsonLogicError::Limit(_))), "{got:?}");
+    }
 }
 
 fn build(next: &mut dyn FnMut() -> u64, ops: &[&str], depth: u32) -> Value {
@@ -330,147 +388,105 @@ fn in_seg(attr: &str, name: &str) -> String {
     format!(r#"{{"inSegment":[{{"var":"{attr}"}},"{name}"]}}"#)
 }
 
-/// A row of the segment test: name, query, plan, key, members, want, lookups.
-type SegmentRow<'a> = (
-    &'a str,
-    String,
-    &'a str,
-    &'a str,
-    Vec<(&'a str, &'a str)>,
-    Match,
-    Vec<&'a str>,
-);
+fn plan_is(plan: &str) -> String {
+    format!(r#"{{"==":[{{"var":"plan"}},"{plan}"]}}"#)
+}
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the rows are the test: a table of cases"
+fn x() -> String {
+    in_seg("targetingKey", "x")
+}
+
+fn y() -> String {
+    in_seg("targetingKey", "y")
+}
+
+/// The rows are those of semaphore's `TestSegmentLookupsFollowTheOrderOfTheOperands` and (`operators_`)
+/// `TestSegmentJSONLogicOperators`: query, (plan, key), members, want, lookups.
+#[rstest]
+#[case::false_and_a_segment(
+format!(r#"{{"and":[{},{x}]}}"#, plan_is("free"), x = x()),
+            ("pro", "alice"),
+            &[("x", "alice")],
+            Match::No, &[]
 )]
-fn segments_follow_the_order_of_the_operands() {
-    let plan_is = |plan: &str| format!(r#"{{"==":[{{"var":"plan"}},"{plan}"]}}"#);
-    let x = in_seg("targetingKey", "x");
-    let y = in_seg("targetingKey", "y");
-    // (Go test row, query, plan, key, members, want, lookups)
-    let rows: Vec<SegmentRow<'_>> = vec![
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: false and a segment",
-            format!(r#"{{"and":[{},{x}]}}"#, plan_is("free")),
-            "pro",
-            "alice",
-            vec![("x", "alice")],
-            Match::No,
-            vec![],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: true or a segment",
-            format!(r#"{{"or":[{},{x}]}}"#, plan_is("pro")),
-            "pro",
-            "bob",
-            vec![],
-            Match::Yes,
-            vec![],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: true and a segment",
-            format!(r#"{{"and":[{},{x}]}}"#, plan_is("pro")),
-            "pro",
-            "alice",
-            vec![("x", "alice")],
-            Match::Yes,
-            vec!["x:alice"],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: a segment or true",
-            format!(r#"{{"or":[{x},{}]}}"#, plan_is("pro")),
-            "pro",
-            "bob",
-            vec![],
-            Match::Yes,
-            vec!["x:bob"],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: nested not",
-            format!(
+#[case::true_or_a_segment(
+format!(r#"{{"or":[{},{x}]}}"#, plan_is("pro"), x = x()),
+            ("pro", "bob"),
+            &[],
+            Match::Yes, &[]
+)]
+#[case::true_and_a_segment(
+format!(r#"{{"and":[{},{x}]}}"#, plan_is("pro"), x = x()),
+            ("pro", "alice"),
+            &[("x", "alice")],
+            Match::Yes, &["x:alice"]
+)]
+#[case::a_segment_or_true(
+format!(r#"{{"or":[{x},{}]}}"#, plan_is("pro"), x = x()),
+            ("pro", "bob"),
+            &[],
+            Match::Yes, &["x:bob"]
+)]
+#[case::nested_not(
+format!(
                 r#"{{"or":[{{"!":{{"or":[{},{x}]}}}},{}]}}"#,
                 plan_is("pro"),
-                in_seg("targetingKey", "z")
-            ),
-            "pro",
-            "bob",
-            vec![("z", "bob")],
-            Match::Yes,
-            vec!["z:bob"],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: a term without an identifier",
-            format!(r#"{{"and":[{x},{}]}}"#, in_seg("missing", "y")),
-            "pro",
-            "alice",
-            vec![("x", "alice")],
-            Match::No,
-            vec!["x:alice"],
-        ),
-        (
-            "TestSegmentJSONLogicOperators: !! of a member",
-            format!(r#"{{"!!":{x}}}"#),
-            "pro",
-            "alice",
-            vec![("x", "alice")],
-            Match::Yes,
-            vec!["x:alice"],
-        ),
-        (
-            "TestSegmentJSONLogicOperators: !! of a non member, in a list",
-            format!(r#"{{"!!":[{x}]}}"#),
-            "pro",
-            "bob",
-            vec![("x", "alice")],
-            Match::No,
-            vec!["x:bob"],
-        ),
-        (
-            "TestSegmentJSONLogicOperators: ! of a non member",
-            format!(r#"{{"!":{x}}}"#),
-            "pro",
-            "bob",
-            vec![("x", "alice")],
-            Match::Yes,
-            vec!["x:bob"],
-        ),
-        (
-            "TestSegmentJSONLogicOperators: nested attribute, missing",
-            in_seg("user.id", "x"),
-            "pro",
-            "bob",
-            vec![("x", "alice")],
-            Match::No,
-            vec![],
-        ),
-        (
-            "TestSegmentLookupsFollowTheOrderOfTheOperands: both terms",
-            format!(r#"{{"or":[{x},{y}]}}"#),
-            "pro",
-            "bob",
-            vec![("y", "bob")],
-            Match::Yes,
-            vec!["x:bob", "y:bob"],
-        ),
-    ];
-    let attrs_of = |plan: &str| attributes(&json!({"plan": plan}));
-    let mut failures = Vec::new();
-    for (name, query, plan, key, members, want, lookups) in rows {
-        let parsed = Query::parse(&query).unwrap();
-        let attrs = attrs_of(plan);
-        let lookup = Members::with(&members);
-        let got = parsed.evaluate(&EvalContext::new(&attrs, key, false), &lookup);
-        let asked = lookup.asked.borrow().clone();
-        if got != Ok(want) || asked != lookups {
-            failures.push(format!(
-                "{name}: want {want:?} {lookups:?} got {got:?} {asked:?}"
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+                in_seg("targetingKey", "z"), x = x()),
+            ("pro", "bob"),
+            &[("z", "bob")],
+            Match::Yes, &["z:bob"]
+)]
+#[case::a_term_without_an_identifier(
+format!(r#"{{"and":[{x},{}]}}"#, in_seg("missing", "y"), x = x()),
+            ("pro", "alice"),
+            &[("x", "alice")],
+            Match::No, &["x:alice"]
+)]
+#[case::operators_not_not_of_a_member(
+format!(r#"{{"!!":{x}}}"#, x = x()),
+            ("pro", "alice"),
+            &[("x", "alice")],
+            Match::Yes, &["x:alice"]
+)]
+#[case::operators_not_not_of_a_non_member_in_a_list(
+format!(r#"{{"!!":[{x}]}}"#, x = x()),
+            ("pro", "bob"),
+            &[("x", "alice")],
+            Match::No, &["x:bob"]
+)]
+#[case::operators_not_of_a_non_member(
+format!(r#"{{"!":{x}}}"#, x = x()),
+            ("pro", "bob"),
+            &[("x", "alice")],
+            Match::Yes, &["x:bob"]
+)]
+#[case::operators_nested_attribute_missing(
+in_seg("user.id", "x"),
+            ("pro", "bob"),
+            &[("x", "alice")],
+            Match::No, &[]
+)]
+#[case::both_terms(
+format!(r#"{{"or":[{x},{y}]}}"#, x = x(), y = y()),
+            ("pro", "bob"),
+            &[("y", "bob")],
+            Match::Yes, &["x:bob", "y:bob"]
+)]
+fn evaluate_follows_the_order_of_the_segment_operands(
+    #[case] query: String,
+    #[case] subject: (&str, &str),
+    #[case] members: &[(&str, &str)],
+    #[case] want: Match,
+    #[case] lookups: &[&str],
+) {
+    let parsed = Query::parse(&query).unwrap();
+    let (plan, key) = subject;
+    let attrs = attributes(&json!({"plan": plan}));
+    let lookup = Members::with(members);
+    let got = parsed.evaluate(&EvalContext::new(&attrs, key, false), &lookup);
+    let asked = lookup.asked.borrow().clone();
+    assert_eq!(got, Ok(want));
+    assert_eq!(asked, lookups);
 }
 
 #[test]
@@ -496,105 +512,25 @@ fn segment_terms_are_collected_once() {
     );
 }
 
-#[test]
-fn segment_term_errors() {
-    let x = in_seg("k", "a");
-    let many = |n: usize| {
-        let terms: Vec<String> = (0..n)
-            .map(|i| in_seg("targetingKey", &format!("s{i:02}")))
-            .collect();
-        format!(r#"{{"or":[{}]}}"#, terms.join(","))
-    };
-    let rows: Vec<(&str, String, &str)> = vec![
-        (
-            "TestSegmentRuleEvaluatedWithoutValidation: inside an iterator",
-            format!(r#"{{"some":[[1],{x}]}}"#),
-            r#"invalid segment() term at $: inSegment is only allowed as the query or as an operand of and, or, ! and !!, not inside the operation "some""#,
-        ),
-        (
-            "compile: one operand",
-            r#"{"inSegment":[{"var":"a"}]}"#.to_owned(),
-            r#"invalid segment() term at $.inSegment: want two operands: [{"var": "attribute"}, "segment-name"]"#,
-        ),
-        (
-            "compile: a name that is not valid",
-            r#"{"inSegment":[{"var":"a"},"Bad Name"]}"#.to_owned(),
-            r#"invalid segment() term at $.inSegment[1]: invalid segment name "Bad Name": use 1 to 64 characters of a-z, 0-9, _ and -"#,
-        ),
-        (
-            "compile: the attribute is not a var",
-            r#"{"inSegment":["a","b"]}"#.to_owned(),
-            r#"invalid segment() term at $.inSegment[0]: the attribute must be {"var": "name"}"#,
-        ),
-        (
-            "compile: not in a leaf",
-            format!(r#"{{"and":[{{"==":[1,{x}]}}]}}"#),
-            r#"invalid segment() term at $.and[0]: inSegment is only allowed as the query or as an operand of and, or, ! and !!, not inside the operation "==""#,
-        ),
-        (
-            "TestSegmentRuleWithTooManyTerms",
-            many(33),
-            "invalid segment() term at $.or[32].inSegment: at most 32 segment terms in a query",
-        ),
-    ];
-    for (name, query, want) in rows {
-        let got = Query::parse(&query).err().map(|e| e.to_string());
-        assert_eq!(got.as_deref(), Some(want), "{name}");
+/// A query of `count` segment terms, each with a name of its own.
+fn many_terms(count: usize) -> String {
+    let terms: Vec<String> = (0..count)
+        .map(|i| in_seg("targetingKey", &format!("s{i:02}")))
+        .collect();
+    format!(r#"{{"or":[{}]}}"#, terms.join(","))
+}
+
+const BIG_ELEMENTS: usize = 15_000;
+
+/// `all` over a long list, `count` times over.
+fn all_of_a_long_list(count: usize) -> String {
+    let big = vec!["1"; BIG_ELEMENTS].join(",");
+    let all = format!(r#"{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}"#);
+    if count == 1 {
+        all
+    } else {
+        format!(r#"{{"and":[{}]}}"#, vec![all; count].join(","))
     }
-    assert!(Query::parse(&many(32)).is_ok());
-}
-
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
-)]
-fn work_is_bounded_with_a_typed_error() {
-    // the Go library has no limit: 100 000 steps of array operators per evaluation here
-    let attrs = attributes(&json!({"n": 1}));
-    let ctx = EvalContext::new(&attrs, "k", false);
-    let big = vec!["1"; 15_000].join(",");
-    let one = format!(r#"{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}"#);
-    let two = format!(
-        r#"{{"and":[{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}},{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}]}}"#
-    );
-    assert_eq!(Query::parse(&one).unwrap().matches(&ctx), Ok(true));
-    assert_eq!(
-        Query::parse(&two).unwrap().matches(&ctx),
-        Err(EvalError::JsonLogicLimit)
-    );
-    // a text that doubles on every step stops at the byte cap
-    let doubling = r#"{"reduce":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25],
-        {"cat":[{"var":"accumulator"},{"var":"accumulator"}]},"x"]}"#;
-    assert_eq!(
-        Query::parse(doubling).unwrap().matches(&ctx),
-        Err(EvalError::JsonLogicLimit)
-    );
-}
-
-#[test]
-fn validation_follows_is_valid() {
-    // ValidateJsonLogic: a null inside a list is skipped, a var with a null name is a var, several keys are data
-    for ok in [
-        r#"{"!":[null]}"#,
-        r#"{"var":null}"#,
-        r#"{"==":[null,null]}"#,
-        r#"{"and":[true,{"var":"a"}],"x":null}"#,
-        r#"{"if":[{"var":"a"},1,null]}"#,
-    ] {
-        assert!(Query::parse(ok).is_ok(), "{ok}");
-    }
-}
-
-#[test]
-fn a_document_past_the_reader_limit_says_so() {
-    // 129 levels: the JSON reader stops at 128 on its own; the answer is the nesting limit, not a syntax error
-    let deep = format!("{}1{}", r#"{"!":"#.repeat(129), "}".repeat(129));
-    assert!(semaffore_rules::jsonlogic::is_json_logic(&deep));
-    assert!(matches!(
-        Query::parse(&deep),
-        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
-    ));
 }
 
 fn counted(doc: &str, attrs: &Value) -> (Result<Match, EvalError>, Usage) {
@@ -619,160 +555,91 @@ fn many(item: &str, count: usize) -> String {
     vec![item; count].join(",")
 }
 
-#[test]
-fn a_trailing_var_operand_is_evaluated_before_the_lookup() {
-    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): a substr of one operand fails
-    let attrs = json!({"x": 1});
-    let map = attributes(&attrs);
-    let query = Query::parse(r#"{"var":["x",{"substr":["a"]},0]}"#).unwrap();
-    assert_eq!(
-        query.matches(&EvalContext::new(&map, "k", false)),
-        Err(EvalError::JsonLogic)
-    );
-    assert_eq!(run(r#"{"var":["x",null,0]}"#, &attrs, "k"), Ok(true));
+fn ones(count: usize) -> String {
+    many("1", count)
 }
 
-#[test]
-fn a_text_over_the_document_limit_is_refused_before_it_is_read() {
-    let text = format!("{{{}", "x".repeat(MAX_JSONLOGIC_BYTES));
-    let error = Query::parse(&text).err().map(|e| e.to_string());
-    assert!(
-        error.is_some_and(|e| e.contains("bytes") || e.contains("limit") || e.contains("exceed")),
-        "a limit error"
-    );
+fn big_text() -> String {
+    "x".repeat(600_000)
 }
 
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
-)]
-fn hostile_shapes_end_in_the_limit_after_bounded_work() {
-    let ones = |n: usize| many("1", n);
-    let big_text = "x".repeat(600_000);
-    let text_300k = "x".repeat(300_000);
+fn shared_lists() -> String {
     let mut shared = r#"{"map":[[0],[{"var":""},{"var":""}]]}"#.to_owned();
     for _ in 0..22 {
         shared = format!(r#"{{"map":[{shared},[{{"var":""}},{{"var":""}}]]}}"#);
     }
-    let rows: Vec<(&str, String)> = vec![
-        (
-            "== of two long texts inside a filter (the scan is charged)",
-            format!(
+    shared
+}
+
+#[rstest]
+// == of two long texts inside a filter (the scan is charged)
+#[case::two_long_texts_compared_inside_a_filter(format!(
                 r#"{{"filter":[[{}],{{"==":["{text_300k}","{text_300k}"]}}]}}"#,
-                ones(2000)
-            ),
-        ),
-        (
-            "the final truthiness check of a result that shares lists at every level",
-            shared,
-        ),
-        (
-            "in over a long list inside a filter",
-            format!(
+                ones(2000), text_300k = "x".repeat(300_000)))]
+// the final truthiness check of a result that shares lists at every level
+#[case::a_result_that_shares_lists_at_every_level(shared_lists())]
+// in over a long list inside a filter
+#[case::in_over_a_long_list_inside_a_filter(format!(
                 r#"{{"filter":[[{}],{{"in":[{{"var":""}},[{}]]}}]}}"#,
                 ones(1000),
                 many("0", 100_000)
-            ),
-        ),
-        (
-            "set of a long list inside a map",
-            format!(
+            ))]
+// a stored value is charged: a few copies of a long list are refused before they are kept
+#[case::copies_of_a_list_refused_before_they_are_kept(format!(
+                r#"{{"map":[[{}],{{"set":[{{"a":1,"b":2}},"k",[{}]]}}]}}"#,
+                ones(100),
+                many("7", 20_000)
+            ))]
+// set of a long list inside a map
+#[case::set_of_a_long_list_inside_a_map(format!(
                 r#"{{"map":[[{}],{{"set":[{{"a":1,"b":2}},"k",[{}]]}}]}}"#,
                 ones(100),
                 many("7", 100_000)
-            ),
-        ),
-        (
-            "cat of a long text inside a map",
-            format!(
+            ))]
+// cat of a long text inside a map
+#[case::cat_of_a_long_text_inside_a_map(format!(
                 r#"{{"map":[[{}],{{"cat":["{big_text}","y"]}}]}}"#,
-                ones(50_000)
-            ),
-        ),
-        (
-            "merge of long lists inside a map",
-            format!(
+                ones(50_000), big_text = big_text()))]
+// merge of long lists inside a map
+#[case::merge_of_long_lists_inside_a_map(format!(
                 r#"{{"map":[[{}],{{"merge":[[{}],[{}]]}}]}}"#,
                 ones(1000),
                 ones(50_000),
                 ones(50_000)
-            ),
-        ),
-        (
-            "substr of a long text inside a map",
-            format!(
+            ))]
+// substr of a long text inside a map
+#[case::substr_of_a_long_text_inside_a_map(format!(
                 r#"{{"map":[[{}],{{"substr":["{big_text}",1,5]}}]}}"#,
-                ones(50_000)
-            ),
-        ),
-        (
-            "contains_all of two long lists",
-            format!(
+                ones(50_000), big_text = big_text()))]
+// contains_all of two long lists
+#[case::contains_all_of_two_long_lists(format!(
                 r#"{{"contains_all":[[{}],[{}]]}}"#,
                 many("0", 30_000),
                 many("0", 30_000)
-            ),
-        ),
-        (
-            "in on a long text inside a filter",
-            format!(
+            ))]
+// in on a long text inside a filter
+#[case::in_on_a_long_text_inside_a_filter(format!(
                 r#"{{"filter":[[{}],{{"in":["q","{big_text}"]}}]}}"#,
-                ones(50_000)
-            ),
-        ),
-    ];
-    for (name, doc) in &rows {
-        let (result, usage) = counted(doc, &json!({}));
-        assert_eq!(result, Err(EvalError::JsonLogicLimit), "{name}");
-        assert!(usage.steps <= MAX_STEPS, "{name}: {usage:?}");
-        assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{name}: {usage:?}");
-    }
-}
-
-#[test]
+                ones(50_000), big_text = big_text()))]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
-fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
-    // a stored value is charged: a few copies of a long list are refused before they are kept
-    let doc = format!(
-        r#"{{"map":[[{}],{{"set":[{{"a":1,"b":2}},"k",[{}]]}}]}}"#,
-        many("1", 100),
-        many("7", 20_000)
-    );
+fn hostile_shapes_end_in_the_limit_after_bounded_work(#[case] doc: String) {
     let (result, usage) = counted(&doc, &json!({}));
     assert_eq!(result, Err(EvalError::JsonLogicLimit));
+    assert!(usage.steps <= MAX_STEPS, "{usage:?}");
     assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
-    // an ordinary rule
+}
+
+#[test]
+fn evaluate_counted_charges_a_real_rule_little() {
     let (result, usage) = counted(
         r#"{"and":[{"in":[{"var":"c"},["fr","de","nl"]]},{"some":[{"var":"tags"},{"==":[{"var":""},"b"]}]}]}"#,
         &json!({"c": "de", "tags": ["a", "b"]}),
     );
     assert_eq!(result, Ok(Match::Yes));
     assert!(usage.steps < 50 && usage.bytes < 1000, "{usage:?}");
-}
-
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
-)]
-fn the_document_has_its_own_bounds() {
-    let nodes = format!(r#"{{"and":[{}]}}"#, many("true", MAX_JSONLOGIC_NODES + 1));
-    assert!(matches!(
-        JsonLogic::compile(&nodes),
-        Err(JsonLogicError::Limit(_))
-    ));
-    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", MAX_JSONLOGIC_BYTES));
-    assert!(matches!(
-        JsonLogic::compile(&text),
-        Err(JsonLogicError::Limit(_))
-    ));
-    // a long list of plain values is one node
-    let list = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
-    assert!(JsonLogic::compile(&list).is_ok());
 }
 
 /// `wraps` computed variable names around a long literal: each name is an `all` whose rule is the variable before it.
@@ -785,21 +652,31 @@ fn nested_names(wraps: usize) -> String {
     rule
 }
 
-#[test]
-fn nested_computed_names_compile_to_a_tree_as_large_as_the_text() {
-    // 20 wraps are within the depth limit and, with a copy per operator, would be about a million literals
-    for wraps in [3, 6, 9, 12, 20] {
-        let (logic, _) = JsonLogic::compile(&nested_names(wraps)).unwrap();
-        let nodes = logic.nodes();
-        assert!(nodes <= 5 * wraps + 10, "{wraps} wraps: {nodes} nodes");
+const HALF_STEPS: usize = MAX_STEPS / 2;
 
-        let attributes = Map::new();
-        let context = EvalContext::new(&attributes, "user", false);
-        let (got, used) = logic.evaluate_counted(&context, &mut |_| Ok(Match::No));
-        assert!(used.steps < MAX_STEPS / 2, "{wraps} wraps: {used:?}");
-        // a computed name that the library cannot read: the `all` around the first name answers no name
-        assert_eq!(got, Err(EvalError::JsonLogic), "{wraps} wraps");
-    }
+// 20 wraps are within the depth limit and, with a copy per operator, would be about a million literals
+#[rstest]
+#[case::three_wraps(3, 25)]
+#[case::six_wraps(6, 40)]
+#[case::nine_wraps(9, 55)]
+#[case::twelve_wraps(12, 70)]
+#[case::twenty_wraps(20, 110)]
+fn compile_keeps_nested_computed_names_as_large_as_the_text(
+    #[case] wraps: usize,
+    #[case] most_nodes: usize,
+) {
+    let (logic, _) = JsonLogic::compile(&nested_names(wraps)).unwrap();
+    let nodes = logic.nodes();
+    let weight = compiled_weight(&nested_names(wraps));
+    assert!(weight <= nested_names(wraps).len(), "{weight}");
+    assert!(nodes <= most_nodes, "{nodes} nodes");
+
+    let attributes = Map::new();
+    let context = EvalContext::new(&attributes, "user", false);
+    let (got, used) = logic.evaluate_counted(&context, &mut |_| Ok(Match::No));
+    assert!(used.steps < HALF_STEPS, "{used:?}");
+    // a computed name that the library cannot read: the `all` around the first name answers no name
+    assert_eq!(got, Err(EvalError::JsonLogic));
 }
 
 #[test]
@@ -838,76 +715,64 @@ fn wrapped_list(wraps: usize, wrap: impl Fn(&str) -> String) -> String {
     (0..wraps).fold(format!(r#"{{"map":[[{zeros}],1]}}"#), |rule, _| wrap(&rule))
 }
 
-#[test]
-fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
-    for wraps in [3, 6, 9, 20] {
-        let rows = [
-            (
-                "a list that holds only the level below",
-                wrapped_list(wraps, |rule| format!(r#"{{"map":[[{rule}],1]}}"#)),
-            ),
-            (
-                "a var beside each inner operator",
-                wrapped_list(wraps, |rule| {
-                    format!(r#"{{"map":[[{rule},{{"var":"a"}}],1]}}"#)
-                }),
-            ),
-        ];
-        for (name, text) in rows {
-            let weight = compiled_weight(&text);
-            assert!(
-                (1000..=text.len()).contains(&weight),
-                "{name}, {wraps} wraps: {weight} for {} bytes",
-                text.len()
-            );
-        }
-        // computed names, the shape that once doubled per level
-        let text = nested_names(wraps);
-        let weight = compiled_weight(&text);
-        assert!(weight <= text.len(), "names, {wraps} wraps: {weight}");
-    }
+#[rstest]
+#[case::a_list_that_holds_only_the_level_below(|rule: &str| format!(r#"{{"map":[[{rule}],1]}}"#))]
+#[case::a_var_beside_each_inner_operator(
+    |rule: &str| format!(r#"{{"map":[[{rule},{{"var":"a"}}],1]}}"#)
+)]
+fn a_compiled_rule_keeps_the_data_of_a_written_list_once(
+    #[case] wrap: fn(&str) -> String,
+    #[values(3, 6, 9, 20)] wraps: usize,
+) {
+    let text = wrapped_list(wraps, wrap);
+    let weight = compiled_weight(&text);
+    assert!(
+        (1000..=text.len()).contains(&weight),
+        "{weight} for {} bytes",
+        text.len()
+    );
 }
 
-#[test]
-fn a_large_plain_list_weighs_about_its_size() {
-    // at the full size this one row is most of the crate's time under Miri; the crate has no `unsafe` code
-    let elements = if cfg!(miri) { 10_000 } else { 100_000 };
-    let about = elements..elements + 10;
+// at the full size this one row is most of the crate's time under Miri; the crate has no `unsafe` code
+const PLAIN_ELEMENTS: usize = if cfg!(miri) { 10_000 } else { 100_000 };
 
-    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", elements));
-    let weight = compiled_weight(&text);
-    assert!(about.contains(&weight), "{weight}");
-
-    let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", elements));
-    let weight = compiled_weight(&text);
-    assert!(about.contains(&weight), "{weight}");
-
-    // a name that is a number is kept written out, longer than the text: still a rule
-    assert!(JsonLogic::compile(r#"{"var":1e300}"#).is_ok());
+/// The default of a `var` in a written list is kept compiled, beside the list itself: once more at each level.
+fn defaults(wraps: usize) -> String {
+    wrapped_list(wraps, |rule| {
+        format!(r#"{{"map":[[{{"var":["a",{rule}]}}],1]}}"#)
+    })
 }
 
-#[test]
-fn a_rule_that_keeps_much_more_than_its_text_is_refused() {
-    // the default of a `var` in a written list is kept compiled, beside the list itself: once more at each level
-    let defaults = |wraps| {
-        wrapped_list(wraps, |rule| {
-            format!(r#"{{"map":[[{{"var":["a",{rule}]}}],1]}}"#)
-        })
-    };
-    let text = defaults(2);
+#[rstest]
+#[case::a_large_plain_list_in_a_list(
+    format!(r#"{{"in":[1,[{}]]}}"#, many("1", PLAIN_ELEMENTS)),
+    PLAIN_ELEMENTS..PLAIN_ELEMENTS + 10
+)]
+#[case::a_large_plain_list_as_the_subject_of_a_map(
+    format!(r#"{{"map":[[{}],1]}}"#, many("1", PLAIN_ELEMENTS)),
+    PLAIN_ELEMENTS..PLAIN_ELEMENTS + 10
+)]
+#[case::two_levels_of_kept_defaults_weigh_three_times_the_list(defaults(2), 3000..3200)]
+fn weight_is_about_the_size_of_what_is_kept(#[case] text: String, #[case] about: Range<usize>) {
     let weight = compiled_weight(&text);
-    assert!((3000..3200).contains(&weight), "{weight}");
+    assert!(about.contains(&weight), "{weight}");
+}
 
-    for wraps in [9, 12] {
-        let text = defaults(wraps);
-        let max = text.len() * MAX_WEIGHT_PER_BYTE + WEIGHT_SLACK;
-        let got = JsonLogic::compile(&text).map(|(logic, _)| logic.weight());
-        assert!(
-            matches!(&got, Err(JsonLogicError::Limit(error))
-                if error.limit == Limit::Weight && error.max == max),
-            "{wraps} wraps: {got:?}"
-        );
-    }
+#[rstest]
+#[case::nine_wraps(9)]
+#[case::twelve_wraps(12)]
+fn a_rule_that_keeps_much_more_than_its_text_is_refused(#[case] wraps: usize) {
+    let text = defaults(wraps);
+    let max = text
+        .len()
+        .saturating_mul(MAX_WEIGHT_PER_BYTE)
+        .saturating_add(WEIGHT_SLACK);
+    let got = JsonLogic::compile(&text).map(|(logic, _)| logic.weight());
+    assert!(
+        matches!(&got, Err(JsonLogicError::Limit(error))
+            if error.limit == Limit::Weight && error.max == max),
+        "{got:?}"
+    );
 }
 
 #[test]
@@ -923,67 +788,77 @@ fn rules_that_differ_only_in_an_operand_outside_the_tree_are_not_equal() {
     assert_eq!(boolean, compile(&rule("true")));
 }
 
-#[test]
-fn an_object_put_in_a_written_list_is_charged() {
-    let doc = r#"{"some":[[1],{"some":[[{"var":"a"}],{"==":[1,1]}]}]}"#;
-    let used = |value: Value| {
-        let (result, usage) = counted(doc, &json!({ "a": value }));
-        assert_eq!(result, Ok(Match::Yes));
-        usage.bytes
-    };
-    // the empty object that stands for the data is built by the evaluator: one slot more than a scalar
-    assert_eq!(used(json!({"x": 1})), used(json!("s")) + 32);
-    assert_eq!(used(json!([1])), used(json!("s")) + 32);
-}
-
-#[test]
-fn the_copy_of_a_computed_name_is_charged() {
-    let rows = [
-        ("looked up", r#"{"var":{"var":"n"}}"#),
-        (
-            "bound before the first element",
-            r#"{"some":[[1],{"or":[true,{"var":{"var":"n"}}]}]}"#,
-        ),
-    ];
-    for (name, doc) in rows {
-        let used = |length: usize| counted(doc, &json!({"n": "x".repeat(length)})).1.bytes;
-        assert_eq!(used(1001), used(1) + 1000, "{name}");
-    }
-}
-
-/// `count` copies of `item`, wrapped in `wraps` more lists.
+/// 50 copies of `item`, wrapped in `wraps` more lists.
 fn nested(item: &Value, count: usize, wraps: usize) -> Value {
     (0..wraps).fold(Value::Array(vec![item.clone(); count]), |inner, _| {
         Value::Array(vec![inner])
     })
 }
 
-#[test]
-fn the_text_of_a_list_is_charged_at_every_level() {
-    let rows = [
-        ("cat", r#"{"cat":[{"var":"v"}]}"#),
-        ("substr", r#"{"substr":[{"var":"v"},0]}"#),
-        ("in", r#"{"in":[{"var":"v"},"x"]}"#),
-    ];
-    let used = |doc: &str, item: Value, wraps: usize| {
-        counted(doc, &json!({"v": nested(&item, 50, wraps)}))
-            .1
-            .bytes
+const INTO_A_LIST: &str = r#"{"some":[[1],{"some":[[{"var":"a"}],{"==":[1,1]}]}]}"#;
+
+// the second context is charged `more` bytes than the first
+#[rstest]
+// the empty object that stands for the data is built by the evaluator: one slot more than a scalar
+#[case::an_object_put_in_a_written_list(INTO_A_LIST, json!({"a": "s"}), json!({"a": {"x": 1}}), 32, Ok(Match::Yes))]
+#[case::a_list_put_in_a_written_list(INTO_A_LIST, json!({"a": "s"}), json!({"a": [1]}), 32, Ok(Match::Yes))]
+#[case::the_copy_of_a_computed_name(
+    r#"{"var":{"var":"n"}}"#,
+    json!({"n": "x"}),
+    json!({"n": "x".repeat(1001)}),
+    1000,
+    Ok(Match::No)
+)]
+#[case::the_copy_of_a_name_bound_before_the_first_element(
+    r#"{"some":[[1],{"or":[true,{"var":{"var":"n"}}]}]}"#,
+    json!({"n": "x"}),
+    json!({"n": "x".repeat(1001)}),
+    1000,
+    Ok(Match::Yes)
+)]
+// 50 digits and 49 commas, joined once more at each level
+#[case::cat_of_a_list_at_every_level(
+    r#"{"cat":[{"var":"v"}]}"#,
+    json!({"v": nested(&json!(7), 50, 0)}),
+    json!({"v": nested(&json!(7), 50, 8)}),
+    8 * 99,
+    Ok(Match::Yes)
+)]
+#[case::substr_of_a_list_at_every_level(
+    r#"{"substr":[{"var":"v"},0]}"#,
+    json!({"v": nested(&json!(7), 50, 0)}),
+    json!({"v": nested(&json!(7), 50, 8)}),
+    8 * 99,
+    Ok(Match::Yes)
+)]
+#[case::in_a_list_at_every_level(
+    r#"{"in":[{"var":"v"},"x"]}"#,
+    json!({"v": nested(&json!(7), 50, 0)}),
+    json!({"v": nested(&json!(7), 50, 8)}),
+    8 * 99,
+    Ok(Match::No)
+)]
+// as its own text and in the joined one
+#[case::a_number_in_a_list_by_its_length(
+    r#"{"in":[{"var":"v"},"x"]}"#,
+    json!({"v": nested(&json!(7), 50, 0)}),
+    json!({"v": nested(&json!(1_234_567), 50, 0)}),
+    2 * 50 * 6,
+    Ok(Match::No)
+)]
+fn evaluate_counted_charges_for_what_it_copies(
+    #[case] doc: &str,
+    #[case] small: Value,
+    #[case] large: Value,
+    #[case] more: usize,
+    #[case] want: Result<Match, EvalError>,
+) {
+    let used = |context: &Value| {
+        let (result, usage) = counted(doc, context);
+        assert_eq!(result, want);
+        usage.bytes
     };
-    for (name, doc) in rows {
-        // 50 digits and 49 commas, joined once more at each level
-        assert_eq!(
-            used(doc, json!(7), 8),
-            used(doc, json!(7), 0) + 8 * 99,
-            "{name}"
-        );
-    }
-    // a number is charged by its length, as its own text and in the joined one
-    let doc = r#"{"in":[{"var":"v"},"x"]}"#;
-    assert_eq!(
-        used(doc, json!(1_234_567), 0),
-        used(doc, json!(7), 0) + 2 * 50 * 6
-    );
+    assert_eq!(used(&large), used(&small).saturating_add(more));
 }
 
 #[test]

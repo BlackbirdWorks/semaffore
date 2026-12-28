@@ -1,0 +1,4 @@
+off:
+  disable: true
+  variations: {on: true}
+  defaultRule: {variation: on}

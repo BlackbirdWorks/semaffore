@@ -1,0 +1,9 @@
+progressive:
+  variations: {old: 1, new: 2}
+  targeting:
+    - name: ramp
+      query: role eq "tester"
+      progressiveRollout:
+        initial: {variation: old, percentage: 0, date: 2025-01-01T00:00:00Z}
+        end: {variation: new, percentage: 100, date: 2025-02-01T00:00:00Z}
+  defaultRule: {variation: old}

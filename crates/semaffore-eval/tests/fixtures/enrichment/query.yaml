@@ -1,0 +1,5 @@
+query:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'plan eq "paid" and org.tier eq "gold"', variation: on}
+  defaultRule: {variation: off}

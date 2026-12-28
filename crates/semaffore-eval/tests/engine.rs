@@ -4,167 +4,153 @@ use semaffore_testhelpers::FixedClock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::Flag;
 use semaffore_eval::{
     COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag, Queries, RuleFailure,
     evaluate, evaluate_folding,
 };
+use serde_json::{Value, json};
 
 fn prepared(flag: &Flag) -> PreparedFlag {
     PreparedFlag::new(flag.clone(), &Queries::for_flags([flag]))
 }
 
-const FLAGS: &str = r#"
-static:
-  variations: {on: true, off: false}
-  defaultRule: {variation: on}
-ruled:
-  variations: {on: true, off: false}
-  targeting:
-    - name: admins
-      query: role eq "admin"
-      variation: on
-  defaultRule: {variation: off}
-split:
-  variations: {a: 1, b: 2}
-  defaultRule: {percentage: {a: 50, b: 50}}
-progressive:
-  variations: {old: 1, new: 2}
-  targeting:
-    - name: ramp
-      query: role eq "tester"
-      progressiveRollout:
-        initial: {variation: old, percentage: 0, date: 2025-01-01T00:00:00Z}
-        end: {variation: new, percentage: 100, date: 2025-02-01T00:00:00Z}
-  defaultRule: {variation: old}
-ruled-split:
-  variations: {a: 1, b: 2}
-  targeting:
-    - name: split-rule
-      query: role eq "admin"
-      percentage: {a: 50, b: 50}
-  defaultRule: {variation: b}
-no-default:
-  variations: {a: 1}
-scheduled:
+// one flag each: its name and its file
+const STATIC: (&str, &str) = ("static", include_str!("fixtures/engine/static.yaml"));
+const RULED: (&str, &str) = ("ruled", include_str!("fixtures/engine/ruled.yaml"));
+const SPLIT: (&str, &str) = ("split", include_str!("fixtures/engine/split.yaml"));
+const PROGRESSIVE: (&str, &str) = (
+    "progressive",
+    include_str!("fixtures/engine/progressive.yaml"),
+);
+const RULED_SPLIT: (&str, &str) = (
+    "ruled-split",
+    include_str!("fixtures/engine/ruled-split.yaml"),
+);
+const NO_DEFAULT: (&str, &str) = (
+    "no-default",
+    include_str!("fixtures/engine/no-default.yaml"),
+);
+const SCHEDULED: (&str, &str) = ("scheduled", include_str!("fixtures/engine/scheduled.yaml"));
+const EXPERIMENT: (&str, &str) = (
+    "experiment",
+    include_str!("fixtures/engine/experiment.yaml"),
+);
+const OFF: (&str, &str) = ("off", include_str!("fixtures/engine/off.yaml"));
+
+fn loaded(flag: (&str, &str)) -> Option<PreparedFlag> {
+    let flags = semaffore_testhelpers::flags(flag.1).ok()?.0;
+    flags.get(flag.0).map(prepared)
+}
+
+fn with(attributes: &Value) -> Context {
+    Context {
+        key: "u1".into(),
+        attributes: attributes.as_object().cloned().unwrap_or_default(),
+        ..Context::default()
+    }
+}
+
+fn dated(text: &str) -> Context {
+    with(&json!({"semaphore": {"currentDateTime": text}}))
+}
+
+/// The instant of the clock and no segments.
+fn inputs() -> EvalInputs<'static> {
+    EvalInputs::new(
+        &FixedClock(Timestamp::UNIX_EPOCH),
+        &semaffore_rules::NoSegments,
+    )
+}
+
+const LATE: (&str, &str) = (
+    "late",
+    r"
+late:
   variations: {a: 1, b: 2}
   defaultRule: {variation: a}
   scheduledRollout:
-    - date: 2025-01-01T00:00:00Z
+    - date: 9999-12-31T12:00:00Z
       defaultRule: {variation: b}
-experiment:
-  variations: {a: 1}
-  experimentation: {start: 2030-01-01T00:00:00Z}
-  defaultRule: {variation: a}
-off:
-  disable: true
-  variations: {on: true}
-  defaultRule: {variation: on}
-"#;
+",
+);
+const EMPTY_KEY: &str = include_str!("fixtures/engine/empty_bucketing_key.yaml");
 
-#[test]
-fn reasons() {
-    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
-    let with = |attrs: &str| Context {
-        key: "u1".into(),
-        attributes: serde_json::from_str(attrs).unwrap(),
-        ..Context::default()
-    };
-    let admin = with(r#"{"role":"admin"}"#);
-    let tester = with(r#"{"role":"tester"}"#);
-    let plain = with("{}");
-    let empty = Context::default();
-    let dated = |text: &str| Context {
-        key: "u1".into(),
-        attributes: serde_json::from_str(&format!(
-            r#"{{"semaphore":{{"currentDateTime":"{text}"}}}}"#
-        ))
-        .unwrap(),
-        ..Context::default()
-    };
-    let before = dated("2024-12-01T00:00:00Z");
-    let after = dated("2025-06-01T00:00:00Z");
-    // (flag, context, variation, reason, error code, cacheable)
-    let rows = [
-        ("static", &plain, "on", "STATIC", None, true),
-        ("ruled", &admin, "on", "TARGETING_MATCH", None, true),
-        ("ruled", &plain, "off", "DEFAULT", None, true),
-        ("off", &plain, "SdkDefault", "DISABLED", None, true),
-        ("split", &plain, "b", "SPLIT", None, true),
-        (
-            "ruled-split",
-            &admin,
-            "b",
-            "TARGETING_MATCH_SPLIT",
-            None,
-            true,
-        ),
-        (
-            "progressive",
-            &tester,
-            "old",
-            "TARGETING_MATCH_SPLIT",
-            None,
-            false,
-        ),
-        ("progressive", &plain, "old", "DEFAULT", None, true),
-        ("scheduled", &before, "a", "STATIC", None, false),
-        ("scheduled", &after, "b", "STATIC", None, false),
-        ("experiment", &before, "SdkDefault", "DISABLED", None, false),
-        (
-            "no-default",
-            &plain,
-            "SdkDefault",
-            "ERROR",
-            Some("FLAG_CONFIG"),
-            false,
-        ),
-        (
-            "split",
-            &empty,
-            "SdkDefault",
-            "ERROR",
-            Some("TARGETING_KEY_MISSING"),
-            false,
-        ),
-    ];
-    for (name, ctx, want_variation, want_reason, want_code, want_cacheable) in rows {
-        let flag = prepared(flags.get(name).unwrap());
-        let got = evaluate(
-            &flag,
-            name,
-            ctx,
-            EvalInputs::new(
-                &FixedClock(Timestamp::UNIX_EPOCH),
-                &semaffore_rules::NoSegments,
-            ),
-        );
-        let label = format!("{name} {ctx:?}");
-        assert_eq!(got.variation, want_variation, "{label}");
-        assert_eq!(got.reason.as_str(), want_reason, "{label}");
-        assert_eq!(got.error_code.map(ErrorCode::as_str), want_code, "{label}");
-        assert_eq!(got.cacheable, want_cacheable, "{label}");
+/// A context without a targeting key.
+fn keyless(plan: &str) -> Context {
+    Context {
+        key: String::new(),
+        ..with(&json!({"plan": plan}))
     }
+}
+
+const BEFORE: &str = "2024-12-01T00:00:00Z";
+const AFTER: &str = "2025-06-01T00:00:00Z";
+
+/// What an evaluation answers: variation, reason, error code, cacheable.
+type Answer<'a> = (&'a str, &'a str, Option<&'a str>, bool);
+
+#[rstest]
+#[case::static_flag(STATIC, with(&json!({})), ("on", "STATIC", None, true))]
+#[case::a_rule_matches(RULED, with(&json!({"role": "admin"})), ("on", "TARGETING_MATCH", None, true))]
+#[case::no_rule_matches(RULED, with(&json!({})), ("off", "DEFAULT", None, true))]
+#[case::disabled(OFF, with(&json!({})), ("SdkDefault", "DISABLED", None, true))]
+#[case::a_split(SPLIT, with(&json!({})), ("b", "SPLIT", None, true))]
+#[case::a_split_of_a_rule(RULED_SPLIT, with(&json!({"role": "admin"})), ("b", "TARGETING_MATCH_SPLIT", None, true))]
+#[case::a_ramp_of_a_rule(PROGRESSIVE, with(&json!({"role": "tester"})), ("old", "TARGETING_MATCH_SPLIT", None, false))]
+#[case::a_ramp_not_reached(PROGRESSIVE, with(&json!({})), ("old", "DEFAULT", None, true))]
+#[case::before_a_scheduled_step(SCHEDULED, dated(BEFORE), ("a", "STATIC", None, false))]
+#[case::after_a_scheduled_step(SCHEDULED, dated(AFTER), ("b", "STATIC", None, false))]
+#[case::before_the_experiment(EXPERIMENT, dated(BEFORE), ("SdkDefault", "DISABLED", None, false))]
+#[case::no_default_rule(NO_DEFAULT, with(&json!({})), ("SdkDefault", "ERROR", Some("FLAG_CONFIG"), false))]
+#[case::a_split_without_a_key(
+    SPLIT,
+    Context::default(),
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
+)]
+// semaphore reads an instant that `jiff::Timestamp` can not hold (the last day of the year 9999)
+#[case::a_second_before_a_step_of_year_9999(LATE, dated("9999-12-31T11:59:59Z"), ("a", "STATIC", None, false))]
+#[case::at_a_step_of_year_9999(LATE, dated("9999-12-31T12:00:00Z"), ("b", "STATIC", None, false))]
+// semaphore `GetBucketingKeyValue` returns the targeting key for `bucketingKey: ""` without the emptiness check
+#[case::empty_bucketing_key_a_rule_matches_without_a_key(
+    ("min", EMPTY_KEY),
+    keyless("pro"),
+    ("a", "TARGETING_MATCH", None, true)
+)]
+#[case::empty_bucketing_key_a_percentage_needs_a_key(
+    ("min", EMPTY_KEY),
+    keyless("free"),
+    ("SdkDefault", "ERROR", Some("FLAG_CONFIG"), false)
+)]
+#[case::empty_bucketing_key_the_default_percentage_needs_a_key(
+    ("min3", EMPTY_KEY),
+    keyless("pro"),
+    ("SdkDefault", "ERROR", Some("FLAG_CONFIG"), false)
+)]
+#[case::unset_bucketing_key_keeps_the_missing_key_answer(
+    ("unset", EMPTY_KEY),
+    keyless("pro"),
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
+)]
+fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] want: Answer<'_>) {
+    let prepared_flag = loaded(flag).unwrap();
+    let got = evaluate(&prepared_flag, flag.0, &ctx, inputs());
+    assert_eq!(
+        (
+            got.variation.as_ref(),
+            got.reason.as_str(),
+            got.error_code.map(ErrorCode::as_str),
+            got.cacheable
+        ),
+        want
+    );
 }
 
 #[test]
 fn rule_name_and_metadata() {
-    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
-    let admin = Context {
-        key: "u1".into(),
-        attributes: serde_json::from_str(r#"{"role":"admin"}"#).unwrap(),
-        ..Context::default()
-    };
-    let ruled = prepared(flags.get("ruled").unwrap());
-    let got = evaluate(
-        &ruled,
-        "ruled",
-        &admin,
-        EvalInputs::new(
-            &FixedClock(Timestamp::UNIX_EPOCH),
-            &semaffore_rules::NoSegments,
-        ),
-    );
+    let ruled = loaded(RULED).unwrap();
+    let got = evaluate(&ruled, "ruled", &with(&json!({"role": "admin"})), inputs());
     assert_eq!(got.evaluated_rule_name(), Some("admins"));
     assert!(!got.metadata.contains_key("evaluatedRuleName"));
     assert!(got.track_events);
@@ -196,17 +182,9 @@ sub-micro:
             .unwrap(),
             ..Context::default()
         };
-        evaluate(
-            &flag,
-            "sub-micro",
-            &ctx,
-            EvalInputs::new(
-                &FixedClock(Timestamp::UNIX_EPOCH),
-                &semaffore_rules::NoSegments,
-            ),
-        )
-        .variation
-        .into_owned()
+        evaluate(&flag, "sub-micro", &ctx, inputs())
+            .variation
+            .into_owned()
     };
     let keys: Vec<String> = (0..1000).map(|i| format!("user-{i}")).collect();
     let new_at = |at: &str| keys.iter().filter(|k| served(k, at) == "new").count();
@@ -216,53 +194,10 @@ sub-micro:
     assert_eq!(new_at("2030-01-01T00:00:00.000001900Z"), keys.len());
 }
 
-/// An instant that `jiff::Timestamp` can not hold, but semaphore reads (the last day of the year 9999), moves the
-/// clock; the same text of a ramp date is read too.
-#[test]
-fn dates_at_the_end_of_year_9999_are_kept() {
-    let flags = semaffore_testhelpers::flags(
-        r"
-late:
-  variations: {a: 1, b: 2}
-  defaultRule: {variation: a}
-  scheduledRollout:
-    - date: 9999-12-31T12:00:00Z
-      defaultRule: {variation: b}
-",
-    )
-    .unwrap()
-    .0;
-    let flag = prepared(flags.get("late").unwrap());
-    let at = |text: &str| {
-        let ctx = Context {
-            key: "u1".into(),
-            attributes: serde_json::from_str(&format!(
-                r#"{{"semaphore":{{"currentDateTime":"{text}"}}}}"#
-            ))
-            .unwrap(),
-            ..Context::default()
-        };
-        evaluate(
-            &flag,
-            "late",
-            &ctx,
-            EvalInputs::new(
-                &FixedClock(Timestamp::UNIX_EPOCH),
-                &semaffore_rules::NoSegments,
-            ),
-        )
-        .variation
-        .into_owned()
-    };
-    assert_eq!(at("9999-12-31T11:59:59Z"), "a");
-    assert_eq!(at("9999-12-31T12:00:00Z"), "b");
-}
-
-#[test]
-fn a_rule_that_cannot_be_evaluated_is_named_by_place_only() {
-    // rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches
+/// Rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches.
+fn failing_rules() -> String {
     let big = vec!["0"; 400].join(",");
-    let text = format!(
+    format!(
         r#"
 f:
   variations: {{on: true, off: false}}
@@ -275,39 +210,11 @@ f:
       variation: on
   defaultRule: {{variation: off}}
 "#
-    );
-    let flags = semaffore_testhelpers::flags(&text).unwrap().0;
-    let flag = prepared(flags.get("f").unwrap());
-    let got = evaluate(
-        &flag,
-        "f",
-        &Context::default(),
-        EvalInputs::new(
-            &FixedClock(Timestamp::UNIX_EPOCH),
-            &semaffore_rules::NoSegments,
-        ),
-    );
-    assert_eq!(got.variation, "on");
-    assert_eq!(
-        got.rule_failures,
-        vec![
-            RuleFailure {
-                rule_index: 0,
-                limit: false
-            },
-            RuleFailure {
-                rule_index: 1,
-                limit: true
-            }
-        ]
-    );
+    )
 }
 
-#[test]
-fn a_flag_config_error_keeps_the_rules_that_failed_before_it() {
-    // rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen)
-    let flags = semaffore_testhelpers::flags(
-        r#"
+/// Rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen).
+const BROKEN_RAMP: &str = r#"
 f:
   variations: {on: true, off: false}
   targeting:
@@ -319,120 +226,38 @@ f:
         initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}
         end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}
   defaultRule: {variation: off}
-"#,
-    )
-    .unwrap()
-    .0;
-    let flag = prepared(flags.get("f").unwrap());
-    let ctx = Context {
-        key: "u1".into(),
-        ..Context::default()
-    };
-    let got = evaluate(
-        &flag,
-        "f",
-        &ctx,
-        EvalInputs::new(
-            &FixedClock(Timestamp::UNIX_EPOCH),
-            &semaffore_rules::NoSegments,
-        ),
-    );
-    assert_eq!(got.error_code.map(ErrorCode::as_str), Some("FLAG_CONFIG"));
-    assert_eq!(
-        got.rule_failures,
-        vec![RuleFailure {
-            rule_index: 0,
-            limit: false
-        }]
-    );
-}
-
-#[test]
-fn an_explicit_empty_bucketing_key_uses_the_targeting_key_even_when_it_is_empty() {
-    struct Case {
-        name: &'static str,
-        flag: &'static str,
-        plan: &'static str,
-        want_variation: &'static str,
-        want_reason: &'static str,
-        want_code: Option<&'static str>,
-    }
-    // semaphore `GetBucketingKeyValue` returns the targeting key for `bucketingKey: ""` without the emptiness check
-    let text = r#"
-min:
-  variations: {a: a, b: b}
-  bucketingKey: ""
-  targeting:
-    - query: 'plan eq "pro"'
-      variation: a
-  defaultRule: {percentage: {a: 50, b: 50}}
-min3:
-  variations: {a: a, b: b}
-  bucketingKey: ""
-  defaultRule: {percentage: {a: 50, b: 50}}
-unset:
-  variations: {a: a, b: b}
-  defaultRule: {percentage: {a: 50, b: 50}}
 "#;
-    let cases = [
-        Case {
-            name: "rule matches without a key",
-            flag: "min",
-            plan: "pro",
-            want_variation: "a",
-            want_reason: "TARGETING_MATCH",
-            want_code: None,
-        },
-        Case {
-            name: "percentage needs a key",
-            flag: "min",
-            plan: "free",
-            want_variation: "SdkDefault",
-            want_reason: "ERROR",
-            want_code: Some("FLAG_CONFIG"),
-        },
-        Case {
-            name: "default percentage needs a key",
-            flag: "min3",
-            plan: "pro",
-            want_variation: "SdkDefault",
-            want_reason: "ERROR",
-            want_code: Some("FLAG_CONFIG"),
-        },
-        Case {
-            name: "unset bucketing key keeps the missing key answer",
-            flag: "unset",
-            plan: "pro",
-            want_variation: "SdkDefault",
-            want_reason: "ERROR",
-            want_code: Some("TARGETING_KEY_MISSING"),
-        },
-    ];
-    let flags = semaffore_testhelpers::flags(text).unwrap().0;
-    for case in cases {
-        let ctx = Context {
-            attributes: serde_json::from_str(&format!(r#"{{"plan":"{}"}}"#, case.plan)).unwrap(),
-            ..Context::default()
-        };
-        let flag = prepared(flags.get(case.flag).unwrap());
-        let got = evaluate(
-            &flag,
-            case.flag,
-            &ctx,
-            EvalInputs::new(
-                &FixedClock(Timestamp::UNIX_EPOCH),
-                &semaffore_rules::NoSegments,
-            ),
-        );
-        assert_eq!(got.variation, case.want_variation, "{}", case.name);
-        assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);
-        assert_eq!(
-            got.error_code.map(ErrorCode::as_str),
-            case.want_code,
-            "{}",
-            case.name
-        );
-    }
+
+// `failures`: the index of each failed rule and whether a limit stopped it
+#[rstest]
+#[case::a_rule_that_cannot_be_evaluated_is_named_by_place_only(
+    failing_rules(),
+    Context::default(),
+    ("on", None),
+    &[(0, false), (1, true)]
+)]
+#[case::a_flag_config_error_keeps_the_rules_that_failed_before_it(
+    BROKEN_RAMP.to_owned(),
+    with(&json!({})),
+    ("SdkDefault", Some("FLAG_CONFIG")),
+    &[(0, false)]
+)]
+fn evaluate_names_the_rules_that_failed(
+    #[case] yaml: String,
+    #[case] ctx: Context,
+    #[case] want: (&str, Option<&str>),
+    #[case] failures: &[(usize, bool)],
+) {
+    let flags = semaffore_testhelpers::flags(&yaml).unwrap().0;
+    let flag = prepared(&flags["f"]);
+    let got = evaluate(&flag, "f", &ctx, inputs());
+    let error = got.error_code.map(ErrorCode::as_str);
+    assert_eq!((got.variation.as_ref(), error), want);
+    let failed: Vec<RuleFailure> = failures
+        .iter()
+        .map(|&(rule_index, limit)| RuleFailure { rule_index, limit })
+        .collect();
+    assert_eq!(got.rule_failures, failed);
 }
 
 /// One copy of the flag's metadata serves every rule: a copy for each named rule grew as rules times metadata.
@@ -454,17 +279,10 @@ f:
         attributes: serde_json::from_str(&format!(r#"{{"role":"{role}"}}"#)).unwrap(),
         ..Context::default()
     };
-    let answer = |role: &str| {
-        let inputs = EvalInputs::new(
-            &FixedClock(Timestamp::UNIX_EPOCH),
-            &semaffore_rules::NoSegments,
-        );
-        evaluate(&flag, "f", &as_role(role), inputs).metadata
-    };
+    let answer = |role: &str| evaluate(&flag, "f", &as_role(role), inputs()).metadata;
     let unnamed = answer("guest");
-    for role in ["admin", "staff"] {
-        assert!(std::ptr::eq(answer(role), unnamed), "{role}");
-    }
+    assert!(std::ptr::eq(answer("admin"), unnamed), "admin");
+    assert!(std::ptr::eq(answer("staff"), unnamed), "staff");
 }
 
 /// A clock that counts how often it is read.
@@ -480,30 +298,27 @@ impl Clock for Counted {
 
 /// As semaphore does (`internal_flag.go`): the date is read once for each flag that depends on it, so there is no one
 /// instant for a whole answer, and a flag with no date to compare reads no clock.
-#[test]
-fn only_a_flag_that_depends_on_the_date_reads_the_clock() {
-    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
-    let tester = Context {
-        key: "u1".into(),
-        attributes: serde_json::from_str(r#"{"role":"tester"}"#).unwrap(),
-        ..Context::default()
-    };
-    let cases = [
-        ("static", 0),
-        ("ruled", 0),
-        ("split", 0),
-        ("off", 0),
-        ("progressive", 1),
-        ("scheduled", 1),
-        ("experiment", 1),
-    ];
-    for (name, want) in cases {
-        let flag = prepared(flags.get(name).unwrap());
-        let clock = Counted::default();
-        let inputs = EvalInputs::new(&clock, &semaffore_rules::NoSegments);
-        let _ = evaluate(&flag, name, &tester, inputs);
-        assert_eq!(clock.0.load(Ordering::Relaxed), want, "{name}");
-    }
+#[rstest]
+#[case::static_flag(STATIC, 0)]
+#[case::ruled(RULED, 0)]
+#[case::split(SPLIT, 0)]
+#[case::off(OFF, 0)]
+#[case::progressive(PROGRESSIVE, 1)]
+#[case::scheduled(SCHEDULED, 1)]
+#[case::experiment(EXPERIMENT, 1)]
+fn evaluate_reads_the_clock_only_for_a_flag_that_depends_on_the_date(
+    #[case] flag: (&str, &str),
+    #[case] want: usize,
+) {
+    let clock = Counted::default();
+    let inputs = EvalInputs::new(&clock, &semaffore_rules::NoSegments);
+    let _ = evaluate(
+        &loaded(flag).unwrap(),
+        flag.0,
+        &with(&json!({"role": "tester"})),
+        inputs,
+    );
+    assert_eq!(clock.0.load(Ordering::Relaxed), want);
 }
 
 /// The cost of the rules that ran is told also when the flag then ends in a configuration error.
@@ -520,15 +335,7 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
         key: "u1".into(),
         ..Context::default()
     };
-    let outcome = evaluate(
-        &flag,
-        "broken",
-        &context,
-        EvalInputs::new(
-            &FixedClock(Timestamp::UNIX_EPOCH),
-            &semaffore_rules::NoSegments,
-        ),
-    );
+    let outcome = evaluate(&flag, "broken", &context, inputs());
     assert_eq!(outcome.error_code, Some(ErrorCode::FlagConfig));
     let cost = outcome.costly_rule.unwrap();
     assert_eq!(cost.rule_index, 0);
@@ -559,10 +366,7 @@ two:
         attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),
         ..Context::default()
     };
-    let inputs = EvalInputs::new(
-        &FixedClock(Timestamp::UNIX_EPOCH),
-        &semaffore_rules::NoSegments,
-    );
+    let inputs = inputs();
     let mut folds = Folds::default();
     let got: Vec<String> = flags
         .iter()
