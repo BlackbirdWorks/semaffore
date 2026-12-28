@@ -25,7 +25,7 @@ use semaffore_http::Settings;
 use semaffore_http::VERSION;
 use semaffore_otel::Variables;
 use thiserror::Error;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -44,7 +44,7 @@ use shutdown::{Ended, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
 use tasks::{
     Pass, spawn_checkers, spawn_poller, spawn_reload, spawn_segment_work, spawn_signal,
-    start_flusher,
+    start_flushers,
 };
 use telemetry::{Return, Telemetry, count_drops, logging, report_state, report_to};
 pub use telemetry::{log_filter, log_panics, under_panic_hook};
@@ -131,7 +131,7 @@ fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Sta
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
         Stores(parts.segment_setup.stores.clone()),
-        parts.flusher.clone(),
+        parts.flushers.clone(),
     );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
@@ -216,6 +216,10 @@ async fn wired(
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
 /// stops the relay at once. SIGHUP reads the bootstrap file again.
 ///
+/// It waits about a second at most for the queued log lines, off the runtime thread, however the run ends: a reader of
+/// standard error that takes nothing does not hold it. A caller that needs every line written runs [`run_announcing`]
+/// and calls [`logs::Output::write_out`] on [`Program::log`].
+///
 /// ```no_run
 /// use semaffore_config::Overrides;
 /// use semaffore_otel::Variables;
@@ -243,17 +247,25 @@ pub async fn run_with(
     // a caller of the library chose its own allocator, which the relay cannot see
     let mut program = Program::default();
     // the logger of the process stays after this returns: the writer thread is stopped with what is queued written, and
-    // every later line of the caller goes to standard error itself. Declared after `program`, so it is dropped first
+    // every later line of the caller goes to standard error itself. Declared after `program`, so a future that is
+    // dropped drops it first
     let returned = Arc::new(AtomicBool::new(false));
-    let _return = Return(Arc::clone(&returned));
-    Box::pin(run_logged(
+    let return_log = Return(Arc::clone(&returned));
+    let result = Box::pin(run_logged(
         (&mut program, returned),
         config,
         overrides,
         variables,
         var,
     ))
-    .await
+    .await;
+    // first the later lines of the caller go to standard error, then the queued ones are waited for
+    drop(return_log);
+    if let Some(log) = program.log.take() {
+        // the bounded wait of a drop, however the run ended: nothing listens for a signal that could end a longer one
+        let _ = tokio::task::spawn_blocking(move || drop(log)).await;
+    }
+    result
 }
 
 /// [`run_with`] for a program: the start log names its allocator, its lines are queued for a writer thread, and the
@@ -266,7 +278,7 @@ pub async fn run_with(
 /// # async fn serve() -> Result<(), semaffore::app::RunError> {
 /// let mut program = semaffore::app::Program {
 ///     allocator: Some("system"),
-///     log: None,
+///     ..semaffore::app::Program::default()
 /// };
 /// semaffore::app::run_announcing(
 ///     &mut program,
@@ -307,9 +319,29 @@ pub async fn run_announcing(
 pub struct Program {
     /// The global allocator, for the start log; none when the caller did not say.
     pub allocator: Option<&'static str>,
-    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more: dropping it writes the
-    /// lines that are still queued.
+    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more, then call
+    /// [`logs::Output::write_out`]: a plain drop waits about a second at most for the queued lines.
     pub log: Option<logs::Output>,
+    /// A second SIGTERM or SIGINT arrived during the run, at whatever stage of the shutdown, whether or not the run
+    /// ends in [`RunError::HardStop`]: whoever sent it asked for the end at once, so nothing should be waited for long.
+    pub second_signal: bool,
+}
+
+/// The bootstrap file, read and checked, with the log set up from it, and the signal that reloads it.
+async fn read_bootstrap(
+    config: &Path,
+    overrides: &Overrides,
+    (returned, program): (Arc<AtomicBool>, &mut Program),
+) -> Result<(Bootstrap, io::Result<Signal>), RunError> {
+    let text = tokio::fs::read_to_string(config).await?;
+    let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
+    logging(&bootstrap, returned, program);
+    // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
+    let hangup = signal(SignalKind::hangup());
+    offline_rules(&bootstrap).await?;
+    // semaphore builds every file store at the start and refuses a root that is not a directory
+    check_roots(&bootstrap).await?;
+    Ok((bootstrap, hangup))
 }
 
 /// The run of [`run_with`] and [`run_announcing`].
@@ -320,14 +352,7 @@ async fn run_logged(
     variables: &Variables,
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
-    let text = tokio::fs::read_to_string(config).await?;
-    let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap, returned, program);
-    // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
-    let hangup = signal(SignalKind::hangup());
-    offline_rules(&bootstrap).await?;
-    // semaphore builds every file store at the start and refuses a root that is not a directory
-    check_roots(&bootstrap).await?;
+    let (bootstrap, hangup) = read_bootstrap(config, overrides, (returned, program)).await?;
     let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts, hub.as_ref());
     tell_bounds(bounds_of(&parts));
@@ -382,7 +407,7 @@ async fn run_logged(
     let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
     checkers.extend(streams.into_iter().chain([checks_end]));
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
-    let flusher = start_flusher(parts.flusher, &stop);
+    let flushers = start_flushers(parts.flushers, &stop);
     let (state, builds) = app_state(registry, &status, settings);
     let signals = spawn_signal(&state, parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
@@ -407,7 +432,7 @@ async fn run_logged(
         holder,
         watchers,
         checkers,
-        flusher,
+        flushers,
         held,
         builds,
     };
@@ -418,6 +443,7 @@ async fn run_logged(
             telemetry,
             bound: parts.shutdown_timeout,
             drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
+            second_signal: &mut program.second_signal,
         },
         hard_rx,
         signals.task,

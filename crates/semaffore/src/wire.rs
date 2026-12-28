@@ -131,8 +131,8 @@ pub struct Parts {
     pub checks: Vec<(String, Arc<dyn Awaited>)>,
     /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
     pub read_only: Vec<String>,
-    /// The usage flusher of the exporter, when the bootstrap file has one.
-    pub flusher: Option<Arc<Flusher>>,
+    /// The usage flushers, one for each exporter of the bootstrap file, in name order.
+    pub flushers: Vec<Arc<Flusher>>,
     /// The admin keys: there is no admin API, but a flag set key that is also one grants nothing.
     pub admin_keys: Vec<ApiKey>,
 }
@@ -361,23 +361,26 @@ fn note<E: Into<WireError>>(faults: &mut Vec<WireError>, ruled: Result<(), E>) {
 /// first, a check tells all.
 pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
     let mut faults = Vec::new();
-    match exporter_target(bootstrap) {
-        Err(error) => faults.push(error),
-        Ok(None) => {}
-        Ok(Some(target)) => {
-            // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
-            let buckets = usage_retention(target.name, target.exporter).map(drop);
-            note(&mut faults, buckets);
-            let prefix = usage_prefix(target.name, target.exporter).map(drop);
-            note(&mut faults, prefix);
-            let options = GlideOptions::default();
-            let store = ValkeyStore::faults(target.connection, target.valkey, &options);
-            faults.extend(store.into_iter().map(WireError::from));
-            note(
-                &mut faults,
-                flush_settings(target.name, target.exporter).map(drop),
-            );
-        }
+    for target in exporter_targets(bootstrap) {
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                faults.push(error);
+                continue;
+            }
+        };
+        // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
+        let buckets = usage_retention(target.name, target.exporter).map(drop);
+        note(&mut faults, buckets);
+        let prefix = usage_prefix(target.name, target.exporter).map(drop);
+        note(&mut faults, prefix);
+        let options = GlideOptions::default();
+        let store = ValkeyStore::faults(target.connection, target.valkey, &options);
+        faults.extend(store.into_iter().map(WireError::from));
+        note(
+            &mut faults,
+            flush_settings(target.name, target.exporter).map(drop),
+        );
     }
     for (name, connection) in &bootstrap.connections {
         if connection.serves().is_some_and(|serves| !serves.flags)
@@ -481,7 +484,7 @@ pub async fn from_bootstrap(
     let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());
-    let usage = usage_exporter(bootstrap, (dial_tracer.clone(), timed), var).await?;
+    let usage = usage_exporters(bootstrap, (dial_tracer.clone(), timed), var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
@@ -566,7 +569,7 @@ pub async fn from_bootstrap(
         waits: gates.waits,
         checks: gates.checks,
         read_only,
-        flusher: usage.map(|(_, flusher)| flusher),
+        flushers: usage.map_or_else(Vec::new, |(_, flushers)| flushers),
         admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
 }
@@ -781,34 +784,39 @@ fn instance_id() -> String {
     format!("{:x}-{:x}", nanos, std::process::id())
 }
 
-/// The usage exporter of the bootstrap file: the ledger the request path counts into and the flusher that hands the
-/// counts to the store on the exporter's own connection. Each kind has its own sink builder; one exporter at most, since
-/// every exporter would take its share of one ledger.
-async fn usage_exporter(
+/// The usage exporters of the bootstrap file: the one ledger the request path counts into and a flusher for each
+/// exporter, which hands the counts to the store on the exporter's own connection.
+async fn usage_exporters(
     bootstrap: &Bootstrap,
     telemetry: (Option<DialTracer>, PassTrace),
     var: &Lookup,
-) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
-    let Some(ExporterTarget {
-        name,
-        exporter,
-        connection,
-        valkey,
-    }) = exporter_target(bootstrap)?
-    else {
-        return Ok(None);
-    };
-    let target = (connection, valkey);
-    let sink = build_valkey_usage_sink((name, exporter), target, telemetry, var).await?;
-    let settings = flush_settings(name, exporter)?;
+) -> Result<Option<(Arc<UsageLedger>, Vec<Arc<Flusher>>)>, WireError> {
     let ledger = Arc::new(UsageLedger::new());
-    let flusher = Flusher::new(name, Arc::clone(&ledger), sink, settings)
-        .with_clock(Arc::new(crate::app::WallClock));
-    let flusher = Arc::new(flusher);
-    Ok(Some((ledger, flusher)))
+    let mut flushers: Vec<Arc<Flusher>> = Vec::new();
+    for target in exporter_targets(bootstrap) {
+        let ExporterTarget {
+            name,
+            exporter,
+            connection,
+            valkey,
+        } = target?;
+        let target = (connection, valkey);
+        let sink =
+            build_valkey_usage_sink((name, exporter), target, telemetry.clone(), var).await?;
+        let settings = flush_settings(name, exporter)?;
+        let flusher = match flushers.first() {
+            Some(first) => first.another(name, sink, settings),
+            None => Flusher::new(name, Arc::clone(&ledger), sink, settings),
+        };
+        flushers.push(Arc::new(
+            flusher.with_clock(Arc::new(crate::app::WallClock)),
+        ));
+        tracing::info!(exporter = name, connection, "the usage exporter is set up");
+    }
+    Ok((!flushers.is_empty()).then_some((ledger, flushers)))
 }
 
-/// The exporter that is served and the connection it writes to.
+/// An exporter and the connection it writes to.
 struct ExporterTarget<'a> {
     name: &'a str,
     exporter: &'a semaffore_config::Exporter,
@@ -816,12 +824,22 @@ struct ExporterTarget<'a> {
     valkey: &'a ValkeyConnection,
 }
 
-/// The exporter of the file: one is served, the first by name.
-fn exporter_target(bootstrap: &Bootstrap) -> Result<Option<ExporterTarget<'_>>, WireError> {
-    let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
-        return Ok(None);
-    };
-    let fail = |what: &'static str| WireError::Exporter(name.clone(), what);
+/// The exporters of the file, in name order, each with its connection.
+fn exporter_targets(
+    bootstrap: &Bootstrap,
+) -> impl Iterator<Item = Result<ExporterTarget<'_>, WireError>> {
+    bootstrap
+        .exporters
+        .iter()
+        .map(|(name, exporter)| exporter_target(bootstrap, name, exporter))
+}
+
+fn exporter_target<'a>(
+    bootstrap: &'a Bootstrap,
+    name: &'a str,
+    exporter: &'a semaffore_config::Exporter,
+) -> Result<ExporterTarget<'a>, WireError> {
+    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
     }
@@ -836,12 +854,12 @@ fn exporter_target(bootstrap: &Bootstrap) -> Result<Option<ExporterTarget<'_>>, 
             return Err(fail("connection must name a valkey connection"));
         }
     };
-    Ok(Some(ExporterTarget {
+    Ok(ExporterTarget {
         name,
         exporter,
         connection,
         valkey,
-    }))
+    })
 }
 
 /// What the buckets of a usage exporter keep and under which keys.

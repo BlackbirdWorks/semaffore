@@ -676,7 +676,8 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() 
         );
         for round in 1..=4 {
             for set in ["a", "b", "c"] {
-                count(&ledger, set, round);
+                // an hour apart, so each round stays a record of its own
+                count(&ledger, set, round * 3600);
             }
             flusher.flush(&TimerWaiter).await;
             let healthy = sink.applied.lock().unwrap().len();
@@ -690,7 +691,7 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() 
         got.sort_unstable();
         let want: Vec<(String, i64)> = ["a", "b", "c"]
             .iter()
-            .flat_map(|set| [1, 2, 3, 4].map(|hour| ((*set).to_owned(), hour)))
+            .flat_map(|set| [1, 2, 3, 4].map(|hour| ((*set).to_owned(), hour * 3600)))
             .collect();
         assert_eq!(got, want, "marked {marked}");
         assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (0, 0));

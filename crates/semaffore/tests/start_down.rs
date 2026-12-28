@@ -49,7 +49,7 @@ async fn a_store_that_refuses_the_connection_holds_the_start_for_no_time() {
     );
     assert!(parts.waits.is_empty());
     assert!(
-        parts.flusher.is_some(),
+        parts.flushers.len() == 1,
         "the exporter is there, its store is not"
     );
 }

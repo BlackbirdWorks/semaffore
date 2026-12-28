@@ -198,7 +198,7 @@ async fn a_second_signal_ends_the_exporter_window() {
         let _ = stop.send(true);
         let window = cut_by_hard_stop(
             stop_tasks(
-                Some((task, flusher)),
+                vec![(task, flusher)],
                 Vec::new(),
                 Held::default(),
                 case.bound,
@@ -333,7 +333,7 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
         };
         let started = tokio::time::Instant::now();
         let all = stop_tasks(
-            Some((task, flusher)),
+            vec![(task, flusher)],
             tasks,
             Held::default(),
             case.remaining,
@@ -451,7 +451,7 @@ async fn a_stop_that_is_never_polled_aborts_its_tasks() {
             let _ends = ends;
             std::future::pending::<()>().await;
         });
-        drop(stop_tasks(None, vec![task], Held::default(), BOUND));
+        drop(stop_tasks(Vec::new(), vec![task], Held::default(), BOUND));
         let gone = tokio::time::timeout(BOUND, ended).await;
         assert_eq!(
             matches!(gone, Ok(Err(_))),
@@ -604,7 +604,7 @@ async fn no_lookup_call_uses_a_store_once_its_close_began() {
             lookups,
         };
         let started = tokio::time::Instant::now();
-        let all = stop_tasks(None, Vec::new(), held, BOUND).await;
+        let all = stop_tasks(Vec::new(), Vec::new(), held, BOUND).await;
         let seen = store
             .seen
             .lock()
@@ -612,4 +612,67 @@ async fn no_lookup_call_uses_a_store_once_its_close_began() {
             .clone();
         assert_eq!((seen, all, started.elapsed()), case.want, "{}", case.name);
     }
+}
+
+/// The virtual time at which the future that held it was dropped.
+struct CutAt(Arc<Mutex<Option<tokio::time::Instant>>>);
+
+impl Drop for CutAt {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(tokio::time::Instant::now());
+    }
+}
+
+/// Two exporters with windows of their own: each task that does not end is cut at its own `drainTimeout`, the one that
+/// is listed later and has the shorter window too.
+#[tokio::test(start_paused = true)]
+async fn each_exporter_is_cut_at_its_own_bound_whatever_its_place_in_the_list() {
+    let windows = [Duration::from_secs(20), Duration::from_secs(2)];
+    let ledger = Arc::new(UsageLedger::new());
+    let first = Flusher::new(
+        "a",
+        Arc::clone(&ledger),
+        Arc::new(StuckSink {
+            calls: Arc::default(),
+            inside: Arc::default(),
+            gone: Arc::default(),
+        }),
+        FlushSettings {
+            drain_timeout: windows[0],
+            ..FlushSettings::default()
+        },
+    );
+    let second = first.another(
+        "b",
+        Arc::new(StuckSink {
+            calls: Arc::default(),
+            inside: Arc::default(),
+            gone: Arc::default(),
+        }),
+        FlushSettings {
+            drain_timeout: windows[1],
+            ..FlushSettings::default()
+        },
+    );
+    let cut = [Arc::default(), Arc::default()];
+    let flushing = [first, second]
+        .into_iter()
+        .zip(&cut)
+        .map(|(flusher, at)| {
+            let guard = CutAt(Arc::clone(at));
+            let task = tokio::spawn(async move {
+                let _guard = guard;
+                std::future::pending::<()>().await;
+            });
+            (task, Arc::new(flusher))
+        })
+        .collect();
+    let began = tokio::time::Instant::now();
+    stop_tasks(flushing, Vec::new(), Held::default(), BOUND).await;
+    let after = cut.map(|at: Arc<Mutex<Option<tokio::time::Instant>>>| {
+        at.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|at| at.duration_since(began).as_secs())
+    });
+    assert_eq!(after, [Some(20), Some(2)]);
 }

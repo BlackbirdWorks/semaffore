@@ -9,13 +9,16 @@
 use crate::trace::{self, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tracing::Instrument;
 
 use jiff::Timestamp;
 use semaffore_eval::Clock;
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{Notify, watch},
+    time::Instant,
+};
 
 use crate::{
     poll::Waiter,
@@ -34,6 +37,9 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long after the deadline of the flush a write that did not keep to it is given up. A sink that keeps to it
 /// ([`UsageSink::export_by`]) has answered by then.
 const OVERRUN: Duration = Duration::from_secs(1);
+/// The pause of the early flush after one that failed, doubled with each failure in a row up to the `maxBackoff` of the
+/// retry (Go `flushRetryBackoff`).
+const EARLY_PAUSE: Duration = Duration::from_secs(1);
 
 /// What to do with the counts of a chunk when its retries are over (Go `onExhausted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,9 +83,10 @@ impl Default for RetrySettings {
 pub struct FlushSettings {
     /// Time between two flushes.
     pub interval: Duration,
-    /// Go `maxEventInMemory`. It bounds the records kept owed only through [`Self::max_queued`].
+    /// Go `maxEventInMemory`. When the drain of another exporter of the same ledger leaves this many records waiting,
+    /// [`Flusher::run`] sends them at once. It bounds the records kept owed through [`Self::max_queued`].
     pub max_in_memory: usize,
-    /// Most records kept owed, one for each flag and each drain (the Go relay queues one event for each of them); the
+    /// Most records kept owed, one for each flag and each hour it was used in; the
     /// oldest over it are dropped and counted. None: the larger of four times [`Self::max_in_memory`] and 50,000 (Go
     /// `exporter.Config.MaxQueuedEvents`).
     pub max_queued: Option<usize>,
@@ -180,9 +187,188 @@ pub struct ExporterState {
     pub state: &'static str,
 }
 
-/// The counts owed, one record for each flag and each drain: each keeps the time of its own drain, so that an outage of
-/// hours is written to the hours it happened in (Go queues one event for each drain).
-type Owed = Vec<UsageRecord>;
+/// The counts owed, one record for each flag of a flag set and each hour of its latest use: the sink adds the counts up
+/// by the hour, so an outage of hours is written to the hours it happened in, and what a queue holds does not grow with
+/// the number of drains (Go queues one event for each drain; both flush early at `maxEventInMemory`).
+///
+/// Only counts that are in no write are here: a chunk that is sent, or parked for the answer of the store, is taken out
+/// first and comes back only when it was not applied, so nothing is added to a write that may already have happened.
+#[derive(Default)]
+struct Owed(BTreeMap<OwedKey, (i64, i64)>);
+
+/// Flag set, flag and hour (Unix time) of the latest use; the value is the count and the latest use.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct OwedKey {
+    flag_set: String,
+    flag: String,
+    hour: i64,
+}
+
+impl Owed {
+    fn add(&mut self, record: UsageRecord) {
+        let key = OwedKey {
+            flag_set: record.flag_set,
+            flag: record.flag,
+            hour: record.last_used.div_euclid(3600),
+        };
+        let (count, last_used) = self.0.entry(key).or_insert((0, record.last_used));
+        *count = count.saturating_add(record.count);
+        *last_used = (*last_used).max(record.last_used);
+    }
+
+    fn extend(&mut self, records: impl IntoIterator<Item = UsageRecord>) {
+        for record in records {
+            self.add(record);
+        }
+    }
+
+    const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn total(&self) -> i64 {
+        self.0
+            .values()
+            .map(|(count, _)| *count)
+            .fold(0, i64::saturating_add)
+    }
+
+    /// Remove the `excess` records used longest ago; the uses they held.
+    fn drop_oldest(&mut self, excess: usize) -> i64 {
+        let mut used: Vec<i64> = self.0.values().map(|(_, last_used)| *last_used).collect();
+        used.sort_unstable();
+        let Some(&newest) = excess.checked_sub(1).and_then(|at| used.get(at)) else {
+            return 0;
+        };
+        // those older than the newest one that goes, and as many of its age as make up the number
+        let mut of_that_age = excess.saturating_sub(used.partition_point(|at| *at < newest));
+        let mut dropped = 0_i64;
+        self.0.retain(|_, (count, last_used)| {
+            let goes = *last_used < newest || (*last_used == newest && of_that_age > 0);
+            if goes {
+                if *last_used == newest {
+                    of_that_age = of_that_age.saturating_sub(1);
+                }
+                dropped = dropped.saturating_add(*count);
+            }
+            !goes
+        });
+        dropped
+    }
+
+    fn take(&mut self) -> Vec<UsageRecord> {
+        std::mem::take(&mut self.0)
+            .into_iter()
+            .map(|(key, (count, last_used))| UsageRecord {
+                flag_set: key.flag_set,
+                flag: key.flag,
+                count,
+                last_used,
+            })
+            .collect()
+    }
+}
+
+/// The records one exporter owes, bounded: what the flushers of one ledger share with each other.
+struct Queue {
+    name: String,
+    bound: usize,
+    /// The records that start an early flush (Go `flushThreshold`: `maxEventInMemory`, at most the bound).
+    early_at: usize,
+    /// Told by a drain of another exporter that leaves `early_at` records waiting.
+    early: Notify,
+    owed: Mutex<Owed>,
+    stats: Arc<FlushStats>,
+    /// True while more records are owed than are kept: the warning is told once for each such episode.
+    over_bound: AtomicBool,
+}
+
+impl Queue {
+    fn new(name: &str, settings: &FlushSettings) -> Arc<Self> {
+        let default = settings.max_in_memory.saturating_mul(QUEUED_FACTOR);
+        let bound = settings
+            .max_queued
+            .unwrap_or_else(|| default.max(MIN_QUEUED));
+        Arc::new(Self {
+            name: name.to_owned(),
+            bound,
+            early_at: settings.max_in_memory.min(bound).max(1),
+            early: Notify::new(),
+            owed: Mutex::default(),
+            stats: Arc::new(FlushStats::default()),
+            over_bound: AtomicBool::new(false),
+        })
+    }
+
+    fn owed(&self) -> MutexGuard<'_, Owed> {
+        self.owed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drop the oldest of `owed` over the bound and count them (Go drops the oldest events of the queue). Every path
+    /// into `owed` ends here: a flush that panics every time never reaches the next [`Flusher::take_owed`].
+    fn trim(&self, owed: &mut Owed) {
+        let bound = self.bound;
+        if owed.len() <= bound {
+            return;
+        }
+        let dropped = owed.drop_oldest(owed.len().saturating_sub(bound));
+        self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
+        if !self.over_bound.swap(true, Ordering::Relaxed) {
+            tracing::warn!(exporter = %self.name, bound, "usage counts dropped: more records are owed than the queue holds; the oldest go first");
+        }
+    }
+
+    /// Add the records of a drain; true when so many wait now that they are to be sent early.
+    fn push(&self, records: Vec<UsageRecord>) -> bool {
+        let mut owed = self.owed();
+        owed.extend(records);
+        self.trim(&mut owed);
+        owed.len() >= self.early_at
+    }
+}
+
+/// The ledger and the queues of its exporters. The request path never comes here.
+struct Fanout {
+    ledger: Arc<UsageLedger>,
+    queues: Mutex<Vec<Arc<Queue>>>,
+}
+
+impl Fanout {
+    fn add(&self, queue: Arc<Queue>) {
+        self.queues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(queue);
+    }
+
+    fn remove(&self, queue: &Arc<Queue>) {
+        self.queues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|other| !Arc::ptr_eq(other, queue));
+    }
+
+    /// Drain the ledger into every queue. The lock is held over both, so a flusher that drains after another one
+    /// finds the records of that drain in its queue. It only guards memory: no store is waited for under it.
+    ///
+    /// A queue other than the one of the flusher that drains (`own`, which takes its records right after) is told when
+    /// it has enough to flush early.
+    fn deliver(&self, own: &Arc<Queue>) {
+        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        let records = self.ledger.drain();
+        let push = |queue: &Arc<Queue>, records: Vec<UsageRecord>| {
+            if queue.push(records) && !Arc::ptr_eq(queue, own) {
+                queue.early.notify_one();
+            }
+        };
+        if let Some((last, others)) = queues.split_last() {
+            for queue in others {
+                push(queue, records.clone());
+            }
+            push(last, records);
+        }
+    }
+}
 
 /// The records of one chunk and its number in its flag set.
 struct Chunk {
@@ -327,26 +513,30 @@ struct KeepLedger<'a>(&'a Flusher);
 
 impl Drop for KeepLedger<'_> {
     fn drop(&mut self) {
-        self.0.keep(&self.0.ledger.drain());
+        self.0.fanout.deliver(&self.0.queue);
     }
 }
 
 /// Hands the counts of the ledger to a sink.
+///
+/// The flushers of one ledger (see [`Flusher::another`]) each have a bounded queue of their own: whichever drains the
+/// ledger hands the records to all of them, so a sink that hangs or fails holds back its own queue only.
 pub struct Flusher {
     name: String,
-    ledger: Arc<UsageLedger>,
+    fanout: Arc<Fanout>,
+    queue: Arc<Queue>,
     sink: Arc<dyn UsageSink>,
     settings: FlushSettings,
-    owed: Mutex<Owed>,
     /// Chunks whose answer was lost and could not be settled yet; settled at the start of the next flush. While one is
     /// open its flag set sends nothing (Go `settleEarlier` blocks that flag set only).
     parked: Mutex<Vec<Parked>>,
     stats: Arc<FlushStats>,
+    /// The dropped count that the flushes so far have accounted for: a rise over it, also one from the drain of another
+    /// exporter between two flushes, fails the flush that sees it.
+    seen_dropped: AtomicI64,
     read_only: AtomicBool,
     /// A batch has been written, and the log said so.
     delivered: AtomicBool,
-    /// True while more records are owed than are kept: the warning is told once for each such episode.
-    over_bound: AtomicBool,
     // the flag sets whose write ran out a flush
     slow: Mutex<BTreeSet<String>>,
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
@@ -360,6 +550,8 @@ pub struct Flusher {
     /// Dates what `/info` says of a failure.
     clock: Option<Arc<dyn Clock + Send + Sync>>,
     outage: Mutex<Option<Outage>>,
+    /// The early flushes that failed in a row, and until when none starts.
+    early_pause: Mutex<(u32, Option<Instant>)>,
     resume: Mutex<Resume>,
     /// The last flush that had something to send was refused as read-only.
     refused_read_only: AtomicBool,
@@ -373,6 +565,13 @@ struct Parked {
     attempt: AttemptId,
     flag_set: String,
     records: Vec<UsageRecord>,
+}
+
+/// A flusher that is gone takes its queue with it: no later drain fills it.
+impl Drop for Flusher {
+    fn drop(&mut self) {
+        self.fanout.remove(&self.queue);
+    }
 }
 
 impl std::fmt::Debug for Flusher {
@@ -392,17 +591,64 @@ impl Flusher {
         sink: Arc<dyn UsageSink>,
         settings: FlushSettings,
     ) -> Self {
+        let fanout = Arc::new(Fanout {
+            ledger,
+            queues: Mutex::default(),
+        });
+        Self::joined(name, fanout, sink, settings)
+    }
+
+    /// A flusher of the same ledger as this one, for one more exporter: from now on every drain of the ledger goes to
+    /// both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{FlushSettings, Flusher, UsageLedger};
+    /// # use semaffore_core::{BoxFuture, UsageError, UsageRecord, UsageSink};
+    /// # struct Discard;
+    /// # impl UsageSink for Discard {
+    /// #     fn export<'a>(
+    /// #         &'a self,
+    /// #         _: &'a [UsageRecord],
+    /// #         _: usize,
+    /// #     ) -> BoxFuture<'a, Result<(), UsageError>> {
+    /// #         Box::pin(async { Ok(()) })
+    /// #     }
+    /// #     fn kind(&self) -> &'static str {
+    /// #         "discard"
+    /// #     }
+    /// # }
+    /// let first = Flusher::new("a", Arc::new(UsageLedger::new()), Arc::new(Discard), FlushSettings::default());
+    /// let second = first.another("b", Arc::new(Discard), FlushSettings::default());
+    /// assert_eq!(second.state().name, "b");
+    /// ```
+    #[must_use]
+    pub fn another(&self, name: &str, sink: Arc<dyn UsageSink>, settings: FlushSettings) -> Self {
+        Self::joined(name, Arc::clone(&self.fanout), sink, settings)
+    }
+
+    fn joined(
+        name: &str,
+        fanout: Arc<Fanout>,
+        sink: Arc<dyn UsageSink>,
+        settings: FlushSettings,
+    ) -> Self {
+        let queue = Queue::new(name, &settings);
+        fanout.add(Arc::clone(&queue));
         Self {
             name: name.to_owned(),
-            ledger,
+            fanout,
+            stats: Arc::clone(&queue.stats),
+            queue,
             sink,
             settings,
-            owed: Mutex::new(Owed::new()),
+            seen_dropped: AtomicI64::new(0),
             parked: Mutex::new(Vec::new()),
-            stats: Arc::new(FlushStats::default()),
             read_only: AtomicBool::new(false),
             delivered: AtomicBool::new(false),
-            over_bound: AtomicBool::new(false),
             slow: Mutex::default(),
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
@@ -411,6 +657,7 @@ impl Flusher {
             last_error_at: Mutex::new(None),
             clock: None,
             outage: Mutex::new(None),
+            early_pause: Mutex::default(),
             resume: Mutex::default(),
             refused_read_only: AtomicBool::new(false),
             panicked: AtomicBool::new(false),
@@ -439,6 +686,8 @@ impl Flusher {
         let total = self.in_flight.swap(0, Ordering::Relaxed);
         self.in_flight_records.store(0, Ordering::Relaxed);
         self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+        // counted as a failure here, so the next flush does not count it again
+        self.seen_dropped.fetch_add(total, Ordering::Relaxed);
         self.stats.lost.fetch_add(total, Ordering::Relaxed);
         self.panicked.store(true, Ordering::Relaxed);
         self.stats.failed.fetch_add(1, Ordering::Relaxed);
@@ -507,19 +756,24 @@ impl Flusher {
     /// The uses that are owed: taken from the ledger and not yet written, including those of a flush that was cut off.
     #[must_use]
     pub fn owed_count(&self) -> i64 {
-        let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        let owed = self.queue.owed();
         let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
-        owed.iter()
-            .chain(parked.iter().flat_map(|p| p.records.iter()))
+        parked
+            .iter()
+            .flat_map(|p| p.records.iter())
             .map(|r| r.count)
-            .fold(self.in_flight.load(Ordering::Relaxed), i64::saturating_add)
+            .fold(
+                owed.total()
+                    .saturating_add(self.in_flight.load(Ordering::Relaxed)),
+                i64::saturating_add,
+            )
     }
 
     /// The state of the exporter, as of now.
     #[must_use]
     pub fn state(&self) -> ExporterState {
         // both held: a record moves from the flush to one of them under its lock, so it is seen once
-        let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        let owed = self.queue.owed();
         let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = parked
             .iter()
@@ -570,89 +824,107 @@ impl Flusher {
     }
 
     /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
+    ///
+    /// Between two ticks, an exporter for which the drain of another one leaves `maxEventInMemory` records waiting
+    /// sends what it has queued at once, without draining the ledger (Go `triggerFlushes`).
     pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
         let _ledger = KeepLedger(self);
         // a stop is a state: one asked before this run, seen or not, goes straight to the last flush
+        // held over the early flushes, which do not move the next tick
+        let mut tick = waiter.wait(self.settings.interval);
         while !*stop.borrow() {
             tokio::select! {
-                () = waiter.wait(self.settings.interval) => { self.flush(waiter).await; }
+                () = &mut tick => {
+                    self.flush(waiter).await;
+                    tick = waiter.wait(self.settings.interval);
+                }
+                () = self.queue.early.notified() => self.flush_early(waiter).await,
                 _ = stop.changed() => break,
             }
         }
         // the drain window bounds the last flush and so the shares of it (Go `flushLast`: the context of Stop)
         let window = self.settings.drain_timeout;
         let last = async {
-            self.flush_within(waiter, self.settings.timeout.min(window))
+            self.flush_within(waiter, self.settings.timeout.min(window), true)
                 .await;
             self.sink.finish().await;
         };
         let _ = tokio::time::timeout(window, last).await;
     }
 
-    /// The most records that stay owed.
-    fn bound(&self) -> usize {
-        let default = self.settings.max_in_memory.saturating_mul(QUEUED_FACTOR);
-        self.settings
-            .max_queued
-            .unwrap_or_else(|| default.max(MIN_QUEUED))
-    }
-
-    /// Drop the oldest of `owed` over the bound and count them (Go drops the oldest events of the queue). Every path
-    /// into `owed` ends here: a flush that panics every time never reaches the next [`Flusher::take_owed`].
-    fn trim(&self, owed: &mut Owed) {
-        let bound = self.bound();
-        if owed.len() <= bound {
+    /// The flush that `maxEventInMemory` asks for. After one that did not send everything, none starts for a while: a
+    /// store that fails is not asked again at every drain (Go `flushNow`, `flushPause`).
+    async fn flush_early(&self, waiter: &dyn Waiter) {
+        // a tick may have sent them meanwhile
+        if self.queue.owed().len() < self.queue.early_at {
             return;
         }
-        owed.sort_by_key(|r| r.last_used);
-        let excess = owed.len().saturating_sub(bound);
-        let dropped = owed
-            .drain(..excess)
-            .map(|r| r.count)
-            .fold(0_i64, i64::saturating_add);
-        self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
-        if !self.over_bound.swap(true, Ordering::Relaxed) {
-            tracing::warn!(exporter = %self.name, bound, "usage counts dropped: more records are owed than the queue holds; the oldest go first");
+        {
+            let mut pause = self
+                .early_pause
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if pause.1.is_some_and(|until| now < until) {
+                return;
+            }
+            // set before the flush, so that one that panics pauses too
+            let failures = pause.0.saturating_add(1);
+            *pause = (failures, now.checked_add(self.early_pause_after(failures)));
         }
+        let failed = self
+            .flush_within(waiter, self.settings.timeout, false)
+            .await;
+        let mut pause = self
+            .early_pause
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // the pause counts from the failure, however long the store took to fail (Go `pauseUntil`)
+        *pause = if failed {
+            let until = Instant::now().checked_add(self.early_pause_after(pause.0));
+            (pause.0, until)
+        } else {
+            (0, None)
+        };
     }
 
-    /// The owed counts and the drain of the ledger, within the bound, in hand from here on: a panic before they are
-    /// sent finds them in the in-flight totals.
-    fn take_owed(&self) -> Vec<UsageRecord> {
-        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
-        owed.extend(self.ledger.drain());
-        self.trim(&mut owed);
+    /// How long no early flush starts after the `failures`th failed one in a row (Go `flushPause`).
+    fn early_pause_after(&self, failures: u32) -> Duration {
+        let doubled = EARLY_PAUSE.saturating_mul(2_u32.saturating_pow(failures.saturating_sub(1)));
+        doubled.min(self.settings.retry.max_backoff.max(EARLY_PAUSE))
+    }
+
+    /// The owed counts and, with `drain`, those of the ledger, within the bound, in hand from here on: a panic before
+    /// they are sent finds them in the in-flight totals.
+    fn take_owed(&self, drain: bool) -> Vec<UsageRecord> {
+        if drain {
+            self.fanout.deliver(&self.queue);
+        }
+        let mut owed = self.queue.owed();
         // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the bound
         // and goes over again is the same episode
-        if owed.len() < self.bound() {
-            self.over_bound.store(false, Ordering::Relaxed);
+        if owed.len() < self.queue.bound {
+            self.queue.over_bound.store(false, Ordering::Relaxed);
         }
         // under the lock: `state` sees each record either owed or in flight
         self.in_flight_records.store(
             u64::try_from(owed.len()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
-        self.in_flight.store(
-            owed.iter().map(|r| r.count).fold(0, i64::saturating_add),
-            Ordering::Relaxed,
-        );
-        std::mem::take(&mut *owed)
-    }
-
-    fn keep(&self, records: &[UsageRecord]) {
-        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
-        owed.extend_from_slice(records);
-        self.trim(&mut owed);
-        drop(owed);
+        self.in_flight.store(owed.total(), Ordering::Relaxed);
+        owed.take()
     }
 
     /// Keep records of the flush that runs: they leave the in-flight count under the lock that makes them owed, so a
     /// concurrent [`Flusher::owed_count`] sees them once.
-    fn hand_back(&self, records: &[UsageRecord]) {
-        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
-        owed.extend_from_slice(records);
-        self.release(records);
-        self.trim(&mut owed);
+    fn hand_back<'a>(&self, chunks: impl IntoIterator<Item = &'a [UsageRecord]>) {
+        let mut owed = self.queue.owed();
+        for records in chunks {
+            owed.extend(records.iter().cloned());
+            self.release(records);
+        }
+        // once, however many chunks: a trim sorts all that is owed
+        self.queue.trim(&mut owed);
         drop(owed);
     }
 
@@ -725,10 +997,10 @@ impl Flusher {
     /// A parked chunk that was not applied is owed again. It moves under the lock of `owed`, taken first as in
     /// [`Flusher::state`], so that a concurrent reader sees its records once.
     fn owe_parked(&self, attempt: AttemptId) {
-        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owed = self.queue.owed();
         if let Some(chunk) = self.unpark(attempt) {
             owed.extend(chunk.records);
-            self.trim(&mut owed);
+            self.queue.trim(&mut owed);
         }
         drop(owed);
     }
@@ -755,11 +1027,12 @@ impl Flusher {
 
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
-        self.flush_within(waiter, self.settings.timeout).await;
+        self.flush_within(waiter, self.settings.timeout, true).await;
     }
 
-    /// [`Flusher::flush`] that has `bound` for all of it.
-    async fn flush_within(&self, waiter: &dyn Waiter, bound: Duration) {
+    /// [`Flusher::flush`] that has `bound` for all of it and drains the ledger only with `drain`. True when it did not
+    /// send all it was to send.
+    async fn flush_within(&self, waiter: &dyn Waiter, bound: Duration, drain: bool) -> bool {
         let mut span = trace::BackgroundSpan::start(
             self.tracer.get(),
             Component::Exporter,
@@ -779,21 +1052,22 @@ impl Flusher {
         }
         // the lines of this flush carry the IDs of its span
         let link = span.trace().link();
-        let failed = self
-            .flush_once(waiter, bound, &mut span)
+        let (failed, unreached) = self
+            .flush_once(waiter, (bound, drain), &mut span)
             .instrument(trace::ids_span(link))
             .await;
         span.finish(failed);
+        unreached
     }
 
     /// Whether the flush failed: a store that cannot take more, a chunk parked, or counts dropped (Go `flushSpan.end`:
-    /// a failed flush is an error status).
+    /// a failed flush is an error status), and whether it did not send all it was to send.
     async fn flush_once(
         &self,
         waiter: &dyn Waiter,
-        bound: Duration,
+        (bound, drain): (Duration, bool),
         span: &mut trace::BackgroundSpan,
-    ) -> bool {
+    ) -> (bool, bool) {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
         let started = Instant::now();
@@ -814,8 +1088,8 @@ impl Flusher {
         // a flag set whose lost answer the store could not settle sends nothing now: the flush did not do its work, even
         // when no new count of that set is owed
         let mut unreached = !blocked.is_empty();
-        // the ledger is drained on every flush, whatever is parked
-        let owed = self.take_owed();
+        // the ledger is drained on every flush that is not early, whatever is parked
+        let owed = self.take_owed(drain);
         let event_count = i64::try_from(owed.len()).unwrap_or(i64::MAX);
         span.set_with("semaphore.exporter.events", || {
             trace::Attr::Int(event_count)
@@ -827,16 +1101,18 @@ impl Flusher {
         unreached |= self
             .send_all(&chunks, &mut blocked, waiter, &mut pass)
             .await;
-        let dropped = self.stats.dropped.load(Ordering::Relaxed) > dropped_before;
+        let dropped_now = self.stats.dropped.load(Ordering::Relaxed);
+        let dropped = dropped_now > dropped_before;
+        let unseen = dropped_now > self.seen_dropped.swap(dropped_now, Ordering::Relaxed);
         self.in_flight.store(0, Ordering::Relaxed);
         self.in_flight_records.store(0, Ordering::Relaxed);
-        let failed = unreached || dropped;
+        let failed = unreached || unseen;
         self.panicked.store(false, Ordering::Relaxed);
         // a flush with nothing to send did not ask the store: what the last one found still stands
         if asked || failed {
             self.note(failed, unreached, &pass, dropped);
         }
-        failed
+        (failed, unreached)
     }
 
     /// Go `sendOrder`: the flag sets whose write ran out a flush go after the others.
@@ -877,10 +1153,17 @@ impl Flusher {
         // the flag set that was sent first: it had the flush to itself
         let mut first: Option<&str> = None;
         let mut written = false;
+        // the chunks of the sets that are blocked already go back at once; those found on the way, with the rest
+        let held = |chunk: &&Chunk| flag_set_of(chunk).is_some_and(|set| blocked.contains(set));
+        self.hand_back(chunks.iter().filter(held).map(|c| c.records.as_slice()));
+        let at_start = blocked.clone();
+        let mut later: Vec<&[UsageRecord]> = Vec::new();
         for (position, chunk) in chunks.iter().enumerate() {
             let flag_set = flag_set_of(chunk);
             if flag_set.is_some_and(|set| blocked.contains(set)) {
-                self.hand_back(&chunk.records);
+                if !flag_set.is_some_and(|set| at_start.contains(set)) {
+                    later.push(&chunk.records);
+                }
                 continue;
             }
             // the time of the flush is over: this chunk and the rest were not sent and stay owed
@@ -927,9 +1210,14 @@ impl Flusher {
             resume.chunk.clear();
         }
         *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = resume;
-        for rest in chunks.iter().skip(stopped_at) {
-            self.hand_back(&rest.records);
-        }
+        later.extend(
+            chunks
+                .iter()
+                .skip(stopped_at)
+                .filter(|chunk| !flag_set_of(chunk).is_some_and(|set| at_start.contains(set)))
+                .map(|chunk| chunk.records.as_slice()),
+        );
+        self.hand_back(later);
         unreached
     }
 
@@ -1050,7 +1338,7 @@ impl Flusher {
                     drop(parked);
                     return Sent::Parked;
                 }
-                self.hand_back(chunk);
+                self.hand_back([chunk]);
                 Sent::Stop
             }
             OnExhausted::Drop => {
@@ -1123,7 +1411,7 @@ impl Flusher {
                             "the usage exporter's connection points at a read-only endpoint (a replica): nothing is written; point the exporter's connection at a writable endpoint; counts stay owed until then"
                         );
                     }
-                    self.hand_back(chunk);
+                    self.hand_back([chunk]);
                     pass.read_only = true;
                     return Sent::Stop;
                 }

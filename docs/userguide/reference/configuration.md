@@ -215,8 +215,27 @@ A lookup segment can override the three `breaker` keys for itself, in its defini
 
 ## Usage exporter
 
-Counts of the evaluations, written to Valkey. One exporter is served: the first by name. Hourly and daily
+Counts of the evaluations, written to Valkey. Every Valkey exporter of the file runs, each with its own connection, queue and
+settings, and each gets every count: one that waits for its store or fails does not delay the others. Hourly and daily
 buckets cannot both be turned off.
+
+```yaml
+version: 2
+connections:
+  flags: {type: file, path: .}
+  usage-a: {type: valkey, addresses: ["valkey-a.example:6379"]}
+  usage-b: {type: valkey, addresses: ["valkey-b.example:6379"]}
+flags:
+  sources:
+    - {connection: flags, key: flags.yaml}
+exporters:
+  primary: {kind: valkey, connection: usage-a, eventType: usage}
+  reporting: {kind: valkey, connection: usage-b, eventType: usage, flushInterval: 30s}
+```
+
+`/info` lists each exporter under `exporters` by name: `state`, `lastError`, `queued`, `usageWritten`, `usageLost`,
+`usageDropped` and `readOnly`. Two exporters that write to the same store under the same `keyPrefix` count every use
+twice.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -226,7 +245,7 @@ buckets cannot both be turned off.
 | `exporters.<name>.keyPrefix` | text without braces | `semaphore:usage` | Start of the usage keys. |
 | `exporters.<name>.meta` | mapping of texts | none | Accepted; a Valkey exporter does nothing with it. |
 | `exporters.<name>.flushInterval` | duration, 100ms or more | `60s` | Time between two writes. |
-| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. |
+| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`; after such an early send that failed, no other starts for a pause, and the records wait; the uses of one flag in one hour are one record. `flushInterval` is the wait between two writes, not a bound on delivery: the next write starts that long after the last one ended; a process killed without a shutdown loses what was not yet written, as with one exporter. |
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |
@@ -368,7 +387,7 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `connections.<name>.flagFiles`, `connections.<name>.flagFiles[].key`, `connections.<name>.flagFiles[].prefix` | No flag files are read through Valkey. |
 
 `maxRequestsPerSecond` of a `valkey` connection is ignored too. An exporter of a kind other than `valkey` is ignored
-whole. Every `valkey` exporter is checked, but only the first by name is used.
+whole. Every `valkey` exporter runs; two that write to the same store with the same `keyPrefix` count every use twice.
 
 ## Refused keys
 

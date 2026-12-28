@@ -55,7 +55,15 @@ pub fn cli(id: &str, port: u16, args: &[&str]) -> String {
 /// When no container starts or the server does not answer in time.
 pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) -> (Container, u16) {
     let port = free_port();
-    let name = name(port);
+    start_at(&name(port), port, replica_of).await
+}
+
+/// [`start`] on a port that the caller names: a server that comes back where another one was.
+///
+/// # Panics
+///
+/// As [`start`].
+pub async fn start_at(name: &str, port: u16, replica_of: Option<u16>) -> (Container, u16) {
     let port_text = port.to_string();
     let owner = semaffore_testhelpers::containers::owned();
     let mut args = vec![
@@ -67,7 +75,7 @@ pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) ->
         "--network",
         "host",
         "--name",
-        &name,
+        name,
         IMAGE,
         "valkey-server",
         "--bind",

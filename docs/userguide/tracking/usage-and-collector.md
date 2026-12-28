@@ -8,7 +8,7 @@ To read Valkey flag usage counters from your control plane or reporting service,
 
 ## Valkey usage exporter
 
-Configure one `kind: valkey` exporter in `exporters:`. Semaffore serves the first Valkey exporter by name; other exporter kinds (such as `s3`, `webhook`, `kafka`, `file`) and any additional exporters are ignored with a startup warning.
+Configure a `kind: valkey` exporter in `exporters:`. Every `valkey` exporter runs: two exporters that write to the same store with the same `keyPrefix` count every use twice. Exporters of the other kinds of semaphore (such as `s3`, `webhook`, `kafka`, `file`) are ignored with a startup warning.
 
 ```yaml
 exporters:
@@ -41,7 +41,10 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 ### Notes on retries and ignored keys
 
 - `readConnection`, `maxBytes`, `blockTimeout`, and `overflowPolicy` (other than `dropNewest`) are ignored with a startup warning.
-- Track usage exporter health with OpenTelemetry metrics (`semaffore.usage.queued`, `semaffore.usage.lost`, `semaffore.usage.dropped`) and `/info`.
+- Track usage exporter health with OpenTelemetry metrics (`semaffore.usage.queued`, `semaffore.usage.sent`, `semaffore.usage.lost`, `semaffore.usage.dropped`), each labelled by exporter name, and `/info`.
+- `/info` shows for each exporter, under `exporters`:
+  - `usageWritten`: the uses this exporter's store took.
+  - `usageDropped`: the uses this exporter gave up for good (refused or unconfirmed writes, `onExhausted: drop`, or its queue being full).
 - A flag set whose write runs out a whole flush is sent after the other flag sets until it is written.
 - Evaluations executed in-process by GO Feature Flag providers are **not** included in relay usage counts.
 

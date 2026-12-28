@@ -52,7 +52,7 @@ async fn every_value_of_the_retry_block_reaches_the_flusher() {
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();
-        let flusher = parts.flusher.unwrap();
+        let flusher = parts.flushers.into_iter().next().unwrap();
         assert_eq!(flusher.settings().retry, want, "{name}");
     }
 }

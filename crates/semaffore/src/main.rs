@@ -4,9 +4,12 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use semaffore::app;
 use semaffore::environment::{Environment, resolve};
+use tokio::runtime::Runtime;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 // used by the library of this package
 use clap as _;
@@ -78,10 +81,11 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // kept until the runtime is gone: its drop writes the lines that are still queued
+    // kept until the runtime is gone, then asked to write the lines that are still queued
     let mut program = app::Program {
         allocator: Some(ALLOCATOR_NAME),
         log: None,
+        second_signal: false,
     };
     let result = runtime.block_on(Box::pin(app::run_announcing(
         &mut program,
@@ -93,22 +97,114 @@ fn run() -> ExitCode {
     if let Err(err) = &result {
         tracing::error!(error = %err, "the relay stopped");
     }
-    if matches!(result, Err(app::RunError::HardStop)) {
+    // registered before the runtime of the relay is shut down, so that a signal during that is not lost
+    let last = LastWait::listen();
+    // also one that came while OpenTelemetry stopped, which is no `HardStop`
+    let hard_stop = program.second_signal;
+    if hard_stop {
         // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
         runtime.shutdown_background();
     } else {
         runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
-    let Err(err) = result else {
+    // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
+    // are written first, and the reason is not queued: a full queue would drop it
+    let reason = result
+        .as_ref()
+        .err()
+        .map_or_else(String::new, |err| format!("semaffore: {}\n", err.report()));
+    let log = program.log.take();
+    let written = if let Ok(last) = last {
+        last.write(hard_stop, &reason, move || {
+            if let Some(log) = log {
+                log.write_out();
+            }
+        })
+    } else {
+        // no wait to set up: the queued lines get the bounded wait of a plain drop, and the reason may come before one of
+        // them that a slow reader has not taken yet
+        drop(log);
+        say(&reason);
+        false
+    };
+    if written && result.is_ok() {
         return ExitCode::SUCCESS;
-    };
-    // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well; with a log it goes
-    // through its queue, so that a stalled reader does not hold the exit
-    let report = format!("semaffore: {}\n", err.report());
-    let Some(output) = &program.log else {
-        let _ = std::io::stderr().write_all(report.as_bytes());
-        return ExitCode::FAILURE;
-    };
-    let _ = output.writer().write_all(report.as_bytes());
+    }
     ExitCode::FAILURE
+}
+
+/// `reason` straight to standard error; empty when the run did not fail.
+fn say(reason: &str) {
+    let _ = std::io::stderr().write_all(reason.as_bytes());
+}
+
+/// How long the last lines have after a signal.
+const HARD_STOP_LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// The wait for the last lines, once the runtime of the relay is gone, and the signals that bound it.
+struct LastWait {
+    runtime: Runtime,
+    stops: Option<(Signal, Signal)>,
+}
+
+impl LastWait {
+    /// Listen for SIGTERM and SIGINT from here on, on a runtime of its own.
+    fn listen() -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let stops = {
+            let _inside = runtime.enter();
+            signal(SignalKind::terminate())
+                .and_then(|term| signal(SignalKind::interrupt()).map(|interrupt| (term, interrupt)))
+                .ok()
+        };
+        Ok(Self { runtime, stops })
+    }
+
+    /// Run `queued`, which writes the queued lines, and then write `reason`: the writes that wait for the reader of
+    /// standard error, on a thread that the process can leave behind. Without that thread, `queued` is dropped unrun and
+    /// `reason` is still written.
+    ///
+    /// It has all the time the reader takes, as in semaphore, which writes each line before it goes on. After a hard
+    /// stop, or a signal heard since [`Self::listen`], it has [`HARD_STOP_LOG_WAIT`] more, so that a reader that takes
+    /// nothing does not leave a process that only SIGKILL ends. Returns whether the writes ended.
+    fn write(self, hard_stop: bool, reason: &str, queued: impl FnOnce() + Send + 'static) -> bool {
+        let Self { runtime, stops } = self;
+        let (done, mut written) = tokio::sync::oneshot::channel();
+        let kept = reason.to_owned();
+        let writer = std::thread::Builder::new()
+            .name("semaffore-exit".to_owned())
+            .spawn(move || {
+                queued();
+                say(&kept);
+                let _ = done.send(());
+            });
+        let Ok(writer) = writer else {
+            say(reason);
+            return false;
+        };
+        let ended = runtime.block_on(async {
+            let stop = async {
+                match stops {
+                    _ if hard_stop => {}
+                    Some((mut term, mut interrupt)) => tokio::select! {
+                        _ = term.recv() => {}
+                        _ = interrupt.recv() => {}
+                    },
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                ended = &mut written => ended.is_ok(),
+                () = stop => tokio::time::timeout(HARD_STOP_LOG_WAIT, &mut written)
+                    .await
+                    .is_ok_and(|ended| ended.is_ok()),
+            }
+        });
+        if ended {
+            let _ = writer.join();
+        }
+        ended
+    }
 }

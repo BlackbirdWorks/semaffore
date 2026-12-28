@@ -171,10 +171,10 @@ pub(super) fn report_to(
     if let Some(metrics) = &telemetry.metrics {
         metrics.observe_lookups(&parts.segment_setup.states);
     }
-    if let Some(flusher) = &parts.flusher
-        && let Some(tracer) = &telemetry.tracer
-    {
-        flusher.set_tracer(Arc::clone(tracer));
+    if let Some(tracer) = &telemetry.tracer {
+        for flusher in &parts.flushers {
+            flusher.set_tracer(Arc::clone(tracer));
+        }
     }
     if let Some(limiter) = &parts.settings.streams
         && let Some(metrics) = &telemetry.metrics

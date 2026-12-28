@@ -2,7 +2,9 @@
 //! `tracing-appender`.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::LogFormat;
 use semaffore_core::LineDrops;
@@ -48,8 +50,10 @@ pub const QUEUED_LINES: usize = 16_384;
 
 /// The thread that writes the log and its queue: a thread that logs hands its line over and never waits for the writer.
 ///
-/// Dropping it writes what is queued, and gives up on a writer that does not take it: it waits about a second, so that a
-/// stalled reader does not hold the process. Keep it until nothing logs any more.
+/// [`Output::write_out`] waits until every line that the queue took is written, however long the writer takes, so that
+/// the last lines of the process are not lost: semaphore writes each line before it goes on. A reader of the log that
+/// stays open and takes nothing holds it, as it holds semaphore. A plain drop waits about a second at most and may
+/// leave lines unwritten. Keep it until nothing logs any more.
 ///
 /// ```
 /// use std::io::Write as _;
@@ -62,22 +66,93 @@ pub struct Output {
     writer: NonBlocking,
     drops: ErrorCounter,
     _flush: WorkerGuard,
+    /// In a `Mutex` only so that an `Output` is `Sync`: it is never locked.
+    reached: Mutex<Receiver<()>>,
+}
+
+/// How long [`Output::write_out`] waits before it asks a full queue again.
+const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
+
+/// The mark that [`Output::write_out`] queues behind the lines. A formatted line ends with a line feed, so no
+/// formatter writes this; an empty write of a caller of [`Output::writer`] is not taken for it.
+const MARK: &[u8] = b"\0semaffore-log-mark\0";
+
+/// The writer of the log thread. It takes [`MARK`] for itself: every line queued before it is written when it arrives.
+struct Marked<W> {
+    writer: W,
+    reached: SyncSender<()>,
+}
+
+impl<W: Write> Write for Marked<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writer.write(bytes)
+    }
+
+    fn write_all(&mut self, line: &[u8]) -> std::io::Result<()> {
+        if line != MARK {
+            return self.writer.write_all(line);
+        }
+        let flushed = self.writer.flush();
+        // one mark at most is queued, so there is room; an error is an output that is already gone
+        let _ = self.reached.try_send(());
+        flushed
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
 }
 
 impl Output {
     /// A thread that writes to `writer`, with a queue of `lines`.
     #[must_use]
     pub fn new<W: Write + Send + 'static>(writer: W, lines: usize) -> Self {
+        let (sender, reached) = std::sync::mpsc::sync_channel(1);
         let (writer, flush) = NonBlockingBuilder::default()
             .lossy(true)
             .buffered_lines_limit(lines)
             .thread_name("semaffore-log")
-            .finish(writer);
+            .finish(Marked {
+                writer,
+                reached: sender,
+            });
         Self {
             drops: writer.error_counter(),
             writer,
             _flush: flush,
+            reached: Mutex::new(reached),
         }
+    }
+
+    /// Wait, on this thread, until every line that the queue took is written, however long the writer takes, then end
+    /// the output. Not for async code. Each time it finds the queue full counts in
+    /// [`Self::drops`] as a dropped line does, so read that count before this call.
+    ///
+    /// ```
+    /// semaffore::logs::Output::new(std::io::sink(), 16).write_out();
+    /// ```
+    pub fn write_out(mut self) {
+        // the guard of the library gives up after about a second: the wait for the queued lines is here, before it
+        let reached = self
+            .reached
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let dropped = self.drops.dropped_lines();
+            let _ = self.writer.write_all(MARK);
+            if self.drops.dropped_lines() == dropped {
+                break;
+            }
+            // the queue is full: ask again, unless the writer thread is gone
+            if !matches!(
+                reached.recv_timeout(FULL_QUEUE_RETRY),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+        }
+        // the mark is queued; an error is a writer thread that is gone
+        let _ = reached.recv();
     }
 
     /// The writer for [`layer`].

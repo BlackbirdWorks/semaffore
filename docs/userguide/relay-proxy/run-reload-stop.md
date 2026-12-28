@@ -53,13 +53,15 @@ Send `SIGTERM` or `SIGINT` for an orderly stop:
 4. OpenTelemetry flushes and stops (up to `3s`).
 5. The process waits up to `5s` for any remaining blocking task (such as a flag file reload) before exiting.
 
-Maximum shutdown time from the first signal:
+Maximum shutdown time from the first signal, before the last log lines are written:
 
 ```text
 server.shutdown.drainDelay + server.shutdown.timeout + exporter drainTimeout + 3s + 5s
 ```
 
 Sending a **second** stop signal forces an immediate shutdown (cutting OpenTelemetry flushing short if it is in progress).
+
+The last log lines wait until whatever reads standard error has taken them. After one further stop signal the wait is at most `1s` more, and the lines still queued then are lost; after a forced shutdown the wait is at most `1s`.
 
 ## Memory allocator tuning
 

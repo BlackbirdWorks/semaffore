@@ -135,7 +135,7 @@ async fn holds_nothing(dial: Dial, timeouts: &str, top: &str) {
     .unwrap();
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    status.set_adapters(Stores(parts.segment_setup.stores.clone()), None);
+    status.set_adapters(Stores(parts.segment_setup.stores.clone()), Vec::new());
     let mut loader = semaffore_testhelpers::Steps::new(
         Loader::new(
             parts.loader,

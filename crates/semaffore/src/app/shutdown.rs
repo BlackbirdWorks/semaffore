@@ -6,7 +6,7 @@ use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::{RunError, tasks::Flushing, telemetry::Telemetry};
 use crate::wire::Parts;
@@ -18,18 +18,22 @@ pub(super) fn bounds_of(parts: &Parts) -> Bounds {
         drain_delay: parts.drain_delay,
         shutdown_timeout: parts.shutdown_timeout,
         drain_timeout: parts
-            .flusher
-            .as_ref()
-            .map_or(Duration::ZERO, |flusher| flusher.drain_timeout()),
+            .flushers
+            .iter()
+            .map(|flusher| flusher.drain_timeout())
+            .max()
+            .unwrap_or_default(),
     }
 }
 
 /// What the end of the run waits for.
-pub(super) struct Shutdown {
+pub(super) struct Shutdown<'a> {
     pub(super) ended: Ended,
     pub(super) telemetry: Telemetry,
     pub(super) bound: Duration,
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
+    /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
+    pub(super) second_signal: &'a mut bool,
 }
 
 /// The bound of the last stage, the stop of OpenTelemetry.
@@ -55,7 +59,7 @@ pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 /// takes none of it); OpenTelemetry stops last.
 pub(super) async fn finish(
     outcome: Result<(), RunError>,
-    shutdown: Shutdown,
+    shutdown: Shutdown<'_>,
     hard: watch::Receiver<bool>,
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
@@ -64,20 +68,24 @@ pub(super) async fn finish(
         telemetry,
         bound,
         drained_at,
+        second_signal,
     } = shutdown;
     // what the servers left of the timeout: the drain delay is not part of it
     let spent = drained_at
         .get()
         .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
     let remaining = bound.saturating_sub(spent);
-    end_run(
+    let watching = hard.clone();
+    let result = end_run(
         outcome,
         ended.stop(remaining),
         |bound| telemetry.shutdown(bound),
         hard,
         signal_task,
     )
-    .await
+    .await;
+    *second_signal = *watching.borrow();
+    result
 }
 
 /// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;
@@ -220,7 +228,7 @@ pub(super) struct Ended {
     pub(super) holder: JoinHandle<()>,
     pub(super) watchers: Vec<JoinHandle<()>>,
     pub(super) checkers: Vec<JoinHandle<()>>,
-    pub(super) flusher: Option<Flushing>,
+    pub(super) flushers: Vec<Flushing>,
     pub(super) held: Held,
     /// The builds of in-process answers that requests started, which may outlive them.
     pub(super) builds: Builds,
@@ -238,8 +246,10 @@ impl Ended {
             .chain(self.checkers)
             .collect();
         let flushing = self
-            .flusher
-            .map(|flushing| (flushing.task, flushing.flusher));
+            .flushers
+            .into_iter()
+            .map(|flushing| (flushing.task, flushing.flusher))
+            .collect();
         stop_tasks(flushing, tasks, self.held, remaining)
     }
 }
@@ -265,11 +275,11 @@ impl Ended {
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
 /// let ends = tokio::spawn(async {});
-/// assert!(stop_tasks(None, vec![ends], Held::default(), Duration::from_secs(1)).await);
+/// assert!(stop_tasks(Vec::new(), vec![ends], Held::default(), Duration::from_secs(1)).await);
 /// # });
 /// ```
 pub fn stop_tasks(
-    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    flushing: Vec<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
     held: Held,
     remaining: Duration,
@@ -277,7 +287,7 @@ pub fn stop_tasks(
     let owner = AbortOnDrop(
         tasks
             .iter()
-            .chain(flushing.as_ref().map(|(task, _)| task))
+            .chain(flushing.iter().map(|(task, _)| task))
             .map(JoinHandle::abort_handle)
             .collect(),
     );
@@ -287,26 +297,49 @@ pub fn stop_tasks(
     }
 }
 
+/// The listener is down, so every answer is counted. Each exporter drains in its own window, all at the same time.
+async fn drain_exporters(flushing: Vec<(JoinHandle<()>, Arc<Flusher>)>) {
+    if flushing.is_empty() {
+        return;
+    }
+    // every window starts now and runs beside the others: each exporter is cut at its own bound
+    let mut waits = JoinSet::new();
+    for (task, flusher) in flushing {
+        let deadline = deadline_in(flusher.drain_timeout());
+        waits.spawn(async move { (join_until(task, deadline).await, flusher) });
+    }
+    let mut cut = 0_u32;
+    let mut flushers = Vec::with_capacity(waits.len());
+    while let Some(ended) = waits.join_next().await {
+        let Ok((ended, flusher)) = ended else {
+            continue;
+        };
+        cut = cut.saturating_add(u32::from(!ended));
+        flushers.push(flusher);
+    }
+    // counted when every task has ended: one that ends late may still drain the ledger into the other queues
+    let owed = flushers
+        .iter()
+        .map(|flusher| flusher.owed_count())
+        .fold(0_i64, i64::saturating_add);
+    if cut == 0 && owed == 0 {
+        tracing::info!("shutdown: exporters drained");
+    } else {
+        tracing::warn!(
+            exporters_cut = cut,
+            not_confirmed_delivered = owed,
+            "shutdown finished with undelivered events"
+        );
+    }
+}
+
 async fn join_stages(
-    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    flushing: Vec<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
     held: Held,
     remaining: Duration,
 ) -> bool {
-    if let Some((task, flusher)) = flushing {
-        // the listener is down, so every answer is counted
-        let ended = join_bounded(task, flusher.drain_timeout()).await;
-        let owed = flusher.owed_count();
-        if ended && owed == 0 {
-            tracing::info!("shutdown: exporters drained");
-        } else {
-            tracing::warn!(
-                exporters_cut = u8::from(!ended),
-                not_confirmed_delivered = owed,
-                "shutdown finished with undelivered events"
-            );
-        }
-    }
+    drain_exporters(flushing).await;
     let deadline = deadline_in(remaining);
     let mut all = true;
     for task in tasks {

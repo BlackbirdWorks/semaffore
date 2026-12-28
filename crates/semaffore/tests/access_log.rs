@@ -992,6 +992,8 @@ impl std::io::Write for Stalled {
 async fn a_writer_that_takes_nothing_stops_no_request_and_counts_the_dropped_lines() {
     let (release, held) = std::sync::mpsc::channel();
     let output = logs::Output::new(Stalled(held), 4);
+    // declared after `output`, so dropped before it on every path: the drop of `output` waits for the writer
+    let release = release;
     // every level: each request writes a line
     let subscriber =
         tracing_subscriber::registry().with(logs::layer(LogFormat::Json, output.writer()));
