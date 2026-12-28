@@ -1,0 +1,4 @@
+dated:
+  variations: {on: true, off: false}
+  experimentation: {start: 2025-01-01T00:00:00Z}
+  defaultRule: {variation: on}

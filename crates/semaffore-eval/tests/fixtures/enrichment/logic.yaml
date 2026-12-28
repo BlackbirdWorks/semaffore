@@ -1,0 +1,5 @@
+logic:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"and": [{"==": [{"var": "plan"}, "paid"]}, {"==": [{"var": "org.tier"}, "gold"]}]}', variation: on}
+  defaultRule: {variation: off}

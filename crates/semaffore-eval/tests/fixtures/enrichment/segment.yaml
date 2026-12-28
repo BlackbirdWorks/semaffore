@@ -1,0 +1,5 @@
+segment:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'user in segment("s")', variation: on}
+  defaultRule: {variation: off}
