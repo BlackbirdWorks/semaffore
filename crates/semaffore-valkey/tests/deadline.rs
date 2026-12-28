@@ -76,7 +76,7 @@ fn members() -> [Command; 1] {
 #[case::attempts_1("100ms", ", retry: {attempts: 1}", None, 100)]
 #[case::attempts_2("100ms", ", retry: {attempts: 2}", None, 100)]
 #[case::attempts_3("100ms", ", retry: {attempts: 3}", None, 100)]
-#[case::a_lookup_timeout_of_ten_milliseconds("10ms", "", None, 10)]
+#[case::a_lookup_timeout_of_ten_milliseconds_ends_a_silent_call_at_it("10ms", "", None, 10)]
 #[case::the_call_timeout_bounds_the_wait_for_the_first_dial(
     "30s",
     ", timeouts: {connect: 30s}",

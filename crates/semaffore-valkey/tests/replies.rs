@@ -1437,8 +1437,8 @@ async fn a_metadata_time_is_read_as_go_reads_it(
 /// A scan fails at `MaxScanPages` pages (more than the wire rows can send; Go `scanSet`), and at once at a cursor it
 /// has returned before, which would never end (semaphore stops the shortest such loop, `ErrCursorLoop`).
 #[rstest]
-#[case::cursors_that_never_repeat(1.., (MAX_SCAN_PAGES, StoreError::Protocol))]
-#[case::a_longer_cursor_loop([7, 8, 9, 7], (4, StoreError::CursorLoop))]
+#[case::a_scan_stops_at_the_page_limit(1.., (MAX_SCAN_PAGES, StoreError::Protocol))]
+#[case::a_longer_cursor_loop_fails_at_the_first_cursor_that_returns([7, 8, 9, 7], (4, StoreError::CursorLoop))]
 fn a_scan_stops_at_a_cursor_it_must_not_follow(
     #[case] cursors: impl IntoIterator<Item = u64>,
     #[case] want: (usize, StoreError),
@@ -1854,14 +1854,12 @@ async fn a_refused_probe_command_is_no_failed_call(
         pages: queue(
             (0..pages)
                 .map(|n| {
-                    page(
-                        "0",
-                        if n.saturating_add(2) < pages {
-                            "lost"
-                        } else {
-                            "ada"
-                        },
-                    )
+                    if n.saturating_add(2) < pages {
+                        // a cursor of its own: it must not be followed
+                        page("9", "lost")
+                    } else {
+                        page("0", "ada")
+                    }
                 })
                 .collect(),
         ),
