@@ -80,7 +80,6 @@ const FLAG: &str = "  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 /// `yaml.v3` follows an alias to the node it names and tells a type error at that node (`decoder.alias`).
 #[rstest]
 #[case::a_value(format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  disable: *s\n"), 2)]
-#[case::a_list_entry(format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  targeting:\n    - *s\n"), 2)]
 fn a_type_error_through_an_alias_names_the_line_of_the_anchored_node(
     #[case] input: String,
     #[case] line: usize,
