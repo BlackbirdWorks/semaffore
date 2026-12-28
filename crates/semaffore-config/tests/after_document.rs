@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_config::SetFile;
 use serde::Deserialize;
 
@@ -43,37 +44,19 @@ fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
     assert_eq!(differing, Vec::<(String, String, bool)>::new());
 }
 
+const FIRST: &str = "name: \u{e9}\u{e9}\u{e9}\u{e9}\nflags:\n- {key: f.yaml}\n";
+
 /// The lookahead counts from the byte the document ends at, which a byte order mark and characters of more than one
 /// byte must not move. Go takes the first of each pair and refuses the second.
-#[test]
-fn the_reading_ahead_counts_from_the_end_of_the_document() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: bool,
-    }
-    const FIRST: &str = "name: \u{e9}\u{e9}\u{e9}\u{e9}\nflags:\n- {key: f.yaml}\n";
-    let cases = [
-        Case {
-            name: "wide characters, far fault",
-            input: "...\n] ] @\n",
-            want: true,
-        },
-        Case {
-            name: "wide characters, near fault",
-            input: "...\n] @\n",
-            want: false,
-        },
-        Case {
-            name: "wide characters behind the document",
-            input: "...\n'\u{e9}' '\u{e9}' @\n",
-            want: true,
-        },
-    ];
-    for case in cases {
-        for start in ["", "\u{feff}"] {
-            let got = SetFile::from_yaml(&format!("{start}{FIRST}{}", case.input)).is_ok();
-            assert_eq!(got, case.want, "{} {start:?}", case.name);
-        }
-    }
+#[rstest]
+#[case::wide_characters_far_fault("...\n] ] @\n", true)]
+#[case::wide_characters_near_fault("...\n] @\n", false)]
+#[case::wide_characters_behind_the_document("...\n'\u{e9}' '\u{e9}' @\n", true)]
+fn the_reading_ahead_counts_from_the_end_of_the_document(
+    #[case] input: &str,
+    #[case] want: bool,
+    #[values("", "\u{feff}")] start: &str,
+) {
+    let got = SetFile::from_yaml(&format!("{start}{FIRST}{input}")).is_ok();
+    assert_eq!(got, want);
 }
