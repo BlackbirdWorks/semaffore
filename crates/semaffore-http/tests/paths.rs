@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{Component, Registry, ServerStart, Snapshot, Span, Status, Tracer};
 use semaffore_eval::Queries;
@@ -23,6 +24,7 @@ use tower::ServiceExt as _;
 
 const KEY: &str = "cGF0aC10ZXN0LWtleS1vbmU=";
 const WRONG: &str = "cGF0aC10ZXN0LWtleS10d28=";
+const ONE_ROUTE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 
 fn decoded(value: &str) -> String {
     String::from_utf8(STANDARD.decode(value).expect("base64")).expect("utf-8")
@@ -76,92 +78,102 @@ where
     status
 }
 
+/// `accepted`, `wrong`, `none`: the status with the accepted key, with a wrong key and with none. A trailing slash stays
+/// and an encoded slash is data of its segment; the Go router compares the decoded segments of a route, decoded once.
+#[rstest]
+#[case::a_double_slash_ahead("POST", "//ofrep/v1/evaluate/flags", 200, 401, 401)]
+#[case::a_double_slash_inside("POST", "/ofrep//v1/evaluate/flags/a", 200, 401, 401)]
+#[case::a_dot_segment("POST", "/ofrep/./v1/evaluate/flags", 200, 401, 401)]
+#[case::a_two_dot_segment("POST", "/x/../ofrep/v1/evaluate/flags", 200, 401, 401)]
+#[case::an_encoded_two_dot_segment("POST", "/x/%2e%2E/ofrep/v1/evaluate/flags/a", 200, 401, 401)]
+#[case::two_dots_at_the_root_and_a_query("POST", "/../ofrep/v1/evaluate/flags?x=1", 200, 401, 401)]
+#[case::a_trailing_slash("POST", "/ofrep/v1/evaluate/flags/", 404, 404, 404)]
+#[case::a_double_slash_and_a_trailing_slash("POST", "//ofrep/v1/evaluate/flags/", 404, 404, 404)]
+#[case::a_trailing_slash_after_a_flag("POST", "/ofrep/v1/evaluate/flags/a/", 404, 404, 404)]
+#[case::an_encoded_slash("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404)]
+// a dot segment at the end leaves no slash
+#[case::two_dots_at_the_end("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401)]
+// found by fuzzing: the cleaned path is the single route, whatever its key holds
+#[case::a_flag_key_of_quotes_and_a_dot(
+    "POST",
+    "/ofrep/v1/evaluate/flags/\"currentDateTime\"/.",
+    404,
+    401,
+    401
+)]
+#[case::ops_health_with_a_double_slash("GET", "//health", 200, 200, 200)]
+#[case::ops_readyz_after_two_dots("GET", "/a/../readyz", 503, 503, 503)]
+#[case::ops_startupz_with_a_double_slash("GET", "//startupz", 200, 200, 200)]
+#[case::ops_health_with_a_trailing_slash("GET", "/health/", 404, 404, 404)]
+#[case::an_escaped_letter_of_health("GET", "/%68ealth", 200, 200, 200)]
+#[case::an_escaped_letter_of_startupz("GET", "/st%61rtupz", 200, 200, 200)]
+#[case::escaped_letters_of_the_bulk_route("POST", "/ofrep/v1/%65valuate/fl%61gs", 200, 401, 401)]
+#[case::escaped_letters_of_the_route_and_the_key(
+    "POST",
+    "/%6Ffrep/v1/evaluate/flags/%61",
+    200,
+    401,
+    401
+)]
+// decoded once: what is left is no name of a route
+#[case::an_escaped_percent_sign("GET", "/%2568ealth", 404, 404, 404)]
+#[case::two_percent_signs("GET", "/%%368ealth", 404, 404, 404)]
 #[tokio::test]
-async fn the_main_listener_routes_the_cleaned_path() {
-    // path, with the accepted key, with a wrong key, with none
-    for (method, path, accepted, wrong, none) in [
-        ("POST", "//ofrep/v1/evaluate/flags", 200, 401, 401),
-        ("POST", "/ofrep//v1/evaluate/flags/a", 200, 401, 401),
-        ("POST", "/ofrep/./v1/evaluate/flags", 200, 401, 401),
-        ("POST", "/x/../ofrep/v1/evaluate/flags", 200, 401, 401),
-        ("POST", "/x/%2e%2E/ofrep/v1/evaluate/flags/a", 200, 401, 401),
-        ("POST", "/../ofrep/v1/evaluate/flags?x=1", 200, 401, 401),
-        // a trailing slash stays: another path
-        ("POST", "/ofrep/v1/evaluate/flags/", 404, 404, 404),
-        ("POST", "//ofrep/v1/evaluate/flags/", 404, 404, 404),
-        ("POST", "/ofrep/v1/evaluate/flags/a/", 404, 404, 404),
-        // an encoded slash is data of its segment
-        ("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404),
-        // a dot segment at the end leaves no slash
-        ("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401),
-        // found by fuzzing: the cleaned path is the single route, whatever its key holds
-        (
-            "POST",
-            "/ofrep/v1/evaluate/flags/\"currentDateTime\"/.",
-            404,
-            401,
-            401,
-        ),
-        ("GET", "//health", 200, 200, 200),
-        ("GET", "/a/../readyz", 503, 503, 503),
-        ("GET", "//startupz", 200, 200, 200),
-        ("GET", "/health/", 404, 404, 404),
-        // the Go router compares the decoded segments of a route
-        ("GET", "/%68ealth", 200, 200, 200),
-        ("GET", "/st%61rtupz", 200, 200, 200),
-        ("POST", "/ofrep/v1/%65valuate/fl%61gs", 200, 401, 401),
-        ("POST", "/%6Ffrep/v1/evaluate/flags/%61", 200, 401, 401),
-        // decoded once: what is left is no name of a route
-        ("GET", "/%2568ealth", 404, 404, 404),
-        ("GET", "/%%368ealth", 404, 404, 404),
-    ] {
-        let app: semaffore_http::MainService<Router> = router(state());
-        for (key, want) in [(Some(KEY), accepted), (Some(WRONG), wrong), (None, none)] {
-            let got = status_of(app.clone(), method, path, key).await;
-            assert_eq!(got.as_u16(), want, "{method} {path} {key:?}");
-        }
+async fn the_main_listener_routes_the_cleaned_path(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] accepted: u16,
+    #[case] wrong: u16,
+    #[case] none: u16,
+) {
+    let app: semaffore_http::MainService<Router> = router(state());
+    let mut got = Vec::new();
+    for key in [Some(KEY), Some(WRONG), None] {
+        got.push(status_of(app.clone(), method, path, key).await.as_u16());
+    }
+    assert_eq!(got, [accepted, wrong, none]);
+}
+
+#[rstest]
+#[case::a_double_slash("//info", 200)]
+#[case::two_dots("/x/../info", 200)]
+#[case::one_dot("/./health", 200)]
+#[case::a_double_slash_ahead_of_startupz("//startupz", 200)]
+#[case::a_trailing_slash("/info/", 404)]
+#[case::two_double_slashes("//info//", 404)]
+#[tokio::test]
+async fn the_ops_listener_routes_the_cleaned_path(#[case] path: &str, #[case] want: u16) {
+    for key in [Some(KEY), Some(WRONG), None] {
+        let got = status_of(ops_router(state()), "GET", path, key).await;
+        assert_eq!(got.as_u16(), want, "{key:?}");
     }
 }
 
+#[rstest]
+#[case::the_query_survives("GET", "/info?x=1")]
+#[case::a_connect_keeps_its_path("CONNECT", "//info/.?x=1")]
 #[tokio::test]
-async fn the_ops_listener_routes_the_cleaned_path() {
-    for (path, want) in [
-        ("//info", 200),
-        ("/x/../info", 200),
-        ("/./health", 200),
-        ("//startupz", 200),
-        ("/info/", 404),
-        ("//info//", 404),
-    ] {
-        for key in [Some(KEY), Some(WRONG), None] {
-            let got = status_of(ops_router(state()), "GET", path, key).await;
-            assert_eq!(got.as_u16(), want, "{path} {key:?}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn path_cleaning_keeps_the_query_and_leaves_a_connect_alone() {
+async fn path_cleaning_keeps_the_query_and_leaves_a_connect_alone(
+    #[case] method: &str,
+    #[case] want: &str,
+) {
     // a header, not the body: axum drops the body of a successful answer to a CONNECT
     let routes = Router::new()
         .fallback(|request: Request| async move { [("x-uri", request.uri().to_string())] });
-    let service = ops_service(routes, state());
-    for (name, method, want) in [
-        ("the query survives", "GET", "/info?x=1"),
-        ("a CONNECT keeps its path", "CONNECT", "//info/.?x=1"),
-    ] {
-        let request = Request::builder()
-            .method(method)
-            .uri("//info/.?x=1")
-            .body(Body::empty())
-            .expect("request");
-        let response = service.clone().oneshot(request).await.expect("answer");
-        let got = response
-            .headers()
-            .get("x-uri")
-            .and_then(|v| v.to_str().ok());
-        assert_eq!(got, Some(want), "{name}");
-    }
+    let request = Request::builder()
+        .method(method)
+        .uri("//info/.?x=1")
+        .body(Body::empty())
+        .expect("request");
+    let response = ops_service(routes, state())
+        .oneshot(request)
+        .await
+        .expect("answer");
+    let got = response
+        .headers()
+        .get("x-uri")
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(got, Some(want));
 }
 
 /// The route each server span was started with.
@@ -185,26 +197,21 @@ impl Tracer for Routes {
 }
 
 /// The tracing layer wraps the router, so it reads the path before the rewrite: it names the route the router takes.
+#[rstest]
+#[case::plain("/ofrep/v1/evaluate/flags/a", Some(ONE_ROUTE))]
+#[case::an_escaped_letter("/ofrep/v1/%65valuate/flags/a", Some(ONE_ROUTE))]
+#[case::an_escaped_letter_and_a_second_slash(
+    "//ofrep/v1/evaluate/fl%61gs",
+    Some("/ofrep/v1/evaluate/flags")
+)]
+#[case::an_escaped_slash_is_no_route("/ofrep%2Fv1/evaluate/flags", None)]
 #[tokio::test]
-async fn the_span_of_an_escaped_path_names_the_route_that_serves_it() {
-    let one = Some("/ofrep/v1/evaluate/flags/{flagKey}");
-    for (name, path, route) in [
-        ("plain", "/ofrep/v1/evaluate/flags/a", one),
-        ("an escaped letter", "/ofrep/v1/%65valuate/flags/a", one),
-        (
-            "an escaped letter and a second slash",
-            "//ofrep/v1/evaluate/fl%61gs",
-            Some("/ofrep/v1/evaluate/flags"),
-        ),
-        (
-            "an escaped slash is no route",
-            "/ofrep%2Fv1/evaluate/flags",
-            None,
-        ),
-    ] {
-        let told = Routes::default();
-        let app = Traced::new(router(state()), Arc::new(told.clone()));
-        status_of(app, "POST", path, Some(KEY)).await;
-        assert_eq!(*told.0.lock().expect("no panic"), [route], "{name}");
-    }
+async fn the_span_of_an_escaped_path_names_the_route_that_serves_it(
+    #[case] path: &str,
+    #[case] route: Option<&str>,
+) {
+    let told = Routes::default();
+    let app = Traced::new(router(state()), Arc::new(told.clone()));
+    status_of(app, "POST", path, Some(KEY)).await;
+    assert_eq!(*told.0.lock().expect("no panic"), [route]);
 }

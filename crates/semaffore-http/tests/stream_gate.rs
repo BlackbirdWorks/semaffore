@@ -2,8 +2,11 @@
 //! `TestQueryValue_SameAsURLQuery`), then the cap (`stream_limiter_test.go`). The routes are the ones of the test: the
 //! relay has none yet.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
@@ -16,15 +19,16 @@ mod rows {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
+    use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer};
-    use semaffore_core::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};
     use semaffore_http::{OpenStream, StreamGate, query_value};
     use semaffore_stream::limiter::{Caps, Limiter, Slot, Transport};
-    use semaffore_testhelpers::{FixedClock, ManualTicker, capture_all_logs};
+    use semaffore_testhelpers::{ManualTicker, capture_all_logs};
     use tower::ServiceExt;
 
     const KEY: &str = "c3RyZWFtLWtleQ==";
@@ -68,12 +72,7 @@ mod rows {
             .collect();
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(sets));
-        AppState {
-            registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings::default()),
-        }
+        app_state(registry, Settings::default())
     }
 
     fn limiter(max: u64) -> Arc<Limiter> {
@@ -146,310 +145,193 @@ mod rows {
         String::from_utf8(body.to_bytes().to_vec()).expect("text")
     }
 
-    #[tokio::test]
-    #[expect(clippy::too_many_lines, reason = "one table of rows")]
-    async fn the_key_of_a_stream_comes_from_a_header_or_the_query() {
-        struct Case {
-            name: &'static str,
-            public: bool,
-            debug: bool,
-            query: String,
-            lines: Vec<(&'static str, String)>,
-            /// The flag set, or the body of the 401.
-            want: Result<&'static str, &'static str>,
-        }
-        let row = |name, query: &str, lines: Vec<(&'static str, String)>, want| Case {
-            name,
-            public: false,
-            debug: false,
-            query: query.to_owned(),
-            lines,
-            want,
-        };
-        let valid = format!("?apiKey={}", decoded(KEY));
-        let wrong = format!("?apiKey={}", decoded(WRONG));
-        let bearer = |key| ("authorization", format!("Bearer {}", decoded(key)));
-        let cases = [
-            row("a key in the query", &valid, vec![], Ok("first")),
-            row(
-                "an escaped key in the query",
-                &format!("?x=1&api%4Bey={}", decoded(OTHER_KEY).replace('-', "%2D")),
-                vec![],
-                Ok("second"),
-            ),
-            row(
-                "the first apiKey wins",
-                &format!("{wrong}&apiKey={}", decoded(KEY)),
-                vec![],
-                Err(REFUSED),
-            ),
-            row(
-                "a 60 KiB apiKey",
-                &format!("?apiKey={}", "k".repeat(60 << 10)),
-                vec![],
-                Err(REFUSED),
-            ),
-            row("no apiKey", "?other=1", vec![], Err(REFUSED)),
-            row(
-                "an empty apiKey is no key",
-                "?apiKey=",
-                vec![],
-                Err(REFUSED),
-            ),
-            Case {
-                public: true,
-                ..row("no key gets the public set", "", vec![], Ok("@public"))
-            },
-            Case {
-                public: true,
-                ..row(
-                    "a wrong key does not get the public set",
-                    &wrong,
-                    vec![],
-                    Err(REFUSED),
-                )
-            },
-            Case {
-                debug: true,
-                ..row(
-                    "a wrong key at debug level",
-                    &wrong,
-                    vec![],
-                    Err("{\"message\":\"Unauthorized\",\"error\":\"Unauthorized\"}\n"),
-                )
-            },
-            row(
-                "X-API-Key and no key in the URL",
-                "",
-                vec![("x-api-key", decoded(KEY))],
-                Ok("first"),
-            ),
-            row("a bearer token", "", vec![bearer(KEY)], Ok("first")),
-            row(
-                "a wrong bearer token has the one body of the streams",
-                "",
-                vec![bearer(WRONG)],
-                Err(REFUSED),
-            ),
-            row(
-                "the header wins over a valid key in the query",
-                &valid,
-                vec![("x-api-key", decoded(WRONG))],
-                Err(REFUSED),
-            ),
-            row(
-                "a malformed X-API-Key falls back to the query",
-                &valid,
-                vec![("x-api-key", format!("{}\tx", "x".repeat(64)))],
-                Ok("first"),
-            ),
-            row(
-                "an Authorization that is no bearer token is ignored",
-                &valid,
-                vec![("authorization", format!("Basic {BASIC}"))],
-                Ok("first"),
-            ),
-        ];
-        for case in cases {
-            let (state, limiter) = (state(case.public), limiter(10));
-            let app = service(&state, &limiter, case.debug);
-            let response = call(
-                &app,
-                request(&format!("{EVENTS}{}", case.query), &case.lines),
-            )
-            .await;
-            match case.want {
-                Ok(set) => {
-                    assert_eq!(response.status(), StatusCode::OK, "{}", case.name);
-                    assert_eq!(response.headers()["x-flag-set"], set, "{}", case.name);
-                    assert_eq!(limiter.open(), 1, "{}", case.name);
+    #[derive(Debug, Clone, Copy)]
+    enum Query {
+        Text(&'static str),
+        /// `?apiKey=` with the key of the first set, or with a wrong one.
+        Valid,
+        Wrong,
+        EscapedOtherKey,
+        WrongThenValid,
+        /// An `apiKey` of 60 KiB.
+        Long,
+    }
+
+    impl Query {
+        fn text(self) -> String {
+            let valid = format!("?apiKey={}", decoded(KEY));
+            let wrong = format!("?apiKey={}", decoded(WRONG));
+            match self {
+                Self::Text(text) => text.to_owned(),
+                Self::Valid => valid,
+                Self::Wrong => wrong,
+                Self::EscapedOtherKey => {
+                    format!("?x=1&api%4Bey={}", decoded(OTHER_KEY).replace('-', "%2D"))
                 }
-                Err(body) => {
-                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{}", case.name);
-                    assert_eq!(text(response).await, body, "{}", case.name);
-                    assert_eq!(limiter.stats().peak, 0, "{}: no slot", case.name);
-                }
+                Self::WrongThenValid => format!("{wrong}&apiKey={}", decoded(KEY)),
+                Self::Long => format!("?apiKey={}", "k".repeat(60 << 10)),
             }
         }
     }
 
-    #[test]
-    fn the_query_value_is_the_one_of_url_parse_query() {
-        const LIMIT: usize = 10_000;
-        let pad = |count: usize| "&x=1".repeat(count);
-        let cases: Vec<(&str, String, Option<&[u8]>)> = vec![
-            (
-                "limit minus one",
-                format!("apiKey=k{}", pad(LIMIT - 2)),
-                Some(b"k"),
-            ),
-            (
-                "the limit",
-                format!("apiKey=k{}", pad(LIMIT - 1)),
-                Some(b"k"),
-            ),
-            ("limit plus one", format!("apiKey=k{}", pad(LIMIT)), None),
-            (
-                "key after the limit",
-                format!("{}&apiKey=k", pad(LIMIT)),
-                None,
-            ),
-            ("huge query", format!("apiKey=k{}", pad(200_000)), None),
-            (
-                "empty pairs",
-                format!("apiKey=k{}", "&".repeat(LIMIT + 5)),
-                None,
-            ),
-            (
-                "bad escape in another value",
-                "x=%zz&apiKey=k".into(),
-                Some(b"k"),
-            ),
-            (
-                "bad escape in another name",
-                "%zz=1&apiKey=k&y=2".into(),
-                Some(b"k"),
-            ),
-            ("bad escape in the value", "apiKey=%zz".into(), None),
-            (
-                "a good one after a bad one",
-                "apiKey=%zz&apiKey=k".into(),
-                Some(b"k"),
-            ),
-            (
-                "semicolon before the key",
-                "a=1;b=2&apiKey=k".into(),
-                Some(b"k"),
-            ),
-            ("semicolon in the pair", "apiKey=k;x=1".into(), None),
-            (
-                "semicolon in the pair after",
-                "apiKey=k&b=1;c=2".into(),
-                Some(b"k"),
-            ),
-            ("escaped semicolon", "apiKey=a%3Bb".into(), Some(b"a;b")),
-            (
-                "escapes and a plus",
-                "apiKey=a%20b+c".into(),
-                Some(b"a b c"),
-            ),
-            ("escaped name", "api%4Bey=k".into(), Some(b"k")),
-            ("the name in another case", "apikey=k".into(), None),
-            (
-                "the first value, empty",
-                "apiKey=&apiKey=k".into(),
-                Some(b""),
-            ),
-            ("no equals sign", "apiKey".into(), Some(b"")),
-            ("two equals signs", "apiKey==".into(), Some(b"=")),
-            ("a cut escape", "apiKey=%4".into(), None),
-            (
-                "bytes that are no text",
-                "apiKey=%00%ff".into(),
-                Some(b"\x00\xff"),
-            ),
-            ("nothing", String::new(), None),
-        ];
-        for (name, query, want) in cases {
-            assert_eq!(query_value(&query, "apiKey").as_deref(), want, "{name}");
-        }
-        // the name in the query is decoded before it is compared, as `url.ParseQuery` does
-        let asked = [
-            ("a plus is a space", "a+b=1", "a+b", None),
-            ("the decoded name", "a+b=1", "a b", Some(&b"1"[..])),
-            ("a name that does not parse", "%zz=1", "%zz", None),
-        ];
-        for (case, query, name, want) in asked {
-            assert_eq!(query_value(query, name).as_deref(), want, "{case}");
+    #[derive(Debug, Clone, Copy)]
+    enum Line {
+        Key(&'static str),
+        Bearer(&'static str),
+        /// An `X-API-Key` with a tab in it.
+        MalformedKey,
+        /// An `Authorization` that is no bearer token.
+        Basic,
+    }
+
+    impl Line {
+        fn header(self) -> (&'static str, String) {
+            match self {
+                Self::Key(key) => ("x-api-key", decoded(key)),
+                Self::Bearer(key) => ("authorization", format!("Bearer {}", decoded(key))),
+                Self::MalformedKey => ("x-api-key", format!("{}\tx", "x".repeat(64))),
+                Self::Basic => ("authorization", format!("Basic {BASIC}")),
+            }
         }
     }
 
+    const DEBUG_REFUSED: &str = "{\"message\":\"Unauthorized\",\"error\":\"Unauthorized\"}\n";
+
+    /// `want`: the flag set, or the body of the 401.
+    #[rstest]
+    #[case::a_key_in_the_query(false, false, Query::Valid, &[], Ok("first"))]
+    #[case::an_escaped_key_in_the_query(false, false, Query::EscapedOtherKey, &[], Ok("second"))]
+    #[case::the_first_apikey_wins(false, false, Query::WrongThenValid, &[], Err(REFUSED))]
+    #[case::a_60_kib_apikey(false, false, Query::Long, &[], Err(REFUSED))]
+    #[case::no_apikey(false, false, Query::Text("?other=1"), &[], Err(REFUSED))]
+    #[case::an_empty_apikey_is_no_key(false, false, Query::Text("?apiKey="), &[], Err(REFUSED))]
+    #[case::no_key_gets_the_public_set(true, false, Query::Text(""), &[], Ok("@public"))]
+    #[case::a_wrong_key_does_not_get_the_public_set(true, false, Query::Wrong, &[], Err(REFUSED))]
+    #[case::a_wrong_key_at_debug_level(false, true, Query::Wrong, &[], Err(DEBUG_REFUSED))]
+    #[case::x_api_key_and_no_key_in_the_url(false, false, Query::Text(""), &[Line::Key(KEY)], Ok("first"))]
+    #[case::a_bearer_token(false, false, Query::Text(""), &[Line::Bearer(KEY)], Ok("first"))]
+    #[case::a_wrong_bearer_token_has_the_one_body_of_the_streams(false, false, Query::Text(""), &[Line::Bearer(WRONG)], Err(REFUSED))]
+    #[case::the_header_wins_over_a_valid_key_in_the_query(false, false, Query::Valid, &[Line::Key(WRONG)], Err(REFUSED))]
+    #[case::a_malformed_x_api_key_falls_back_to_the_query(false, false, Query::Valid, &[Line::MalformedKey], Ok("first"))]
+    #[case::an_authorization_that_is_no_bearer_token_is_ignored(false, false, Query::Valid, &[Line::Basic], Ok("first"))]
     #[tokio::test]
-    async fn a_stream_without_a_slot_is_told_to_come_back() {
-        const SHARE: &str =
-            "{\"message\":\"Too many open streams for this caller, retry later\"}\n";
-        const CAP: &str = "{\"message\":\"Too many open streams, retry later\"}\n";
-        const DRAINING: &str = "{\"message\":\"Shutting down, retry later\"}\n";
-        struct Case {
-            name: &'static str,
-            max: u64,
-            /// The keys of the open streams, empty for no key.
-            open: Vec<&'static str>,
-            draining: bool,
-            key: &'static str,
-            want: &'static str,
-        }
-        let cases = [
-            Case {
-                name: "the cap",
-                max: 1,
-                open: vec![OTHER_KEY],
-                draining: false,
-                key: KEY,
-                want: CAP,
-            },
-            Case {
-                name: "the share of a key, over both transports",
-                max: 10,
-                open: vec![KEY, KEY],
-                draining: false,
-                key: KEY,
-                want: SHARE,
-            },
-            Case {
-                name: "the share of the callers without a key",
-                max: 10,
-                open: vec![""],
-                draining: false,
-                key: "",
-                want: SHARE,
-            },
-            Case {
-                name: "the shutdown",
-                max: 10,
-                open: vec![],
-                draining: true,
-                key: KEY,
-                want: DRAINING,
-            },
-        ];
-        for case in cases {
-            let (state, limiter) = (state(true), limiter(case.max));
-            let app = service(&state, &limiter, false);
-            let ask = |at: usize, key: &str| {
-                let path = [EVENTS, SOCKET][at % 2];
-                request(&format!("{path}?apiKey={}", decoded(key)), &[])
-            };
-            let mut held = Vec::new();
-            for (at, key) in case.open.iter().enumerate() {
-                let response = call(&app, ask(at, key)).await;
-                assert_eq!(response.status(), StatusCode::OK, "{}", case.name);
-                held.push(response);
+    async fn the_key_of_a_stream_comes_from_a_header_or_the_query(
+        #[case] public: bool,
+        #[case] debug: bool,
+        #[case] query: Query,
+        #[case] lines: &[Line],
+        #[case] want: Result<&str, &str>,
+    ) {
+        let (state, limiter) = (state(public), limiter(10));
+        let app = service(&state, &limiter, debug);
+        let lines: Vec<_> = lines.iter().map(|line| line.header()).collect();
+        let target = format!("{EVENTS}{}", query.text());
+        let response = call(&app, request(&target, &lines)).await;
+        match want {
+            Ok(set) => {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()["x-flag-set"], set);
+                assert_eq!(limiter.open(), 1);
             }
-            if case.draining {
-                limiter.end_all();
+            Err(body) => {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(text(response).await, body);
+                assert_eq!(limiter.stats().peak, 0, "no slot");
             }
-            let response = call(&app, ask(0, case.key)).await;
-            assert_eq!(
-                response.status(),
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{}",
-                case.name
-            );
-            let headers = response.headers();
-            assert_eq!(headers[header::RETRY_AFTER], "3", "{}", case.name);
-            assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{}", case.name);
-            assert_eq!(
-                headers[header::CONTENT_TYPE],
-                "application/json",
-                "{}",
-                case.name
-            );
-            assert_eq!(text(response).await, case.want, "{}", case.name);
-            // a stream that ends leaves its place to the next one
-            drop(held);
-            assert_eq!(limiter.open(), 0, "{}", case.name);
         }
+    }
+
+    const LIMIT: usize = 10_000;
+
+    fn pad(count: usize) -> String {
+        "&x=1".repeat(count)
+    }
+
+    #[rstest]
+    #[case::limit_minus_one(format!("apiKey=k{}", pad(LIMIT - 2)), Some(&b"k"[..]))]
+    #[case::the_limit(format!("apiKey=k{}", pad(LIMIT - 1)), Some(&b"k"[..]))]
+    #[case::limit_plus_one(format!("apiKey=k{}", pad(LIMIT)), None)]
+    #[case::key_after_the_limit(format!("{}&apiKey=k", pad(LIMIT)), None)]
+    #[case::huge_query(format!("apiKey=k{}", pad(200_000)), None)]
+    #[case::empty_pairs(format!("apiKey=k{}", "&".repeat(LIMIT + 5)), None)]
+    #[case::bad_escape_in_another_value("x=%zz&apiKey=k".to_owned(), Some(&b"k"[..]))]
+    #[case::bad_escape_in_another_name("%zz=1&apiKey=k&y=2".to_owned(), Some(&b"k"[..]))]
+    #[case::bad_escape_in_the_value("apiKey=%zz".to_owned(), None)]
+    #[case::a_good_one_after_a_bad_one("apiKey=%zz&apiKey=k".to_owned(), Some(&b"k"[..]))]
+    #[case::semicolon_before_the_key("a=1;b=2&apiKey=k".to_owned(), Some(&b"k"[..]))]
+    #[case::semicolon_in_the_pair("apiKey=k;x=1".to_owned(), None)]
+    #[case::semicolon_in_the_pair_after("apiKey=k&b=1;c=2".to_owned(), Some(&b"k"[..]))]
+    #[case::escaped_semicolon("apiKey=a%3Bb".to_owned(), Some(&b"a;b"[..]))]
+    #[case::escapes_and_a_plus("apiKey=a%20b+c".to_owned(), Some(&b"a b c"[..]))]
+    #[case::escaped_name("api%4Bey=k".to_owned(), Some(&b"k"[..]))]
+    #[case::the_name_in_another_case("apikey=k".to_owned(), None)]
+    #[case::the_first_value_empty("apiKey=&apiKey=k".to_owned(), Some(&b""[..]))]
+    #[case::no_equals_sign("apiKey".to_owned(), Some(&b""[..]))]
+    #[case::two_equals_signs("apiKey==".to_owned(), Some(&b"="[..]))]
+    #[case::a_cut_escape("apiKey=%4".to_owned(), None)]
+    #[case::bytes_that_are_no_text("apiKey=%00%ff".to_owned(), Some(&b"\x00\xff"[..]))]
+    #[case::nothing(String::new(), None)]
+    fn the_query_value_is_the_one_of_url_parse_query(
+        #[case] query: String,
+        #[case] want: Option<&[u8]>,
+    ) {
+        assert_eq!(query_value(&query, "apiKey").as_deref(), want);
+    }
+
+    /// The name in the query is decoded before it is compared, as `url.ParseQuery` does.
+    #[rstest]
+    #[case::a_plus_is_a_space("a+b=1", "a+b", None)]
+    #[case::the_decoded_name("a+b=1", "a b", Some(&b"1"[..]))]
+    #[case::a_name_that_does_not_parse("%zz=1", "%zz", None)]
+    fn the_name_of_a_query_value_is_decoded(
+        #[case] query: &str,
+        #[case] name: &str,
+        #[case] want: Option<&[u8]>,
+    ) {
+        assert_eq!(query_value(query, name).as_deref(), want);
+    }
+
+    const SHARE: &str = "{\"message\":\"Too many open streams for this caller, retry later\"}\n";
+    const CAP: &str = "{\"message\":\"Too many open streams, retry later\"}\n";
+    const DRAINING: &str = "{\"message\":\"Shutting down, retry later\"}\n";
+
+    /// `open`: the keys of the open streams, empty for no key.
+    #[rstest]
+    #[case::the_cap(1, &[OTHER_KEY], false, KEY, CAP)]
+    #[case::the_share_of_a_key_over_both_transports(10, &[KEY, KEY], false, KEY, SHARE)]
+    #[case::the_share_of_the_callers_without_a_key(10, &[""], false, "", SHARE)]
+    #[case::the_shutdown(10, &[], true, KEY, DRAINING)]
+    #[tokio::test]
+    async fn a_stream_without_a_slot_is_told_to_come_back(
+        #[case] max: u64,
+        #[case] open: &[&str],
+        #[case] draining: bool,
+        #[case] key: &str,
+        #[case] want: &str,
+    ) {
+        let (state, limiter) = (state(true), limiter(max));
+        let app = service(&state, &limiter, false);
+        // the transports take turns
+        let ask = |path: &str, key: &str| request(&format!("{path}?apiKey={}", decoded(key)), &[]);
+        let mut held = Vec::new();
+        for (path, key) in [EVENTS, SOCKET].into_iter().cycle().zip(open) {
+            let response = call(&app, ask(path, key)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            held.push(response);
+        }
+        if draining {
+            limiter.end_all();
+        }
+        let response = call(&app, ask(EVENTS, key)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let headers = response.headers();
+        assert_eq!(headers[header::RETRY_AFTER], "3");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(text(response).await, want);
+        // a stream that ends leaves its place to the next one
+        drop(held);
+        assert_eq!(limiter.open(), 0);
     }
 
     #[tokio::test]

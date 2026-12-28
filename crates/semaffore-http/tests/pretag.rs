@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     Attr, BoxFuture, CallBound, ConnStates, FlagSetState, Loader, LoaderConfig, Object, ObjectInfo,
@@ -220,334 +221,279 @@ impl Relay {
     }
 }
 
+const HIT: (StatusCode, bool) = (StatusCode::NOT_MODIFIED, true);
+/// Evaluated anew and answered in full.
+const ANEW: (StatusCode, bool) = (StatusCode::OK, false);
+/// Evaluated, to the tag that the client holds.
+const EVALUATED: (StatusCode, bool) = (StatusCode::NOT_MODIFIED, false);
+
+/// `form`: what of the tag issued goes into `If-None-Match`, `TAG` for the tag; empty, no header.
+#[rstest]
+#[case::strong_tag("TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
+#[case::weak_tag("W/TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
+#[case::any_tag("*", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
+#[case::tag_in_a_list("\"another\", TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
+#[case::another_tag("\"another\"", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
+#[case::no_tag("", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
+#[case::flag_set_that_is_not_pre_taggable("TAG", SCHEDULED, DEFAULT_BULK_TAG_MEMO, EVALUATED)]
+#[case::no_memo("TAG", FLAGS, 0, EVALUATED)]
 #[tokio::test]
-async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation() {
-    struct Case {
-        name: &'static str,
-        form: fn(&str) -> Option<String>,
-        yaml: &'static str,
-        size: usize,
-        want: (StatusCode, bool),
-    }
-    let case = |name, form: fn(&str) -> Option<String>, want| Case {
-        name,
-        form,
-        yaml: FLAGS,
-        size: DEFAULT_BULK_TAG_MEMO,
-        want,
+async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
+    #[case] form: &str,
+    #[case] yaml: &str,
+    #[case] size: usize,
+    #[case] want: (StatusCode, bool),
+) {
+    let relay = relay_with(yaml, size);
+    let first = relay.send(ask(VIP), None).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let held = (!form.is_empty()).then(|| form.replace("TAG", &first.tag));
+    let got = relay.send(ask(VIP), held.as_deref()).await;
+    assert_eq!((got.status, got.remembered), want);
+    assert_eq!(got.tag, first.tag);
+    let want_body = if got.status == StatusCode::OK {
+        first.body.as_str()
+    } else {
+        ""
     };
-    let strong: fn(&str) -> Option<String> = |tag| Some(tag.to_owned());
-    let hit = (StatusCode::NOT_MODIFIED, true);
-    let miss = (StatusCode::OK, false);
-    let evaluated = (StatusCode::NOT_MODIFIED, false);
-    let cases = [
-        case("strong tag", strong, hit),
-        case("weak tag", |tag| Some(format!("W/{tag}")), hit),
-        case("any tag", |_| Some("*".to_owned()), hit),
-        case(
-            "tag in a list",
-            |tag| Some(format!("\"another\", {tag}")),
-            hit,
-        ),
-        case("another tag", |_| Some("\"another\"".to_owned()), miss),
-        case("no tag", |_| None, miss),
-        Case {
-            yaml: SCHEDULED,
-            ..case("flag set that is not pre-taggable", strong, evaluated)
-        },
-        Case {
-            size: 0,
-            ..case("no memo", strong, evaluated)
-        },
-    ];
-    for case in cases {
-        let relay = relay_with(case.yaml, case.size);
-        let first = relay.send(ask(VIP), None).await;
-        assert_eq!(first.status, StatusCode::OK, "{}", case.name);
-        let held = (case.form)(&first.tag);
-        let got = relay.send(ask(VIP), held.as_deref()).await;
-        assert_eq!((got.status, got.remembered), case.want, "{}", case.name);
-        assert_eq!(got.tag, first.tag, "{}", case.name);
-        let want_body = if got.status == StatusCode::OK {
-            first.body.as_str()
-        } else {
-            ""
-        };
-        assert_eq!(got.body, want_body, "{}", case.name);
-    }
+    assert_eq!(got.body, want_body);
 }
 
+#[rstest]
+#[case::every_flag(VIP)]
+#[case::a_list(LIST_A)]
+#[case::no_targeting_key(r#"{"context":{"tier":"vip"}}"#)]
 #[tokio::test]
-async fn the_tag_and_the_body_are_the_same_without_the_memo() {
-    let cases = [
-        ("every flag", VIP),
-        (
-            "a list",
-            r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a"]}}}"#,
-        ),
-        ("no targeting key", r#"{"context":{"tier":"vip"}}"#),
-    ];
-    for (name, body) in cases {
-        let with = relay().send(ask(body), None).await;
-        let without = relay_with(FLAGS, 0).send(ask(body), None).await;
-        assert_eq!(with, without, "{name}");
-    }
+async fn the_tag_and_the_body_are_the_same_without_the_memo(#[case] body: &str) {
+    let with = relay().send(ask(body), None).await;
+    let without = relay_with(FLAGS, 0).send(ask(body), None).await;
+    assert_eq!(with, without);
 }
 
 const LIST_A: &str = r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a"]}}}"#;
 
-struct KeyCase<'a> {
-    name: &'static str,
-    answered: Ask<'a>,
-    asked: Ask<'a>,
-    hit: bool,
-}
-
-const fn pair<'a>(name: &'static str, answered: &'a str, asked: &'a str, hit: bool) -> KeyCase<'a> {
-    KeyCase {
-        name,
-        answered: ask(answered),
-        asked: ask(asked),
-        hit,
-    }
-}
-
-/// Requests that the memo tells apart from the one it answered.
-const DIFFERING: &[(&str, &str, &str)] = &[
-    (
-        "context value",
-        VIP,
-        r#"{"context":{"targetingKey":"user-1","tier":"gold"}}"#,
-    ),
-    (
-        "targeting key",
-        VIP,
-        r#"{"context":{"targetingKey":"user-2","tier":"vip"}}"#,
-    ),
-    (
-        "extra attribute",
-        VIP,
-        r#"{"context":{"targetingKey":"user-1","tier":"vip","x":1}}"#,
-    ),
-    (
-        "renamed attribute",
-        VIP,
-        r#"{"context":{"targetingKey":"user-1","level":"vip"}}"#,
-    ),
-    (
-        "values swapped between keys",
-        r#"{"context":{"a":"x","b":"y"}}"#,
-        r#"{"context":{"a":"y","b":"x"}}"#,
-    ),
-    (
-        "number",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":2}}"#,
-    ),
-    (
-        "fraction",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":1.5}}"#,
-    ),
-    (
-        "number as a string",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":"1"}}"#,
-    ),
-    (
-        "number as a boolean",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":true}}"#,
-    ),
-    (
-        "number as null",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":null}}"#,
-    ),
-    (
-        "number as a list",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":[1]}}"#,
-    ),
-    (
-        "number as an object",
-        SIZE,
-        r#"{"context":{"targetingKey":"user-1","n":{"n":1}}}"#,
-    ),
-    (
-        "null and absent",
-        r#"{"context":{"targetingKey":"u","n":null}}"#,
-        r#"{"context":{"targetingKey":"u"}}"#,
-    ),
-    (
-        "nesting of lists",
-        r#"{"context":{"l":[1,2]}}"#,
-        r#"{"context":{"l":[[1],2]}}"#,
-    ),
-    (
-        "dotted name and nested object",
-        r#"{"context":{"a":{"b":1}}}"#,
-        r#"{"context":{"a.b":1}}"#,
-    ),
-    (
-        "bits of a float as an integer",
-        r#"{"context":{"n":1.5}}"#,
-        r#"{"context":{"n":4609434218613702656}}"#,
-    ),
-    (
-        "negative and the unsigned of its bits",
-        r#"{"context":{"n":-1}}"#,
-        r#"{"context":{"n":18446744073709551615}}"#,
-    ),
-    (
-        "order of the flag list",
-        r#"{"context":{"semaphore":{"flagList":["a","b"]}}}"#,
-        r#"{"context":{"semaphore":{"flagList":["b","a"]}}}"#,
-    ),
-    (
-        "flag named twice",
-        LIST_A,
-        r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a","a"]}}}"#,
-    ),
-    (
-        "flag names split elsewhere",
-        r#"{"context":{"semaphore":{"flagList":["ab","c"]}}}"#,
-        r#"{"context":{"semaphore":{"flagList":["a","bc"]}}}"#,
-    ),
-    (
-        "false and null",
-        r#"{"context":{"b":false}}"#,
-        r#"{"context":{"b":null}}"#,
-    ),
-    (
-        "order of a list",
-        r#"{"context":{"l":[1,2]}}"#,
-        r#"{"context":{"l":[2,1]}}"#,
-    ),
-    (
-        "nested value",
-        r#"{"context":{"o":{"a":{"b":1}}}}"#,
-        r#"{"context":{"o":{"a":{"b":2}}}}"#,
-    ),
-    (
-        "string split between two values",
-        r#"{"context":{"l":["ab","c"]}}"#,
-        r#"{"context":{"l":["a","bc"]}}"#,
-    ),
-    (
-        "long string",
-        r#"{"context":{"s":"0123456789abcdef0123"}}"#,
-        r#"{"context":{"s":"0123456789abcdef0124"}}"#,
-    ),
-    (
-        "flag list against none",
-        LIST_A,
-        r#"{"context":{"targetingKey":"u"}}"#,
-    ),
-    (
-        "flag list other flag",
-        LIST_A,
-        r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["b"]}}}"#,
-    ),
-    (
-        "flag list one more flag",
-        LIST_A,
-        r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a","b"]}}}"#,
-    ),
-];
-
-/// Requests that differ in nothing the evaluation tells apart, and the cases of the keys and flag sets.
-fn alike() -> Vec<KeyCase<'static>> {
-    vec![
-        pair("same request", VIP, VIP, true),
-        pair(
-            "negative zero",
-            r#"{"context":{"n":0}}"#,
-            r#"{"context":{"n":-0.0}}"#,
-            true,
-        ),
-        pair(
-            "order of the keys",
-            r#"{"context":{"a":1,"b":"x","targetingKey":"u"}}"#,
-            r#"{"context":{"targetingKey":"u","b":"x","a":1}}"#,
-            true,
-        ),
-        pair(
-            "order of the keys of a nested object",
-            r#"{"context":{"o":{"a":1,"b":[{"c":1,"d":2}]}}}"#,
-            r#"{"context":{"o":{"b":[{"d":2,"c":1}],"a":1}}}"#,
-            true,
-        ),
-        pair(
-            "number written as a float",
-            SIZE,
-            r#"{"context":{"targetingKey":"user-1","n":1.0}}"#,
-            true,
-        ),
-        pair(
-            "number written with an exponent",
-            SIZE,
-            r#"{"context":{"targetingKey":"user-1","n":1e0}}"#,
-            true,
-        ),
-        pair(
-            "white space",
-            VIP,
-            "{ \"context\" : {\"targetingKey\":\"user-1\",\n\"tier\": \"vip\"} }",
-            true,
-        ),
-        KeyCase {
-            name: "another API key of the flag set",
-            answered: ask(VIP),
-            asked: Ask {
-                body: VIP,
-                key: KEY_TWO,
-            },
-            hit: true,
-        },
-        KeyCase {
-            name: "another flag set with the same context",
-            answered: ask(VIP),
-            asked: Ask {
-                body: VIP,
-                key: KEY_THREE,
-            },
-            hit: false,
-        },
-        pair(
-            "flag list of the legacy key is another context",
-            LIST_A,
-            r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["a"]}}}"#,
-            false,
-        ),
-    ]
-}
-
+/// The cases with `hit` false differ in something the evaluation tells apart, the others in nothing.
+#[rstest]
+#[case::same_request(VIP, VIP, KEY_ONE, true)]
+#[case::negative_zero(r#"{"context":{"n":0}}"#, r#"{"context":{"n":-0.0}}"#, KEY_ONE, true)]
+#[case::order_of_the_keys(
+    r#"{"context":{"a":1,"b":"x","targetingKey":"u"}}"#,
+    r#"{"context":{"targetingKey":"u","b":"x","a":1}}"#,
+    KEY_ONE,
+    true
+)]
+#[case::order_of_the_keys_of_a_nested_object(
+    r#"{"context":{"o":{"a":1,"b":[{"c":1,"d":2}]}}}"#,
+    r#"{"context":{"o":{"b":[{"d":2,"c":1}],"a":1}}}"#,
+    KEY_ONE,
+    true
+)]
+#[case::number_written_as_a_float(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":1.0}}"#,
+    KEY_ONE,
+    true
+)]
+#[case::number_written_with_an_exponent(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":1e0}}"#,
+    KEY_ONE,
+    true
+)]
+#[case::white_space(
+    VIP,
+    "{ \"context\" : {\"targetingKey\":\"user-1\",\n\"tier\": \"vip\"} }",
+    KEY_ONE,
+    true
+)]
+#[case::another_api_key_of_the_flag_set(VIP, VIP, KEY_TWO, true)]
+#[case::another_flag_set_with_the_same_context(VIP, VIP, KEY_THREE, false)]
+#[case::flag_list_of_the_legacy_key_is_another_context(
+    LIST_A,
+    r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["a"]}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::context_value(
+    VIP,
+    r#"{"context":{"targetingKey":"user-1","tier":"gold"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::targeting_key(
+    VIP,
+    r#"{"context":{"targetingKey":"user-2","tier":"vip"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::extra_attribute(
+    VIP,
+    r#"{"context":{"targetingKey":"user-1","tier":"vip","x":1}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::renamed_attribute(
+    VIP,
+    r#"{"context":{"targetingKey":"user-1","level":"vip"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::values_swapped_between_keys(
+    r#"{"context":{"a":"x","b":"y"}}"#,
+    r#"{"context":{"a":"y","b":"x"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number(SIZE, r#"{"context":{"targetingKey":"user-1","n":2}}"#, KEY_ONE, false)]
+#[case::fraction(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":1.5}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number_as_a_string(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":"1"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number_as_a_boolean(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":true}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number_as_null(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":null}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number_as_a_list(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":[1]}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::number_as_an_object(
+    SIZE,
+    r#"{"context":{"targetingKey":"user-1","n":{"n":1}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::null_and_absent(
+    r#"{"context":{"targetingKey":"u","n":null}}"#,
+    r#"{"context":{"targetingKey":"u"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::nesting_of_lists(
+    r#"{"context":{"l":[1,2]}}"#,
+    r#"{"context":{"l":[[1],2]}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::dotted_name_and_nested_object(
+    r#"{"context":{"a":{"b":1}}}"#,
+    r#"{"context":{"a.b":1}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::bits_of_a_float_as_an_integer(
+    r#"{"context":{"n":1.5}}"#,
+    r#"{"context":{"n":4609434218613702656}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::negative_and_the_unsigned_of_its_bits(
+    r#"{"context":{"n":-1}}"#,
+    r#"{"context":{"n":18446744073709551615}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::order_of_the_flag_list(
+    r#"{"context":{"semaphore":{"flagList":["a","b"]}}}"#,
+    r#"{"context":{"semaphore":{"flagList":["b","a"]}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::flag_named_twice(
+    LIST_A,
+    r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a","a"]}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::flag_names_split_elsewhere(
+    r#"{"context":{"semaphore":{"flagList":["ab","c"]}}}"#,
+    r#"{"context":{"semaphore":{"flagList":["a","bc"]}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::false_and_null(
+    r#"{"context":{"b":false}}"#,
+    r#"{"context":{"b":null}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::order_of_a_list(
+    r#"{"context":{"l":[1,2]}}"#,
+    r#"{"context":{"l":[2,1]}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::nested_value(
+    r#"{"context":{"o":{"a":{"b":1}}}}"#,
+    r#"{"context":{"o":{"a":{"b":2}}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::string_split_between_two_values(
+    r#"{"context":{"l":["ab","c"]}}"#,
+    r#"{"context":{"l":["a","bc"]}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::long_string(
+    r#"{"context":{"s":"0123456789abcdef0123"}}"#,
+    r#"{"context":{"s":"0123456789abcdef0124"}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::flag_list_against_none(LIST_A, r#"{"context":{"targetingKey":"u"}}"#, KEY_ONE, false)]
+#[case::flag_list_other_flag(
+    LIST_A,
+    r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["b"]}}}"#,
+    KEY_ONE,
+    false
+)]
+#[case::flag_list_one_more_flag(
+    LIST_A,
+    r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a","b"]}}}"#,
+    KEY_ONE,
+    false
+)]
 #[tokio::test]
-async fn the_key_is_everything_that_decides_the_body() {
-    let mut cases = alike();
-    cases.extend(
-        DIFFERING
-            .iter()
-            .map(|&(name, answered, asked)| pair(name, answered, asked, false)),
+async fn the_key_is_everything_that_decides_the_body(
+    #[case] answered: &str,
+    #[case] asked: &str,
+    #[case] asked_key: &str,
+    #[case] hit: bool,
+) {
+    let asked = Ask {
+        body: asked,
+        key: asked_key,
+    };
+    let relay = relay();
+    let issued = relay.send(ask(answered), None).await;
+    assert_eq!(issued.status, StatusCode::OK);
+    let got = relay.send(asked, Some(&issued.tag)).await;
+    assert_eq!(got.remembered, hit);
+    // the memo gives what the evaluation would have given
+    let plain = relay_with(FLAGS, 0).send(asked, Some(&issued.tag)).await;
+    assert_eq!(
+        (got.status, got.tag, got.body),
+        (plain.status, plain.tag, plain.body)
     );
-    for case in cases {
-        let relay = relay();
-        let issued = relay.send(case.answered, None).await;
-        assert_eq!(issued.status, StatusCode::OK, "{}", case.name);
-        let got = relay.send(case.asked, Some(&issued.tag)).await;
-        assert_eq!(got.remembered, case.hit, "{}", case.name);
-        // the memo gives what the evaluation would have given
-        let plain = relay_with(FLAGS, 0)
-            .send(case.asked, Some(&issued.tag))
-            .await;
-        assert_eq!(
-            (got.status, got.tag, got.body),
-            (plain.status, plain.tag, plain.body),
-            "{}",
-            case.name
-        );
-    }
 }
 
 /// Flags whose answers tell a large or a negative number from another.
@@ -564,65 +510,43 @@ d:
   defaultRule: {variation: off}
 ";
 
+#[rstest]
+#[case::bits_of_a_float_as_an_integer(
+    r#"{"context":{"n":1.5}}"#,
+    r#"{"context":{"n":4609434218613702656}}"#
+)]
+#[case::negative_and_the_unsigned_of_its_bits(
+    r#"{"context":{"n":-1}}"#,
+    r#"{"context":{"n":18446744073709551615}}"#
+)]
 #[tokio::test]
-async fn numbers_of_the_same_raw_bytes_have_their_own_answers() {
-    let cases = [
-        (
-            "bits of a float as an integer",
-            r#"{"context":{"n":1.5}}"#,
-            r#"{"context":{"n":4609434218613702656}}"#,
-        ),
-        (
-            "negative and the unsigned of its bits",
-            r#"{"context":{"n":-1}}"#,
-            r#"{"context":{"n":18446744073709551615}}"#,
-        ),
-    ];
-    for (name, small, large) in cases {
-        let relay = relay_with(LARGE, DEFAULT_BULK_TAG_MEMO);
-        let issued = relay.send(ask(small), None).await;
-        let got = relay.send(ask(large), Some(&issued.tag)).await;
-        let want = relay_with(LARGE, 0).send(ask(large), None).await;
-        assert_ne!(want.body, issued.body, "{name}: the two answers differ");
-        assert_eq!(got, want, "{name}");
-    }
+async fn numbers_of_the_same_raw_bytes_have_their_own_answers(
+    #[case] small: &str,
+    #[case] large: &str,
+) {
+    let relay = relay_with(LARGE, DEFAULT_BULK_TAG_MEMO);
+    let issued = relay.send(ask(small), None).await;
+    let got = relay.send(ask(large), Some(&issued.tag)).await;
+    let want = relay_with(LARGE, 0).send(ask(large), None).await;
+    assert_ne!(want.body, issued.body, "the two answers differ");
+    assert_eq!(got, want);
 }
 
+#[rstest]
+#[case::the_flag_file_changed(EDITED, "user-9", ANEW)]
+#[case::a_static_segment_changed(FLAGS, "user-1", ANEW)]
+#[case::a_reload_of_the_same_content_evaluates_and_keeps_the_tag(FLAGS, "user-9", EVALUATED)]
 #[tokio::test]
-async fn a_change_of_what_is_served_is_never_answered_from_the_memo() {
-    struct Case {
-        name: &'static str,
-        yaml: &'static str,
-        members: &'static str,
-        want: (StatusCode, bool),
-    }
-    let cases = [
-        Case {
-            name: "the flag file changed",
-            yaml: EDITED,
-            members: "user-9",
-            want: (StatusCode::OK, false),
-        },
-        Case {
-            name: "a static segment changed",
-            yaml: FLAGS,
-            members: "user-1",
-            want: (StatusCode::OK, false),
-        },
-        Case {
-            name: "a reload of the same content evaluates and keeps the tag",
-            yaml: FLAGS,
-            members: "user-9",
-            want: (StatusCode::NOT_MODIFIED, false),
-        },
-    ];
-    for case in cases {
-        let relay = relay();
-        let issued = relay.send(ask(VIP), None).await;
-        relay.state.registry.store(served(case.yaml, case.members));
-        let got = relay.send(ask(VIP), Some(&issued.tag)).await;
-        assert_eq!((got.status, got.remembered), case.want, "{}", case.name);
-    }
+async fn a_change_of_what_is_served_is_never_answered_from_the_memo(
+    #[case] yaml: &str,
+    #[case] members: &str,
+    #[case] want: (StatusCode, bool),
+) {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    relay.state.registry.store(served(yaml, members));
+    let got = relay.send(ask(VIP), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
 }
 
 /// A store of documents held in memory; the version of an object is its content.
@@ -717,94 +641,67 @@ fn loading(files: &Files, names: &[&str], keys: &str) -> (semaffore_testhelpers:
     (loader, relay)
 }
 
+/// What a loader serves: its flag set files, their first line and the key a caller sends.
+#[derive(Debug, Clone, Copy)]
+struct Sets {
+    names: &'static [&'static str],
+    public: bool,
+}
+
+const KEYED: Sets = Sets {
+    names: &["tenant"],
+    public: false,
+};
+const PUBLIC_OF_ONE_SET: Sets = Sets {
+    names: &["open"],
+    public: true,
+};
+const PUBLIC_OF_TWO_SETS: Sets = Sets {
+    names: &["open", "second"],
+    public: true,
+};
+
+/// `change`: the object the store holds anew before the second pass.
+#[rstest]
+#[case::nothing_changed(VIP, FLAGS, None, HIT)]
+#[case::a_flag_changed(VIP, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
+#[case::a_segments_file_changed(VIP, FLAGS, Some(("seg/s.yaml", OTHER_MEMBERS)), ANEW)]
+#[case::a_flag_outside_the_list_changed(LIST_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), EVALUATED)]
+#[case::a_scheduled_rollout_is_never_remembered(VIP, SCHEDULED, None, EVALUATED)]
 #[tokio::test]
-async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered() {
-    struct Case {
-        name: &'static str,
-        body: &'static str,
-        flags: &'static str,
-        /// The object the store holds anew before the second pass.
-        change: Option<(&'static str, &'static str)>,
-        want: (StatusCode, bool),
-    }
-    let case = |name, change, want| Case {
-        name,
-        body: VIP,
-        flags: FLAGS,
-        change,
-        want,
+async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered(
+    #[case] body: &str,
+    #[case] flags: &str,
+    #[case] change: Option<(&str, &str)>,
+    #[case] want: (StatusCode, bool),
+    #[values(KEYED, PUBLIC_OF_ONE_SET, PUBLIC_OF_TWO_SETS)] sets: Sets,
+) {
+    let (keys, api_key) = if sets.public {
+        ("public: true\n".to_owned(), "")
+    } else {
+        (format!("apiKeys: [{}]\n", key(KEY_ONE)), KEY_ONE)
     };
-    let hit = (StatusCode::NOT_MODIFIED, true);
-    let anew = (StatusCode::OK, false);
-    let cases = [
-        case("nothing changed", None, hit),
-        case("a flag changed", Some(("flags/f.yaml", EDITED)), anew),
-        case(
-            "a segments file changed",
-            Some(("seg/s.yaml", OTHER_MEMBERS)),
-            anew,
-        ),
-        Case {
-            body: LIST_A,
-            ..case(
-                "a flag outside the list changed",
-                Some(("flags/f.yaml", OUTSIDE)),
-                (StatusCode::NOT_MODIFIED, false),
-            )
-        },
-        Case {
-            flags: SCHEDULED,
-            ..case(
-                "a scheduled rollout is never remembered",
-                None,
-                (StatusCode::NOT_MODIFIED, false),
-            )
-        },
-    ];
-    let keyed = format!("apiKeys: [{}]\n", key(KEY_ONE));
-    let kinds: [(&str, &[&str], &str, &str); 3] = [
-        ("keyed", &["tenant"], &keyed, KEY_ONE),
-        ("public of one set", &["open"], "public: true\n", ""),
-        (
-            "public of two sets",
-            &["open", "second"],
-            "public: true\n",
-            "",
-        ),
-    ];
-    for (kind, names, keys, api_key) in kinds {
-        for case in &cases {
-            let name = format!("{kind}: {}", case.name);
-            let files = Files::default();
-            files.put("flags/f.yaml", case.flags);
-            files.put("flags/g.yaml", SECOND);
-            files.put("seg/s.yaml", MEMBERS);
-            let (mut loader, relay) = loading(&files, names, keys);
-            loader.pass().await;
-            let request = Ask {
-                body: case.body,
-                key: api_key,
-            };
-            let issued = relay.send(request, None).await;
-            assert_eq!(issued.status, StatusCode::OK, "{name}");
-            if let Some((object, body)) = case.change {
-                files.put(object, body);
-            }
-            loader.pass().await;
-            let got = relay.send(request, Some(&issued.tag)).await;
-            assert_eq!((got.status, got.remembered), case.want, "{name}");
-            assert_eq!(
-                got.tag == issued.tag,
-                got.status != StatusCode::OK,
-                "{name}"
-            );
-            // and the answer of the new content is remembered in its turn
-            loader.pass().await;
-            let again = relay.send(request, Some(&got.tag)).await;
-            assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{name}");
-            assert_eq!(again.remembered, case.flags == FLAGS, "{name}");
-        }
+    let files = Files::default();
+    files.put("flags/f.yaml", flags);
+    files.put("flags/g.yaml", SECOND);
+    files.put("seg/s.yaml", MEMBERS);
+    let (mut loader, relay) = loading(&files, sets.names, &keys);
+    loader.pass().await;
+    let request = Ask { body, key: api_key };
+    let issued = relay.send(request, None).await;
+    assert_eq!(issued.status, StatusCode::OK);
+    if let Some((object, body)) = change {
+        files.put(object, body);
     }
+    loader.pass().await;
+    let got = relay.send(request, Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+    assert_eq!(got.tag == issued.tag, got.status != StatusCode::OK);
+    // and the answer of the new content is remembered in its turn
+    loader.pass().await;
+    let again = relay.send(request, Some(&got.tag)).await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(again.remembered, flags == FLAGS);
 }
 
 #[tokio::test]
@@ -842,31 +739,27 @@ async fn the_memo_keeps_a_fixed_number_of_answers_and_drops_the_oldest() {
     }
 }
 
+#[rstest]
+#[case::every_flag(VIP, &[("a", 1), ("b", 1)])]
+#[case::a_list_with_an_unknown_name(r#"{"context":{"semaphore":{"flagList":["b","none"]}}}"#, &[("b", 1)])]
 #[tokio::test]
-async fn a_304_from_the_memo_counts_usage_as_the_answer_it_replaces() {
-    let cases = [
-        ("every flag", VIP, vec![("a", 1), ("b", 1)]),
-        (
-            "a list with an unknown name",
-            r#"{"context":{"semaphore":{"flagList":["b","none"]}}}"#,
-            vec![("b", 1)],
-        ),
-    ];
-    for (name, body, want) in cases {
-        let relay = relay();
-        let issued = relay.send(ask(body), None).await;
-        let counted = |relay: &Relay| -> Vec<(String, i64)> {
-            let drained = relay.usage.drain();
-            let mut counts: Vec<_> = drained.into_iter().map(|r| (r.flag, r.count)).collect();
-            counts.sort();
-            counts
-        };
-        let want: Vec<(String, i64)> = want.into_iter().map(|(f, n)| (f.to_owned(), n)).collect();
-        assert_eq!(counted(&relay), want, "{name}: the 200");
-        let got = relay.send(ask(body), Some(&issued.tag)).await;
-        assert!(got.remembered, "{name}");
-        assert_eq!(counted(&relay), want, "{name}: the 304");
-    }
+async fn a_304_from_the_memo_counts_usage_as_the_answer_it_replaces(
+    #[case] body: &str,
+    #[case] want: &[(&str, i64)],
+) {
+    let relay = relay();
+    let issued = relay.send(ask(body), None).await;
+    let counted = |relay: &Relay| -> Vec<(String, i64)> {
+        let drained = relay.usage.drain();
+        let mut counts: Vec<_> = drained.into_iter().map(|r| (r.flag, r.count)).collect();
+        counts.sort();
+        counts
+    };
+    let want: Vec<(String, i64)> = want.iter().map(|&(f, n)| (f.to_owned(), n)).collect();
+    assert_eq!(counted(&relay), want, "the 200");
+    let got = relay.send(ask(body), Some(&issued.tag)).await;
+    assert!(got.remembered);
+    assert_eq!(counted(&relay), want, "the 304");
 }
 
 /// The name of a span and the names of its attributes.
@@ -905,26 +798,27 @@ impl Span for Recorded {
     fn ok(&mut self) {}
 }
 
+#[rstest]
+#[case::evaluated(false, &["AllFlagsState.numberEvaluation"])]
+#[case::remembered(true, &[])]
 #[tokio::test]
-async fn a_304_from_the_memo_has_the_bulk_span_without_a_count_of_evaluations() {
+async fn a_304_from_the_memo_has_the_bulk_span_without_a_count_of_evaluations(
+    #[case] held: bool,
+    #[case] want: &[&'static str],
+) {
     // no segment, so no span of segment lookups below the evaluated request
     let relay = relay_with(EDITED, DEFAULT_BULK_TAG_MEMO);
     let issued = relay.send(ask(VIP), None).await;
-    let cases = [
-        ("evaluated", None, vec!["AllFlagsState.numberEvaluation"]),
-        ("remembered", Some(issued.tag.as_str()), Vec::new()),
-    ];
-    for (name, tag, want) in cases {
-        let spans = Spans::default();
-        let trace = Trace::on(Arc::new(spans.clone()));
-        relay.send_traced(ask(VIP), tag, trace).await;
-        let got = spans
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        assert_eq!(got, vec![("AllFlagsState".to_owned(), want)], "{name}");
-    }
+    let tag = held.then_some(issued.tag.as_str());
+    let spans = Spans::default();
+    let trace = Trace::on(Arc::new(spans.clone()));
+    relay.send_traced(ask(VIP), tag, trace).await;
+    let got = spans
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(got, vec![("AllFlagsState".to_owned(), want.to_vec())]);
 }
 
 #[tokio::test]
