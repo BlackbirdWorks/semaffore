@@ -101,12 +101,12 @@ fn is_json_logic_follows_is_json_object(#[case] text: &str, #[case] want: bool) 
 // under Miri the deepest document is 1,000 levels: past every depth limit, without megabytes to read
 const DEEPEST: usize = if cfg!(miri) { 1000 } else { 100_000 };
 
-/// `"ok"`, `"invalid"`, `"limit"`, or the text of any other error.
+/// `"ok"`, `"invalid"`, the name of the limit that was hit, or the text of any other error.
 fn parse_outcome(query: &str) -> String {
     match Query::parse(query) {
         Ok(_) => "ok".to_owned(),
         Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => "invalid".to_owned(),
-        Err(ParseError::JsonLogic(JsonLogicError::Limit(_))) => "limit".to_owned(),
+        Err(ParseError::JsonLogic(JsonLogicError::Limit(error))) => error.limit.name().to_owned(),
         Err(error) => error.to_string(),
     }
 }
@@ -139,19 +139,19 @@ fn lists(levels: usize) -> String {
 #[case::a_name_that_is_a_number_is_still_a_rule(r#"{"var":1e300}"#.to_owned(), "ok")]
 // one limit, measured on the JSON text: 64 levels load, 65 do not (the JSON reader's own limit is 128)
 #[case::objects_at_the_nesting_limit(nots(64), "ok")]
-#[case::objects_past_it(nots(65), "limit")]
+#[case::objects_past_it(nots(65), "nesting depth")]
 #[case::lists_at_the_nesting_limit(lists(62), "ok")]
-#[case::lists_past_it(lists(63), "limit")]
+#[case::lists_past_it(lists(63), "nesting depth")]
 // the reader stops at 128 on its own; the answer is the nesting limit, not a syntax error
-#[case::a_document_past_the_reader_limit_says_so(nots(129), "limit")]
+#[case::a_document_past_the_reader_limit_says_so(nots(129), "nesting depth")]
 // it is refused, and never overflows
 #[case::the_deepest_hostile_document(
     format!("{}1{}", r#"{"!":["#.repeat(DEEPEST), "]}".repeat(DEEPEST)),
-    "limit"
+    "nesting depth"
 )]
 #[case::a_text_over_the_document_limit_is_refused_before_it_is_read(
     format!("{{{}", "x".repeat(MAX_JSONLOGIC_BYTES)),
-    "limit"
+    "length in bytes"
 )]
 // a long list of plain values is one node
 #[cfg_attr(
