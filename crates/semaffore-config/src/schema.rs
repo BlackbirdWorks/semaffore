@@ -518,6 +518,14 @@ pub const SEGMENTS_FILE: &Node = &open(&[
                     ("hold", &VALUE),
                 ]),
             ),
+            (
+                "breaker",
+                &open(&[
+                    ("enabled", &VALUE),
+                    ("failures", &VALUE),
+                    ("cooldown", &VALUE),
+                ]),
+            ),
         ])),
     ),
 ]);

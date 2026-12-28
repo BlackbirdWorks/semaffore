@@ -863,10 +863,7 @@ impl Segments {
         let Some(store) = self.stores.get(&seg.spec.connection) else {
             return;
         };
-        let done = store.reconnects();
-        if seg.recovered.swap(done, Ordering::Relaxed) != done {
-            breaker.revive();
-        }
+        breaker.revive_after(store.reconnects());
     }
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its

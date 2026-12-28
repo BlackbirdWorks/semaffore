@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, ConnState, FileId, MetaStatus, SegmentConflict, Segments, SettingMismatch,
-    SnapshotSegment, SnapshotVersion, Store,
+    BreakerState, BreakerTuning, ConnState, FileId, MetaStatus, SegmentConflict, Segments,
+    SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -87,7 +87,7 @@ pub struct HeldSets {
 /// ```
 /// use semaffore_core::LookupEntries;
 ///
-/// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2 };
+/// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2, breaker: None };
 /// assert_eq!(seg.entries, 2);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,6 +98,8 @@ pub struct LookupEntries {
     pub name: String,
     /// Cached answers.
     pub entries: usize,
+    /// The settings of its breaker in force; `None` with the breaker off.
+    pub breaker: Option<BreakerTuning>,
 }
 
 /// What the flag sets share of the dynamic segments: one binding for each segments file and connection, counted once
@@ -118,6 +120,8 @@ pub struct Bindings {
     snapshots: BTreeMap<String, HeldSets>,
     /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
     sampled: HashSet<usize>,
+    /// The caches that have a row.
+    listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
 }
@@ -139,18 +143,22 @@ impl Bindings {
         };
         for holder in &holders {
             for (name, seg) in &holder.lookups {
-                if !self.sampled.insert(Arc::as_ptr(seg).addr()) {
-                    continue;
-                }
-                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row
-                if !holder.shared || Arc::strong_count(seg) > 1 {
+                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
+                // contents of a file that share a cache and a breaker are one row
+                let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
+                if (!holder.shared || Arc::strong_count(seg) > 1)
+                    && self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker))
+                {
                     self.lookups.push(LookupEntries {
                         connection: seg.spec.connection.clone(),
                         name: name.clone(),
                         entries: seg.cache.len(),
+                        breaker: seg.breaker.as_ref().map(|b| b.tuning()),
                     });
                 }
-                if let Some(held) = (**seg.held.load()).as_ref() {
+                if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
+                    && let Some(held) = (**seg.held.load()).as_ref()
+                {
                     self.held_members = self.held_members.saturating_add(held.members.len());
                 }
             }
@@ -200,7 +208,7 @@ impl Bindings {
         self.held_members
     }
 
-    /// The cache of each lookup segment, one that flag sets share once, in no order.
+    /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.
     ///
     /// ```
     /// use semaffore_core::Bindings;
@@ -424,7 +432,7 @@ pub fn connection_counts<'a>(
                 unsupported.insert((&seg.spec.connection, name));
             }
             if let Some(breaker) = &seg.breaker
-                && seen.insert(Arc::as_ptr(seg))
+                && seen.insert(Arc::as_ptr(breaker))
             {
                 let slot = match breaker.state() {
                     BreakerState::Closed => &mut counts.closed,

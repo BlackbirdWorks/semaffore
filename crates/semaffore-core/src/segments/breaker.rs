@@ -3,6 +3,7 @@
 //! given by the caller (an injected clock).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -13,7 +14,7 @@ const DEFAULT_FAILURES: u32 = 5;
 const DEFAULT_COOLDOWN: Duration = Duration::from_secs(10);
 
 /// The settings of the breakers (`failures` and `cooldown` of `segments.resolver.default.breaker`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BreakerTuning {
     failures: u32,
     cooldown: Duration,
@@ -31,6 +32,44 @@ impl BreakerTuning {
                 .filter(|d| !d.is_zero())
                 .unwrap_or(DEFAULT_COOLDOWN),
         }
+    }
+}
+
+impl BreakerTuning {
+    /// These settings with those given in their place; one that is unset or zero stays.
+    pub(super) fn overridden(self, failures: Option<i64>, cooldown: Option<Duration>) -> Self {
+        Self {
+            failures: failures
+                .filter(|n| *n > 0)
+                .map_or(self.failures, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            cooldown: cooldown.filter(|d| !d.is_zero()).unwrap_or(self.cooldown),
+        }
+    }
+
+    /// The consecutive failed calls that open the breaker.
+    ///
+    /// ```
+    /// use semaffore_core::BreakerTuning;
+    ///
+    /// assert_eq!(BreakerTuning::new(Some(3), None).failures(), 3);
+    /// ```
+    #[must_use]
+    pub const fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// How long it stays open before one probe.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::BreakerTuning;
+    ///
+    /// let second = Duration::from_secs(1);
+    /// assert_eq!(BreakerTuning::new(None, Some(second)).cooldown(), second);
+    /// ```
+    #[must_use]
+    pub const fn cooldown(&self) -> Duration {
+        self.cooldown
     }
 }
 
@@ -116,6 +155,8 @@ pub(super) enum Turn {
 pub struct Breaker {
     tuning: BreakerTuning,
     machine: ArcSwap<Machine>,
+    // the reconnects of the store when the breaker last looked while open
+    reconnects_seen: AtomicU64,
 }
 
 /// What a [`Breaker`] is at one moment.
@@ -140,6 +181,7 @@ impl Breaker {
     pub fn new(tuning: BreakerTuning) -> Self {
         Self {
             tuning,
+            reconnects_seen: AtomicU64::new(0),
             machine: ArcSwap::from_pointee(Machine {
                 state: BreakerState::Closed,
                 opened_at: Duration::ZERO,
@@ -151,6 +193,11 @@ impl Breaker {
                 revived: false,
             }),
         }
+    }
+
+    /// The settings it was made with.
+    pub(super) const fn tuning(&self) -> BreakerTuning {
+        self.tuning
     }
 
     /// The state now.
@@ -204,6 +251,14 @@ impl Breaker {
                 machine.revived = true;
             }
         });
+    }
+
+    /// [`Breaker::revive`], once for each reconnect of the store: `reconnects` is how often it has opened its lost
+    /// connection again.
+    pub(super) fn revive_after(&self, reconnects: u64) {
+        if self.reconnects_seen.swap(reconnects, Ordering::Relaxed) != reconnects {
+            self.revive();
+        }
     }
 
     /// Report the result of a call that [`Breaker::allow`] let through. Returns the state the result made the breaker
