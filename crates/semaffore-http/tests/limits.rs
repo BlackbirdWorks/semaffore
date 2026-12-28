@@ -971,9 +971,11 @@ mod rows {
 
     /// The statuses are those semaphore answers to the same shapes (Go 1.27 `net/http`, its default limits).
     #[rstest]
+    #[case::lines_50(head_of_lines(50), OK)]
     #[case::lines_101(head_of_lines(101), OK)]
     #[case::lines_500(head_of_lines(500), OK)]
     #[case::lines_501(head_of_lines(501), TOO_MANY)]
+    #[case::lines_2000(head_of_lines(2000), TOO_MANY)]
     #[case::head_of_64_kib(head_of_bytes(64 << 10), OK)]
     #[case::head_at_the_limit(head_of_bytes(HEAD_LIMIT), OK)]
     #[case::unfinished_head_at_the_limit(unfinished_head(HEAD_LIMIT), TOO_MANY)]

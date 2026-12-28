@@ -409,10 +409,13 @@ fn invalid() -> ((StatusCode, String), EventCounts) {
 #[case::the_name_of_the_list_in_another_case(2, format!(r#"{{"EVENTS":[{}]}}"#, [FEATURE; 3].join(",")), too_many(2))]
 #[case::events_that_are_null(3, r#"{"events":null}"#.to_owned(), invalid())]
 #[case::events_that_are_a_number(3, r#"{"events":5}"#.to_owned(), invalid())]
+#[case::events_that_are_a_string(3, r#"{"events":"x"}"#.to_owned(), invalid())]
+#[case::events_that_are_an_object(3, r#"{"events":{}}"#.to_owned(), invalid())]
 #[case::no_events_member(3, "{}".to_owned(), invalid())]
 #[case::a_null_body(3, "null".to_owned(), invalid())]
 #[case::a_list_as_the_body(3, "[]".to_owned(), invalid())]
 #[case::a_string_as_an_event(3, r#"{"events":["a"]}"#.to_owned(), invalid())]
+#[case::a_list_as_an_event(3, r#"{"events":[[1]]}"#.to_owned(), invalid())]
 #[case::a_bool_as_the_second_event(3, r#"{"events":[{"a":1},true]}"#.to_owned(), invalid())]
 #[case::a_number_as_the_metadata(3, r#"{"meta":5,"events":[]}"#.to_owned(), invalid())]
 #[case::a_syntax_fault_in_the_list(3, r#"{"events":[}"#.to_owned(), invalid())]
@@ -751,10 +754,13 @@ impl Stopper {
 
 /// `TestCollectEvalData_Handler_cancellation`: a client that leaves while its events are handed over. The events up to
 /// then are taken, the others are not, and the request is not counted as received.
+#[rstest]
+#[case::it_leaves_at_the_first_event(1)]
+#[case::it_leaves_at_the_twentieth_event(20)]
 #[tokio::test]
-async fn a_client_that_leaves_stops_the_hand_over() {
+async fn a_client_that_leaves_stops_the_hand_over(#[case] at: u64) {
     let body = list(&[FEATURE; 1000]);
-    let sink = Stopper::at(20);
+    let sink = Stopper::at(at);
     let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
     let relay = relay_over(shared);
     // released however the test ends, so a decode that blocks does not hold the runtime
@@ -786,9 +792,9 @@ async fn a_client_that_leaves_stops_the_hand_over() {
     assert!(closed, "the connection stays open");
     let ended = wait_until(every, async || relay.budget.free(whole) == free).await;
     assert!(ended, "the task holds its bytes");
-    assert_eq!(sink.seen.load(Ordering::SeqCst), 20);
+    assert_eq!(sink.seen.load(Ordering::SeqCst), at);
     let want = EventCounts {
-        ingested: 20,
+        ingested: at,
         ..EventCounts::default()
     };
     assert_eq!(relay.events.counts(), want);
