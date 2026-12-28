@@ -1,116 +1,8 @@
 //! The `tls` block and the protocols of a listener load with semaphore's validation and error texts, for the main and the
 //! ops listener alike; the unix socket keys of `server` stay refused by their key path (never a value).
 
+use rstest::rstest;
 use semaffore_config::{Bootstrap, ConfigError};
-
-const SERVED: [(&str, &str); 10] = [
-    (
-        "self signed",
-        "tls: {selfSigned: {hosts: [localhost, 10.0.0.1, \"*.example.com\"]}}",
-    ),
-    ("empty tls block", "tls: {}"),
-    (
-        "certificate files",
-        "tls: {certFile: a.pem, keyFile: b.pem}",
-    ),
-    (
-        "certificate references",
-        "tls: {cert: {fromEnv: C}, key: {fromEnvB64: K}}",
-    ),
-    ("minimum version 1.3", "tls: {minVersion: \"1.3\"}"),
-    (
-        "empty minimum version is the default",
-        "tls: {minVersion: \"\"}",
-    ),
-    ("minimum version 1.2", "tls: {minVersion: \"1.2\"}"),
-    (
-        "h2 alone is TLS with a generated certificate",
-        "protocols: [http1, h2]",
-    ),
-    ("tls with h2", "protocols: [h2], tls: {selfSigned: {}}"),
-    (
-        "h2 with files",
-        "protocols: [h2], tls: {certFile: a.pem, keyFile: b.pem}",
-    ),
-];
-
-const BAD: [(&str, &str, &str); 15] = [
-    (
-        "files and references",
-        "tls: {certFile: a.pem, keyFile: b.pem, cert: {fromEnv: C}, key: {fromEnv: K}}",
-        "server.listeners[0].tls: one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
-    ),
-    (
-        "cert file without key file",
-        "tls: {certFile: a.pem}",
-        "server.listeners[0].tls.keyFile: certFile and keyFile go together",
-    ),
-    (
-        "key file without cert file",
-        "tls: {keyFile: a.pem}",
-        "server.listeners[0].tls.certFile: certFile and keyFile go together",
-    ),
-    (
-        "cert without key",
-        "tls: {cert: {fromEnv: C}}",
-        "server.listeners[0].tls.key: cert and key go together",
-    ),
-    (
-        "key without cert",
-        "tls: {key: {fromEnv: K}}",
-        "server.listeners[0].tls.cert: cert and key go together",
-    ),
-    (
-        "cert from a file",
-        "tls: {cert: {fromFile: c.pem}, key: {fromFile: k.pem}}",
-        "server.listeners[0].tls.cert: fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
-    ),
-    (
-        "self signed with files",
-        "tls: {certFile: a.pem, keyFile: b.pem, selfSigned: {}}",
-        "server.listeners[0].tls.selfSigned: only without certFile, keyFile, cert and key",
-    ),
-    (
-        "bad host",
-        "tls: {selfSigned: {hosts: [\"bad host\"]}}",
-        "server.listeners[0].tls.selfSigned.hosts[0]: expected a DNS name or an IP address",
-    ),
-    (
-        "bad minimum version",
-        "tls: {minVersion: \"1.1\"}",
-        "server.listeners[0].tls.minVersion: expected one of: 1.2, 1.3",
-    ),
-    (
-        "h2c with tls",
-        "protocols: [h2c], tls: {}",
-        "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
-    ),
-    (
-        "h2c with h2",
-        "protocols: [h2c, h2]",
-        "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
-    ),
-    (
-        "duplicate protocol",
-        "protocols: [http1, http1]",
-        "server.listeners[0].protocols[1]: same protocol as protocols[0]",
-    ),
-    (
-        "secret with two forms",
-        "tls: {cert: {fromEnv: C, fromEnvB64: D}, key: {fromEnv: K}}",
-        "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
-    ),
-    (
-        "secret with an empty and a filled form",
-        "tls: {cert: {fromEnv: \"\", fromEnvB64: D}, key: {fromEnv: K}}",
-        "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
-    ),
-    (
-        "too many hosts",
-        "tls: {selfSigned: {hosts: [a1,a2,a3,a4,a5,a6,a7,a8,a9,b1,b2,b3,b4,b5,b6,b7,b8,b9,c1,c2,c3,c4,c5,c6,c7,c8,c9,d1,d2,d3,d4,d5,d6]}}",
-        "server.listeners[0].tls.selfSigned.hosts: expected at most 32 hosts",
-    ),
-];
 
 /// An ops listener comes with the api listener that the file needs.
 fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
@@ -132,32 +24,97 @@ fn refused_key(result: Result<Bootstrap, ConfigError>) -> Option<String> {
     }
 }
 
-#[test]
-fn a_main_or_ops_listener_with_tls_loads() {
-    for role in ["api", "ops"] {
-        for (name, extra) in SERVED {
-            assert_eq!(refused_key(listener(role, extra)), None, "{role}, {name}");
-        }
-    }
+#[rstest]
+#[case::self_signed("tls: {selfSigned: {hosts: [localhost, 10.0.0.1, \"*.example.com\"]}}")]
+#[case::empty_tls_block("tls: {}")]
+#[case::certificate_files("tls: {certFile: a.pem, keyFile: b.pem}")]
+#[case::certificate_references("tls: {cert: {fromEnv: C}, key: {fromEnvB64: K}}")]
+#[case::minimum_version_1_3("tls: {minVersion: \"1.3\"}")]
+#[case::empty_minimum_version_is_the_default("tls: {minVersion: \"\"}")]
+#[case::minimum_version_1_2("tls: {minVersion: \"1.2\"}")]
+#[case::h2_alone_is_tls_with_a_generated_certificate("protocols: [http1, h2]")]
+#[case::tls_with_h2("protocols: [h2], tls: {selfSigned: {}}")]
+#[case::h2_with_files("protocols: [h2], tls: {certFile: a.pem, keyFile: b.pem}")]
+fn a_main_or_ops_listener_with_tls_loads(#[case] extra: &str, #[values("api", "ops")] role: &str) {
+    assert_eq!(refused_key(listener(role, extra)), None);
 }
 
-#[test]
-fn a_bad_tls_setting_is_refused_with_its_key_and_reason() {
-    for role in ["api", "ops"] {
-        for (name, extra, want) in BAD {
-            let text = listener(role, extra).err().map(|e| e.to_string());
-            assert_eq!(text.as_deref(), Some(want), "{role}, {name}");
-        }
-    }
+#[rstest]
+#[case::files_and_references(
+    "tls: {certFile: a.pem, keyFile: b.pem, cert: {fromEnv: C}, key: {fromEnv: K}}",
+    "server.listeners[0].tls: one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate"
+)]
+#[case::cert_file_without_key_file(
+    "tls: {certFile: a.pem}",
+    "server.listeners[0].tls.keyFile: certFile and keyFile go together"
+)]
+#[case::key_file_without_cert_file(
+    "tls: {keyFile: a.pem}",
+    "server.listeners[0].tls.certFile: certFile and keyFile go together"
+)]
+#[case::cert_without_key(
+    "tls: {cert: {fromEnv: C}}",
+    "server.listeners[0].tls.key: cert and key go together"
+)]
+#[case::key_without_cert(
+    "tls: {key: {fromEnv: K}}",
+    "server.listeners[0].tls.cert: cert and key go together"
+)]
+#[case::cert_from_a_file(
+    "tls: {cert: {fromFile: c.pem}, key: {fromFile: k.pem}}",
+    "server.listeners[0].tls.cert: fromFile is not accepted here: use certFile and keyFile, which are read again when the files change"
+)]
+#[case::self_signed_with_files(
+    "tls: {certFile: a.pem, keyFile: b.pem, selfSigned: {}}",
+    "server.listeners[0].tls.selfSigned: only without certFile, keyFile, cert and key"
+)]
+#[case::bad_host(
+    "tls: {selfSigned: {hosts: [\"bad host\"]}}",
+    "server.listeners[0].tls.selfSigned.hosts[0]: expected a DNS name or an IP address"
+)]
+#[case::bad_minimum_version(
+    "tls: {minVersion: \"1.1\"}",
+    "server.listeners[0].tls.minVersion: expected one of: 1.2, 1.3"
+)]
+#[case::h2c_with_tls(
+    "protocols: [h2c], tls: {}",
+    "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
+)]
+#[case::h2c_with_h2(
+    "protocols: [h2c, h2]",
+    "server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
+)]
+#[case::duplicate_protocol(
+    "protocols: [http1, http1]",
+    "server.listeners[0].protocols[1]: same protocol as protocols[0]"
+)]
+#[case::secret_with_two_forms(
+    "tls: {cert: {fromEnv: C, fromEnvB64: D}, key: {fromEnv: K}}",
+    "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile"
+)]
+#[case::secret_with_an_empty_and_a_filled_form(
+    "tls: {cert: {fromEnv: \"\", fromEnvB64: D}, key: {fromEnv: K}}",
+    "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile"
+)]
+#[case::too_many_hosts(
+    "tls: {selfSigned: {hosts: [a1,a2,a3,a4,a5,a6,a7,a8,a9,b1,b2,b3,b4,b5,b6,b7,b8,b9,c1,c2,c3,c4,c5,c6,c7,c8,c9,d1,d2,d3,d4,d5,d6]}}",
+    "server.listeners[0].tls.selfSigned.hosts: expected at most 32 hosts"
+)]
+fn a_bad_tls_setting_is_refused_with_its_key_and_reason(
+    #[case] extra: &str,
+    #[case] want: &str,
+    #[values("api", "ops")] role: &str,
+) {
+    let text = listener(role, extra).err().map(|e| e.to_string());
+    assert_eq!(text.as_deref(), Some(want));
 }
 
-#[test]
-fn a_listener_without_tls_loads() {
-    for role in ["api", "ops"] {
-        for extra in ["", "protocols: [http1]", "protocols: [h2c]"] {
-            assert_eq!(refused_key(listener(role, extra)), None, "{role}, {extra}");
-        }
-    }
+#[rstest]
+#[case::no_block("")]
+#[case::http1("protocols: [http1]")]
+#[case::h2c("protocols: [h2c]")]
+fn a_listener_without_tls_loads(#[case] extra: &str, #[values("api", "ops")] role: &str) {
+    assert_eq!(refused_key(listener(role, extra)), None);
 }
 
 #[test]
@@ -168,22 +125,10 @@ fn the_text_names_the_key_and_no_value() {
     assert!(!text.contains("SECRET_NAME_MARKER"), "{text}");
 }
 
-#[test]
-fn server_keys_this_relay_does_not_serve_are_refused() {
-    let rows = [
-        (
-            "unix socket",
-            "unixSocketPath: /run/a.sock",
-            "server.unixSocketPath",
-        ),
-        (
-            "unix socket mode",
-            "unixSocketMode: \"0660\"",
-            "server.unixSocketMode",
-        ),
-    ];
-    for (name, yaml, key) in rows {
-        let result = semaffore_testhelpers::bootstrap(&format!("version: 2\nserver:\n  {yaml}\n"));
-        assert_eq!(refused_key(result).as_deref(), Some(key), "{name}");
-    }
+#[rstest]
+#[case::unix_socket("unixSocketPath: /run/a.sock", "server.unixSocketPath")]
+#[case::unix_socket_mode("unixSocketMode: \"0660\"", "server.unixSocketMode")]
+fn server_keys_this_relay_does_not_serve_are_refused(#[case] yaml: &str, #[case] key: &str) {
+    let result = semaffore_testhelpers::bootstrap(&format!("version: 2\nserver:\n  {yaml}\n"));
+    assert_eq!(refused_key(result).as_deref(), Some(key));
 }

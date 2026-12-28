@@ -1,6 +1,7 @@
 //! The segments reader replayed over the documents the Go relay's reader judged
 //! (`tools/golden/segments_reader`): the same ones accepted, with the same definitions.
 
+use rstest::rstest;
 use semaffore_config::{ConfigError, Duration, ReadFault, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
 
@@ -80,87 +81,49 @@ fn the_segments_reader_answers_as_the_go_reader() {
 
 /// The header is read by a walk of the nodes (`headerOf`), which the alias ratio of `yaml.v3` does not count, so it
 /// refuses nothing that the decode took. Go accepts and refuses these sizes.
-#[test]
+#[rstest]
+#[case::merged_keys_900(900, true)]
+#[case::merged_keys_2000(2000, false)]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
-fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
-    struct Case {
-        name: &'static str,
-        input: usize,
-        want: bool,
-    }
-    let cases = [
-        Case {
-            name: "900 merged keys",
-            input: 900,
-            want: true,
-        },
-        Case {
-            name: "2000 merged keys",
-            input: 2000,
-            want: false,
-        },
-    ];
-    for case in cases {
-        let keys = (0..case.input).fold(String::new(), |keys, n| format!("{keys}k{n}: 1, "));
-        let text = format!(
-            "apiVersion: semaphore/v1\nkind: Segments\nx: &a {{{keys}}}\n<<: *a\nsegments: []\n"
-        );
-        let got = SegmentsDocument::from_yaml_noting(&text);
-        assert_eq!(got.is_ok(), case.want, "{}", case.name);
-    }
+fn an_aliased_root_merge_is_bounded_by_the_decode_only(#[case] input: usize, #[case] want: bool) {
+    let keys = (0..input).fold(String::new(), |keys, n| format!("{keys}k{n}: 1, "));
+    let text = format!(
+        "apiVersion: semaphore/v1\nkind: Segments\nx: &a {{{keys}}}\n<<: *a\nsegments: []\n"
+    );
+    let got = SegmentsDocument::from_yaml_noting(&text);
+    assert_eq!(got.is_ok(), want);
 }
 
 /// The members of one static segment are bounded by their bytes too (`MaxSegmentMemberBytes`, 4 MiB); the document is
 /// too large for the fixture.
-#[test]
+#[rstest]
+#[case::exactly_4_mib(1024, None)]
+#[case::one_member_more(1025, Some("segments[0].members"))]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
-fn members_of_more_than_four_mebibytes_are_refused() {
-    struct Case {
-        name: &'static str,
-        input: usize,
-        want: Option<&'static str>,
-    }
-    let document = |count: usize| {
-        let members = (0..count)
-            .map(|n| format!("m{n:0>4095}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        semaffore_testhelpers::segments_file(&format!(
-            "segments: [{{name: a, members: [{members}]}}]"
-        ))
-    };
-    let cases = [
-        Case {
-            name: "exactly 4 MiB",
-            input: 1024,
-            want: None,
-        },
-        Case {
-            name: "one member more",
-            input: 1025,
-            want: Some("segments[0].members"),
-        },
-    ];
-    for case in cases {
-        let got = semaffore_testhelpers::segments_document(&document(case.input));
-        match case.want {
-            None => assert!(
-                matches!(got.map(|document| document.segments.len()), Ok(1)),
-                "{}",
-                case.name
-            ),
-            Some(want) => assert!(
-                matches!(&got, Err(ConfigError::Invalid { path, .. }) if path == want),
-                "{}",
-                case.name
-            ),
-        }
+fn members_of_more_than_four_mebibytes_are_refused(
+    #[case] count: usize,
+    #[case] want: Option<&str>,
+) {
+    let members = (0..count)
+        .map(|n| format!("m{n:0>4095}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let document = semaffore_testhelpers::segments_file(&format!(
+        "segments: [{{name: a, members: [{members}]}}]"
+    ));
+    let got = semaffore_testhelpers::segments_document(&document);
+    match want {
+        None => assert!(matches!(got.map(|document| document.segments.len()), Ok(1))),
+        Some(want) => assert!(
+            matches!(&got, Err(ConfigError::Invalid { path, .. }) if path == want),
+            "refused elsewhere"
+        ),
     }
 }
 

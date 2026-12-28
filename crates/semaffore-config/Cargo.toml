@@ -30,6 +30,7 @@ strsim = "0.11"
 
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde_json.workspace = true
 

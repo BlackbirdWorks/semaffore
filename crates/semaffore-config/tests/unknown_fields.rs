@@ -1,87 +1,68 @@
 //! The keys no document knows are listed with their path, never their value. The rows are what the Go relay logged for
 //! the same files (`unknown fields in flag files and segments files`).
 
+use rstest::rstest;
 use semaffore_config::{Flags, SegmentsDocument};
 
-#[test]
-fn flag_files_list_unknown_keys_in_the_order_of_semaphore() {
-    struct Case {
-        name: &'static str,
-        input: String,
-        want: (usize, Vec<String>),
-    }
-    let flag = |extra: &str| {
-        format!("f:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{extra}")
-    };
-    let owned = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect();
-    let long = "n".repeat(200);
-    let wide = "\u{e9}".repeat(100);
-    let cases = [
-        Case {
-            name: "a flag, a default rule and two rules",
-            input: "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n".to_owned(),
-            want: (
-                5,
-                owned(&[
-                    "f.bogusFlag",
-                    "f.defaultRule.bogusDefault",
-                    "f.targeting[0].bogusRule",
-                    "f.targeting[1].aa",
-                    "f.targeting[1].zz",
-                ]),
-            ),
-        },
-        Case {
-            name: "no unknown key",
-            input: flag(""),
-            want: (0, Vec::new()),
-        },
-        Case {
-            name: "the first ten in the order of the names, not of the file",
-            input: flag(&(0..14).rev().fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))),
-            want: (14, (0..10).map(|n| format!("f.x{n:02}")).collect()),
-        },
-        Case {
-            name: "a long path is cut at 128 bytes",
-            input: flag(&format!("  {long}: 1\n")),
-            want: (1, vec![format!("f.{}", "n".repeat(126))]),
-        },
-        Case {
-            name: "a long path is cut at a character boundary and nothing follows it",
-            input: format!("? {wide}\n: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n"),
-            want: (1, vec!["\u{e9}".repeat(64)]),
-        },
-        Case {
-            name: "a control character is a space",
-            input: flag("  \"a\\tb\": 1\n"),
-            want: (1, vec!["f.a b".to_owned()]),
-        },
-    ];
-    for case in cases {
-        let (_, got) = Flags::from_yaml_noting(&case.input).unwrap();
-        assert_eq!(
-            (got.count(), got.paths()),
-            (case.want.0, case.want.1.as_slice()),
-            "{}",
-            case.name
-        );
-    }
+fn flag(extra: &str) -> String {
+    format!("f:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{extra}")
 }
 
-#[test]
-fn segments_files_list_unknown_keys() {
-    let yaml = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: one, members: [a], onEror: member}\n  - {name: two, members: [b]}\nextra: 1\n";
-    let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
-    assert_eq!(got.count(), 2);
-    assert_eq!(got.paths(), ["extra", "segments[0].onEror"]);
+fn owned(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| (*path).to_owned()).collect()
 }
 
-#[test]
-fn a_merge_key_of_a_segments_file_brings_its_unknown_keys() {
-    let yaml = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - <<: {qq: 1}\n    name: beta\n    members: [u]\n";
+#[rstest]
+#[case::a_flag_a_default_rule_and_two_rules(
+    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n".to_owned(),
+    (
+        5,
+        owned(&[
+            "f.bogusFlag",
+            "f.defaultRule.bogusDefault",
+            "f.targeting[0].bogusRule",
+            "f.targeting[1].aa",
+            "f.targeting[1].zz",
+        ]),
+    )
+)]
+#[case::no_unknown_key(flag(""), (0, Vec::new()))]
+#[case::the_first_ten_in_the_order_of_the_names_not_of_the_file(
+    flag(&(0..14).rev().fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))),
+    (14, (0..10).map(|n| format!("f.x{n:02}")).collect())
+)]
+#[case::a_long_path_is_cut_at_128_bytes(
+    flag(&format!("  {}: 1\n", "n".repeat(200))),
+    (1, vec![format!("f.{}", "n".repeat(126))])
+)]
+#[case::a_long_path_is_cut_at_a_character_boundary_and_nothing_follows_it(
+    format!("? {}\n: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n", "\u{e9}".repeat(100)),
+    (1, vec!["\u{e9}".repeat(64)])
+)]
+#[case::a_control_character_is_a_space(flag("  \"a\\tb\": 1\n"), (1, vec!["f.a b".to_owned()]))]
+fn flag_files_list_unknown_keys_in_the_order_of_semaphore(
+    #[case] input: String,
+    #[case] want: (usize, Vec<String>),
+) {
+    let (_, got) = Flags::from_yaml_noting(&input).unwrap();
+    assert_eq!((got.count(), got.paths()), (want.0, want.1.as_slice()));
+}
+
+#[rstest]
+#[case::segments_files_list_unknown_keys(
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: one, members: [a], onEror: member}\n  - {name: two, members: [b]}\nextra: 1\n",
+    2,
+    &["extra", "segments[0].onEror"]
+)]
+#[case::a_merge_key_of_a_segments_file_brings_its_unknown_keys(
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - <<: {qq: 1}\n    name: beta\n    members: [u]\n",
+    1,
+    &["segments[0].qq"]
+)]
+fn segments_file_unknown_keys(#[case] yaml: &str, #[case] count: usize, #[case] paths: &[&str]) {
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
-    assert_eq!(got.count(), 1);
-    assert_eq!(got.paths(), ["segments[0].qq"]);
+    assert_eq!(got.count(), count);
+    assert_eq!(got.paths(), paths);
 }
 
 /// The mark in front of a later line is read as `yaml.v3` reads it, and one inside a value stays the mark it was.

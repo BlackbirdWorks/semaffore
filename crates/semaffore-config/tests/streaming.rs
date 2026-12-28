@@ -1,6 +1,9 @@
 //! `server.streams`, `server.inProcessEvaluation` and `server.collector`: values, error
 //! paths and texts (semaphore `server_settings_test.go`, `stream_origins_test.go`, `inprocess_test.go`).
 
+#![cfg(test)]
+
+use rstest::rstest;
 use std::time::Duration;
 
 use base64::Engine;
@@ -8,10 +11,6 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
-
-const UNKNOWN_STREAMS: &str = "yaml: server.streams.maxConnection: unknown key: \"maxConnection\"";
-const UNKNOWN_BOUND: &str =
-    "yaml: server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: \"count\"";
 
 /// An origin with a user name and a password.
 const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
@@ -46,425 +45,373 @@ fn refusals(server: &str) -> Vec<String> {
     out
 }
 
-#[test]
-fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
-    const WINDOW: &str =
-        "server.streams.reconnectMin: expected at most server.streams.reconnectMax";
-    const URL: &str = "server.streams.sse.publicUrl";
-    let cases: [(&str, &str, Vec<String>); 16] = [
-        (
-            "cap",
-            "  streams: {sse: {enabled: true}, maxConnections: -1}",
-            vec!["server.streams.maxConnections: expected zero (no cap) or more".into()],
-        ),
-        (
-            "per key",
-            "  streams: {sse: {enabled: true}, maxConnectionsPerKey: -1}",
-            vec!["server.streams.maxConnectionsPerKey: expected zero (no limit) or more".into()],
-        ),
-        (
-            "anonymous",
-            "  streams: {sse: {enabled: true}, maxAnonymousConnections: -1}",
-            vec!["server.streams.maxAnonymousConnections: expected zero (no limit) or more".into()],
-        ),
-        (
-            "window",
-            "  streams: {sse: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}",
-            vec![WINDOW.into()],
-        ),
-        (
-            "over the default end",
-            "  streams: {sse: {enabled: true}, reconnectMin: 20s}",
-            vec![WINDOW.into()],
-        ),
-        (
-            "one stream off",
-            "  streams: {sse: {enabled: false}, websocket: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}",
-            vec![WINDOW.into()],
-        ),
-        (
-            "both off",
-            "  streams: {sse: {enabled: false}, websocket: {enabled: false}, reconnectMin: 20s, reconnectMax: 5s, maxConnections: -1, allowedOrigins: [x]}",
-            vec![],
-        ),
-        (
-            "end too long",
-            "  streams: {sse: {enabled: true}, reconnectMax: 11m}",
-            vec!["server.streams.reconnectMax: expected at most 10m0s".into()],
-        ),
-        (
-            "no hint",
-            "  streams: {sse: {enabled: true}, reconnectMax: 0s}",
-            vec![],
-        ),
-        (
-            "unknown key",
-            "  streams: {sse: {enabled: true}, maxConnection: 5}",
-            vec![UNKNOWN_STREAMS.into()],
-        ),
-        (
-            "cap as text",
-            "  streams: {sse: {enabled: true}, maxConnections: \"5\"}",
-            vec![r"yaml: server.streams.maxConnections: expected an integer".into()],
-        ),
-        (
-            "sse as text",
-            "  streams: {sse: {enabled: yes}}",
-            vec![r"yaml: server.streams.sse.enabled: expected a boolean".into()],
-        ),
-        (
-            "scheme",
-            "  streams: {sse: {enabled: true, publicUrl: \"ftp://f.example.com\"}}",
-            vec![format!("{URL}: expected an http or https URL")],
-        ),
-        (
-            "query",
-            "  streams: {sse: {enabled: true, publicUrl: \"https://f.example.com/?a=b\"}}",
-            vec![format!("{URL}: a query or a fragment is not allowed")],
-        ),
-        (
-            "sse off",
-            "  streams: {sse: {enabled: false, publicUrl: \"https://f.example.com\"}}",
-            vec![format!(
-                "{URL}: must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl"
-            )],
-        ),
-        (
-            "delay",
-            "  streams: {sse: {inactivityDelaySec: -1}}",
-            vec!["server.streams.sse.inactivityDelaySec: expected zero or more seconds".into()],
-        ),
-    ];
-    for (name, server, want) in cases {
-        assert_eq!(refusals(server), want, "{name}");
-    }
+const BOOL: &str = "expected a boolean";
+const WINDOW: &str = "server.streams.reconnectMin: expected at most server.streams.reconnectMax";
+const URL: &str = "server.streams.sse.publicUrl";
+const BAD_URL: &str = "server.streams.sse.publicUrl: expected an http or https URL";
+const SIZE: &str =
+    "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
+const DELAY: &str = "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)";
+const IDS: &str =
+    "server.inProcessEvaluation.maxInlinedSegmentSize.ids: expected a number from 1 up to 10000";
+const BYTES: &str = "server.inProcessEvaluation.maxInlinedSegmentSize.bytes: expected a size from one byte (room for one id) up to 1MiB, such as \"64KiB\"";
+const KIND: &str = "server.inProcessEvaluation: expected a boolean or an object";
+const TWICE: &str = "duplicate name: key written twice";
+
+fn line(path: &str, reason: &str) -> Vec<String> {
+    vec![format!("{path}: {reason}")]
 }
 
-#[test]
-fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_semaphore() {
-    const FLAG: &str = "server.inProcessEvaluation.maxInlinedFlagBytes: expected a size from one byte up to 4MiB, such as \"256KiB\"";
-    const SET: &str = "server.inProcessEvaluation.maxInlinedFlagSetBytes: expected a size from one byte up to 64MiB, such as \"8MiB\"";
-    const IDS: &str = "server.inProcessEvaluation.maxInlinedSegmentSize.ids: expected a number from 1 up to 10000";
-    const BYTES: &str = "server.inProcessEvaluation.maxInlinedSegmentSize.bytes: expected a size from one byte (room for one id) up to 1MiB, such as \"64KiB\"";
-    const KIND: &str = "server.inProcessEvaluation: expected a boolean or an object";
-    let cases: [(&str, &str, Vec<String>); 14] = [
-        (
-            "events",
-            "  collector: {maxEvents: -1}",
-            vec!["server.collector.maxEvents: expected zero (the default) or more".into()],
-        ),
-        (
-            "events as text",
-            "  collector: {maxEvents: lots}",
-            vec![r"yaml: server.collector.maxEvents: expected an integer".into()],
-        ),
-        (
-            "body as number",
-            "  collector: {maxBodySize: 100}",
-            vec![r#"yaml: server.collector.maxBodySize: invalid size: write it as a string such as "64KiB""#.into()],
-        ),
-        (
-            "string",
-            "  inProcessEvaluation: yes please",
-            vec![KIND.into()],
-        ),
-        ("number", "  inProcessEvaluation: 1", vec![KIND.into()]),
-        (
-            "sequence",
-            "  inProcessEvaluation: [true]",
-            vec!["server.inProcessEvaluation: expected struct".into()],
-        ),
-        (
-            "ids low",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0}}",
-            vec![IDS.into()],
-        ),
-        (
-            "ids high",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 10001}}",
-            vec![IDS.into()],
-        ),
-        (
-            "bytes high",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {bytes: 2MiB}}",
-            vec![BYTES.into()],
-        ),
-        (
-            "bytes zero",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {bytes: 0B}}",
-            vec![BYTES.into()],
-        ),
-        (
-            "flag bytes",
-            "  inProcessEvaluation: {maxInlinedFlagBytes: 5MiB}",
-            vec![FLAG.into()],
-        ),
-        (
-            "set bytes",
-            "  inProcessEvaluation: {maxInlinedFlagSetBytes: 65MiB}",
-            vec![SET.into()],
-        ),
-        (
-            "set bytes as number",
-            "  inProcessEvaluation: {maxInlinedFlagSetBytes: 100}",
-            vec![r#"yaml: server.inProcessEvaluation.maxInlinedFlagSetBytes: invalid size: write it as a string such as "64KiB""#.into()],
-        ),
-        (
-            "unknown bound",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {count: 5}}",
-            vec![UNKNOWN_BOUND.into()],
-        ),
-    ];
-    for (name, server, want) in cases {
-        assert_eq!(refusals(server), want, "{name}");
-    }
+fn yaml(path: &str, reason: &str) -> Vec<String> {
+    vec![format!("yaml: server.{path}: {reason}")]
 }
 
-/// The words of semaphore for a value that does not read, as its loader tells them.
-#[test]
-fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
-    const BOOL: &str = "expected a boolean";
-    const STRING: &str = "expected a string";
-    const LIST: &str = "invalid YAML: expected a list";
-    const MAPPING: &str = "invalid YAML: expected a mapping";
-    const TEXT: &str = "invalid duration: write it as a string such as \"10s\"";
-    const DELAY: &str = "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)";
-    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
-    const SIZE: &str =
-        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
-    for (server, path, reason) in [
-        (
-            "streams: {sse: {enabled: 1}}",
-            "server.streams.sse.enabled",
-            BOOL,
-        ),
-        (
-            "streams: {sse: {enabled: \"true\"}}",
-            "server.streams.sse.enabled",
-            BOOL,
-        ),
-        (
-            "streams: {websocket: {enabled: [1]}}",
-            "server.streams.websocket.enabled",
-            BOOL,
-        ),
-        (
-            "inProcessEvaluation: {enabled: 1}",
-            "server.inProcessEvaluation.enabled",
-            BOOL,
-        ),
-        (
-            "streams: {reconnectMin: 5}",
-            "server.streams.reconnectMin",
-            TEXT,
-        ),
-        (
-            "streams: {reconnectMax: [1]}",
-            "server.streams.reconnectMax",
-            TEXT,
-        ),
-        (
-            "streams: {reconnectMin: abc}",
-            "server.streams.reconnectMin",
-            DELAY,
-        ),
-        (
-            "streams: {reconnectMax: -1s}",
-            "server.streams.reconnectMax",
-            DELAY,
-        ),
-        (
-            "collector: {maxBodySize: true}",
-            "server.collector.maxBodySize",
-            UNTEXT,
-        ),
-        (
-            "collector: {maxBodySize: abc}",
-            "server.collector.maxBodySize",
-            SIZE,
-        ),
-        (
-            "collector: {maxBodySize: \"0.5B\"}",
-            "server.collector.maxBodySize",
-            SIZE,
-        ),
-        (
-            "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
-            "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
-            SIZE,
-        ),
-        (
-            "streams: {sse: {publicUrl: 1}}",
-            "server.streams.sse.publicUrl",
-            STRING,
-        ),
-        (
-            "streams: {allowedOrigins: [1]}",
-            "server.streams.allowedOrigins[0]",
-            STRING,
-        ),
-        (
-            "streams: {allowedOrigins: a}",
-            "server.streams.allowedOrigins",
-            LIST,
-        ),
-        ("streams: 3", "server.streams", MAPPING),
-        ("collector: 3", "server.collector", MAPPING),
-        (
-            "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
-            "server.inProcessEvaluation.maxInlinedSegmentSize",
-            MAPPING,
-        ),
-    ] {
-        let want = vec![format!("yaml: {path}: {reason}")];
-        assert_eq!(refusals(&format!("  {server}")), want, "{server}");
-    }
+fn lines(all: &[&str]) -> Vec<String> {
+    all.iter().map(|&text| text.to_owned()).collect()
 }
 
-/// A size that is not applied here is refused where semaphore refuses it.
-#[test]
-fn the_size_in_flight_that_is_not_applied_is_still_checked() {
-    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
-    const SIZE: &str =
-        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
-    for (value, reason) in [
-        ("banana", SIZE),
-        ("100", UNTEXT),
-        ("-1", UNTEXT),
-        ("-1MiB", SIZE),
-        ("\"0.5B\"", SIZE),
-        ("1PiB", SIZE),
-        ("9000000TiB", SIZE),
-    ] {
-        let server = format!("  collector: {{maxInFlightSize: {value}}}");
-        let want = vec![format!("yaml: server.collector.maxInFlightSize: {reason}")];
-        assert_eq!(refusals(&server), want, "{value}");
-    }
+/// The paths and texts of semaphore; every fault of the file at once, in the order of the file.
+#[rstest]
+#[case::cap(
+    "streams: {sse: {enabled: true}, maxConnections: -1}",
+    line("server.streams.maxConnections", "expected zero (no cap) or more")
+)]
+#[case::per_key(
+    "streams: {sse: {enabled: true}, maxConnectionsPerKey: -1}",
+    line(
+        "server.streams.maxConnectionsPerKey",
+        "expected zero (no limit) or more"
+    )
+)]
+#[case::anonymous(
+    "streams: {sse: {enabled: true}, maxAnonymousConnections: -1}",
+    line(
+        "server.streams.maxAnonymousConnections",
+        "expected zero (no limit) or more"
+    )
+)]
+#[case::window("streams: {sse: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}", lines(&[WINDOW]))]
+#[case::one_stream_off("streams: {sse: {enabled: false}, websocket: {enabled: true}, reconnectMin: 20s, reconnectMax: 5s}", lines(&[WINDOW]))]
+#[case::both_off("streams: {sse: {enabled: false}, websocket: {enabled: false}, reconnectMin: 20s, reconnectMax: 5s, maxConnections: -1, allowedOrigins: [x]}", vec![])]
+#[case::end_too_long(
+    "streams: {sse: {enabled: true}, reconnectMax: 11m}",
+    line("server.streams.reconnectMax", "expected at most 10m0s")
+)]
+#[case::no_hint("streams: {sse: {enabled: true}, reconnectMax: 0s}", vec![])]
+#[case::delay(
+    "streams: {sse: {inactivityDelaySec: -1}}",
+    line(
+        "server.streams.sse.inactivityDelaySec",
+        "expected zero or more seconds"
+    )
+)]
+#[case::unknown_key(
+    "streams: {sse: {enabled: true}, maxConnection: 5}",
+    yaml("streams.maxConnection", "unknown key: \"maxConnection\"")
+)]
+#[case::cap_as_text(
+    "streams: {sse: {enabled: true}, maxConnections: \"5\"}",
+    yaml("streams.maxConnections", "expected an integer")
+)]
+#[case::sse_as_text("streams: {sse: {enabled: yes}}", yaml("streams.sse.enabled", BOOL))]
+#[case::an_unquoted_date(
+    "streams: {sse: {enabled: 2030-01-01}}",
+    yaml("streams.sse.enabled", BOOL)
+)]
+#[case::reconnect_min_as_a_number(
+    "streams: {reconnectMin: 5}",
+    yaml(
+        "streams.reconnectMin",
+        "invalid duration: write it as a string such as \"10s\""
+    )
+)]
+#[case::reconnect_min_no_duration(
+    "streams: {reconnectMin: abc}",
+    yaml("streams.reconnectMin", DELAY)
+)]
+#[case::reconnect_max_negative("streams: {reconnectMax: -1s}", yaml("streams.reconnectMax", DELAY))]
+#[case::public_url_as_a_number(
+    "streams: {sse: {publicUrl: 1}}",
+    yaml("streams.sse.publicUrl", "expected a string")
+)]
+#[case::an_origin_as_a_number(
+    "streams: {allowedOrigins: [1]}",
+    yaml("streams.allowedOrigins[0]", "expected a string")
+)]
+#[case::origins_as_text(
+    "streams: {allowedOrigins: a}",
+    yaml("streams.allowedOrigins", "invalid YAML: expected a list")
+)]
+#[case::streams_as_a_number("streams: 3", yaml("streams", "invalid YAML: expected a mapping"))]
+#[case::scheme("streams: {sse: {enabled: true, publicUrl: \"ftp://f.example.com\"}}", lines(&[BAD_URL]))]
+#[case::query(
+    "streams: {sse: {enabled: true, publicUrl: \"https://f.example.com/?a=b\"}}",
+    line(URL, "a query or a fragment is not allowed")
+)]
+#[case::an_empty_fragment(
+    "streams: {sse: {enabled: true, publicUrl: \"http://h#\"}}",
+    line(URL, "a query or a fragment is not allowed")
+)]
+#[case::sse_off(
+    "streams: {sse: {enabled: false, publicUrl: \"https://f.example.com\"}}",
+    line(
+        URL,
+        "must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl"
+    )
+)]
+// a URL is one that the `url` library takes
+#[case::an_open_bracket("streams: {sse: {enabled: true, publicUrl: \"http://[::1\"}}", lines(&[BAD_URL]))]
+#[case::no_scheme("streams: {sse: {enabled: true, publicUrl: \"localhost:9000\"}}", lines(&[BAD_URL]))]
+#[case::a_zone_id("streams: {sse: {enabled: true, publicUrl: \"http://[fe80::1%25en0]:80\"}}", lines(&[BAD_URL]))]
+#[case::a_percent_path("streams: {sse: {enabled: true, publicUrl: \"http://h/%zz\"}}", vec![])]
+#[case::braces_in_the_host("streams: {sse: {enabled: true, publicUrl: \"http://{host}:9000\"}}", vec![])]
+#[case::events(
+    "collector: {maxEvents: -1}",
+    line("server.collector.maxEvents", "expected zero (the default) or more")
+)]
+#[case::events_as_text(
+    "collector: {maxEvents: lots}",
+    yaml("collector.maxEvents", "expected an integer")
+)]
+#[case::body_as_number("collector: {maxBodySize: 100}", yaml("collector.maxBodySize", UNTEXT))]
+#[case::body_size_no_size("collector: {maxBodySize: abc}", yaml("collector.maxBodySize", SIZE))]
+#[case::in_flight_no_size(
+    "collector: {maxInFlightSize: banana}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::in_flight_a_number(
+    "collector: {maxInFlightSize: 100}",
+    yaml("collector.maxInFlightSize", UNTEXT)
+)]
+#[case::in_flight_negative(
+    "collector: {maxInFlightSize: -1MiB}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::in_flight_past_the_range(
+    "collector: {maxInFlightSize: 9000000TiB}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::string("inProcessEvaluation: yes please", lines(&[KIND]))]
+#[case::sequence(
+    "inProcessEvaluation: [true]",
+    line("server.inProcessEvaluation", "expected struct")
+)]
+#[case::in_process_enabled_as_a_number(
+    "inProcessEvaluation: {enabled: 1}",
+    yaml("inProcessEvaluation.enabled", BOOL)
+)]
+#[case::ids_low("inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0}}", lines(&[IDS]))]
+#[case::ids_high("inProcessEvaluation: {maxInlinedSegmentSize: {ids: 10001}}", lines(&[IDS]))]
+#[case::bytes_high("inProcessEvaluation: {maxInlinedSegmentSize: {bytes: 2MiB}}", lines(&[BYTES]))]
+#[case::bytes_zero("inProcessEvaluation: {maxInlinedSegmentSize: {bytes: 0B}}", lines(&[BYTES]))]
+#[case::flag_bytes(
+    "inProcessEvaluation: {maxInlinedFlagBytes: 5MiB}",
+    line(
+        "server.inProcessEvaluation.maxInlinedFlagBytes",
+        "expected a size from one byte up to 4MiB, such as \"256KiB\""
+    )
+)]
+#[case::set_bytes(
+    "inProcessEvaluation: {maxInlinedFlagSetBytes: 65MiB}",
+    line(
+        "server.inProcessEvaluation.maxInlinedFlagSetBytes",
+        "expected a size from one byte up to 64MiB, such as \"8MiB\""
+    )
+)]
+#[case::unknown_bound(
+    "inProcessEvaluation: {maxInlinedSegmentSize: {count: 5}}",
+    yaml(
+        "inProcessEvaluation.maxInlinedSegmentSize.count",
+        "unknown key: \"count\""
+    )
+)]
+#[case::blocks_in_the_order_of_the_file("collector: {banana: 1}\n  streams:\n    allowedOrigins: [1, ~]\n    zzq: 2\n  inProcessEvaluation: yes please", lines(&[
+    "yaml: server.collector.banana: unknown key: \"banana\"",
+    "yaml: server.streams.allowedOrigins[0]: expected a string",
+    "yaml: server.streams.allowedOrigins[1]: required value missing: empty list entry",
+    "yaml: server.streams.zzq: unknown key: \"zzq\"",
+    KIND,
+]))]
+#[case::a_merge_key_and_a_key_that_is_no_string("streams: {<<: 1, 1: 2}", lines(&[
+    "yaml: server.streams.<<: unknown key: \"<<\"",
+    "yaml: server.streams.1: unknown key: \"1\"",
+]))]
+#[case::keys_that_are_no_scalars_with_another_fault("streams: {sse: {enabled: 1}, ? {a: b} : 1, ? [c] : 2}", lines(&[
+    "yaml: server.streams.sse.enabled: expected a boolean",
+    "yaml: server.streams.: unknown key: \"\"",
+    &format!("yaml: server.streams.: {TWICE}"),
+]))]
+#[case::a_block_and_a_bound_written_twice("inProcessEvaluation: {maxInlinedSegmentSize: {ids: 1, ids: 2}}\n  inProcessEvaluation: true", lines(&[
+    &format!("yaml: server.inProcessEvaluation.maxInlinedSegmentSize.ids: {TWICE}"),
+    &format!("yaml: server.inProcessEvaluation: {TWICE}"),
+]))]
+#[case::a_list_for_in_process_and_a_fault_after_it("inProcessEvaluation: [~]\n  collector: {maxEvents: nope}", lines(&[
+    "server.inProcessEvaluation: expected struct",
+    "yaml: server.collector.maxEvents: expected an integer",
+]))]
+#[case::over_the_default_end("streams: {sse: {enabled: true}, reconnectMin: 20s}", lines(&[WINDOW]))]
+#[case::reconnect_min_as_an_unquoted_date(
+    "streams: {reconnectMin: 2030-01-01}",
+    yaml(
+        "streams.reconnectMin",
+        "invalid duration: write it as a string such as \"10s\""
+    )
+)]
+#[case::max_body_size_as_an_unquoted_date(
+    "collector: {maxBodySize: 2030-01-01}",
+    yaml("collector.maxBodySize", UNTEXT)
+)]
+#[case::sse_enabled_as_a_number("streams: {sse: {enabled: 1}}", yaml("streams.sse.enabled", BOOL))]
+#[case::sse_enabled_as_text(
+    "streams: {sse: {enabled: \"true\"}}",
+    yaml("streams.sse.enabled", BOOL)
+)]
+#[case::websocket_enabled_as_a_list(
+    "streams: {websocket: {enabled: [1]}}",
+    yaml("streams.websocket.enabled", BOOL)
+)]
+#[case::reconnect_max_as_a_list(
+    "streams: {reconnectMax: [1]}",
+    yaml(
+        "streams.reconnectMax",
+        "invalid duration: write it as a string such as \"10s\""
+    )
+)]
+#[case::body_size_as_a_bool(
+    "collector: {maxBodySize: true}",
+    yaml("collector.maxBodySize", UNTEXT)
+)]
+#[case::body_size_a_fraction_of_a_byte(
+    "collector: {maxBodySize: \"0.5B\"}",
+    yaml("collector.maxBodySize", SIZE)
+)]
+#[case::segment_bytes_no_size(
+    "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
+    yaml("inProcessEvaluation.maxInlinedSegmentSize.bytes", SIZE)
+)]
+#[case::collector_as_a_number(
+    "collector: 3",
+    yaml("collector", "invalid YAML: expected a mapping")
+)]
+#[case::segment_size_as_a_number(
+    "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
+    yaml(
+        "inProcessEvaluation.maxInlinedSegmentSize",
+        "invalid YAML: expected a mapping"
+    )
+)]
+#[case::number("inProcessEvaluation: 1", lines(&[KIND]))]
+#[case::set_bytes_as_number(
+    "inProcessEvaluation: {maxInlinedFlagSetBytes: 100}",
+    yaml("inProcessEvaluation.maxInlinedFlagSetBytes", UNTEXT)
+)]
+#[case::in_flight_negative_number(
+    "collector: {maxInFlightSize: -1}",
+    yaml("collector.maxInFlightSize", UNTEXT)
+)]
+#[case::in_flight_a_fraction_of_a_byte(
+    "collector: {maxInFlightSize: \"0.5B\"}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::in_flight_petabytes(
+    "collector: {maxInFlightSize: 1PiB}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::two_bad_values("streams: {sse: {enabled: 1}, maxConnections: a}", lines(&["yaml: server.streams.sse.enabled: expected a boolean", "yaml: server.streams.maxConnections: expected an integer"]))]
+#[case::a_key_that_is_no_scalar("streams: {sse: {enabled: true}, ? [a] : 1}", lines(&["yaml: server.streams.: unknown key: \"\""]))]
+#[case::a_list_for_the_block_with_two_shapes(
+    "inProcessEvaluation: []",
+    line("server.inProcessEvaluation", "expected struct")
+)]
+#[case::a_key_written_twice("streams: {sse: {enabled: true}, sse: {enabled: false}}", lines(&[&format!("yaml: server.streams.sse: {TWICE}")]))]
+#[case::the_collector_tagged_null("collector: !!null {banana: 1}", vec![])]
+#[case::url_no_address_in_brackets("streams: {sse: {enabled: true, publicUrl: \"http://[x]\"}}", lines(&[BAD_URL]))]
+#[case::a_percent_host("streams: {sse: {enabled: true, publicUrl: \"http://%zz\"}}", lines(&[BAD_URL]))]
+#[case::url_a_port_alone("streams: {sse: {enabled: true, publicUrl: \"https://:80\"}}", lines(&[BAD_URL]))]
+#[case::url_no_host("streams: {sse: {enabled: true, publicUrl: \"https://\"}}", lines(&[BAD_URL]))]
+#[case::url_another_scheme("streams: {sse: {enabled: true, publicUrl: \"ftp://h\"}}", lines(&[BAD_URL]))]
+#[case::a_space_in_the_host("streams: {sse: {enabled: true, publicUrl: \"http://h a\"}}", lines(&[BAD_URL]))]
+#[case::a_bare_ipv6_address("streams: {sse: {enabled: true, publicUrl: \"http://::1:9000\"}}", lines(&[BAD_URL]))]
+#[case::upper_case_and_a_port("streams: {sse: {enabled: true, publicUrl: \"HTTPS://Flags.Example.com:443/base/\"}}", vec![])]
+#[case::an_ipv6_address_and_a_path("streams: {sse: {enabled: true, publicUrl: \"http://[fd00::1]:9000/path\"}}", vec![])]
+#[case::url_a_query(
+    "streams: {sse: {enabled: true, publicUrl: \"http://h?a=b\"}}",
+    line(URL, "a query or a fragment is not allowed")
+)]
+// a mapping tagged null is unset in every block
+#[case::the_streams_tagged_null("streams: !!null {banana: 1}", vec![])]
+#[case::the_segment_size_tagged_null("inProcessEvaluation: {maxInlinedSegmentSize: !!null {banana: 1}}", vec![])]
+fn a_server_block_is_refused_with_the_path_and_text_of_semaphore(
+    #[case] server: &str,
+    #[case] want: Vec<String>,
+) {
+    assert_eq!(refusals(&format!("  {server}")), want);
 }
 
-/// The walker of semaphore tells every fault of the file at once, in the order of the file.
-#[test]
-fn every_value_that_does_not_read_is_told_at_once() {
-    const TWICE: &str = "duplicate name: key written twice";
-    for (name, server, want) in [
-        (
-            "two bad values",
-            "  streams: {sse: {enabled: 1}, maxConnections: a}",
-            vec![
-                "server.streams.sse.enabled: expected a boolean".to_owned(),
-                "server.streams.maxConnections: expected an integer".to_owned(),
-            ],
-        ),
-        (
-            "blocks in the order of the file, lists by entry",
-            "  collector: {banana: 1}\n  streams:\n    allowedOrigins: [1, ~]\n    zzq: 2\n  inProcessEvaluation: yes please",
-            vec![
-                "server.collector.banana: unknown key: \"banana\"".to_owned(),
-                "server.streams.allowedOrigins[0]: expected a string".to_owned(),
-                "server.streams.allowedOrigins[1]: required value missing: empty list entry"
-                    .to_owned(),
-                "server.streams.zzq: unknown key: \"zzq\"".to_owned(),
-                "server.inProcessEvaluation: expected a boolean or an object".to_owned(),
-            ],
-        ),
-        (
-            "a merge key and a key that is no string",
-            "  streams: {<<: 1, 1: 2}",
-            vec![
-                "server.streams.<<: unknown key: \"<<\"".to_owned(),
-                "server.streams.1: unknown key: \"1\"".to_owned(),
-            ],
-        ),
-        (
-            "a key that is no scalar",
-            "  streams: {sse: {enabled: true}, ? [a] : 1}",
-            vec!["server.streams.: unknown key: \"\"".to_owned()],
-        ),
-        (
-            "keys that are no scalars, with another fault",
-            "  streams: {sse: {enabled: 1}, ? {a: b} : 1, ? [c] : 2}",
-            vec![
-                "server.streams.sse.enabled: expected a boolean".to_owned(),
-                "server.streams.: unknown key: \"\"".to_owned(),
-                format!("server.streams.: {TWICE}"),
-            ],
-        ),
-        (
-            "a list for the block with two shapes",
-            "  inProcessEvaluation: []",
-            vec!["server.inProcessEvaluation: expected struct".to_owned()],
-        ),
-        (
-            "a key written twice",
-            "  streams: {sse: {enabled: true}, sse: {enabled: false}}",
-            vec![format!("server.streams.sse: {TWICE}")],
-        ),
-        (
-            "a block and a bound written twice",
-            "  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 1, ids: 2}}\n  inProcessEvaluation: true",
-            vec![
-                format!("server.inProcessEvaluation.maxInlinedSegmentSize.ids: {TWICE}"),
-                format!("server.inProcessEvaluation: {TWICE}"),
-            ],
-        ),
-    ] {
-        let got: Vec<String> = refusals(server)
-            .iter()
-            .map(|line| line.trim_start_matches("yaml: ").to_owned())
-            .collect();
-        assert_eq!(got, want, "{name}");
-    }
+const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
+
+fn refused(what: &str) -> Vec<String> {
+    vec![format!("server.streams.allowedOrigins: entry {what}")]
 }
 
-#[test]
-fn an_allowed_origin_is_an_origin_as_a_browser_sends_it() {
-    const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
-    let entry = |text: &str| {
-        refusals(&format!(
-            "  streams: {{sse: {{enabled: true}}, allowedOrigins: [{text}]}}"
-        ))
-    };
-    let refused = |what: &str| vec![format!("server.streams.allowedOrigins: entry {what}")];
-    for good in [
-        "\"*\"",
-        "\"HTTPS://App.Example.com:8443\", \"http://[::1]:8080\", \"http://localhost\"",
-    ] {
-        assert_eq!(entry(good), Vec::<String>::new(), "{good}");
-    }
-    // quoted as Go's `%q` quotes it
-    let control = format!(r#"1 "http://a\x01\u00a0b": {FORM}"#);
-    assert_eq!(entry("\"http://a\\x01\\u00a0b\""), refused(&control));
-    for (origin, reason) in [
-        ("https://a.example.com/", "no trailing slash: "),
-        ("https://a.example.com/app", "no path, query or fragment: "),
-        ("https://a.example.com?x=1", "no path, query or fragment: "),
-        ("https://a.example.com#top", "no path, query or fragment: "),
-        ("a.example.com", ""),
-        ("ftp://a.example.com", ""),
-        ("https://", ""),
-        ("https://:80", ""),
-        ("https://a.example.com:http", ""),
-        ("https://a:80:90", ""),
-        ("https://a|b", ""),
-        ("https://[zz]", ""),
-        ("", ""),
-        ("*.example.com", ""),
-    ] {
-        let want = refused(&format!("1 {origin:?}: {reason}{FORM}"));
-        assert_eq!(entry(&format!("{origin:?}")), want, "{origin}");
-    }
-    assert_eq!(
-        entry("\"https://ok.example.com\", \"nope\""),
-        refused(&format!("2 \"nope\": {FORM}")),
-        "the place of the bad entry"
-    );
-    let secret = STANDARD.decode(ORIGIN_WITH_CREDENTIALS).expect("base64");
-    let secret = String::from_utf8(secret).expect("utf-8");
-    assert_eq!(
-        entry(&format!("{secret:?}")),
-        refused(&format!("1 (not shown): {FORM}")),
-        "credentials are not echoed"
-    );
+fn refused_at_1(origin: &str, reason: &str) -> Vec<String> {
+    refused(&format!("1 {origin:?}: {reason}{FORM}"))
+}
+
+fn decoded(text: &str) -> String {
+    String::from_utf8(STANDARD.decode(text).expect("base64")).expect("utf-8")
+}
+
+#[rstest]
+#[case::a_star("\"*\"".to_owned(), Vec::new())]
+#[case::several_origins(
+    "\"HTTPS://App.Example.com:8443\", \"http://[::1]:8080\", \"http://localhost\"".to_owned(),
+    Vec::new()
+)]
+// quoted as Go's `%q` quotes it
+#[case::a_control_character(
+    "\"http://a\\x01\\u00a0b\"".to_owned(),
+    refused(&format!(r#"1 "http://a\x01\u00a0b": {FORM}"#))
+)]
+#[case::a_trailing_slash(format!("{:?}", "https://a.example.com/"), refused_at_1("https://a.example.com/", "no trailing slash: "))]
+#[case::a_path(format!("{:?}", "https://a.example.com/app"), refused_at_1("https://a.example.com/app", "no path, query or fragment: "))]
+#[case::a_query(format!("{:?}", "https://a.example.com?x=1"), refused_at_1("https://a.example.com?x=1", "no path, query or fragment: "))]
+#[case::a_fragment(format!("{:?}", "https://a.example.com#top"), refused_at_1("https://a.example.com#top", "no path, query or fragment: "))]
+#[case::no_scheme(format!("{:?}", "a.example.com"), refused_at_1("a.example.com", ""))]
+#[case::another_scheme(format!("{:?}", "ftp://a.example.com"), refused_at_1("ftp://a.example.com", ""))]
+#[case::a_port_alone(format!("{:?}", "https://:80"), refused_at_1("https://:80", ""))]
+#[case::a_port_that_is_no_number(format!("{:?}", "https://a.example.com:http"), refused_at_1("https://a.example.com:http", ""))]
+#[case::a_bar_in_the_host(format!("{:?}", "https://a|b"), refused_at_1("https://a|b", ""))]
+#[case::no_address_in_brackets(format!("{:?}", "https://[zz]"), refused_at_1("https://[zz]", ""))]
+#[case::an_empty_text(format!("{:?}", ""), refused_at_1("", ""))]
+#[case::no_slashes(format!("{:?}", "HTTPS:h:443"), refused_at_1("HTTPS:h:443", ""))]
+#[case::a_leading_space(format!("{:?}", " https://h"), refused_at_1(" https://h", ""))]
+#[case::an_empty_query(format!("{:?}", "https://h?"), refused_at_1("https://h?", "no path, query or fragment: "))]
+#[case::no_host(format!("{:?}", "https://"), refused_at_1("https://", ""))]
+#[case::two_ports(format!("{:?}", "https://a:80:90"), refused_at_1("https://a:80:90", ""))]
+#[case::a_wildcard_host(format!("{:?}", "*.example.com"), refused_at_1("*.example.com", ""))]
+#[case::one_slash(format!("{:?}", "https:/h"), refused_at_1("https:/h", ""))]
+#[case::a_trailing_space(format!("{:?}", "https://h "), refused_at_1("https://h ", ""))]
+#[case::a_dot_path(format!("{:?}", "https://h/."), refused_at_1("https://h/.", "no path, query or fragment: "))]
+#[case::an_empty_fragment(format!("{:?}", "https://h#"), refused_at_1("https://h#", "no path, query or fragment: "))]
+#[case::a_trailing_slash_after_a_host(format!("{:?}", "https://h/"), refused_at_1("https://h/", "no trailing slash: "))]
+#[case::the_place_of_the_bad_entry(
+    "\"https://ok.example.com\", \"nope\"".to_owned(),
+    refused(&format!("2 \"nope\": {FORM}"))
+)]
+#[case::credentials_are_not_echoed(
+    format!("{:?}", decoded(ORIGIN_WITH_CREDENTIALS)),
+    refused(&format!("1 (not shown): {FORM}"))
+)]
+fn an_allowed_origin_is_an_origin_as_a_browser_sends_it(
+    #[case] text: String,
+    #[case] want: Vec<String>,
+) {
+    let got = refusals(&format!(
+        "  streams: {{sse: {{enabled: true}}, allowedOrigins: [{text}]}}"
+    ));
+    assert_eq!(got, want);
 }
 
 #[derive(Debug, PartialEq)]
@@ -503,76 +450,49 @@ fn limits(server: &str) -> Result<Limits, ConfigError> {
     })
 }
 
-#[test]
-fn the_defaults_and_the_given_values() {
-    let defaults = || Limits {
+const fn defaults() -> Limits {
+    Limits {
         on: (false, false),
         streams: [Some(10_000), Some(5_000), Some(2_500)],
         window: (Duration::from_secs(1), Duration::from_secs(15)),
         in_process: (false, [1000, 65_536, 262_144, 8_388_608]),
         collector: (16_777_216, 20_000),
-    };
-    let shares = |streams| Limits {
+    }
+}
+
+fn shares(streams: [Option<u64>; 3]) -> Limits {
+    Limits {
         streams,
         ..defaults()
-    };
-    let cases = [
-        ("nothing", "  hideBanner: false", defaults()),
-        (
-            "null blocks",
-            "  streams:\n  collector:\n  inProcessEvaluation:",
-            defaults(),
-        ),
-        (
-            "zero is the default of the collector",
-            "  collector: {maxBodySize: 0B, maxEvents: 0, maxInFlightSize: 0B}",
-            defaults(),
-        ),
-        (
-            "no cap, no share",
-            "  streams: {maxConnections: 0}",
-            shares([None, None, None]),
-        ),
-        (
-            "a share is at least one",
-            "  streams: {maxConnections: 1}",
-            shares([Some(1), Some(1), Some(1)]),
-        ),
-        (
-            "given shares",
-            "  streams: {maxConnections: 500, maxConnectionsPerKey: 0, maxAnonymousConnections: 7}",
-            shares([Some(500), None, Some(7)]),
-        ),
-        (
-            "true",
-            "  inProcessEvaluation: true",
-            Limits {
+    }
+}
+
+#[rstest]
+#[case::nothing("  hideBanner: false", defaults())]
+#[case::null_blocks("  streams:\n  collector:\n  inProcessEvaluation:", defaults())]
+#[case::zero_is_the_default_of_the_collector(
+    "  collector: {maxBodySize: 0B, maxEvents: 0, maxInFlightSize: 0B}",
+    defaults()
+)]
+#[case::no_cap_no_share("  streams: {maxConnections: 0}", shares([None, None, None]))]
+#[case::a_share_is_at_least_one("  streams: {maxConnections: 1}", shares([Some(1), Some(1), Some(1)]))]
+#[case::given_shares("  streams: {maxConnections: 500, maxConnectionsPerKey: 0, maxAnonymousConnections: 7}", shares([Some(500), None, Some(7)]))]
+#[case::in_process_true("  inProcessEvaluation: true", Limits {
                 in_process: (true, [1000, 65_536, 262_144, 8_388_608]),
                 ..defaults()
-            },
-        ),
-        (
-            "an object",
-            "  inProcessEvaluation: {enabled: true, maxInlinedSegmentSize: {ids: 5, bytes: 1KiB}, maxInlinedFlagBytes: 4MiB, maxInlinedFlagSetBytes: 64MiB}",
-            Limits {
+            })]
+#[case::an_object("  inProcessEvaluation: {enabled: true, maxInlinedSegmentSize: {ids: 5, bytes: 1KiB}, maxInlinedFlagBytes: 4MiB, maxInlinedFlagSetBytes: 64MiB}", Limits {
                 in_process: (true, [5, 1024, 4_194_304, 67_108_864]),
                 ..defaults()
-            },
-        ),
-        (
-            "all given",
-            "  streams: {websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
-            Limits {
+            })]
+#[case::all_given("  streams: {websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}", Limits {
                 on: (false, true),
                 window: (Duration::from_secs(2), Duration::from_secs(30)),
                 collector: (33_554_432, 5),
                 ..defaults()
-            },
-        ),
-    ];
-    for (name, server, want) in cases {
-        assert_eq!(limits(server).unwrap(), want, "{name}");
-    }
+            })]
+fn the_defaults_and_the_given_values(#[case] server: &str, #[case] want: Limits) {
+    assert_eq!(limits(server).unwrap(), want);
 }
 
 #[test]
@@ -590,36 +510,31 @@ fn the_keys_of_the_streams_are_applied() {
 }
 
 /// semaphore `bytesize.go`: a size written as non-zero that is no whole byte is refused, not taken as the default.
-#[test]
-fn a_size_below_one_byte_is_refused() {
-    let cases = [
-        "  collector: {maxBodySize: 0.0001KiB}",
-        "  collector: {maxBodySize: 0.0000001MiB}",
-        "  inProcessEvaluation: {maxInlinedFlagBytes: 0.0001KiB}",
-    ];
-    for server in cases {
-        let got = read(server).err().map(|err| err.to_string());
-        assert!(
-            got.as_deref()
-                .is_some_and(|text| text.contains("invalid size: the size is below one byte")),
-            "{server}: {got:?}"
-        );
-    }
+#[rstest]
+#[case::max_body_size_in_kib("  collector: {maxBodySize: 0.0001KiB}")]
+#[case::max_body_size_in_mib("  collector: {maxBodySize: 0.0000001MiB}")]
+#[case::max_inlined_flag_bytes("  inProcessEvaluation: {maxInlinedFlagBytes: 0.0001KiB}")]
+fn a_size_below_one_byte_is_refused(#[case] server: &str) {
+    let got = read(server).err().map(|err| err.to_string());
+    assert!(
+        got.as_deref()
+            .is_some_and(|text| text.contains("invalid size: the size is below one byte")),
+        "{got:?}"
+    );
 }
 
 /// `http://a\<user>:<password>@h`: the library ends the host at the backslash, so the password would be part of the path.
 const BACKSLASH_CREDENTIALS: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
 
+fn quoted_backslash_url() -> String {
+    let url = String::from_utf8(STANDARD.decode(BACKSLASH_CREDENTIALS).unwrap()).unwrap();
+    format!("'{url}'")
+}
+
 // review of pull request 288: a user written `DOMAIN\name` must not slip past the credentials rule
 #[test]
 fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_setting() {
-    let url = String::from_utf8(STANDARD.decode(BACKSLASH_CREDENTIALS).unwrap()).unwrap();
-    let url = format!("'{url}'");
-    let s3 = |settings: &str| {
-        format!(
-            "  apiAddress: \":1031\"\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}"
-        )
-    };
+    let url = quoted_backslash_url();
     let server = format!("  streams: {{sse: {{enabled: true, publicUrl: {url}}}}}");
     assert_eq!(
         refusals(&server),
@@ -627,26 +542,23 @@ fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_
     );
     let server = format!("  streams: {{sse: {{enabled: true}}, allowedOrigins: [{url}]}}");
     assert_eq!(refusals(&server).len(), 1, "allowedOrigins");
-    for (path, settings) in [
-        ("connections.s.endpoint", format!("endpoint: {url}")),
-        (
-            "connections.s.credentials.stsEndpoint",
-            format!("credentials: {{type: assumeRole, roleArn: a, stsEndpoint: {url}}}"),
-        ),
-    ] {
-        let file = format!(
-            "version: 2\n{}\n",
-            s3(&settings).replace("  apiAddress: \":1031\"\n", "")
-        );
-        let got = semaffore_testhelpers::bootstrap(&file)
-            .err()
-            .map(|err| err.to_string());
-        assert_eq!(
-            got,
-            Some(format!("{path}: expected an http or https URL")),
-            "{path}"
-        );
-    }
+}
+
+#[rstest]
+#[case::the_endpoint("connections.s.endpoint", "endpoint: URL")]
+#[case::the_sts_endpoint(
+    "connections.s.credentials.stsEndpoint",
+    "credentials: {type: assumeRole, roleArn: a, stsEndpoint: URL}"
+)]
+fn a_connection_url_with_a_backslash_is_refused(#[case] path: &str, #[case] settings: &str) {
+    let settings = settings.replace("URL", &quoted_backslash_url());
+    let file = format!(
+        "version: 2\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}\n"
+    );
+    let got = semaffore_testhelpers::bootstrap(&file)
+        .err()
+        .map(|err| err.to_string());
+    assert_eq!(got, Some(format!("{path}: expected an http or https URL")));
 }
 
 // what was judged is what is used: every setting holds the library's serialisation, never the text of the file
@@ -683,87 +595,6 @@ fn a_url_setting_holds_what_the_url_library_read() {
     );
 }
 
-#[test]
-fn an_unquoted_date_is_told_as_the_wrong_value_of_its_key() {
-    for (server, want) in [
-        (
-            "  streams: {sse: {enabled: 2030-01-01}}",
-            "server.streams.sse.enabled: expected a boolean",
-        ),
-        (
-            "  streams: {reconnectMin: 2030-01-01}",
-            "server.streams.reconnectMin: invalid duration: write it as a string such as \"10s\"",
-        ),
-        (
-            "  collector: {maxBodySize: 2030-01-01}",
-            "server.collector.maxBodySize: invalid size: write it as a string such as \"64KiB\"",
-        ),
-    ] {
-        let got: Vec<String> = refusals(server)
-            .iter()
-            .map(|line| line.trim_start_matches("yaml: ").to_owned())
-            .collect();
-        assert_eq!(got, [want], "{server}");
-    }
-}
-
-/// A URL is one that the `url` library takes; the rules after it (scheme, no user part) are of the settings.
-#[test]
-fn a_base_url_is_judged_by_the_url_library() {
-    const BAD: &str = "server.streams.sse.publicUrl: expected an http or https URL";
-    const QUERY: &str = "server.streams.sse.publicUrl: a query or a fragment is not allowed";
-    for (url, want) in [
-        ("http://[::1", Some(BAD)),
-        ("http://[x]", Some(BAD)),
-        ("http://%zz", Some(BAD)),
-        ("http://h/%zz", None),
-        ("https://:80", Some(BAD)),
-        ("https://", Some(BAD)),
-        ("ftp://h", Some(BAD)),
-        ("localhost:9000", Some(BAD)),
-        ("http://h a", Some(BAD)),
-        ("http://::1:9000", Some(BAD)),
-        ("http://[fe80::1%25en0]:80", Some(BAD)),
-        ("http://{host}:9000", None),
-        ("HTTPS://Flags.Example.com:443/base/", None),
-        ("http://[fd00::1]:9000/path", None),
-        ("http://h?a=b", Some(QUERY)),
-        ("http://h#", Some(QUERY)),
-    ] {
-        let server = format!("  streams: {{sse: {{enabled: true, publicUrl: \"{url}\"}}}}");
-        let want: Vec<String> = want.map(str::to_owned).into_iter().collect();
-        assert_eq!(refusals(&server), want, "{url}");
-    }
-}
-
-// the typed reading takes a mapping tagged null as unset, so the reading of the blocks does too
-#[test]
-fn a_mapping_tagged_null_is_unset_in_every_block() {
-    for server in [
-        "  streams: !!null {banana: 1}",
-        "  inProcessEvaluation: {maxInlinedSegmentSize: !!null {banana: 1}}",
-        "  collector: !!null {banana: 1}",
-    ] {
-        assert_eq!(refusals(server), Vec::<String>::new(), "{server}");
-    }
-    let file = format!(
-        "{}server: !!null {{streams: {{banana: 1}}}}\n",
-        HEAD.trim_end_matches("server:\n")
-    );
-    let got = semaffore_testhelpers::bootstrap(&file)
-        .err()
-        .map(|err| err.to_string());
-    assert_eq!(got, None);
-}
-
-#[test]
-fn a_list_for_in_process_evaluation_is_told_with_the_faults_after_it() {
-    let got = refusals("  inProcessEvaluation: [~]\n  collector: {maxEvents: nope}");
-    assert_eq!(got.len(), 2, "{got:?}");
-    assert_eq!(got[0], "server.inProcessEvaluation: expected struct");
-    assert!(got[1].contains("server.collector.maxEvents"), "{got:?}");
-}
-
 /// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
 #[test]
 fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
@@ -781,59 +612,14 @@ fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
     );
 }
 
-/// semaphore `originProblem` cuts the entry at `://` before any URL library reads it, so the forms that a parser
-/// would repair are refused.
 #[test]
-fn an_origin_that_semaphore_refuses_is_refused() {
-    const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
-    struct Case {
-        origin: &'static str,
-        problem: &'static str,
-    }
-    for Case { origin, problem } in [
-        Case {
-            origin: "HTTPS:h:443",
-            problem: "",
-        },
-        Case {
-            origin: " https://h",
-            problem: "",
-        },
-        Case {
-            origin: "https:/h",
-            problem: "",
-        },
-        Case {
-            origin: "https://h ",
-            problem: "",
-        },
-        Case {
-            origin: "https://h/.",
-            problem: "no path, query or fragment: ",
-        },
-        Case {
-            origin: "https://h?",
-            problem: "no path, query or fragment: ",
-        },
-        Case {
-            origin: "https://h#",
-            problem: "no path, query or fragment: ",
-        },
-        Case {
-            origin: "https://h/",
-            problem: "no trailing slash: ",
-        },
-    ] {
-        let file = format!(
-            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{sse: {{enabled: true}}, allowedOrigins: [\"{origin}\"]}}\n"
-        );
-        let got = semaffore_testhelpers::bootstrap(&file)
-            .err()
-            .map(|error| error.to_string());
-        let want = format!("entry 1 \"{origin}\": {problem}{FORM}");
-        assert!(
-            got.as_deref().is_some_and(|got| got.contains(&want)),
-            "{origin}: {got:?}"
-        );
-    }
+fn a_server_block_tagged_null_is_unset() {
+    let file = format!(
+        "{}server: !!null {{streams: {{banana: 1}}}}\n",
+        HEAD.trim_end_matches("server:\n")
+    );
+    let got = semaffore_testhelpers::bootstrap(&file)
+        .err()
+        .map(|err| err.to_string());
+    assert_eq!(got, None);
 }
