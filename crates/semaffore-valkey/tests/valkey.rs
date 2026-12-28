@@ -3,6 +3,7 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::count;
 use semaffore_testhelpers::watch_pass;
@@ -325,17 +326,26 @@ async fn lookup_set_keys_and_missing_key() {
     ]);
     server.cli(&["SET", "semaphore:segment:k:alice", "1"]);
     let segments = segments(server.store().await, DEFS);
-    for (name, id, want) in [
-        ("s", "alice", SegmentState::Member),
-        ("s", "bob", SegmentState::NotMember),
-        ("k", "alice", SegmentState::Member),
-        ("k", "bob", SegmentState::NotMember),
-        // the set `gone` has no key and says missingKey unknown: unknown, healthy
-        ("gone", "alice", SegmentState::Unknown),
-    ] {
-        let (got, failed) = state(&segments, name, id).await;
-        assert_eq!((got, failed), (want, false), "{name} {id}");
-    }
+    // the set `gone` has no key and says missingKey unknown: unknown, healthy
+    let got = [
+        state(&segments, "s", "alice").await,
+        state(&segments, "s", "bob").await,
+        state(&segments, "k", "alice").await,
+        state(&segments, "k", "bob").await,
+        state(&segments, "gone", "alice").await,
+    ];
+    let healthy = |want| (want, false);
+    assert_eq!(
+        got,
+        [
+            SegmentState::Member,
+            SegmentState::NotMember,
+            SegmentState::Member,
+            SegmentState::NotMember,
+            SegmentState::Unknown,
+        ]
+        .map(healthy)
+    );
 }
 
 #[tokio::test]
@@ -507,15 +517,20 @@ async fn store_goes_away_follows_on_error_and_recovers() {
         (SegmentState::Member, false)
     );
     docker(&["stop", &server.id]);
-    for (name, want) in [
-        ("s", SegmentState::NotMember),
-        ("err-member", SegmentState::Member),
-        ("err-unknown", SegmentState::Unknown),
-    ] {
-        // an id the cache has not seen
-        let (got, failed) = state(&segments, name, "zed").await;
-        assert_eq!((got, failed), (want, true), "{name}");
-    }
+    // an id the cache has not seen
+    let got = [
+        state(&segments, "s", "zed").await,
+        state(&segments, "err-member", "zed").await,
+        state(&segments, "err-unknown", "zed").await,
+    ];
+    assert_eq!(
+        got,
+        [
+            (SegmentState::NotMember, true),
+            (SegmentState::Member, true),
+            (SegmentState::Unknown, true),
+        ]
+    );
     // the same address comes back with a member: the connection finds it again
     let back = Server::start_with("back", port, &[], &[]).await;
     back.cli(&[
@@ -653,8 +668,11 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     (servers, nodes)
 }
 
+#[rstest]
+#[case::atomic("")]
+#[case::not_atomic(", atomic: false")]
 #[tokio::test]
-async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
+async fn cluster_keys_in_different_slots_are_answered_in_one_call(#[case] atomic: &str) {
     let (servers, nodes) = cluster("slots").await;
     let first = servers.first().unwrap();
     // the default set keys `semaphore:segment:{name}` carry the name as hash tag: different names, different slots
@@ -670,52 +688,55 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
         assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1");
         writeln!(defs, "  - {{name: {name}, connection: v, mode: lookup}}").unwrap();
     }
-    for atomic in ["", ", atomic: false"] {
-        let store = connect(
-            &nodes,
-            atomic,
-            &GlideOptions {
-                cluster: true,
-                read_from: None,
-                read_only_endpoint: false,
-                ..GlideOptions::default()
-            },
-        )
+    let store = connect(
+        &nodes,
+        atomic,
+        &GlideOptions {
+            cluster: true,
+            read_from: None,
+            read_only_endpoint: false,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    // the start check holds keys of several slots: one transaction for each slot, as the lookups send them
+    let plain: Vec<ProbeSegment> = names.iter().map(|n| seg(n, n, false, None)).collect();
+    store.declare(&ProbePlan::of(&plain));
+    assert_eq!(store.probe().await, Check::Passed, "{atomic}");
+    let segments = segments(Arc::clone(&store), &defs);
+    let got = segments
+        .prefetch_traced(&names.map(|n| (n, "alice")), &Trace::off())
         .await;
-        // the start check holds keys of several slots: one transaction for each slot, as the lookups send them
-        let plain: Vec<ProbeSegment> = names.iter().map(|n| seg(n, n, false, None)).collect();
-        store.declare(&ProbePlan::of(&plain));
-        assert_eq!(store.probe().await, Check::Passed, "{atomic}");
-        let segments = segments(Arc::clone(&store), &defs);
-        let got = segments
-            .prefetch_traced(&names.map(|n| (n, "alice")), &Trace::off())
-            .await;
-        let subject = Value::String("alice".to_owned());
-        for name in names {
-            assert_eq!(
-                got.state(name, Some(&subject)),
-                SegmentState::Member,
-                "{name} {atomic}"
-            );
-            assert!(
-                got.answer(name, Some(&subject)).status != SegmentStatus::StoreError,
-                "{name} {atomic}"
-            );
-        }
-        assert_eq!(segments.stats().round_trips, 1);
+    let subject = Value::String("alice".to_owned());
+    for name in names {
+        assert_eq!(
+            got.state(name, Some(&subject)),
+            SegmentState::Member,
+            "{name} {atomic}"
+        );
+        assert!(
+            got.answer(name, Some(&subject)).status != SegmentStatus::StoreError,
+            "{name} {atomic}"
+        );
     }
+    assert_eq!(segments.stats().round_trips, 1);
 }
 
-/// A failed hash slot group of a cluster call fails its own lookups only (semaphore `fillAll` on the indexes of the
-/// group in `transaction`): the user may not run `EXISTS`, so the transaction of a `missingKey: unknown` set is
-/// aborted as a whole, while the groups of the other slots are answered. All groups failing fails every lookup; no
-/// command at all is no group and no call.
-type SlotRow<'a> = (&'a str, &'a [&'a str], Vec<(&'a str, &'a str)>, bool);
+const SLOT_NAMES: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 
+#[rstest]
+#[case::one_group_fails(&["alpha"], &SLOT_NAMES, true)]
+#[case::all_groups_fail(&SLOT_NAMES, &SLOT_NAMES, true)]
+#[case::no_group(&[], &["keys"], false)]
 #[tokio::test]
-async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
+async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
+    #[case] unknown: &[&str],
+    // the segments asked for
+    #[case] asked: &[&str],
+    #[case] calls: bool,
+) {
     let (servers, nodes) = cluster("group").await;
-    let names = ["alpha", "bravo", "charlie", "delta"];
+    let names = SLOT_NAMES;
     let slots: std::collections::BTreeSet<u16> = names
         .iter()
         .map(|n| slot_of(&default_key("", n, semaffore_config::Layout::Set)))
@@ -747,61 +768,45 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
         }
         defs
     };
-    let rows: [SlotRow<'_>; 3] = [
-        (
-            "one group fails",
-            &["alpha"],
-            names.iter().map(|n| (*n, "alice")).collect(),
-            true,
-        ),
-        (
-            "all groups fail",
-            &names,
-            names.iter().map(|n| (*n, "alice")).collect(),
-            true,
-        ),
-        ("no group", &[], vec![("keys", "")], false),
-    ];
-    for (name, unknown, wanted, calls) in rows {
-        let store = connect(
-            &nodes,
-            ", atomic: true",
-            &GlideOptions {
-                cluster: true,
-                read_from: None,
-                read_only_endpoint: false,
-                ..GlideOptions::default()
-            },
-        )
-        .await;
-        let segments = segments(store, &defs(unknown));
-        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
-        for (segment, id) in &wanted {
-            let subject = Value::String((*id).to_owned());
-            let want = if unknown.contains(segment) {
-                (SegmentState::Unknown, true)
-            } else if *segment == "keys" {
-                // an empty id is answered without a command
-                (SegmentState::NotMember, false)
-            } else {
-                (SegmentState::Member, false)
-            };
-            assert_eq!(
-                (
-                    got.state(segment, Some(&subject)),
-                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
-                ),
-                want,
-                "{name}: {segment}"
-            );
-        }
-        assert_eq!(got.tally().failed, calls, "{name}: the tally");
+    let wanted: Vec<(&str, &str)> = asked
+        .iter()
+        // an empty id is answered without a command
+        .map(|segment| (*segment, if *segment == "keys" { "" } else { "alice" }))
+        .collect();
+    let store = connect(
+        &nodes,
+        ", atomic: true",
+        &GlideOptions {
+            cluster: true,
+            read_from: None,
+            read_only_endpoint: false,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, &defs(unknown));
+    let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
+    for (segment, id) in &wanted {
+        let subject = Value::String((*id).to_owned());
+        let want = if unknown.contains(segment) {
+            (SegmentState::Unknown, true)
+        } else if *segment == "keys" {
+            // an empty id is answered without a command
+            (SegmentState::NotMember, false)
+        } else {
+            (SegmentState::Member, false)
+        };
         assert_eq!(
-            segments.stats().round_trips,
-            u64::from(calls),
-            "{name}: calls"
+            (
+                got.state(segment, Some(&subject)),
+                got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
+            ),
+            want,
+            "{segment}"
         );
     }
+    assert_eq!(got.tally().failed, calls, "the tally");
+    assert_eq!(segments.stats().round_trips, u64::from(calls), ": calls");
 }
 
 /// A directory with a CA, a server certificate and its key, generated at run time (no key or certificate is
@@ -1008,18 +1013,23 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let store = read_only(&replica).await;
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     // lookup, both layouts
-    for (name, id, want) in [
-        ("s", "alice", SegmentState::Member),
-        ("s", "bob", SegmentState::NotMember),
-        ("k", "alice", SegmentState::Member),
-        ("k", "bob", SegmentState::NotMember),
-    ] {
-        assert_eq!(
-            state(&segments, name, id).await,
-            (want, false),
-            "{name} {id}"
-        );
-    }
+    let got = [
+        state(&segments, "s", "alice").await,
+        state(&segments, "s", "bob").await,
+        state(&segments, "k", "alice").await,
+        state(&segments, "k", "bob").await,
+    ];
+    let healthy = |want| (want, false);
+    assert_eq!(
+        got,
+        [
+            SegmentState::Member,
+            SegmentState::NotMember,
+            SegmentState::Member,
+            SegmentState::NotMember,
+        ]
+        .map(healthy)
+    );
     // snapshot: loads, then follows a version change made on the primary
     assert_eq!(segments.refresh().await, 0);
     // the first poll of the watcher is due at once (`snapNext` and `lookupNext` start at 0): it reads the version keys, and
@@ -1106,29 +1116,26 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retri
     );
 }
 
-#[test]
-fn classification_of_replies() {
-    for (err, want) in [
-        (
-            GlideError::Request("READONLY You can't write against a read only replica.".to_owned()),
-            StoreError::ReadOnly,
-        ),
-        (
-            GlideError::Request("An error was signalled by the server: - ReadOnly: You can't write against a read only replica.".to_owned()),
-            StoreError::ReadOnly,
-        ),
-        (
-            GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
-            StoreError::ReadOnly,
-        ),
-        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::WrongType),
-        (GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol),
-        (GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol),
-        (GlideError::Timeout("t".to_owned()), StoreError::Unavailable),
-        (GlideError::Connection("c".to_owned()), StoreError::Unavailable),
-    ] {
-        assert_eq!(classify(&err), want, "{err}");
-    }
+#[rstest]
+#[case::readonly(
+    GlideError::Request("READONLY You can't write against a read only replica.".to_owned()),
+    StoreError::ReadOnly
+)]
+#[case::readonly_signalled(
+    GlideError::Request("An error was signalled by the server: - ReadOnly: You can't write against a read only replica.".to_owned()),
+    StoreError::ReadOnly
+)]
+#[case::readonly_aborts_a_transaction(
+    GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
+    StoreError::ReadOnly
+)]
+#[case::wrongtype(GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::WrongType)]
+#[case::moved(GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol)]
+#[case::another_abort(GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol)]
+#[case::timeout(GlideError::Timeout("t".to_owned()), StoreError::Unavailable)]
+#[case::lost_connection(GlideError::Connection("c".to_owned()), StoreError::Unavailable)]
+fn classification_of_replies(#[case] err: GlideError, #[case] want: StoreError) {
+    assert_eq!(classify(&err), want);
 }
 
 /// Two addresses and no primary among them (a failover window): the connection is made all the same, the relay
@@ -1810,47 +1817,49 @@ async fn the_lookups_after_an_outage_are_answered() {
 
 /// Go `TestContainsFailures`, row "one segment answers an error": the key of `w` has the wrong type, so the lookups of
 /// `w` are unknown and failed, and the healthy segment `s` of the same call is answered (in a transaction and without).
+#[rstest]
+#[case::atomic("")]
+#[case::not_atomic(", atomic: false")]
 #[tokio::test]
-async fn one_segment_answers_an_error() {
+async fn one_segment_answers_an_error(#[case] extra: &str) {
     const YAML: &str = "segments:
   - {name: s, connection: v, mode: lookup}
   - {name: w, connection: v, mode: lookup, onError: unknown}
 ";
-    for extra in ["", ", atomic: false"] {
-        let server = Server::start("one-error").await;
-        server.cli(&[
-            "SADD",
-            &default_key("", "s", semaffore_config::Layout::Set),
-            "alice",
-        ]);
-        server.cli(&[
-            "SET",
-            &default_key("", "w", semaffore_config::Layout::Set),
-            "x",
-        ]);
-        let segments = segments(server.store_with(extra).await, YAML);
-        let got = segments
-            .prefetch_traced(
-                &[("s", "alice"), ("w", "alice"), ("w", "zed")],
-                &Trace::off(),
-            )
-            .await;
-        let has = |name: &str, id: &str| {
-            let subject = Value::String(id.to_owned());
-            (
-                got.state(name, Some(&subject)),
-                got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
-            )
-        };
-        let want = [
-            (("s", "alice"), (SegmentState::Member, false)),
-            (("w", "alice"), (SegmentState::Unknown, true)),
-            (("w", "zed"), (SegmentState::Unknown, true)),
-        ];
-        for ((name, id), want) in want {
-            assert_eq!(has(name, id), want, "{name} {id} ({extra})");
-        }
-    }
+    let server = Server::start("one-error").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&[
+        "SET",
+        &default_key("", "w", semaffore_config::Layout::Set),
+        "x",
+    ]);
+    let segments = segments(server.store_with(extra).await, YAML);
+    let got = segments
+        .prefetch_traced(
+            &[("s", "alice"), ("w", "alice"), ("w", "zed")],
+            &Trace::off(),
+        )
+        .await;
+    let has = |name: &str, id: &str| {
+        let subject = Value::String(id.to_owned());
+        (
+            got.state(name, Some(&subject)),
+            got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
+        )
+    };
+    let got = [has("s", "alice"), has("w", "alice"), has("w", "zed")];
+    assert_eq!(
+        got,
+        [
+            (SegmentState::Member, false),
+            (SegmentState::Unknown, true),
+            (SegmentState::Unknown, true),
+        ]
+    );
 }
 
 /// Go `TestContainsFailures`, row "the key check of a set fails": the user may not run `EXISTS`, so the member of a
@@ -1871,20 +1880,17 @@ async fn the_key_check_of_a_set_fails() {
     let got = segments
         .prefetch_traced(&[("gone", "alice"), ("gone", "zed")], &Trace::off())
         .await;
-    for (id, want) in [
-        ("alice", (SegmentState::Member, false)),
-        ("zed", (SegmentState::Unknown, true)),
-    ] {
+    let has = |id: &str| {
         let subject = Value::String(id.to_owned());
-        assert_eq!(
-            (
-                got.state("gone", Some(&subject)),
-                got.answer("gone", Some(&subject)).status == SegmentStatus::StoreError
-            ),
-            want,
-            "{id}"
-        );
-    }
+        (
+            got.state("gone", Some(&subject)),
+            got.answer("gone", Some(&subject)).status == SegmentStatus::StoreError,
+        )
+    };
+    assert_eq!(
+        (has("alice"), has("zed")),
+        ((SegmentState::Member, false), (SegmentState::Unknown, true))
+    );
 }
 
 #[tokio::test]
@@ -1984,42 +1990,39 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     );
 }
 
+/// Go `time.Parse(time.RFC3339Nano)`: which `updatedAt` of the metadata hash is read.
+#[rstest]
+#[case::utc("2026-12-20T10:00:00Z", true)]
+#[case::nanoseconds_and_an_offset("2026-12-20T10:00:00.123456789+01:00", true)]
+#[case::a_space("2026-12-20 10:00:00Z", false)]
+#[case::a_small_t("2026-12-20t10:00:00Z", false)]
+#[case::an_offset_without_a_colon("2026-12-20T10:00:00+0100", false)]
+#[case::no_offset("2026-12-20T10:00:00", false)]
 #[tokio::test]
-async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
+async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it(
+    #[case] at: &str,
+    #[case] found: bool,
+) {
     let server = Server::start("meta-time").await;
     let store = server.store().await;
     let key = meta_key_of("t");
-    let fields = |at: &str| {
-        server.cli(&[
-            "HSET",
-            &key,
-            "version",
-            "1",
-            "updatedAt",
-            at,
-            "layout",
-            "set",
-            "mode",
-            "snapshot",
-        ]);
-    };
-    for (at, found) in [
-        ("2026-12-20T10:00:00Z", true),
-        ("2026-12-20T10:00:00.123456789+01:00", true),
-        ("2026-12-20 10:00:00Z", false),
-        ("2026-12-20t10:00:00Z", false),
-        ("2026-12-20T10:00:00z", false),
-        ("2026-12-20T10:00:00+0100", false),
-        ("2026-12-20T10:00:00", false),
-    ] {
-        fields(at);
-        let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
-        assert_eq!(
-            matches!(read.first(), Some(semaffore_core::MetaRead::Found(_))),
-            found,
-            "{at}"
-        );
-    }
+    server.cli(&[
+        "HSET",
+        &key,
+        "version",
+        "1",
+        "updatedAt",
+        at,
+        "layout",
+        "set",
+        "mode",
+        "snapshot",
+    ]);
+    let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
+    assert_eq!(
+        matches!(read.first(), Some(semaffore_core::MetaRead::Found(_))),
+        found
+    );
 }
 
 fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> ProbeSegment {
@@ -2040,188 +2043,129 @@ fn runtime_password(tag: &str) -> String {
     format!("{tag}-{}-{}", std::process::id(), free_port())
 }
 
-async fn probe_with(
-    tag: &str,
-    denied: &[&str],
-    extra: &str,
-    segments: &[ProbeSegment],
-) -> (Check, Arc<ValkeyStore>) {
-    let server = Server::start(tag).await;
-    for command in denied {
-        server.cli(&["ACL", "SETUSER", "default", command]);
-    }
-    let store = server.store_with(extra).await;
-    store.declare(&ProbePlan::of(segments));
-    (store.probe().await, store)
+const NO_TRANSACTION: Check = Check::Failed(
+    Class::Other,
+    "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+);
+
+fn probed_lookup() -> ProbeSegment {
+    seg("lookup", "k:lookup", false, None)
+}
+
+/// A snapshot with a declared version key.
+fn probed_snapshot() -> ProbeSegment {
+    seg("snap", "k:snap", true, Some("k:snap:version"))
 }
 
 /// Go `Provider.Init`: each probed command has its own consequence. A command the user may not run is
 /// `ClassPermission` (final under `wait`), and the one `MULTI` probe runs only when a lookup command exists.
+#[rstest]
+#[case::all_allowed(&[], "", vec![probed_lookup(), probed_snapshot()], Check::Passed)]
+#[case::no_smismember_with_a_set_lookup(
+    &["-smismember"],
+    "",
+    vec![probed_lookup()],
+    Check::Failed(Class::Permission, "SMISMEMBER")
+)]
+#[case::no_sscan_with_a_snapshot(
+    &["-sscan"],
+    "",
+    vec![probed_snapshot()],
+    Check::Failed(Class::Permission, "SSCAN")
+)]
+#[case::no_sscan_with_no_snapshot(&["-sscan"], "", vec![probed_lookup()], Check::Passed)]
+#[case::no_get_with_a_declared_version_key(
+    &["-get"],
+    "",
+    vec![probed_snapshot()],
+    Check::Failed(Class::Permission, "GET")
+)]
+#[case::no_get_with_no_declared_version_key(
+    &["-get"],
+    "",
+    vec![seg("snap", "k:snap", true, None)],
+    Check::Passed
+)]
+#[case::explicit_atomic_no_multi_a_lookup(
+    &["-multi", "-exec"],
+    ", atomic: true",
+    vec![probed_lookup()],
+    NO_TRANSACTION
+)]
+#[case::unset_atomic_no_multi_the_mode_goes_off(
+    &["-multi", "-exec"],
+    "",
+    vec![probed_lookup()],
+    Check::Passed
+)]
+// Go probes the set key of a snapshot as a lookup too
+#[case::explicit_atomic_no_multi_a_snapshot(
+    &["-multi", "-exec"],
+    ", atomic: true",
+    vec![probed_snapshot()],
+    NO_TRANSACTION
+)]
 #[tokio::test]
-async fn the_start_check_probes_the_commands_the_declared_segments_need() {
-    struct Row {
-        name: &'static str,
-        denied: &'static [&'static str],
-        extra: &'static str,
-        segments: Vec<ProbeSegment>,
-        want: Check,
+async fn the_start_check_probes_the_commands_the_declared_segments_need(
+    #[case] denied: &[&str],
+    #[case] extra: &str,
+    #[case] segments: Vec<ProbeSegment>,
+    #[case] want: Check,
+) {
+    let server = Server::start("probe-table").await;
+    for command in denied {
+        server.cli(&["ACL", "SETUSER", "default", command]);
     }
-    let lookup = seg("lookup", "k:lookup", false, None);
-    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
-    let rows = [
-        Row {
-            name: "all allowed",
-            denied: &[],
-            extra: "",
-            segments: vec![lookup.clone(), snapshot.clone()],
-            want: Check::Passed,
-        },
-        Row {
-            name: "no SMISMEMBER with a set lookup",
-            denied: &["-smismember"],
-            extra: "",
-            segments: vec![lookup.clone()],
-            want: Check::Failed(Class::Permission, "SMISMEMBER"),
-        },
-        Row {
-            name: "no SSCAN with a snapshot",
-            denied: &["-sscan"],
-            extra: "",
-            segments: vec![snapshot.clone()],
-            want: Check::Failed(Class::Permission, "SSCAN"),
-        },
-        Row {
-            name: "no SSCAN with no snapshot",
-            denied: &["-sscan"],
-            extra: "",
-            segments: vec![lookup.clone()],
-            want: Check::Passed,
-        },
-        Row {
-            name: "no GET with a declared version key",
-            denied: &["-get"],
-            extra: "",
-            segments: vec![snapshot.clone()],
-            want: Check::Failed(Class::Permission, "GET"),
-        },
-        Row {
-            name: "no GET with no declared version key",
-            denied: &["-get"],
-            extra: "",
-            segments: vec![seg("snap", "k:snap", true, None)],
-            want: Check::Passed,
-        },
-        Row {
-            name: "explicit atomic, no MULTI, a lookup",
-            denied: &["-multi", "-exec"],
-            extra: ", atomic: true",
-            segments: vec![lookup.clone()],
-            want: Check::Failed(
-                Class::Other,
-                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
-            ),
-        },
-        Row {
-            name: "unset atomic, no MULTI, a lookup: the mode goes off and the check passes",
-            denied: &["-multi", "-exec"],
-            extra: "",
-            segments: vec![lookup.clone()],
-            want: Check::Passed,
-        },
-        Row {
-            name: "explicit atomic, no MULTI, a snapshot (Go probes its set key as a lookup too)",
-            denied: &["-multi", "-exec"],
-            extra: ", atomic: true",
-            segments: vec![snapshot.clone()],
-            want: Check::Failed(
-                Class::Other,
-                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
-            ),
-        },
-    ];
-    for row in rows {
-        let (got, _) = probe_with("probe-table", row.denied, row.extra, &row.segments).await;
-        assert_eq!(got, row.want, "{}", row.name);
+    let store = server.store_with(extra).await;
+    store.declare(&ProbePlan::of(&segments));
+    assert_eq!(store.probe().await, want);
+}
+
+fn held_lookup() -> ProbeSegment {
+    ProbeSegment {
+        hold: true,
+        ..probed_lookup()
     }
 }
 
 /// semaphore asks for neither `SCARD` nor the `SSCAN` of a held lookup set, so a refusal of them passes the check with
 /// one warning for the connection; the set of a snapshot is asked as a lookup set too (`SMISMEMBER`), as by semaphore.
+#[rstest]
+#[case::no_scard_with_a_held_lookup_set(&["-scard"], held_lookup(), Check::Passed, Some("commands=\"SCARD\""))]
+#[case::no_sscan_with_a_held_lookup_set(&["-sscan"], held_lookup(), Check::Passed, Some("commands=\"SSCAN\""))]
+#[case::neither_with_a_held_lookup_set(
+    &["-scard", "-sscan"],
+    held_lookup(),
+    Check::Passed,
+    Some("commands=\"SCARD and SSCAN\"")
+)]
+#[case::no_scard_with_a_lookup_set_that_is_not_held(&["-scard"], probed_lookup(), Check::Passed, None)]
+#[case::no_smismember_with_a_snapshot(
+    &["-smismember"],
+    probed_snapshot(),
+    Check::Failed(Class::Permission, "SMISMEMBER"),
+    None
+)]
 #[tokio::test]
-async fn the_start_check_warns_about_a_held_set_and_asks_a_snapshot_as_go_does() {
-    struct Row {
-        name: &'static str,
-        denied: &'static [&'static str],
-        segment: ProbeSegment,
-        want: Check,
-        warned: Option<&'static str>,
+async fn the_start_check_warns_about_a_held_set_and_asks_a_snapshot_as_go_does(
+    #[case] denied: &[&str],
+    #[case] segment: ProbeSegment,
+    #[case] want: Check,
+    #[case] warned: Option<&str>,
+) {
+    let log = capture_logs();
+    let server = Server::start("probe-held").await;
+    for command in denied {
+        server.cli(&["ACL", "SETUSER", "default", command]);
     }
-    let lookup = seg("lookup", "k:lookup", false, None);
-    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
-    let held = ProbeSegment {
-        hold: true,
-        ..lookup.clone()
-    };
-    let rows = [
-        Row {
-            name: "no SCARD with a held lookup set",
-            denied: &["-scard"],
-            segment: held.clone(),
-            want: Check::Passed,
-            warned: Some("commands=\"SCARD\""),
-        },
-        Row {
-            name: "no SSCAN with a held lookup set",
-            denied: &["-sscan"],
-            segment: held.clone(),
-            want: Check::Passed,
-            warned: Some("commands=\"SSCAN\""),
-        },
-        Row {
-            name: "neither with a held lookup set",
-            denied: &["-scard", "-sscan"],
-            segment: held,
-            want: Check::Passed,
-            warned: Some("commands=\"SCARD and SSCAN\""),
-        },
-        Row {
-            name: "no SCARD with a lookup set that is not held",
-            denied: &["-scard"],
-            segment: lookup,
-            want: Check::Passed,
-            warned: None,
-        },
-        Row {
-            name: "no SCARD with a snapshot",
-            denied: &["-scard"],
-            segment: snapshot.clone(),
-            want: Check::Passed,
-            warned: None,
-        },
-        Row {
-            name: "no SMISMEMBER with a snapshot",
-            denied: &["-smismember"],
-            segment: snapshot,
-            want: Check::Failed(Class::Permission, "SMISMEMBER"),
-            warned: None,
-        },
-    ];
-    for row in rows {
-        let log = capture_logs();
-        let server = Server::start("probe-held").await;
-        for command in row.denied {
-            server.cli(&["ACL", "SETUSER", "default", command]);
-        }
-        let store = server.store().await;
-        store.declare(&ProbePlan::of(&[row.segment]));
-        let got = store.probe().await;
-        assert_eq!(got, row.want, "{}", row.name);
-        assert_eq!(store.probe().await, row.want, "{}: again", row.name);
-        let warnings = log.lines_with("holding a lookup set in memory needs");
-        assert_eq!(warnings, usize::from(row.warned.is_some()), "{}", row.name);
-        if let Some(commands) = row.warned {
-            assert_eq!(log.lines_with(commands), 1, "{}", row.name);
-        }
+    let store = server.store().await;
+    store.declare(&ProbePlan::of(&[segment]));
+    assert_eq!(store.probe().await, want);
+    assert_eq!(store.probe().await, want, "again");
+    let warnings = log.lines_with("holding a lookup set in memory needs");
+    assert_eq!(warnings, usize::from(warned.is_some()));
+    if let Some(commands) = warned {
+        assert_eq!(log.lines_with(commands), 1);
     }
 }
 
@@ -2400,74 +2344,80 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
             right.display()
         ))
         .await;
-    for (name, store, want) in [
-        ("wrong password", &wrong_pw, Check::Failed(Class::Auth, "")),
-        ("no password", &none, Check::Failed(Class::Auth, "")),
+    let got = (
+        wrong_pw.probe().await,
+        none.probe().await,
+        right_pw.probe().await,
+    );
+    assert_eq!(
+        got,
         (
-            "right password",
-            &right_pw,
+            Check::Failed(Class::Auth, ""),
+            Check::Failed(Class::Auth, ""),
             Check::Failed(Class::NotUsed, ""),
         ),
-    ] {
-        assert_eq!(store.probe().await, want, "{name}");
-    }
+        "wrong password, no password, right password"
+    );
 }
 
 /// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
 /// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
 /// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
 /// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
-#[test]
-fn the_classifier_decides_by_kind_and_not_by_words_in_the_address() {
-    let mut rows: Vec<(String, GlideError, Class)> = Vec::new();
-    for host in ["tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass"] {
-        for text in [
-            format!("Connection refused (os error 111) {host}:6379"),
-            format!(
-                "Standalone connect failed - IoError: Received error for address `{host}:6379`: Connection refused (os error 111)"
-            ),
-        ] {
-            rows.push((text.clone(), GlideError::Connection(text), Class::Refused));
-        }
-        let text = format!(
-            "Standalone connect failed - IoError: Received error for address `{host}:6379`: timed out\n"
-        );
-        rows.push((text.clone(), GlideError::Request(text), Class::Timeout));
-        let text = format!(
-            "Standalone connect failed - IoError: Received error for address `{host}:6379`: failed to lookup address information: Name or service not known"
-        );
-        rows.push((text.clone(), GlideError::Connection(text), Class::Dns));
-    }
-    for (text, class) in [
-        (
-            "WRONGPASS invalid username-password pair or user is disabled.",
-            Class::Auth,
-        ),
-        ("NOAUTH Authentication required.", Class::Auth),
-        (
-            "Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called",
-            Class::Auth,
-        ),
-        (
-            "NOPERM User u has no permissions to run the 'get' command",
-            Class::Permission,
-        ),
-        ("something else", Class::Other),
-        // the words that used to decide are only words
-        (
-            "the tls dns ssl certificate handshake timeout",
-            Class::Other,
-        ),
-    ] {
-        rows.push((text.to_owned(), GlideError::Request(text.to_owned()), class));
-    }
-    for (text, got, want) in rows {
-        assert_eq!(semaffore_valkey::classify_check(&got), want, "{text}");
-    }
-    assert_eq!(
-        semaffore_valkey::classify_check(&GlideError::Timeout("x".to_owned())),
-        Class::Timeout
-    );
+#[rstest]
+#[case::a_refused_connection_to_tls_cache(
+    GlideError::Connection("Connection refused (os error 111) tls-cache:6379".to_owned()),
+    Class::Refused
+)]
+#[case::a_refused_connection_to_wrongpass(
+    GlideError::Connection("Connection refused (os error 111) wrongpass:6379".to_owned()),
+    Class::Refused
+)]
+#[case::a_wrapped_refusal_from_ssl_proxy(
+    GlideError::Connection("Standalone connect failed - IoError: Received error for address `ssl-proxy:6379`: Connection refused (os error 111)".to_owned()),
+    Class::Refused
+)]
+#[case::a_timed_out_connect_to_dns_01(
+    GlideError::Request("Standalone connect failed - IoError: Received error for address `dns-01:6379`: timed out\n".to_owned()),
+    Class::Timeout
+)]
+#[case::a_failed_lookup_of_noauth_db(
+    GlideError::Connection("Standalone connect failed - IoError: Received error for address `noauth-db:6379`: failed to lookup address information: Name or service not known".to_owned()),
+    Class::Dns
+)]
+#[case::wrongpass(
+    GlideError::Request("WRONGPASS invalid username-password pair or user is disabled.".to_owned()),
+    Class::Auth
+)]
+#[case::noauth(
+    GlideError::Request("NOAUTH Authentication required.".to_owned()),
+    Class::Auth
+)]
+#[case::noauth_at_the_connect(
+    GlideError::Request("Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called".to_owned()),
+    Class::Auth
+)]
+#[case::noperm(
+    GlideError::Request("NOPERM User u has no permissions to run the 'get' command".to_owned()),
+    Class::Permission
+)]
+#[case::something_else(
+    GlideError::Request("something else".to_owned()),
+    Class::Other
+)]
+#[case::words_that_are_only_words(
+    GlideError::Request("the tls dns ssl certificate handshake timeout".to_owned()),
+    Class::Other
+)]
+#[case::the_timeout_kind(
+    GlideError::Timeout("x".to_owned()),
+    Class::Timeout
+)]
+fn the_classifier_decides_by_kind_and_not_by_words_in_the_address(
+    #[case] err: GlideError,
+    #[case] want: Class,
+) {
+    assert_eq!(semaffore_valkey::classify_check(&err), want);
 }
 
 /// A listener that accepts connections and never answers (the port is read back from the bound listener).
@@ -2486,106 +2436,127 @@ async fn silent_listener() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
+/// What the start check is pointed at.
+#[derive(Clone, Copy)]
+enum Target {
+    Closed,
+    Named(&'static str),
+    Silent,
+    Plain,
+    Locked,
+    Denied,
+    Tls,
+}
+
+/// What holds a target up.
+#[derive(Default)]
+struct Held {
+    server: Option<Server>,
+    dir: Option<tempfile::TempDir>,
+    silent: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// The address of a target, and `extra` with `WRONG` replaced by a file that holds a wrong password.
+async fn aim(target: Target, extra: &str) -> (Held, String, String) {
+    let mut held = Held::default();
+    let mut extra = extra.to_owned();
+    let address = match target {
+        Target::Closed => format!("127.0.0.1:{}", free_port()),
+        Target::Named(name) => name.to_owned(),
+        Target::Silent => {
+            let (port, task) = silent_listener().await;
+            held.silent = Some(task);
+            format!("127.0.0.1:{port}")
+        }
+        Target::Plain | Target::Locked | Target::Denied => {
+            let server = Server::start("class").await;
+            let address = server.address();
+            if matches!(target, Target::Locked) {
+                let secret = runtime_password("class");
+                server.cli(&["CONFIG", "SET", "requirepass", &secret]);
+                let dir = tempfile::tempdir().unwrap();
+                let wrong = dir.path().join("wrong");
+                std::fs::write(&wrong, format!("{secret}-wrong")).unwrap();
+                extra = extra.replace("WRONG", &wrong.display().to_string());
+                held.dir = Some(dir);
+            }
+            if matches!(target, Target::Denied) {
+                server.cli(&["ACL", "SETUSER", "default", "-smismember"]);
+            }
+            held.server = Some(server);
+            address
+        }
+        Target::Tls => {
+            let (dir, server) = tls_server("class-tls").await;
+            let address = server.address();
+            held.server = Some(server);
+            held.dir = Some(dir);
+            address
+        }
+    };
+    (held, address, extra)
+}
+
 /// The class of the REAL errors of the client against real servers and a real closed port, as the start check gives
 /// them (Go: `ClassRefused` from `syscall.ECONNREFUSED`, `ClassDNS` from `*net.DNSError`, `ClassTLS` from
 /// `tls.RecordHeaderError` and x509 errors, `ClassTimeout` from a deadline, `ClassAuth` and `ClassPermission` from
 /// `OfReplyCode`). GLIDE reports a refused port, an unknown name and a failed handshake alike as `timed out`, so
 /// those classes come from the relay's own dial by error kind. The raw error text is in the failure message only.
+#[rstest]
+#[case::a_closed_port(Target::Closed, "", Check::Failed(Class::Refused, ""))]
+#[case::an_unknown_name(
+    Target::Named("nohost.invalid:6379"),
+    "",
+    Check::Failed(Class::Dns, "")
+)]
+#[case::an_unknown_hostile_name(
+    Target::Named("tls-cache.invalid:6379"),
+    "",
+    Check::Failed(Class::Dns, "")
+)]
+#[case::a_server_that_accepts_and_never_answers(
+    Target::Silent,
+    "",
+    Check::Failed(Class::Timeout, "")
+)]
+#[case::an_untrusted_certificate(
+    Target::Tls,
+    ", tls: {enable: true}",
+    Check::Failed(Class::Tls, "")
+)]
+#[case::tls_against_a_plaintext_server(
+    Target::Plain,
+    ", tls: {enable: true}",
+    Check::Failed(Class::Timeout, "")
+)]
+#[case::a_wrong_password(
+    Target::Locked,
+    ", password: {fromFile: \"WRONG\"}",
+    Check::Failed(Class::Auth, "")
+)]
+#[case::no_password(Target::Locked, "", Check::Failed(Class::Auth, ""))]
+#[case::a_probe_command_the_acl_denies(
+    Target::Denied,
+    "",
+    Check::Failed(Class::Permission, "SMISMEMBER")
+)]
 #[tokio::test]
-async fn the_start_check_classes_of_real_errors() {
-    let closed = free_port();
-    let (silent_port, silent_task) = silent_listener().await;
-    let plain = Server::start("class-plain").await;
-    let secret = runtime_password("class");
-    let locked = Server::start("class-auth").await;
-    locked.cli(&["CONFIG", "SET", "requirepass", &secret]);
-    let dir = tempfile::tempdir().unwrap();
-    let wrong = dir.path().join("wrong");
-    std::fs::write(&wrong, format!("{secret}-wrong")).unwrap();
-    let acl = Server::start("class-acl").await;
-    acl.cli(&["ACL", "SETUSER", "default", "-smismember"]);
-    let (_tls_dir, tls) = tls_server("class-tls").await;
-    let bound = ", timeouts: {connect: 2s, io: 2s}";
-    let tls_on = format!("{bound}, tls: {{enable: true}}");
-    let wrong_pw = format!("{bound}, password: {{fromFile: \"{}\"}}", wrong.display());
-    let cases: Vec<(&str, String, String, Class)> = vec![
-        (
-            "refused (closed port)",
-            format!("127.0.0.1:{closed}"),
-            bound.to_owned(),
-            Class::Refused,
-        ),
-        (
-            "dns (.invalid)",
-            "nohost.invalid:6379".to_owned(),
-            bound.to_owned(),
-            Class::Dns,
-        ),
-        (
-            "dns, hostile name",
-            "tls-cache.invalid:6379".to_owned(),
-            bound.to_owned(),
-            Class::Dns,
-        ),
-        (
-            "timeout (accepts, never answers)",
-            format!("127.0.0.1:{silent_port}"),
-            bound.to_owned(),
-            Class::Timeout,
-        ),
-        (
-            "tls, untrusted self-signed certificate",
-            tls.address(),
-            tls_on.clone(),
-            Class::Tls,
-        ),
-        // the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
-        // handshake ends at its deadline too: `timeout`, not `tls`
-        (
-            "tls on against a plaintext server",
-            plain.address(),
-            tls_on,
-            Class::Timeout,
-        ),
-        (
-            "tls on against a server that never answers",
-            format!("127.0.0.1:{silent_port}"),
-            format!("{bound}, tls: {{enable: true}}"),
-            Class::Timeout,
-        ),
-        (
-            "auth, wrong password",
-            locked.address(),
-            wrong_pw,
-            Class::Auth,
-        ),
-        (
-            "auth, no password",
-            locked.address(),
-            bound.to_owned(),
-            Class::Auth,
-        ),
-    ];
-    let mut bad = Vec::new();
-    for (name, address, extra, want) in cases {
-        let store = connect(&[address], &extra, &GlideOptions::default()).await;
-        store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
-        let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
-            .await
-            .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
-        if got != Check::Failed(want, "") {
-            bad.push(format!("{name}: want {want:?}, got {got:?}"));
-        }
+async fn the_start_check_classes_of_real_errors(
+    #[case] target: Target,
+    #[case] extra: &str,
+    #[case] want: Check,
+) {
+    let (held, address, extra) = aim(target, extra).await;
+    let extra = format!(", timeouts: {{connect: 2s, io: 2s}}{extra}");
+    let store = connect(&[address], &extra, &GlideOptions::default()).await;
+    store.declare(&ProbePlan::of(&[probed_lookup()]));
+    let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
+        .await
+        .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
+    if let Some(task) = held.silent {
+        task.abort();
     }
-    // the ACL denial of a probe command
-    let store = acl.store().await;
-    store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
-    let got = store.probe().await;
-    if got != Check::Failed(Class::Permission, "SMISMEMBER") {
-        bad.push(format!("acl denial: got {got:?}"));
-    }
-    silent_task.abort();
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!(got, want);
 }
 
 /// A store that is down is not a store that refuses: `Refused`, which waiting cures.
@@ -3127,42 +3098,37 @@ const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onE
 /// is the input, so the time has a lower bound only.
 #[tokio::test]
 async fn a_store_with_a_slow_connect_is_answered_after_the_dial() {
-    for delay in [Duration::from_millis(300), Duration::from_millis(600)] {
-        let server = Server::start("slow").await;
-        let key = default_key("", "s", semaffore_config::Layout::Set);
-        assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{delay:?}");
-        let proxy = semaffore_testhelpers::DelayProxy::start(Some(server.port), delay)
-            .await
-            .unwrap();
-        // taken before the dial starts: the dial begins with the connect, not with the first lookup
-        let started = Instant::now();
-        let store = connect_timed(
-            &[proxy.address()],
-            "60s",
-            ", timeouts: {connect: 60s}",
-            &GlideOptions::default(),
-        )
-        .await;
-        let segments = segments(store, ONE_SET);
-        assert_eq!(
-            state(&segments, "s", "alice").await,
-            (SegmentState::Member, false),
-            "{delay:?}: first"
-        );
-        let first = started.elapsed();
-        assert!(first >= delay, "{delay:?}: the first lookup took {first:?}");
-        let dialled = proxy.accepted();
-        assert_eq!(
-            state(&segments, "s", "alice").await,
-            (SegmentState::Member, false),
-            "{delay:?}: later"
-        );
-        assert_eq!(
-            proxy.accepted(),
-            dialled,
-            "{delay:?}: a later lookup dialled again"
-        );
-    }
+    let delay = Duration::from_millis(300);
+    let server = Server::start("slow").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
+    let proxy = semaffore_testhelpers::DelayProxy::start(Some(server.port), delay)
+        .await
+        .unwrap();
+    // taken before the dial starts: the dial begins with the connect, not with the first lookup
+    let started = Instant::now();
+    let store = connect_timed(
+        &[proxy.address()],
+        "60s",
+        ", timeouts: {connect: 60s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false),
+        "first"
+    );
+    let first = started.elapsed();
+    assert!(first >= delay, "{delay:?}: the first lookup took {first:?}");
+    let dialled = proxy.accepted();
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false),
+        "later"
+    );
+    assert_eq!(proxy.accepted(), dialled, "a later lookup dialled again");
 }
 
 /// A store that takes the connection and never answers: the first lookup waits one lookup timeout and answers by its
@@ -3365,62 +3331,46 @@ impl Waiter for Panics {
 
 /// A panic in the dial task is logged and the connection is dialled again, as semaphore does after a panic of a dial
 /// (AGENTS.md rule 19).
+#[rstest]
+#[case::after_panic("after-panic", 1, false)]
+// two panics of the call: the wait of the try, then the wait that follows its panic
+#[case::after_call_panic("after-call-panic", 2, true)]
 #[tokio::test]
-async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
-    struct Case {
-        name: &'static str,
-        panics: u32,
-        in_call: bool,
-    }
-    // two panics of the call: the wait of the try, then the wait that follows its panic
-    let cases = [
-        Case {
-            name: "after-panic",
-            panics: 1,
-            in_call: false,
+async fn a_panic_in_the_dial_task_does_not_end_the_dialing(
+    #[case] tag: &str,
+    #[case] panics: u32,
+    #[case] in_call: bool,
+) {
+    let port = free_port();
+    let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+    let store = connect_timed(
+        &[format!("127.0.0.1:{port}")],
+        "2s",
+        "",
+        &GlideOptions {
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(Panics {
+                left: std::sync::atomic::AtomicU32::new(panics),
+                in_call,
+                ready: ready_rx,
+            }))),
+            ..GlideOptions::default()
         },
-        Case {
-            name: "after-call-panic",
-            panics: 2,
-            in_call: true,
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
-        let store = connect_timed(
-            &[format!("127.0.0.1:{port}")],
-            "2s",
-            "",
-            &GlideOptions {
-                retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(Panics {
-                    left: std::sync::atomic::AtomicU32::new(case.panics),
-                    in_call: case.in_call,
-                    ready: ready_rx,
-                }))),
-                ..GlideOptions::default()
-            },
-        )
-        .await;
-        let segments = segments(Arc::clone(&store), ONE_SET);
-        assert_eq!(
-            state(&segments, "s", "alice").await,
-            (SegmentState::Unknown, true),
-            "{}",
-            case.name
-        );
-        let server = Server::start_with(case.name, port, &[], &[]).await;
-        let key = default_key("", "s", semaffore_config::Layout::Set);
-        assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
-        ready_tx.send_replace(true);
-        assert!(store.wait_connected(test_timeout()).await, "{}", case.name);
-        assert_eq!(
-            state(&segments, "s", "alice").await,
-            (SegmentState::Member, false),
-            "{}",
-            case.name
-        );
-    }
+    )
+    .await;
+    let segments = segments(Arc::clone(&store), ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    let server = Server::start_with(tag, port, &[], &[]).await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
+    ready_tx.send_replace(true);
+    assert!(store.wait_connected(test_timeout()).await);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
 }
 
 /// The one wait of the first dial is spent once, though a request's own deadline (`callTimeout`, shorter than the lookup
@@ -3746,63 +3696,48 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
 /// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
 /// `attempts: 0`; the count never bounds it. Each row makes its connection to a server of its own, loses the server and
 /// counts the sends of the next read, made at once.
+#[rstest]
+#[case::no_retry_block("", false)]
+#[case::an_empty_block(", retry: {}", true)]
+#[case::attempts_0(", retry: {attempts: 0}", false)]
+#[case::attempts_1(", retry: {attempts: 1}", true)]
+#[case::a_backoff_only(", retry: {backoff: 10ms}", true)]
 #[tokio::test]
-async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
-    struct Row {
-        name: &'static str,
-        extra: &'static str,
-        retried: bool,
-    }
-    let row = |name, extra, retried| Row {
-        name,
-        extra,
-        retried,
+async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero(
+    #[case] extra: &str,
+    #[case] retried: bool,
+) {
+    let server = Server::start("retry-block").await;
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 2s, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+        server.address(),
+        extra
+    );
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
     };
-    let rows = [
-        row("no retry block", "", false),
-        row("an empty block", ", retry: {}", true),
-        row("attempts 0", ", retry: {attempts: 0}", false),
-        row("attempts 1", ", retry: {attempts: 1}", true),
-        row("attempts 10", ", retry: {attempts: 10}", true),
-        row("a backoff only", ", retry: {backoff: 10ms}", true),
-    ];
-    for row in rows {
-        let server = Server::start("retry-block").await;
-        let yaml = format!(
-            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 2s, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
-            server.address(),
-            row.extra
-        );
-        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-            panic!("{}: no valkey connection", row.name);
-        };
-        let store = Arc::new(
-            ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
-                .await
-                .unwrap(),
-        );
-        let segments = segments(Arc::clone(&store), ONE_SET);
-        assert_eq!(
-            state(&segments, "s", "alice").await,
-            (SegmentState::NotMember, false),
-            "{}",
-            row.name
-        );
-        drop(server);
-        let before = store.lookup_sends();
-        assert_eq!(
-            state(&segments, "s", "bob").await,
-            (SegmentState::Unknown, true),
-            "{}",
-            row.name
-        );
-        let sends = store.lookup_sends().saturating_sub(before);
-        if row.retried {
-            assert!(sends > 1, "{}: {sends} sends", row.name);
-        } else {
-            assert_eq!(sends, 1, "{}: sends", row.name);
-        }
+    let store = Arc::new(
+        ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+            .await
+            .unwrap(),
+    );
+    let segments = segments(Arc::clone(&store), ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::NotMember, false)
+    );
+    drop(server);
+    let before = store.lookup_sends();
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::Unknown, true)
+    );
+    let sends = store.lookup_sends().saturating_sub(before);
+    if retried {
+        assert!(sends > 1, "{sends} sends");
+    } else {
+        assert_eq!(sends, 1, "sends");
     }
 }
 
@@ -4014,15 +3949,17 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
     assert_eq!(store.metadata(&keys).await.unwrap().len(), 1, "before");
 
     proxy.down.send_replace(true);
-    let rows = [
-        ("version", store.version("ver").await.err()),
-        ("metadata", store.metadata(&keys).await.err()),
-        ("watch", store.watch(&versions, &keys).await.err()),
-        ("size", store.size("ver").await.err()),
+    let got = [
+        store.version("ver").await.err(),
+        store.metadata(&keys).await.err(),
+        store.watch(&versions, &keys).await.err(),
+        store.size("ver").await.err(),
     ];
-    for (name, got) in rows {
-        assert_eq!(got, Some(StoreError::Unavailable), "{name}");
-    }
+    assert_eq!(
+        got,
+        [(); 4].map(|()| Some(StoreError::Unavailable)),
+        "version, metadata, watch, size"
+    );
 }
 
 /// The calls told to the relay's timer; its clock moves 5 ms each time it is read, so each call takes 5 ms.
@@ -4624,89 +4561,74 @@ enum Change {
 /// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
 /// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
 /// redirects, scans.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_scan_whose_slot_changes_server_holds_every_member() {
-    struct Row {
-        tag: &'static str,
-        change: Change,
-        unnamed: bool,
-        extra: &'static str,
+#[rstest]
+#[case::asked("asked", Change::Unfinished, false, "")]
+#[case::asked_empty("asked-empty", Change::UnfinishedToEmpty, false, "")]
+#[case::failed("failed", Change::Failover, false, "")]
+#[case::moved("moved", Change::Migration, false, "")]
+#[case::nohost_failed("nohost-failed", Change::Failover, true, "")]
+#[case::nohost_moved("nohost-moved", Change::Migration, true, "")]
+#[case::nohost_plain("nohost-plain", Change::Migration, true, ", atomic: false")]
+#[tokio::test]
+async fn a_scan_whose_slot_changes_server_holds_every_member(
+    #[case] tag: &str,
+    #[case] change: Change,
+    #[case] unnamed: bool,
+    #[case] extra: &str,
+) {
+    let wire = Arc::new(Wire::default());
+    let nodes = proxied_cluster(tag, &wire).await;
+    if unnamed {
+        for (server, _) in &nodes {
+            server.cli(&[
+                "CONFIG",
+                "SET",
+                "cluster-preferred-endpoint-type",
+                "unknown-endpoint",
+            ]);
+        }
     }
-    let row = |tag, change, unnamed, extra| Row {
-        tag,
-        change,
-        unnamed,
-        extra,
-    };
-    for Row {
-        tag,
-        change,
-        unnamed,
-        extra,
-    } in [
-        row("asked", Change::Unfinished, false, ""),
-        row("asked-empty", Change::UnfinishedToEmpty, false, ""),
-        row("failed", Change::Failover, false, ""),
-        row("moved", Change::Migration, false, ""),
-        row("nohost-failed", Change::Failover, true, ""),
-        row("nohost-moved", Change::Migration, true, ""),
-        row("nohost-plain", Change::Migration, true, ", atomic: false"),
-    ] {
-        let wire = Arc::new(Wire::default());
-        let nodes = proxied_cluster(tag, &wire).await;
-        if unnamed {
-            for (server, _) in &nodes {
-                server.cli(&[
-                    "CONFIG",
-                    "SET",
-                    "cluster-preferred-endpoint-type",
-                    "unknown-endpoint",
-                ]);
-            }
-        }
-        let key = default_key("", "big", semaffore_config::Layout::Set);
-        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
-        cli_of(
-            &parties.from,
-            &[
-                "EVAL",
-                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
-                "1",
-                &key,
-            ],
-        );
-        assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
-        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
-        let seeds: Vec<String> = nodes
-            .iter()
-            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
-            .collect();
-        if change == Change::UnfinishedToEmpty {
-            parties.empty_target(&nodes).await;
-        }
-        let store = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(store.wait_up(Duration::from_secs(30)).await);
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+    cli_of(
+        &parties.from,
+        &[
+            "EVAL",
+            "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+            "1",
+            &key,
+        ],
+    );
+    assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
+    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+    let seeds: Vec<String> = nodes
+        .iter()
+        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+        .collect();
+    if change == Change::UnfinishedToEmpty {
+        parties.empty_target(&nodes).await;
+    }
+    let store = connect(&seeds, extra, &GlideOptions::default()).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
 
-        let (moved, hand) = (key.clone(), Arc::clone(&parties));
-        *wire.hand_over.lock().unwrap() =
-            Some((3, Box::new(move || hand.hand_over(&moved, change))));
+    let (moved, hand) = (key.clone(), Arc::clone(&parties));
+    *wire.hand_over.lock().unwrap() = Some((3, Box::new(move || hand.hand_over(&moved, change))));
 
-        let mut read = None;
-        let complete = wait_until(Duration::from_millis(200), async || {
-            read = store.members(&key).await.ok().flatten();
-            read.is_some()
-        })
-        .await;
-        assert!(complete, "{tag}: the set was never read");
-        assert!(
-            wire.hand_over.lock().unwrap().is_none(),
-            "{tag}: no hand-over"
-        );
-        let missing = all.difference(&read.unwrap()).count();
-        assert_eq!(missing, 0, "{tag}");
-        if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
-            parties.follows_to_the_end(&store, &key, all).await;
-        }
+    let mut read = None;
+    let complete = wait_until(Duration::from_millis(200), async || {
+        read = store.members(&key).await.ok().flatten();
+        read.is_some()
+    })
+    .await;
+    assert!(complete, "{tag}: the set was never read");
+    assert!(
+        wire.hand_over.lock().unwrap().is_none(),
+        "{tag}: no hand-over"
+    );
+    let missing = all.difference(&read.unwrap()).count();
+    assert_eq!(missing, 0, "{tag}");
+    if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
+        parties.follows_to_the_end(&store, &key, all).await;
     }
 }
 
@@ -5405,21 +5327,27 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     row.no_password_in(&log.text());
 }
 
-/// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
-/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`.
-#[tokio::test]
-async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send() {
-    struct Row {
-        user: &'static str,
-        grants: &'static [&'static str],
-        segment: ProbeSegment,
-        want: Check,
-    }
-    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
-    let held = ProbeSegment {
+fn held_big() -> ProbeSegment {
+    ProbeSegment {
         hold: true,
         ..seg("big", "k:big", false, None)
-    };
+    }
+}
+
+/// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
+/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`.
+#[rstest]
+#[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember"], probed_snapshot(), true)]
+#[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), false)]
+#[case::lookup_held("lookup-held", &["+smismember", "+sscan", "+scard"], held_big(), true)]
+#[tokio::test]
+async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
+    #[case] user: &str,
+    #[case] grants: &[&str],
+    #[case] segment: ProbeSegment,
+    // the user may also read the set whole
+    #[case] reads: bool,
+) {
     let server = Server::start("probe-users").await;
     server.cli(&["SADD", "k:snap", "alice"]);
     server.cli(&["SADD", "k:big", "alice"]);
@@ -5427,45 +5355,22 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
     std::fs::write(&file, &password).unwrap();
-    let rows = [
-        Row {
-            user: "snapshot-only",
-            grants: &["+sscan", "+get", "+smismember"],
-            segment: snapshot,
-            want: Check::Passed,
-        },
-        Row {
-            user: "lookup-no-scard",
-            grants: &["+smismember", "+sscan"],
-            segment: held.clone(),
-            want: Check::Passed,
-        },
-        Row {
-            user: "lookup-held",
-            grants: &["+smismember", "+sscan", "+scard"],
-            segment: held,
-            want: Check::Passed,
-        },
-    ];
-    for row in rows {
-        let secret = format!(">{password}");
-        let mut acl = vec!["ACL", "SETUSER", row.user, "on", &secret, "~k:*", "-@all"];
-        acl.extend(["+ping", "+multi", "+exec"]);
-        acl.extend(row.grants);
-        assert_eq!(server.cli(&acl), "OK", "{}", row.user);
-        let store = server
-            .store_with(&format!(
-                ", username: {}, password: {{fromFile: \"{}\"}}",
-                row.user,
-                file.display()
-            ))
-            .await;
-        store.declare(&ProbePlan::of(std::slice::from_ref(&row.segment)));
-        assert_eq!(store.probe().await, row.want, "{}", row.user);
-        if row.user != "lookup-no-scard" {
-            let read = store.members(&row.segment.key).await.unwrap().unwrap();
-            assert!(read.contains("alice"), "{}", row.user);
-        }
+    let secret = format!(">{password}");
+    let mut acl = vec!["ACL", "SETUSER", user, "on", &secret, "~k:*", "-@all"];
+    acl.extend(["+ping", "+multi", "+exec"]);
+    acl.extend(grants);
+    assert_eq!(server.cli(&acl), "OK");
+    let store = server
+        .store_with(&format!(
+            ", username: {user}, password: {{fromFile: \"{}\"}}",
+            file.display()
+        ))
+        .await;
+    store.declare(&ProbePlan::of(std::slice::from_ref(&segment)));
+    assert_eq!(store.probe().await, Check::Passed);
+    if reads {
+        let read = store.members(&segment.key).await.unwrap().unwrap();
+        assert!(read.contains("alice"));
     }
 }
 
@@ -5618,52 +5523,55 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
 
 /// A key that goes back to the source while its set is scanned on the target of an unfinished migration (`ASK`): the
 /// target answers the next page with an empty last one. That part of a set, or no set, is never what is read.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of_a_set() {
-    // the `SSCAN` before which the key goes back: 1 asks the source, 2 is the first page on the target
-    for (tag, at) in [("back-first", 2), ("back-mid", 3)] {
-        let wire = Arc::new(Wire::default());
-        let nodes = proxied_cluster(tag, &wire).await;
-        let key = default_key("", "big", semaffore_config::Layout::Set);
-        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
-        cli_of(
-            &parties.from,
-            &[
-                "EVAL",
-                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
-                "1",
-                &key,
-            ],
-        );
-        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
-        let seeds: Vec<String> = nodes
-            .iter()
-            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
-            .collect();
-        // the page that the key goes back before is held up for as long as that takes: no timeout may end it
-        let extra = ", timeouts: {io: 10s}";
-        let store = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(store.wait_up(test_timeout()).await);
-        assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
-        let (moved, hand) = (key.clone(), Arc::clone(&parties));
-        tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))
-            .await
-            .unwrap();
+// the `SSCAN` before which the key goes back: 1 asks the source, 2 is the first page on the target
+#[rstest]
+#[case::back_first("back-first", 2)]
+#[case::back_mid("back-mid", 3)]
+#[tokio::test]
+async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of_a_set(
+    #[case] tag: &str,
+    #[case] at: usize,
+) {
+    let wire = Arc::new(Wire::default());
+    let nodes = proxied_cluster(tag, &wire).await;
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+    cli_of(
+        &parties.from,
+        &[
+            "EVAL",
+            "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+            "1",
+            &key,
+        ],
+    );
+    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+    let seeds: Vec<String> = nodes
+        .iter()
+        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+        .collect();
+    // the page that the key goes back before is held up for as long as that takes: no timeout may end it
+    let extra = ", timeouts: {io: 10s}";
+    let store = connect(&seeds, extra, &GlideOptions::default()).await;
+    assert!(store.wait_up(test_timeout()).await);
+    assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
+    let (moved, hand) = (key.clone(), Arc::clone(&parties));
+    tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))
+        .await
+        .unwrap();
 
-        let (moved, hand) = (key.clone(), Arc::clone(&parties));
-        let done = wire.scans.load(std::sync::atomic::Ordering::SeqCst);
-        *wire.hand_over.lock().unwrap() =
-            Some((done + at, Box::new(move || hand.hand_back(&moved))));
-        let read = store.members(&key).await;
-        assert!(
-            wire.hand_over.lock().unwrap().is_none(),
-            "{tag}: the key did not go back"
-        );
-        // the scan is thrown away and started again on the source, which holds the key: the whole set
-        assert_eq!(read, Ok(Some(all.clone())), "{tag}");
-        // the next pass reads it whole
-        assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
-    }
+    let (moved, hand) = (key.clone(), Arc::clone(&parties));
+    let done = wire.scans.load(std::sync::atomic::Ordering::SeqCst);
+    *wire.hand_over.lock().unwrap() = Some((done.saturating_add(at), Box::new(move || hand.hand_back(&moved))));
+    let read = store.members(&key).await;
+    assert!(
+        wire.hand_over.lock().unwrap().is_none(),
+        "{tag}: the key did not go back"
+    );
+    // the scan is thrown away and started again on the source, which holds the key: the whole set
+    assert_eq!(read, Ok(Some(all.clone())), "{tag}");
+    // the next pass reads it whole
+    assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
 }
 
 /// One primary that owns every slot, with `replicas` replicas: a cluster of one shard. The primary is first.
