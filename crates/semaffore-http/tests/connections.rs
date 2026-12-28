@@ -12,6 +12,7 @@ mod rows {
 
     use axum::Router;
     use axum::routing::get;
+    use rstest::rstest;
     use semaffore_http::{Connections, Counted, DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_testhelpers::wait_until;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -92,60 +93,39 @@ mod rows {
         assert!(seen.starts_with(b"HTTP/1.1 200 OK\r\n"));
     }
 
+    /// `want_open`: the open connections while three clients are connected; `want_served`: whether the third is served
+    /// while the other two are open.
+    #[rstest]
+    #[case::a_limit_of_two(2, 2, 0)]
+    #[case::a_limit_that_is_not_reached(3, 3, 1)]
+    #[case::no_limit(0, 3, 1)]
     #[tokio::test]
-    async fn a_connection_over_the_limit_is_served_once_another_closes() {
-        struct Case {
-            name: &'static str,
-            max: usize,
-            /// The open connections while three clients are connected.
-            want_open: usize,
-            /// Whether the third is served while the other two are open.
-            want_served: usize,
+    async fn a_connection_over_the_limit_is_served_once_another_closes(
+        #[case] max: usize,
+        #[case] want_open: usize,
+        #[case] want_served: usize,
+    ) {
+        let server = Running::start(max).await;
+        let (mut first, mut second) = (server.connect().await, server.connect().await);
+        for stream in [&mut first, &mut second] {
+            ask(stream, "/ok").await;
+            answered(stream).await;
         }
-        let cases = [
-            Case {
-                name: "a limit of two",
-                max: 2,
-                want_open: 2,
-                want_served: 0,
-            },
-            Case {
-                name: "a limit that is not reached",
-                max: 3,
-                want_open: 3,
-                want_served: 1,
-            },
-            Case {
-                name: "no limit",
-                max: 0,
-                want_open: 3,
-                want_served: 1,
-            },
-        ];
-        for case in cases {
-            let name = case.name;
-            let server = Running::start(case.max).await;
-            let (mut first, mut second) = (server.connect().await, server.connect().await);
-            for stream in [&mut first, &mut second] {
-                ask(stream, "/ok").await;
-                answered(stream).await;
-            }
-            assert_eq!(server.connections.open(), 2, "{name}");
-            let mut third = server.connect().await;
-            ask(&mut third, "/late").await;
-            for _ in 0..50 {
-                ask(&mut second, "/ok").await;
-                answered(&mut second).await;
-            }
-            assert_eq!(server.connections.open(), case.want_open, "{name}");
-            let answers = server.late.load(Ordering::SeqCst);
-            assert_eq!(answers, case.want_served, "{name}");
-            drop(first);
-            answered(&mut third).await;
-            assert!(server.becomes_open(2).await, "{name}: the first is gone");
-            drop((second, third));
-            assert!(server.becomes_open(0).await, "{name}: all are gone");
-            server.end().await;
+        assert_eq!(server.connections.open(), 2);
+        let mut third = server.connect().await;
+        ask(&mut third, "/late").await;
+        for _ in 0..50 {
+            ask(&mut second, "/ok").await;
+            answered(&mut second).await;
         }
+        assert_eq!(server.connections.open(), want_open);
+        let answers = server.late.load(Ordering::SeqCst);
+        assert_eq!(answers, want_served);
+        drop(first);
+        answered(&mut third).await;
+        assert!(server.becomes_open(2).await, "the first is gone");
+        drop((second, third));
+        assert!(server.becomes_open(0).await, "all are gone");
+        server.end().await;
     }
 }
