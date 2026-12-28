@@ -3,8 +3,8 @@
 use super::set_file::Refused;
 use super::{
     Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
-    SetAnswer, SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
-    listing::refused_entries, unusable_reason, without_files_reason,
+    SetAnswer, SetDef, SetRead, Standing, build::BuildState, child_label, label,
+    listing::MAX_PREFIX_KEYS, listing::refused_entries, unusable_reason, without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
@@ -1072,6 +1072,36 @@ impl Loader {
         }
     }
 
+    /// Decide how `/info` lists what is wrong with the flag set of `def`: its flag set file once, or each of its unusable
+    /// files by itself. Every build is judged here, one that the request limit cut too.
+    ///
+    /// The rule of semaphore v1.16.0 (`internal/relay/flagdata`): the files are listed one by one only when the version
+    /// of the flag set file that is there now is built and served (`claims.go` `pick`: `chosen == unt.cur`), else the
+    /// flag set file is listed once. There is no such version (`variant.go` `variantOf`, `finish`; `consumer.go`
+    /// `onSet`, `onUnreadable`) when
+    /// - the flag set file itself is not read and usable now (it cannot be read, or its keys are not valid);
+    /// - a prefix it names cannot be listed (`polling/pass.go` `failPrefix`);
+    /// - a segments file of it never loaded;
+    /// - none of its files, flag files and segments files each counted, is read and valid now. A file that was read
+    ///   before and has not changed is read; a last good content that stands in for a broken file is not;
+    /// - no flag file is there to serve, read or held. A segments file is none.
+    ///
+    /// So a segments file that reads keeps the version of a flag set whose flag files are all broken but held, and they
+    /// are listed one by one. This relay also serves no flag set for the first time before the first read of each file it
+    /// names has ended.
+    pub(super) fn judge_listing(&mut self, def: &SetDef, build: &BuildState) {
+        let never_served = self.sets.state(&def.name).is_none();
+        let once = def.standing != Standing::Current
+            || build.lacks.unlisted != NotListed::No
+            || build.lacks.segments
+            || (build.fresh_flags == 0 && build.fresh_segments == 0)
+            || build.lacks.flag_file
+            || (build.lacks.unread && never_served);
+        if once {
+            self.pass.told_whole.insert(def.label.clone());
+        }
+    }
+
     /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
     /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
     /// first problem and drops the rest, `firstReason` words it).
@@ -1084,7 +1114,7 @@ impl Loader {
         had_problem: bool,
         build: &BuildState,
     ) -> bool {
-        let none_fresh = had_problem && build.fresh == 0;
+        let none_fresh = had_problem && build.fresh_flags == 0 && build.fresh_segments == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = self.sets.state(&def.name).is_none();
@@ -1205,11 +1235,22 @@ impl Loader {
     pub(super) fn place_report(&self) -> PlaceReport {
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass.problems {
-            let (file, reason) = told_as(name, problem);
+            // semaphore `fileProblem`: a flag set that is served lists each of its unusable files by itself
+            // an entry that could not be listed is no child: it stays under its flag set file
+            let set_file = problem
+                .owner
+                .as_ref()
+                .filter(|owner| problem.child && !self.pass.told_whole.contains(*owner));
+            let (file, reason) = if set_file.is_some() {
+                (name.as_str(), problem.reason.clone())
+            } else {
+                told_as(name, problem)
+            };
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
                 reason,
                 kept_previous: problem.kept,
+                set_file: set_file.cloned(),
             });
         }
         PlaceReport {

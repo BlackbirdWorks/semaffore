@@ -5,6 +5,7 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
+use rstest::rstest;
 use semaffore_core::{PassTrace, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use std::collections::BTreeMap;
@@ -10808,4 +10809,297 @@ async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
     .await;
     assert_eq!(logs.lines_with("is read again"), 0);
     rig.stopped().await;
+}
+
+/// A flag set with the API key `key` (base64) and the one flag file `file`.
+fn one_file_set(name: &str, key: &str, file: &str, padding: usize) -> String {
+    // the double versions a file by its length: the padding makes each new text another one
+    format!(
+        "name: {name}\napiKeys: [{}]\nflags:\n  - key: {file}\n#{}\n",
+        decoded(key),
+        "#".repeat(padding)
+    )
+}
+
+/// The flag sets that the two keys of a row read.
+fn read_by_both(hand: &Hand) -> [Option<String>; 2] {
+    let snapshot = hand.registry.load();
+    [OTHER_KEY, THIRD_KEY].map(|key| {
+        let set = snapshot.resolve(&decoded(key));
+        set.map(|set| set.name.clone())
+    })
+}
+
+/// A flag set file that loses a claim and changed its keys keeps nothing that a later change could serve again
+/// (semaphore `dropChangedUnserved`). `sets/x.yaml` holds the name `x`; `sets/y.yaml` is served as `y` under
+/// `OTHER_KEY` and then takes each step in turn. A step is its name, its key and whether its flag file is there.
+#[rstest]
+#[case::new_keys_with_the_clash_then_the_old_key(&[("x", THIRD_KEY, true), ("z", OTHER_KEY, false)])]
+#[case::the_same_under_the_first_name(&[("x", THIRD_KEY, true), ("y", OTHER_KEY, false)])]
+#[case::new_keys_without_a_flag_file(&[("x", THIRD_KEY, false), ("z", OTHER_KEY, false)])]
+#[case::a_key_taken_by_last_good_content_then_left(
+    &[("y", THIRD_KEY, false), ("x", OTHER_KEY, true), ("y", OTHER_KEY, false)]
+)]
+#[tokio::test]
+async fn a_lost_name_with_other_keys_leaves_nothing(#[case] steps: &[(&str, &str, bool)]) {
+    let double = Double::new(&one_file_set("x", SERVED_KEY, "f.yaml", 0), ONE);
+    double.put("g.yaml", ONE);
+    double.put("sets/y.yaml", &one_file_set("y", OTHER_KEY, "g.yaml", 0));
+    let mut hand = Hand::new(&[Arc::clone(&double)]);
+    hand.read(0).await;
+    assert_eq!(read_by_both(&hand), [Some("y".to_owned()), None], "served");
+    for (step, (name, key, there)) in steps.iter().enumerate() {
+        if *there {
+            double.put("g.yaml", ONE);
+        } else {
+            double.files().remove("g.yaml");
+        }
+        let text = one_file_set(
+            name,
+            key,
+            "g.yaml",
+            3_usize.saturating_mul(step.saturating_add(1)),
+        );
+        double.put("sets/y.yaml", &text);
+        hand.read(0).await;
+    }
+    assert_eq!(read_by_both(&hand), [None, None]);
+}
+
+/// The same when the claim goes to a file of another source that appears together with the change.
+#[rstest]
+#[case::the_renamed_file_loses_its_key("moved", THIRD_KEY, "g.yaml")]
+#[case::the_file_loses_its_key("y", THIRD_KEY, "g.yaml")]
+#[case::the_renamed_file_loses_its_key_and_does_not_build("moved", THIRD_KEY, "missing.yaml")]
+#[case::the_file_loses_its_key_and_does_not_build("y", THIRD_KEY, "missing.yaml")]
+#[tokio::test]
+async fn a_key_lost_to_another_source_leaves_nothing(
+    #[case] name: &str,
+    #[case] key: &str,
+    #[case] file: &str,
+) {
+    let other = Double::new(&one_file_set("stays", SERVED_KEY, "f.yaml", 0), ONE);
+    let double = Double::new(&one_file_set("y", OTHER_KEY, "g.yaml", 0), ONE);
+    double.put("g.yaml", ONE);
+    let mut hand = Hand::new(&[Arc::clone(&other), Arc::clone(&double)]);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(read_by_both(&hand), [Some("y".to_owned()), None], "served");
+    double.put("sets/x.yaml", &one_file_set(name, key, file, 3));
+    other.put(
+        "sets/holder.yaml",
+        &one_file_set("holder", key, "f.yaml", 0),
+    );
+    hand.read(0).await;
+    hand.read(1).await;
+    let holder = Some("holder".to_owned());
+    assert_eq!(read_by_both(&hand), [None, holder], "lost");
+    // the winner goes and the file is back under its first key, with a flag file that is not there
+    other.files().remove("sets/holder.yaml");
+    double.files().remove("g.yaml");
+    double.put("sets/x.yaml", &one_file_set(name, OTHER_KEY, "g.yaml", 6));
+    // the file's place is read while the winner still stands, then the winner's
+    hand.read(1).await;
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(read_by_both(&hand), [None, None]);
+}
+
+/// `/info` lists every unusable file of a flag set that is served (semaphore `fileProblem`). A flag set file none of
+/// whose files can be read, or that only claims its keys, is listed once (`variantOf`, `pick`).
+#[rstest]
+#[case::served_beside_three_broken_files(
+    "public: true",
+    &["b1.yaml", "b2.yaml", "b3.yaml", "f.yaml"],
+    &["c0/sets/x.yaml / flags c0/b1.yaml", "c0/sets/x.yaml / flags c0/b2.yaml", "c0/sets/x.yaml / flags c0/b3.yaml"]
+)]
+#[case::no_file_of_it_readable("public: true", &["b1.yaml", "b2.yaml", "b3.yaml"], &["c0/sets/x.yaml"])]
+#[case::not_served_for_a_repeated_api_key(
+    "apiKeys: [k, k]",
+    &["b1.yaml", "b2.yaml", "f.yaml"],
+    &["c0/sets/x.yaml"]
+)]
+#[tokio::test]
+async fn every_unusable_file_of_a_flag_set_is_listed(
+    #[case] keys: &str,
+    #[case] files: &[&str],
+    #[case] want: &[&str],
+) {
+    let double = Double::new(&set_of_files(keys, files), ONE);
+    for file in ["b1.yaml", "b2.yaml", "b3.yaml"] {
+        double.put(file, "one: [");
+    }
+    let mut hand = Hand::new(&[double]);
+    hand.read(0).await;
+    assert_listed(&hand, want);
+}
+
+/// The flag set file `x` that names `files` as its flag files.
+fn set_of_files(keys: &str, files: &[&str]) -> String {
+    let entries = ["  - key: ", &files.join("\n  - key: "), "\n"].concat();
+    format!("name: x\n{keys}\nflags:\n{entries}")
+}
+
+/// `/info` lists exactly the files `want`.
+fn assert_listed(hand: &Hand, want: &[&str]) {
+    let report = hand.status.report();
+    let told: Vec<&str> = report
+        .place
+        .invalid
+        .iter()
+        .map(|f| f.file.as_str())
+        .collect();
+    assert_eq!(
+        (told.as_slice(), report.place.invalid_count),
+        (want, want.len())
+    );
+}
+
+/// The flag files that a row of the listing matrix breaks.
+#[derive(Clone, Copy, PartialEq)]
+enum Broken {
+    /// New to the flag set: no content of them is held.
+    New,
+    /// Served before: their last good content stands in.
+    Held,
+}
+
+/// The segments file of a row of the listing matrix.
+#[derive(Clone, Copy, PartialEq)]
+enum SegmentsFile {
+    Absent,
+    /// Served before and unchanged.
+    Reads,
+    /// New to the flag set and not valid: it never loaded.
+    Broken,
+}
+
+/// What becomes of the build of a row of the listing matrix.
+#[derive(Clone, Copy, PartialEq)]
+enum Build {
+    Whole,
+    /// The API keys are not valid: the flag set claims them and serves nothing.
+    ClaimsOnly,
+    /// The request limit refuses the read of a third, new flag file.
+    Cut,
+}
+
+const ONCE: &[&str] = &["c0/sets/x.yaml"];
+const EACH: &[&str] = &[
+    "c0/sets/x.yaml / flags c0/b1.yaml",
+    "c0/sets/x.yaml / flags c0/b2.yaml",
+];
+const EACH_AND_THE_REFUSED: &[&str] = &[
+    "c0/sets/x.yaml / flags c0/b1.yaml",
+    "c0/sets/x.yaml / flags c0/b2.yaml",
+    "c0/sets/x.yaml / flags c0/c.yaml",
+];
+
+/// `/info` lists the files of a flag set file one by one only when the version that is there now is built from
+/// something that reads: else the flag set file once (semaphore `variantOf`, `pick`).
+#[rstest]
+#[case::new_alone(Broken::New, SegmentsFile::Absent, Build::Whole, ONCE)]
+#[case::new_alone_claimed(Broken::New, SegmentsFile::Absent, Build::ClaimsOnly, ONCE)]
+#[case::new_alone_cut(Broken::New, SegmentsFile::Absent, Build::Cut, ONCE)]
+#[case::new_segments_read(Broken::New, SegmentsFile::Reads, Build::Whole, ONCE)]
+#[case::new_segments_read_claimed(Broken::New, SegmentsFile::Reads, Build::ClaimsOnly, ONCE)]
+#[case::new_segments_read_cut(Broken::New, SegmentsFile::Reads, Build::Cut, ONCE)]
+#[case::new_segments_broken(Broken::New, SegmentsFile::Broken, Build::Whole, ONCE)]
+#[case::new_segments_broken_claimed(Broken::New, SegmentsFile::Broken, Build::ClaimsOnly, ONCE)]
+#[case::new_segments_broken_cut(Broken::New, SegmentsFile::Broken, Build::Cut, ONCE)]
+#[case::held_alone(Broken::Held, SegmentsFile::Absent, Build::Whole, ONCE)]
+#[case::held_alone_claimed(Broken::Held, SegmentsFile::Absent, Build::ClaimsOnly, ONCE)]
+#[case::held_alone_cut(Broken::Held, SegmentsFile::Absent, Build::Cut, ONCE)]
+#[case::held_segments_read(Broken::Held, SegmentsFile::Reads, Build::Whole, EACH)]
+#[case::held_segments_read_claimed(Broken::Held, SegmentsFile::Reads, Build::ClaimsOnly, ONCE)]
+#[case::held_segments_read_cut(Broken::Held, SegmentsFile::Reads, Build::Cut, EACH_AND_THE_REFUSED)]
+#[case::held_segments_broken(Broken::Held, SegmentsFile::Broken, Build::Whole, ONCE)]
+#[case::held_segments_broken_claimed(Broken::Held, SegmentsFile::Broken, Build::ClaimsOnly, ONCE)]
+#[case::held_segments_broken_cut(Broken::Held, SegmentsFile::Broken, Build::Cut, ONCE)]
+#[tokio::test]
+async fn broken_flag_files_are_listed_as_the_version_is_built(
+    #[case] broken: Broken,
+    #[case] segments: SegmentsFile,
+    #[case] build: Build,
+    #[case] want: &[&str],
+) {
+    let entry = "segments:\n  - key: seg/s.yaml\n";
+    let both = ["b1.yaml", "b2.yaml"];
+    let first: &[&str] = match broken {
+        Broken::New => &["f.yaml"],
+        Broken::Held => &both,
+    };
+    let mut before = set_of_files("public: true", first);
+    if segments == SegmentsFile::Reads {
+        before.push_str(entry);
+    }
+    let double = Double::new(&before, ONE);
+    for file in both {
+        double.put(file, ONE);
+    }
+    double.put("seg/s.yaml", SEGMENTS);
+    let mut hand = Hand::new(&[Arc::clone(&double)]);
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(1), "served");
+
+    for file in both {
+        double.put(file, "one: [");
+    }
+    let mut files = both.to_vec();
+    if build == Build::Cut {
+        double.put("c.yaml", ONE);
+        files.push("c.yaml");
+        *double
+            .refused_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("c.yaml");
+    }
+    let keys = if build == Build::ClaimsOnly {
+        "apiKeys: ['']"
+    } else {
+        "public: true"
+    };
+    let mut after = set_of_files(keys, &files);
+    if segments == SegmentsFile::Broken {
+        double.put("seg/s.yaml", "segments: [");
+    }
+    if segments != SegmentsFile::Absent {
+        after.push_str(entry);
+    }
+    double.put("sets/x.yaml", &after);
+    hand.read(0).await;
+    assert_listed(&hand, want);
+}
+
+/// A flag set file that lost a claim is listed once, also when an object key holds the text that separates a flag set
+/// file from its files; the files of another flag set file whose key begins with that of the loser are listed still.
+#[rstest]
+#[case::the_loser_holds_the_separator("sets/team / x.yaml", None, &["c1/sets/team / x.yaml"])]
+#[case::another_file_begins_with_the_loser(
+    "sets/team.yaml",
+    Some("sets/team.yaml / y.yaml"),
+    &["c1/sets/team.yaml", "c1/sets/team.yaml / y.yaml / flags c1/b1.yaml"]
+)]
+#[tokio::test]
+async fn a_lost_flag_set_file_takes_its_own_files_only(
+    #[case] lost: &str,
+    #[case] other: Option<&str>,
+    #[case] want: &[&str],
+) {
+    let winner = Double::new(&keyed("x"), ONE);
+    let loser = Double::new(SET, ONE);
+    loser.files().remove("sets/x.yaml");
+    loser.put("b1.yaml", "one: [");
+    let set = |name: &str, key: &str| {
+        let keys = format!("apiKeys: [{key}]");
+        set_of_files(&keys, &["f.yaml", "b1.yaml"]).replacen('x', name, 1)
+    };
+    loser.put(lost, &set("z", &decoded(SERVED_KEY)));
+    if let Some(other) = other {
+        loser.put(other, &set("y", "k"));
+    }
+    let mut hand = Hand::new(&[winner, loser]);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_listed(&hand, want);
 }

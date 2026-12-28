@@ -36,7 +36,7 @@ impl Loader {
             && read.version == info.version
             && owner.may_take(read.keyed)
         {
-            build.fresh = build.fresh.saturating_add(1);
+            build.fresh_segments = build.fresh_segments.saturating_add(1);
             return Some(read);
         }
         // what was served last: its version stamps what is built from it
@@ -101,7 +101,7 @@ impl Loader {
                 let digest = ContentDigest::of(&object.body);
                 let read = (object.version, doc, read_under_keys, modified);
                 self.objects.put_segments(&id, read, body, digest);
-                build.fresh = build.fresh.saturating_add(1);
+                build.fresh_segments = build.fresh_segments.saturating_add(1);
                 self.read_segments(&id)
             }
             Err(reason) => {

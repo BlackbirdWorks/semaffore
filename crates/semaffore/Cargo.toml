@@ -41,7 +41,7 @@ tracing-appender = "0.2"
 emulator = []
 
 [dev-dependencies]
-rstest = { workspace = true }
+rstest.workspace = true
 # the numbers of the system calls in which `log_exit.rs` looks for a waiting thread; already in the tree through tokio
 libc = "0.2"
 base64.workspace = true

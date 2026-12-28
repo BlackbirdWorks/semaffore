@@ -98,8 +98,11 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
 /// What lives for the build of one flag set: made by `Loader::begin_build`, passed down, and dropped with the build.
 #[derive(Default)]
 pub(super) struct BuildState {
-    /// The files that were read now and can be used.
-    pub(super) fresh: usize,
+    /// The flag files that were read and can be used: read now, or before and unchanged. A held last good content
+    /// that stands in for a file is none of these.
+    pub(super) fresh_flags: usize,
+    /// The same for the segments files.
+    pub(super) fresh_segments: usize,
     /// An entry could not be listed: the files it names are not all known.
     pub(super) partial: bool,
     /// The flags the files left out.
@@ -498,7 +501,7 @@ impl Loader {
                     self.flag_file(&owner, &connection, info, failures).await
                 {
                     if fresh {
-                        build.fresh = build.fresh.saturating_add(1);
+                        build.fresh_flags = build.fresh_flags.saturating_add(1);
                     }
                     if info.modified.is_none() {
                         build.modified = build.modified.max(cached.modified());
