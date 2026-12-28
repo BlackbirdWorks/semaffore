@@ -1,18 +1,20 @@
 # Troubleshooting
 
-Start every investigation by running `semaffore check bootstrap.yaml ./bucket` (if validating configuration) and inspecting `GET /info` on the ops listener (for a running relay).
+Look up a symptom here to find its cause and fix.
+
+Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a running relay, read `GET /info` on the ops listener (off until you configure it).
 
 ## Startup and configuration errors
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `no bootstrap file given: set SEMAPHORE_CONFIG` | Missing env var (or passed `--config`). | Semaffore takes no CLI config flags. Set `SEMAPHORE_CONFIG=/path/to/bootstrap.yaml`. |
-| Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Legacy flat breaker keys used. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). |
+| Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Flat breaker keys used. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). |
 | Refused with `sentinel` or `unixSocketPath` | Unsupported deployment feature. | Remove `sentinel` and pass endpoint addresses in `addresses`; bind TCP listeners instead of a unix socket. |
 | Refused with S3 `caBundleFile` or Valkey `tls.serverName` | Unsupported TLS option. | Mount custom S3 CAs in the OS trust store; remove `tls.serverName` on Valkey. |
 | `yaml: <path>: ... at line N column M` | YAML syntax or unknown strict key. | Run `semaffore check` to see all faults at once rather than stopping at the first. |
 | `WARN` listing ignored keys at startup | Known Semaphore key not implemented here. | Safe to ignore if unused; remove the key if you do not need it. |
-| `cacheDir` ignored with warning at startup | Directory was written by Semaphore or an older Semaffore format. | Point `cacheDir` at a new empty directory owned solely by Semaffore. |
+| `cacheDir` ignored with warning at startup | Directory was written by Semaphore. | Point `cacheDir` at a new empty directory owned solely by Semaffore. |
 
 ## Readiness and flag loading
 
@@ -37,10 +39,10 @@ Start every investigation by running `semaffore check bootstrap.yaml ./bucket` (
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `400 INVALID_CONTEXT` on deeply nested JSON | Evaluation context nested deeper than ~125 levels. | Flatten deeply nested context objects (stack-protection limit of the JSON library). |
+| `400 INVALID_CONTEXT` on deeply nested JSON | Evaluation context nested deeper than ~125 levels. | Flatten deeply nested context objects. |
 | `401` when using an admin key | Admin keys never evaluate flags. | Send a client API key belonging to the flag set. |
 | `404` on `/v1/allflags`, `/metrics`, or `/ws/v1/flag/change` | Route is not served by Semaffore. | Use `/ofrep/v1/evaluate/flags`, OpenTelemetry OTLP metrics, and `/stream/v1/ws/flag/change`. |
-| `503` on `POST /v1/data/collector` | Concurrent in-flight collector body buffers reached `maxBodySize` limits. | Back off/retry from the provider, or raise/tune `server.collector.maxBodySize` if memory allows. |
+| `503` on `POST /v1/data/collector` | Too much collector data is being read at once. | Back off/retry from the provider, or raise/tune `server.collector.maxBodySize` if memory allows. |
 | `costly rule` warning or `overBudget` in `/info` | JSON Logic rule hit 100,000 steps / 16 MiB (or >= 10,000 steps / 1,000 nodes). | Simplify the rule or move large ID lists into a segment. |
 | `droppedLogLines` > 0 in `/info` | Stderr consumer stalled and filled the 16,384-line queue. | Speed up log collection or lower log volume (for example `observability.logging.level: info`). |
 | `403` on WebSocket from a browser | Origin is not the relay origin or listed in `server.streams.allowedOrigins`. | Add the frontend origin to `server.streams.allowedOrigins`. |

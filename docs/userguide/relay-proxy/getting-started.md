@@ -1,6 +1,8 @@
 # Quick start
 
-Run Semaffore locally in a few minutes using a directory for your flag files — no Docker, Valkey, or AWS account required. You will write a bootstrap file and a flag file, validate them with `semaffore check`, start the relay, evaluate the flag, change it live, and clean up.
+Run Semaffore on your machine in a few minutes, reading flags from a local directory. You need no Docker, Valkey or AWS account. Use this to try the relay or to test flag files before you publish them.
+
+You will write a bootstrap file (the relay's settings) and a flag file, check them, start the relay, evaluate the flag, change it while the relay runs, and clean up.
 
 Run every command below in the same shell and directory. To read from an S3 bucket instead, see [Quick start with S3](getting-started-s3.md).
 
@@ -104,7 +106,7 @@ done
 cat answer.json
 ```
 
-Within one `pollInterval` (2 seconds), Semaffore swaps in the new snapshot and serves `"value":false`.
+Within one `pollInterval` (2 seconds), Semaffore picks up the change and serves `"value":false`.
 
 ## 7. Clean up
 

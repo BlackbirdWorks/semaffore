@@ -1,6 +1,8 @@
 # Change streams
 
-The relay notifies connected clients when flags in their flag set change or when a scheduled rollout date passes. Both transports are **off by default** (`404`); enable each explicitly under `server.streams`:
+Change streams tell connected applications that flags have changed, so they can fetch them again right away instead of asking over and over.
+
+Use them for browser or mobile apps that must react quickly. There are two kinds, SSE and WebSocket. Both are **off by default**; turn them on with `server.streams.sse.enabled: true` or `server.streams.websocket.enabled: true`.
 
 | Route | Message | Enable with | Intended clients |
 | --- | --- | --- | --- |
@@ -11,7 +13,7 @@ The relay notifies connected clients when flags in their flag set change or when
 `server.streams.sse` and `server.streams.websocket` are objects (`{enabled: true/false}`), and `publicUrl` / `inactivityDelaySec` live under `server.streams.sse`. Boolean switches and `server.ofrepEventStream` are refused.
 :::
 
-The flag set is selected by the caller's API key (`X-API-Key`, `Authorization: Bearer`, or `?apiKey=`). Callers without a key receive updates for the public flag set (if one exists). Semaphore's deprecated `/ws/v1/flag/change` route is **not** served.
+The flag set is selected by the caller's API key (`X-API-Key`, `Authorization: Bearer`, or `?apiKey=`). Callers without a key receive updates for the public flag set (if one exists). The `/ws/v1/flag/change` route is **not** served.
 
 ## Example (SSE)
 
@@ -102,7 +104,7 @@ server:
     websocket: {enabled: true}
 ```
 
-A disabled transport has no route (`404`). When both SSE and WebSocket are off (the default), no stream task runs. `publicUrl` is refused unless `sse.enabled` is `true`, and `inactivityDelaySec` sets the idle delay a client waits before closing the stream.
+A disabled transport has no route (`404`). `publicUrl` is refused unless `sse.enabled` is `true`, and `inactivityDelaySec` sets the idle delay a client waits before closing the stream.
 
 ## Slow clients and key revocation
 

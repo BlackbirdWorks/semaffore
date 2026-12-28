@@ -1,6 +1,8 @@
 # Deploy on Kubernetes
 
-Semaffore is stateless: every replica polls S3 independently and shares Valkey only if you enable dynamic segments or usage export. Scale replicas horizontally behind a Service.
+Run Semaffore on Kubernetes as an ordinary `Deployment` behind a `Service`. Use this page as a starting manifest for production.
+
+The relay keeps no data of its own, so you can add replicas freely. Each one reads S3 by itself. They share Valkey only if you use Valkey segments or usage counts.
 
 ## Recommended pod layout
 
@@ -163,8 +165,8 @@ The `NetworkPolicy` requires a cluster CNI that enforces network policies. It al
 
 ## Memory sizing tip
 
-If your pods run with tight memory limits and moderate flag counts, consider setting `MIMALLOC_ALLOW_THP=0` on the container environment to keep transparent huge pages off and lower resident memory at rest. See [Run, reload and stop](run-reload-stop.md#memory-allocator-tuning).
+If your pods run with tight memory limits and moderate flag counts, consider setting `MIMALLOC_ALLOW_THP=0` on the container environment to lower memory use when idle. See [Run, reload and stop](run-reload-stop.md#memory-allocator-tuning).
 
-If you use `POST /v1/data/collector`, size pod memory with `server.collector.maxBodySize` in mind (the default `16MiB` allows up to roughly `45 * maxBodySize` worst-case transient memory during decoding; lower `maxBodySize` if pods are small).
+If you use `POST /v1/data/collector`, size pod memory with `server.collector.maxBodySize` in mind (while it is being read, a request can briefly use up to about 45 times `maxBodySize` of memory, `16MiB` by default; lower it if pods are small).
 
 Next: [Troubleshooting](troubleshooting.md).

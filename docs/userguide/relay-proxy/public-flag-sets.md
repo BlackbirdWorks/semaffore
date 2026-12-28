@@ -1,6 +1,8 @@
 # Public flag sets
 
-A flag set file must declare explicitly who may evaluate it: either `apiKeys` or `public: true` — **never both and never neither**.
+A public flag set can be read without an API key. Use one for flags that a browser or mobile app needs, where a key could not be kept secret.
+
+A flag set file is public only if it says so: each one must have either `apiKeys` or `public: true`, **never both and never neither**.
 
 ```yaml
 # Keyed flag set (recommended for backend services and private flags)

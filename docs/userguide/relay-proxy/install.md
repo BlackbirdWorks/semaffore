@@ -1,6 +1,8 @@
 # Install
 
-Semaffore ships as a signed container image and signed Linux archives for `linux/amd64` (`x86_64`) and `linux/arm64` (`arm64` in release archive names). There is one build per Linux platform compiled for baseline CPUs (`SSE2` on x86-64, `NEON` on 64-bit Arm).
+Semaffore is a single program. Get it as a container image or a Linux archive, both signed, for `linux/amd64` (`x86_64`) and `linux/arm64` (`arm64` in archive names). It runs on any 64-bit x86 or Arm processor.
+
+Use the container image for Docker or Kubernetes, and the archive to run it directly on a Linux host.
 
 ## Container image
 
@@ -58,7 +60,7 @@ install -m 0755 semaffore /usr/local/bin/semaffore
 semaffore --version
 ```
 
-Each release includes `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, its keyless cosign signature (`checksums.txt.sigstore.json`), and SPDX SBOMs listing the crates compiled into the binary.
+Each release includes `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, its keyless cosign signature (`checksums.txt.sigstore.json`), and SPDX SBOMs listing the software inside the binary.
 
 ## Build from source
 

@@ -1,6 +1,8 @@
 # Endpoints
 
-Semaffore separates client traffic (**API listener**) from operational traffic (**Ops listener**). Always bind the ops listener to a loopback or internal-only address so `/info` is never exposed to the public internet.
+This page lists the URLs the relay answers on. Applications call the **API listener** (default `:1031`). Operators call the **ops listener** for health and diagnostics; it is off until you configure it.
+
+Always bind the ops listener to a loopback or internal-only address so `/info` is never exposed to the public internet.
 
 ## API listener (default `:1031`)
 
@@ -18,9 +20,9 @@ Semaffore separates client traffic (**API listener**) from operational traffic (
 ### `Content-Type` and body limits
 
 - OFREP evaluation requests require `Content-Type: application/json` and a valid JSON object body. Default body limit: **`64 KiB`** (`server.evaluation.maxBodySize`, configurable from `1 byte` to `16 MiB`).
-- Evaluation contexts nested deeper than about `125` levels return `400 INVALID_CONTEXT` (JSON parser stack-protection limit).
+- Evaluation contexts nested deeper than about `125` levels return `400 INVALID_CONTEXT`.
 - `POST /v1/flag/configuration` enforces a `1 MiB` body limit.
-- `POST /v1/data/collector` enforces `server.collector.maxBodySize` (default `16 MiB`) and `server.collector.maxEvents` (default `20000`). Concurrent in-flight collector read buffers are bounded (`maxBodySize` per flag set, `4 * maxBodySize` globally); excess requests receive `503 Service Unavailable`.
+- `POST /v1/data/collector` enforces `server.collector.maxBodySize` (default `16 MiB`) and `server.collector.maxEvents` (default `20000`). The relay limits how much collector data it reads at once (`maxBodySize` per flag set, `4 * maxBodySize` in total); requests over that receive `503 Service Unavailable`.
 
 ### Config sync on bulk OFREP calls
 
@@ -56,8 +58,8 @@ Ops routes require no API key and send no CORS headers. Requests that browsers m
 
 These routes return `404`:
 
-- `/v1/allflags` and `/v1/feature/{flag}/eval` (legacy GO Feature Flag routes)
-- `/ws/v1/flag/change` (deprecated Semaphore WebSocket path; use `/stream/v1/ws/flag/change`)
+- `/v1/allflags` and `/v1/feature/{flag}/eval` (other GO Feature Flag routes)
+- `/ws/v1/flag/change` (use `/stream/v1/ws/flag/change`)
 - `/metrics` (Prometheus endpoint; use OpenTelemetry OTLP metrics instead)
 - `/admin/*` and `pprof` endpoints
 - Any usage-read HTTP endpoint (read Valkey usage counts with the Go SDK in Semaphore; see [Flag usage & collector](../tracking/usage-and-collector.md))

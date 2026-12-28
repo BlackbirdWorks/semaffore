@@ -1,6 +1,8 @@
 # S3 flags and Valkey segments
 
-The core production topology for Semaffore pairs **S3** (flag sets, flag rules, and segment definitions) with **Valkey** (dynamic audience membership and flag usage counters).
+This is the usual production setup. Flags and segment definitions are files in **S3**. **Valkey** holds large or fast-changing audience lists and counts how often each flag is used.
+
+Use it when you want to change who is in an audience without editing a file. You turn it on with an `s3` and a `valkey` connection in the bootstrap file; segments and usage counts are off until you configure them.
 
 ```mermaid
 flowchart TB
@@ -11,7 +13,7 @@ flowchart TB
 ```
 
 ::: tip Native SDK availability
-To write dynamic Valkey segments with metadata/locking and read exported usage counts programmatically, the **only native SDK today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)**. **A Rust SDK will be added later.** See [Writing segments & SDK](../configure-flags/segments-sdk.md) and [Flag usage & collector](../tracking/usage-and-collector.md).
+To change segment members and read usage counts from your own code, the **only native SDK today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)**. **A Rust SDK will be added later.** See [Writing segments & SDK](../configure-flags/segments-sdk.md) and [Flag usage & collector](../tracking/usage-and-collector.md).
 :::
 
 ## 1. Bootstrap configuration
@@ -144,7 +146,7 @@ new-checkout:
 
 ## 5. Populate segment membership
 
-In production (or whenever updating a segment that already has `:meta` snapshot metadata written by the SDK), use the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore) (see [Writing segments & SDK](../configure-flags/segments-sdk.md)). Running `SADD` directly on an already-versioned snapshot segment leaves `:meta` unchanged, so Semaffore skips the snapshot pull and keeps serving the previous membership.
+In production (or whenever updating a segment that already has `:meta` snapshot metadata written by the SDK), use the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore) (see [Writing segments & SDK](../configure-flags/segments-sdk.md)). Running `SADD` directly on an already-versioned snapshot segment leaves `:meta` unchanged, so Semaffore does not notice the change and keeps serving the old members.
 
 For a **fresh, unversioned test store** matching the bootstrap connection above (`valkey.internal:6379` with TLS and password auth; prompt for the password or set `REDISCLI_AUTH` in the shell rather than passing a password on the command line):
 
