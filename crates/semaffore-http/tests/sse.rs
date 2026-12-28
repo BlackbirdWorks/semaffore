@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot, Status};
 use semaffore_http::{AppState, Settings, route_template, router};
@@ -191,32 +192,29 @@ async fn a_stream_has_the_headers_and_frames_of_semaphore() {
     assert_eq!((rig.limiter.open(), rig.hub.clients()), (0, 0));
 }
 
+/// No last id: the id that is served.
+#[rstest]
+#[case::an_old_id(Some("1234".to_owned()), true)]
+#[case::an_over_long_id(Some("f".repeat(129)), true)]
+#[case::the_id_served(None, false)]
 #[tokio::test]
-async fn a_client_that_resumes_behind_is_caught_up_once() {
+async fn a_client_that_resumes_behind_is_caught_up_once(
+    #[case] last: Option<String>,
+    #[case] behind: bool,
+) {
     let rig = Rig::new();
-    let current = rig.id("a");
-    let long = "f".repeat(129);
-    for (name, last, behind) in [
-        ("an old id", "1234", true),
-        ("an over-long id", long.as_str(), true),
-        ("the id served", current.as_str(), false),
-    ] {
-        let response = rig.open(Some(KEY_A_B64), Some(last)).await;
-        let mut body = response.into_body().into_data_stream();
-        frame(&mut body).await;
-        frame(&mut body).await;
-        if behind {
-            assert_eq!(frame(&mut body).await, Some(rig.event("a")), "{name}");
-        }
-        // the live event that repeats what the client has is not sent: the heartbeat comes next
-        rig.publish("a");
-        rig.hub.beat();
-        assert_eq!(
-            frame(&mut body).await.as_deref(),
-            Some(": heartbeat\n\n"),
-            "{name}"
-        );
+    let last = last.unwrap_or_else(|| rig.id("a"));
+    let response = rig.open(Some(KEY_A_B64), Some(&last)).await;
+    let mut body = response.into_body().into_data_stream();
+    frame(&mut body).await;
+    frame(&mut body).await;
+    if behind {
+        assert_eq!(frame(&mut body).await, Some(rig.event("a")));
     }
+    // the live event that repeats what the client has is not sent: the heartbeat comes next
+    rig.publish("a");
+    rig.hub.beat();
+    assert_eq!(frame(&mut body).await.as_deref(), Some(": heartbeat\n\n"));
 }
 
 #[tokio::test]
@@ -235,27 +233,28 @@ async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
     assert_eq!(rig.hub.stale(), 2);
 }
 
+#[rstest]
+#[case::a_revoked_key(Some(KEY_A_B64), "a")]
+#[case::public_flags_withdrawn(None, "open")]
 #[tokio::test]
-async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since() {
-    for (name, caller, gone) in [
-        ("a revoked key", Some(KEY_A_B64), "a"),
-        ("public flags withdrawn", None, "open"),
-    ] {
-        let rig = Rig::new();
-        let mut body = rig.stream(caller).await;
-        let previous = rig.state.registry.load();
-        let kept = [
-            set("a", Some(key(KEY_A_B64)), "1"),
-            set("b", Some(key(KEY_B_B64)), "1"),
-            set("open", None, "1"),
-        ];
-        let kept = kept.into_iter().filter(|set| set.name != gone).collect();
-        rig.state.registry.store(Snapshot::after(&previous, kept));
-        rig.publish("a");
-        rig.publish("@public");
-        assert_eq!(frame(&mut body).await, None, "{name}");
-        assert_eq!(rig.limiter.open(), 0, "{name}");
-    }
+async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since(
+    #[case] caller: Option<&str>,
+    #[case] gone: &str,
+) {
+    let rig = Rig::new();
+    let mut body = rig.stream(caller).await;
+    let previous = rig.state.registry.load();
+    let kept = [
+        set("a", Some(key(KEY_A_B64)), "1"),
+        set("b", Some(key(KEY_B_B64)), "1"),
+        set("open", None, "1"),
+    ];
+    let kept = kept.into_iter().filter(|set| set.name != gone).collect();
+    rig.state.registry.store(Snapshot::after(&previous, kept));
+    rig.publish("a");
+    rig.publish("@public");
+    assert_eq!(frame(&mut body).await, None);
+    assert_eq!(rig.limiter.open(), 0);
 }
 
 /// What cuts a write that the client holds back resolves with the access of the caller, not with another change.
@@ -524,22 +523,23 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     assert_eq!(frame(&mut new).await, Some(rig.event("a")));
 }
 
+#[rstest]
+#[case::the_key_is_revoked(false)]
+#[case::the_relay_drains(true)]
 #[tokio::test]
-async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended() {
-    for (name, drain) in [("the key is revoked", false), ("the relay drains", true)] {
-        let rig = Rig::new();
-        let response = rig.open(Some(KEY_A_B64), Some("1234")).await;
-        assert_eq!(response.status(), StatusCode::OK, "{name}");
-        if drain {
-            rig.limiter.end_all();
-        } else {
-            rig.state
-                .registry
-                .store(Snapshot::new(vec![set("b", Some(key(KEY_B_B64)), "2")]));
-        }
-        let mut body = response.into_body().into_data_stream();
-        assert_eq!(frame(&mut body).await, None, "{name}");
+async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case] drain: bool) {
+    let rig = Rig::new();
+    let response = rig.open(Some(KEY_A_B64), Some("1234")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    if drain {
+        rig.limiter.end_all();
+    } else {
+        rig.state
+            .registry
+            .store(Snapshot::new(vec![set("b", Some(key(KEY_B_B64)), "2")]));
     }
+    let mut body = response.into_body().into_data_stream();
+    assert_eq!(frame(&mut body).await, None);
 }
 
 #[tokio::test]
@@ -589,73 +589,38 @@ fn the_stream_paths_have_their_route_templates() {
 }
 
 /// semaphore `StartWriteErrors`: a stream that ends before its first frames are written is counted, one that got them
-/// and a `HEAD` request are not.
+/// and a `HEAD` request are not. `asked`: the connection asks for what follows, as it does once what it took has left.
+#[rstest]
+#[case::nothing_taken(Method::GET, 0, false, 1)]
+#[case::the_comment_alone(Method::GET, 1, false, 1)]
+#[case::the_last_first_frame_not_yet_written(Method::GET, 2, false, 1)]
+#[case::comment_and_retry_written(Method::GET, 2, true, 0)]
+#[case::no_body(Method::HEAD, 0, false, 0)]
 #[tokio::test]
-async fn a_stream_that_ends_before_its_first_frames_is_counted() {
-    struct Case {
-        name: &'static str,
-        method: Method,
-        read: usize,
-        /// The connection asks for what follows, as it does once what it took has left.
-        asked: bool,
-        want: u64,
+async fn a_stream_that_ends_before_its_first_frames_is_counted(
+    #[case] method: Method,
+    #[case] read: usize,
+    #[case] asked: bool,
+    #[case] want: u64,
+) {
+    let rig = Rig::new();
+    let request = Request::builder()
+        .method(method)
+        .uri(SSE_PATH)
+        .header("X-API-Key", key(KEY_A_B64))
+        .body(Body::empty())
+        .unwrap_or_default();
+    let Ok(response) = router(rig.state.clone()).oneshot(request).await;
+    let mut body = response.into_body().into_data_stream();
+    for _ in 0..read {
+        assert!(frame(&mut body).await.is_some());
     }
-    for case in [
-        Case {
-            name: "nothing taken",
-            method: Method::GET,
-            read: 0,
-            asked: false,
-            want: 1,
-        },
-        Case {
-            name: "the comment alone",
-            method: Method::GET,
-            read: 1,
-            asked: false,
-            want: 1,
-        },
-        Case {
-            name: "the last first frame not yet written",
-            method: Method::GET,
-            read: 2,
-            asked: false,
-            want: 1,
-        },
-        Case {
-            name: "comment and retry written",
-            method: Method::GET,
-            read: 2,
-            asked: true,
-            want: 0,
-        },
-        Case {
-            name: "no body",
-            method: Method::HEAD,
-            read: 0,
-            asked: false,
-            want: 0,
-        },
-    ] {
-        let rig = Rig::new();
-        let request = Request::builder()
-            .method(case.method)
-            .uri(SSE_PATH)
-            .header("X-API-Key", key(KEY_A_B64))
-            .body(Body::empty())
-            .unwrap_or_default();
-        let Ok(response) = router(rig.state.clone()).oneshot(request).await;
-        let mut body = response.into_body().into_data_stream();
-        for _ in 0..case.read {
-            assert!(frame(&mut body).await.is_some(), "{}", case.name);
-        }
-        if case.asked {
-            // nothing is published, so the frame that follows is not there yet
-            assert!(body.next().now_or_never().is_none(), "{}", case.name);
-        }
-        drop(body);
-        assert_eq!(rig.hub.start_failures(), case.want, "{}", case.name);
+    if asked {
+        // nothing is published, so the frame that follows is not there yet
+        assert!(body.next().now_or_never().is_none());
     }
+    drop(body);
+    assert_eq!(rig.hub.start_failures(), want);
 }
 
 /// A write that waits is not taken up again once access has ended: the frame the server library holds does not leave
