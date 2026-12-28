@@ -1,0 +1,3 @@
+split:
+  variations: {a: 1, b: 2}
+  defaultRule: {percentage: {a: 50, b: 50}}

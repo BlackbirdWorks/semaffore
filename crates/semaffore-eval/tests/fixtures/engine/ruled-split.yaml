@@ -1,0 +1,7 @@
+ruled-split:
+  variations: {a: 1, b: 2}
+  targeting:
+    - name: split-rule
+      query: role eq "admin"
+      percentage: {a: 50, b: 50}
+  defaultRule: {variation: b}

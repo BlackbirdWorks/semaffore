@@ -1,0 +1,7 @@
+ruled:
+  variations: {on: true, off: false}
+  targeting:
+    - name: admins
+      query: role eq "admin"
+      variation: on
+  defaultRule: {variation: off}

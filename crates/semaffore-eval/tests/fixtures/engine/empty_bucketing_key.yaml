@@ -1,0 +1,14 @@
+min:
+  variations: {a: a, b: b}
+  bucketingKey: ""
+  targeting:
+    - query: 'plan eq "pro"'
+      variation: a
+  defaultRule: {percentage: {a: 50, b: 50}}
+min3:
+  variations: {a: a, b: b}
+  bucketingKey: ""
+  defaultRule: {percentage: {a: 50, b: 50}}
+unset:
+  variations: {a: a, b: b}
+  defaultRule: {percentage: {a: 50, b: 50}}
