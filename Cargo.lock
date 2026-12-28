@@ -3818,6 +3818,7 @@ name = "semaffore-yaml"
 version = "0.1.0"
 dependencies = [
  "libyaml-rs",
+ "rstest",
  "thiserror 2.0.21",
 ]
 

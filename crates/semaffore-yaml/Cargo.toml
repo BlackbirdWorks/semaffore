@@ -11,6 +11,9 @@ license.workspace = true
 libyaml-rs.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+rstest.workspace = true
+
 # Cargo cannot inherit the workspace lints and change one of them, so this is a copy of `[workspace.lints]` (keep them
 # in step). Differences: `unsafe_code` is `deny` instead of `forbid`, so each use needs an `expect` with a reason, and
 # every `unsafe` block needs a `SAFETY` comment.

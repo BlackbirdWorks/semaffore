@@ -1,6 +1,8 @@
 //! The events of the safe parser, by its public API.
 
 use libyaml_rs as _;
+use rstest::rstest;
+use semaffore_yaml::TokenKind::{BlockEnd, Other, StreamEnd};
 use semaffore_yaml::{CollectionStyle, Error, Event, Mark, Parser, ScalarStyle, TokenKind, Tokens};
 use thiserror as _;
 
@@ -73,34 +75,21 @@ fn short(event: &Event) -> String {
     }
 }
 
-#[test]
-fn event_sequences() {
-    let rows: [(&str, &str); 9] = [
-        ("", "+S -S"),
-        ("a: 1", "+S +D +M =:a =:1 -M -D -S"),
-        ("- 'a'\n- \"b\\0c\"", "+S +D +Q ='a =\"b\\0c -Q -D -S"),
-        ("[a, {b: c}]", "+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S"),
-        (
-            "a: |\n  x\nb: >\n  y\n",
-            "+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S",
-        ),
-        (
-            "&m !!map {k: &s !t v, l: *s}",
-            "+S +D +Mf&m<tag:yaml.org,2002:map> =:k =&s<!t>:v =:l *s -M -D -S",
-        ),
-        (
-            "!!seq &q [x]",
-            "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S",
-        ),
-        ("--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S"),
-        (
-            "%TAG !e! tag:e,1:\n--- !e!x é\n",
-            "+S +D =<tag:e,1:x>:é -D -S",
-        ),
-    ];
-    for (text, want) in rows {
-        assert_eq!(events(text.as_bytes()), (want.to_owned(), None), "{text:?}");
-    }
+#[rstest]
+#[case::empty("", "+S -S")]
+#[case::a_mapping("a: 1", "+S +D +M =:a =:1 -M -D -S")]
+#[case::quoted_scalars("- 'a'\n- \"b\\0c\"", "+S +D +Q ='a =\"b\\0c -Q -D -S")]
+#[case::flow_collections("[a, {b: c}]", "+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S")]
+#[case::block_scalars("a: |\n  x\nb: >\n  y\n", "+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S")]
+#[case::anchors_tags_and_an_alias(
+    "&m !!map {k: &s !t v, l: *s}",
+    "+S +D +Mf&m<tag:yaml.org,2002:map> =:k =&s<!t>:v =:l *s -M -D -S"
+)]
+#[case::a_tag_before_an_anchor("!!seq &q [x]", "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")]
+#[case::two_documents("--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S")]
+#[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n", "+S +D =<tag:e,1:x>:é -D -S")]
+fn event_sequences(#[case] text: &str, #[case] want: &str) {
+    assert_eq!(events(text.as_bytes()), (want.to_owned(), None));
 }
 
 #[test]
@@ -120,34 +109,22 @@ fn marks() {
     assert_eq!(found, Some((mark(7, 1, 4), mark(9, 1, 6))));
 }
 
-#[test]
-fn error_cases() {
-    let rows: [(&[u8], &str, bool); 7] = [
-        (b"a: [1", "did not find expected ',' or ']'", true),
-        (b"a: \"x", "found unexpected end of stream", true),
-        (
-            b"\ta: 1",
-            "found character that cannot start any token",
-            true,
-        ),
-        (
-            b"a: b: c",
-            "mapping values are not allowed in this context",
-            true,
-        ),
-        (b"a: \xff", "invalid leading UTF-8 octet", false),
-        // these two made `libyaml-safer` panic
-        (b"\"\\", "found unknown escape character", true),
-        (b"f: \"\\", "found unknown escape character", true),
-    ];
-    for (text, problem, marked) in rows {
-        let (_, error) = events(text);
-        let Some(Error::Syntax { problem: got, mark }) = error else {
-            assert_eq!(error, None, "a syntax error for {text:?}");
-            continue;
-        };
-        assert_eq!((got, mark.is_some()), (problem, marked), "{text:?}");
-    }
+#[rstest]
+#[case::an_unclosed_list(b"a: [1", "did not find expected ',' or ']'", true)]
+#[case::an_unclosed_quote(b"a: \"x", "found unexpected end of stream", true)]
+#[case::a_leading_tab(b"\ta: 1", "found character that cannot start any token", true)]
+#[case::a_second_colon(b"a: b: c", "mapping values are not allowed in this context", true)]
+#[case::a_byte_that_is_not_utf8(b"a: \xff", "invalid leading UTF-8 octet", false)]
+// the last two made `libyaml-safer` panic
+#[case::an_escape_at_the_end(b"\"\\", "found unknown escape character", true)]
+#[case::an_escape_at_the_end_of_a_value(b"f: \"\\", "found unknown escape character", true)]
+fn error_cases(#[case] text: &[u8], #[case] problem: &str, #[case] marked: bool) {
+    let (_, error) = events(text);
+    let got = match &error {
+        Some(Error::Syntax { problem, mark }) => Some((*problem, mark.is_some())),
+        _ => None,
+    };
+    assert_eq!(got, Some((problem, marked)), "{error:?}");
 }
 
 #[test]
@@ -176,51 +153,30 @@ fn dropped_in_the_middle() {
     }
 }
 
-#[test]
-fn tokens() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        /// The kinds, and how it ended: `None` at the end of the stream, else where the faulty token starts.
-        want: (&'static [TokenKind], &'static str),
-    }
-    use TokenKind::{BlockEnd, Other, StreamEnd};
-    let cases = [
-        Case {
-            name: "a block mapping",
-            input: "a: 1",
-            want: (
-                &[
-                    Other, Other, Other, Other, Other, Other, BlockEnd, StreamEnd,
-                ],
-                "None",
-            ),
-        },
-        Case {
-            name: "a fault of the scanner: the token that may be a key is held back",
-            input: "[] \"x",
-            want: (&[Other], "Some(Some(3))"),
-        },
-        Case {
-            name: "a fault of the reader has no place",
-            input: "a\u{1}",
-            want: (&[], "Some(None)"),
-        },
-    ];
-    for Case { name, input, want } in cases {
-        let Ok(mut tokens) = Tokens::new(input.as_bytes()) else {
-            panic!("{name}: no scanner");
-        };
-        let mut kinds = Vec::new();
-        let fault = loop {
-            match tokens.next_token() {
-                Ok(Some(token)) => kinds.push(token.kind),
-                Ok(None) => break None,
-                Err(fault) => break Some(fault.start.map(|mark| mark.index)),
-            }
-        };
-        let fault = format!("{fault:?}");
-        assert_eq!((kinds.as_slice(), fault.as_str()), want, "{name}");
-        assert!(matches!(tokens.next_token(), Ok(None)), "{name}");
-    }
+// `want`: the kinds, and how it ended: `None` at the end of the stream, else where the faulty token starts
+#[rstest]
+#[case::a_block_mapping(
+    "a: 1",
+    &[Other, Other, Other, Other, Other, Other, BlockEnd, StreamEnd],
+    "None"
+)]
+#[case::a_fault_of_the_scanner_the_token_that_may_be_a_key_is_held_back(
+    "[] \"x",
+    &[Other],
+    "Some(Some(3))"
+)]
+#[case::a_fault_of_the_reader_has_no_place("a\u{1}", &[], "Some(None)")]
+fn tokens(#[case] input: &str, #[case] kinds_want: &[TokenKind], #[case] fault_want: &str) {
+    let mut tokens = Tokens::new(input.as_bytes()).unwrap();
+    let mut kinds = Vec::new();
+    let fault = loop {
+        match tokens.next_token() {
+            Ok(Some(token)) => kinds.push(token.kind),
+            Ok(None) => break None,
+            Err(fault) => break Some(fault.start.map(|mark| mark.index)),
+        }
+    };
+    let fault = format!("{fault:?}");
+    assert_eq!((kinds.as_slice(), fault.as_str()), (kinds_want, fault_want));
+    assert!(matches!(tokens.next_token(), Ok(None)));
 }
