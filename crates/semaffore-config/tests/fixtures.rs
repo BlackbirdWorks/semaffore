@@ -3,7 +3,9 @@
 use rstest::rstest;
 use std::time::Duration as Std;
 
-use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, SetFile, require_yaml};
+use semaffore_config::{
+    ApiKey, ConfigError, Connection, FlagSetDocument, SetFile, UtcTime, require_yaml,
+};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -144,6 +146,8 @@ fn quoted_strings_stay_strings() {
 #[rstest]
 #[case::plain_bytes("4096", Some(4096))]
 #[case::one_mib("1 MiB", Some(1 << 20))]
+#[case::two_kib("2KiB", Some(2048))]
+#[case::a_fraction_of_k("1.5k", Some(1500))]
 #[case::one_kb("1KB", Some(1000))]
 #[case::a_fraction_of_kib("1.5KiB", Some(1536))]
 #[case::small_mb("3 mb", Some(3_000_000))]
@@ -156,6 +160,19 @@ fn byte_sizes(#[case] text: &str, #[case] want: Option<u64>) {
             .ok()
             .map(semaffore_config::ByteSize::bytes),
         want
+    );
+}
+
+#[rstest]
+#[case::a_date("2030-01-01", "2030-01-01T00:00:00+00:00")]
+#[case::a_local_time("2030-01-01T12:00:00", "2030-01-01T12:00:00+00:00")]
+#[case::a_local_time_after_a_space("2030-01-01 12:00:00", "2030-01-01T12:00:00+00:00")]
+#[case::an_offset("2030-01-01T12:00:00+02:00", "2030-01-01T10:00:00+00:00")]
+#[case::a_zulu_time("2030-01-01T12:00:00Z", "2030-01-01T12:00:00+00:00")]
+fn zone_less_times_are_utc(#[case] text: &str, #[case] want: &str) {
+    assert_eq!(
+        text.parse::<UtcTime>().unwrap().unix_nanos(),
+        want.parse::<jiff::Timestamp>().unwrap().as_nanosecond()
     );
 }
 
@@ -239,6 +256,29 @@ fn only_yaml_is_read() {
         require_yaml("flags/a.toml"),
         Err(ConfigError::NotSupported { key }) if key == "flags/a.toml (only YAML is read)"
     ));
+}
+
+#[test]
+fn secret_looking_values_stay_encoded() {
+    use base64::Engine as _;
+    // the value is kept base64-encoded and decoded at use, as AGENTS.md demands
+    let encoded = "cGxhaW4ta2V5LW9uZQ==";
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let text = format!(
+        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
+        String::from_utf8(decoded).unwrap()
+    );
+    assert_eq!(
+        semaffore_testhelpers::bootstrap(&text)
+            .unwrap()
+            .flags
+            .unwrap()
+            .api_keys
+            .len(),
+        1
+    );
 }
 
 #[rstest]

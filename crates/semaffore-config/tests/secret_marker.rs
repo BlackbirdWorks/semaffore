@@ -347,9 +347,11 @@ fn a_key_below_a_secret_setting_is_never_told() {
 #[case::a_connection_with_a_number_for_a_name("1: {type: file, path: d}", "", &["connections.1"])]
 #[case::a_connection_with_a_control_character("\"a\\tb\": {type: file, path: d}", "", &["connections.ab"])]
 #[case::a_connection_with_no_adapter_that_flags_use("a:b: {type: http}", "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}", &["connections.a"])]
+#[case::a_connection_that_breaks_another_rule_too("a:b: {type: valkey}", "", &["connections.a"])]
 #[case::an_exporter("", "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.Usage"])]
 #[case::an_exporter_with_a_reserved_name("", "exporters: {default: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.default"])]
 #[case::an_exporter_that_does_not_decode("", "exporters: {a:b: x}", &["exporters.a"])]
+#[case::an_exporter_of_a_kind_with_no_adapter("", "exporters: {a:b: {kind: file}}", &["exporters.a"])]
 #[case::both_each_told("B: {type: file, path: d}", "exporters: {C: {kind: file}}", &["connections.B", "exporters.C"])]
 #[case::the_longest_name("a23456789012345678901234567890123456789012345678901234567890-23: {type: file, path: d}", "", &[])]
 fn a_bad_name_is_refused_before_anything_else_about_its_entry(

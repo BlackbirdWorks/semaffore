@@ -439,10 +439,12 @@ fn refusal_of_a_second_connection(connection: &str) -> Option<String> {
 )]
 #[case::file("{type: file, path: p, startup: fail}", Some(FAIL_TOLD))]
 #[case::redis_fail("{type: redis, startup: fail}", Some(FAIL_GONE))]
+#[case::dynamodb_fail("{type: dynamodb, startup: fail}", Some(FAIL_GONE))]
 #[case::dynamodb_wait("{type: dynamodb, startup: wait}", Some(NO_WAIT))]
 #[case::http_null("{type: http, startup: null}", Some(NO_WAIT))]
 #[case::redis_wait("{type: redis, startup: wait}", None)]
 #[case::redis_skip("{type: redis, startup: skip}", None)]
+#[case::dynamodb_skip("{type: dynamodb, startup: skip}", None)]
 #[case::dynamodb_unset("{type: dynamodb}", None)]
 fn startup_of_a_connection_is_judged_as_semaphore_judges_it(
     #[case] connection: &str,
@@ -450,11 +452,19 @@ fn startup_of_a_connection_is_judged_as_semaphore_judges_it(
 ) {
     let err = refusal_of_a_second_connection(connection);
     match told {
-        Some(told) => assert!(
-            err.as_ref()
-                .is_some_and(|err| err.contains("connections.c") && err.contains(told)),
-            "{err:?}"
-        ),
+        Some(told) => {
+            // the retired `fail` is told at the connection, every other refusal at its `startup` key
+            let at = if told == FAIL_TOLD {
+                "connections.c"
+            } else {
+                "connections.c.startup"
+            };
+            assert!(
+                err.as_ref()
+                    .is_some_and(|err| err.contains(at) && err.contains(told)),
+                "{err:?}"
+            );
+        }
         None => assert_eq!(err, None),
     }
 }

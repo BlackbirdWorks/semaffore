@@ -46,6 +46,10 @@ fn gone(key: &str, new: &str) -> String {
     "{noBreaker: MARKER}",
     Some(gone("noBreaker", "breaker.enabled with the opposite value of noBreaker",))
 )]
+#[case::no_breaker_a_number(
+    "{noBreaker: 1}",
+    Some(gone("noBreaker", "breaker.enabled with the opposite value of noBreaker",))
+)]
 fn the_breaker_sub_object_is_read_and_the_old_keys_are_refused(
     #[case] default: &str,
     #[case] want: Option<String>,

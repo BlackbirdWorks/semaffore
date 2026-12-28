@@ -49,6 +49,10 @@ fn refusal(block: &str) -> Option<String> {
     "Password: '{M}'",
     Some("Password: a secret is never written inline: use password (a secret reference)")
 )]
+#[case::with_a_small_first_letter(
+    "password: '{M}'",
+    Some("password: a secret is never written inline: use password (a secret reference)")
+)]
 #[case::a_user_name("Username: '{M}'", Some("Username: use username"))]
 #[case::the_tls_settings("tlsConfig: '{M}'", Some("tlsConfig: use tls"))]
 #[case::the_write_timeout("ConnWriteTimeout: '{M}'", Some("ConnWriteTimeout: use timeouts.io"))]

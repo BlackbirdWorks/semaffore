@@ -12,8 +12,11 @@ fn with_client(client: &str) -> Result<Bootstrap, ConfigError> {
 
 #[rstest]
 #[case::none("{}", None)]
+#[case::standard("{retryMode: standard}", None)]
 // `TestFactory_Set_ClientSectionRefused`: the switch has a "" case
 #[case::empty_is_the_default("{retryMode: \"\"}", None)]
+#[case::adaptive("{retryMode: adaptive}", None)]
+#[case::null_is_the_default("{retryMode: null}", None)]
 #[case::unknown_loads_and_the_build_refuses_it("{retryMode: bogus}", None)]
 #[case::not_a_string_loads_and_the_build_refuses_it("{retryMode: 3}", None)]
 fn a_file_with_any_retry_mode_loads(#[case] client: &str, #[case] want: Option<&str>) {

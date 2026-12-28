@@ -25,6 +25,7 @@ fn comparison_rows(#[case] configured: &str, #[case] presented: &str, #[case] wa
 #[rstest]
 #[case::display(|key: ApiKey| format!("{key}"))]
 #[case::debug(|key: ApiKey| format!("{key:?}"))]
+#[case::debug_in_a_list(|key: ApiKey| format!("{:?}", vec![key]))]
 fn key_does_not_print(#[case] print: fn(ApiKey) -> String) {
     let text = print(ApiKey::from("not-a-real-value".to_owned()));
     assert!(!text.contains("not-a-real"), "{text}");

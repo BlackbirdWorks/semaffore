@@ -250,6 +250,95 @@ fn lines(all: &[&str]) -> Vec<String> {
     "server.inProcessEvaluation: expected struct",
     "yaml: server.collector.maxEvents: expected an integer",
 ]))]
+#[case::over_the_default_end("streams: {sse: {enabled: true}, reconnectMin: 20s}", lines(&[WINDOW]))]
+#[case::reconnect_min_as_an_unquoted_date(
+    "streams: {reconnectMin: 2030-01-01}",
+    yaml(
+        "streams.reconnectMin",
+        "invalid duration: write it as a string such as \"10s\""
+    )
+)]
+#[case::max_body_size_as_an_unquoted_date(
+    "collector: {maxBodySize: 2030-01-01}",
+    yaml("collector.maxBodySize", UNTEXT)
+)]
+#[case::sse_enabled_as_a_number("streams: {sse: {enabled: 1}}", yaml("streams.sse.enabled", BOOL))]
+#[case::sse_enabled_as_text(
+    "streams: {sse: {enabled: \"true\"}}",
+    yaml("streams.sse.enabled", BOOL)
+)]
+#[case::websocket_enabled_as_a_list(
+    "streams: {websocket: {enabled: [1]}}",
+    yaml("streams.websocket.enabled", BOOL)
+)]
+#[case::reconnect_max_as_a_list(
+    "streams: {reconnectMax: [1]}",
+    yaml(
+        "streams.reconnectMax",
+        "invalid duration: write it as a string such as \"10s\""
+    )
+)]
+#[case::body_size_as_a_bool(
+    "collector: {maxBodySize: true}",
+    yaml("collector.maxBodySize", UNTEXT)
+)]
+#[case::body_size_a_fraction_of_a_byte(
+    "collector: {maxBodySize: \"0.5B\"}",
+    yaml("collector.maxBodySize", SIZE)
+)]
+#[case::segment_bytes_no_size(
+    "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
+    yaml("inProcessEvaluation.maxInlinedSegmentSize.bytes", SIZE)
+)]
+#[case::collector_as_a_number(
+    "collector: 3",
+    yaml("collector", "invalid YAML: expected a mapping")
+)]
+#[case::segment_size_as_a_number(
+    "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
+    yaml(
+        "inProcessEvaluation.maxInlinedSegmentSize",
+        "invalid YAML: expected a mapping"
+    )
+)]
+#[case::number("inProcessEvaluation: 1", lines(&[KIND]))]
+#[case::set_bytes_as_number(
+    "inProcessEvaluation: {maxInlinedFlagSetBytes: 100}",
+    yaml("inProcessEvaluation.maxInlinedFlagSetBytes", UNTEXT)
+)]
+#[case::in_flight_negative_number(
+    "collector: {maxInFlightSize: -1}",
+    yaml("collector.maxInFlightSize", UNTEXT)
+)]
+#[case::in_flight_a_fraction_of_a_byte(
+    "collector: {maxInFlightSize: \"0.5B\"}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::in_flight_petabytes(
+    "collector: {maxInFlightSize: 1PiB}",
+    yaml("collector.maxInFlightSize", SIZE)
+)]
+#[case::two_bad_values("streams: {sse: {enabled: 1}, maxConnections: a}", lines(&["yaml: server.streams.sse.enabled: expected a boolean", "yaml: server.streams.maxConnections: expected an integer"]))]
+#[case::a_key_that_is_no_scalar("streams: {sse: {enabled: true}, ? [a] : 1}", lines(&["yaml: server.streams.: unknown key: \"\""]))]
+#[case::a_list_for_the_block_with_two_shapes(
+    "inProcessEvaluation: []",
+    line("server.inProcessEvaluation", "expected struct")
+)]
+#[case::a_key_written_twice("streams: {sse: {enabled: true}, sse: {enabled: false}}", lines(&[&format!("yaml: server.streams.sse: {TWICE}")]))]
+#[case::the_collector_tagged_null("collector: !!null {banana: 1}", vec![])]
+#[case::url_no_address_in_brackets("streams: {sse: {enabled: true, publicUrl: \"http://[x]\"}}", lines(&[BAD_URL]))]
+#[case::a_percent_host("streams: {sse: {enabled: true, publicUrl: \"http://%zz\"}}", lines(&[BAD_URL]))]
+#[case::url_a_port_alone("streams: {sse: {enabled: true, publicUrl: \"https://:80\"}}", lines(&[BAD_URL]))]
+#[case::url_no_host("streams: {sse: {enabled: true, publicUrl: \"https://\"}}", lines(&[BAD_URL]))]
+#[case::url_another_scheme("streams: {sse: {enabled: true, publicUrl: \"ftp://h\"}}", lines(&[BAD_URL]))]
+#[case::a_space_in_the_host("streams: {sse: {enabled: true, publicUrl: \"http://h a\"}}", lines(&[BAD_URL]))]
+#[case::a_bare_ipv6_address("streams: {sse: {enabled: true, publicUrl: \"http://::1:9000\"}}", lines(&[BAD_URL]))]
+#[case::upper_case_and_a_port("streams: {sse: {enabled: true, publicUrl: \"HTTPS://Flags.Example.com:443/base/\"}}", vec![])]
+#[case::an_ipv6_address_and_a_path("streams: {sse: {enabled: true, publicUrl: \"http://[fd00::1]:9000/path\"}}", vec![])]
+#[case::url_a_query(
+    "streams: {sse: {enabled: true, publicUrl: \"http://h?a=b\"}}",
+    line(URL, "a query or a fragment is not allowed")
+)]
 // a mapping tagged null is unset in every block
 #[case::the_streams_tagged_null("streams: !!null {banana: 1}", vec![])]
 #[case::the_segment_size_tagged_null("inProcessEvaluation: {maxInlinedSegmentSize: !!null {banana: 1}}", vec![])]
@@ -299,6 +388,14 @@ fn decoded(text: &str) -> String {
 #[case::no_slashes(format!("{:?}", "HTTPS:h:443"), refused_at_1("HTTPS:h:443", ""))]
 #[case::a_leading_space(format!("{:?}", " https://h"), refused_at_1(" https://h", ""))]
 #[case::an_empty_query(format!("{:?}", "https://h?"), refused_at_1("https://h?", "no path, query or fragment: "))]
+#[case::no_host(format!("{:?}", "https://"), refused_at_1("https://", ""))]
+#[case::two_ports(format!("{:?}", "https://a:80:90"), refused_at_1("https://a:80:90", ""))]
+#[case::a_wildcard_host(format!("{:?}", "*.example.com"), refused_at_1("*.example.com", ""))]
+#[case::one_slash(format!("{:?}", "https:/h"), refused_at_1("https:/h", ""))]
+#[case::a_trailing_space(format!("{:?}", "https://h "), refused_at_1("https://h ", ""))]
+#[case::a_dot_path(format!("{:?}", "https://h/."), refused_at_1("https://h/.", "no path, query or fragment: "))]
+#[case::an_empty_fragment(format!("{:?}", "https://h#"), refused_at_1("https://h#", "no path, query or fragment: "))]
+#[case::a_trailing_slash_after_a_host(format!("{:?}", "https://h/"), refused_at_1("https://h/", "no trailing slash: "))]
 #[case::the_place_of_the_bad_entry(
     "\"https://ok.example.com\", \"nope\"".to_owned(),
     refused(&format!("2 \"nope\": {FORM}"))
@@ -415,6 +512,7 @@ fn the_keys_of_the_streams_are_applied() {
 /// semaphore `bytesize.go`: a size written as non-zero that is no whole byte is refused, not taken as the default.
 #[rstest]
 #[case::max_body_size_in_kib("  collector: {maxBodySize: 0.0001KiB}")]
+#[case::max_body_size_in_mib("  collector: {maxBodySize: 0.0000001MiB}")]
 #[case::max_inlined_flag_bytes("  inProcessEvaluation: {maxInlinedFlagBytes: 0.0001KiB}")]
 fn a_size_below_one_byte_is_refused(#[case] server: &str) {
     let got = read(server).err().map(|err| err.to_string());
@@ -470,7 +568,7 @@ fn a_url_setting_holds_what_the_url_library_read() {
         endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
         stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
         streams:\n    sse:\n      enabled: true\n      publicUrl: |\n        HTTPS://Flags.Example.com:443/base\n    \
-        allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\", \"HTTP://127.1:80\", \"https://[::0001]:443\"]\n";
+        allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]\n";
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
         panic!("no S3 connection");
@@ -493,11 +591,23 @@ fn a_url_setting_holds_what_the_url_library_read() {
     );
     assert_eq!(
         file.server.streams.allowed_origins(),
+        ["*", "https://app.example.com"]
+    );
+}
+
+/// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
+#[test]
+fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
+    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    \
+        - {connection: c, prefix: flagsets/}\nserver:\n  \
+        streams: {allowedOrigins: [\"HTTP://127.1:80\", \"https://[::0001]:443\", \"https://App.Example:8443\"]}\n";
+    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
+    assert_eq!(
+        file.server.streams.allowed_origins(),
         [
-            "*",
-            "https://app.example.com",
             "http://127.1",
-            "https://[::0001]"
+            "https://[::0001]",
+            "https://app.example:8443"
         ]
     );
 }

@@ -28,6 +28,11 @@ fn with(extra: &str) -> String {
 )]
 #[case::jitter_zero(with("  jitter: 0\n"), "  hideBanner: true", None)]
 #[case::jitter_one(with("  jitter: 1\n"), "  hideBanner: true", Some("flagSets.jitter"))]
+#[case::jitter_negative(
+    with("  jitter: -0.1\n"),
+    "  hideBanner: true",
+    Some("flagSets.jitter")
+)]
 #[case::max_objects_zero(
     with("  maxObjects: 0\n"),
     "  hideBanner: true",
@@ -35,6 +40,7 @@ fn with(extra: &str) -> String {
 )]
 #[case::no_sources("  pollInterval: 1m\n  sources: []\n".to_owned(), "  hideBanner: true", Some("flagSets.sources"))]
 #[case::min_1s(with(""), "  configSync:\n    minInterval: 1s", None)]
+#[case::min_2s(with(""), "  configSync:\n    minInterval: 2s", None)]
 #[case::min_under_1s(
     with(""),
     "  configSync:\n    minInterval: 500ms",
@@ -53,6 +59,7 @@ fn with(extra: &str) -> String {
 #[case::no_bucket("  sources:\n    - connection: empty\n".to_owned(), "  hideBanner: true", Some("flagSets.sources[0].connection"))]
 #[case::key_on_s3("  sources:\n    - connection: store\n      key: a.yaml\n".to_owned(), "  hideBanner: true", Some("flagSets.sources[0].key"))]
 #[case::prefix_with_a_slash("  sources:\n    - connection: store\n      prefix: /sets\n".to_owned(), "  hideBanner: true", Some("flagSets.sources[0].prefix"))]
+#[case::prefix_with_dots("  sources:\n    - connection: disk\n      prefix: ../sets\n".to_owned(), "  hideBanner: true", Some("flagSets.sources[0].prefix"))]
 #[case::same_source_twice("  sources:\n    - connection: store\n      prefix: a/\n    - connection: store\n      prefix: a/\n".to_owned(), "  hideBanner: true", Some("flagSets.sources[1]"))]
 fn rows(#[case] flag_sets: String, #[case] server: &str, #[case] refused: Option<&str>) {
     let outcome = semaffore_testhelpers::bootstrap(&document(&flag_sets, server));
