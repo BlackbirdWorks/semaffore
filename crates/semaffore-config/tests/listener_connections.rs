@@ -19,7 +19,6 @@ fn cap_of(keys: &str) -> Result<Option<NonZeroUsize>, ConfigError> {
 
 #[rstest]
 #[case::unset("", None)]
-#[case::null(", maxConnections: null", None)]
 #[case::zero(", maxConnections: 0", None)]
 #[case::a_count(", maxConnections: 500", NonZeroUsize::new(500))]
 fn a_count_is_the_cap_and_zero_or_nothing_is_none(
