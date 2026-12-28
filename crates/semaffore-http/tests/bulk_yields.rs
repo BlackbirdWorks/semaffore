@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::fmt::Write as _;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -174,28 +175,31 @@ async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
 }
 
 /// semaphore counts no usage for a request that ended: no client received its answer.
+#[rstest]
+#[case::given_up(true, 0)]
+#[case::answered(false, HEAVY + 2)]
 #[tokio::test]
-async fn a_bulk_that_is_given_up_in_progress_counts_no_usage() {
-    let cases = [("given up", true, 0), ("answered", false, HEAVY + 2)];
-    for (name, give_up, want) in cases {
-        let events = Events::default();
-        let usage = Arc::new(UsageLedger::new());
-        let relay = counted_relay(&events, Some(Arc::clone(&usage)));
-        let mut bulk = Box::pin(relay.oneshot(request("", &[])));
-        if give_up {
-            // the first poll ends at the first yield
-            assert!(poll_once(bulk.as_mut()).await.is_pending(), "{name}");
-            let seen = events
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            assert!(seen.contains(&"bulk evaluates"), "{name}: {seen:?}");
-            drop(bulk);
-        } else {
-            assert_eq!(bulk.await.unwrap().status(), StatusCode::OK, "{name}");
-        }
-        assert_eq!(usage.drain().len(), want, "{name}");
+async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
+    #[case] give_up: bool,
+    #[case] want: usize,
+) {
+    let events = Events::default();
+    let usage = Arc::new(UsageLedger::new());
+    let relay = counted_relay(&events, Some(Arc::clone(&usage)));
+    let mut bulk = Box::pin(relay.oneshot(request("", &[])));
+    if give_up {
+        // the first poll ends at the first yield
+        assert!(poll_once(bulk.as_mut()).await.is_pending());
+        let seen = events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(seen.contains(&"bulk evaluates"), "{seen:?}");
+        drop(bulk);
+    } else {
+        assert_eq!(bulk.await.unwrap().status(), StatusCode::OK);
     }
+    assert_eq!(usage.drain().len(), want);
 }
 
 /// What one poll of `future` gives.

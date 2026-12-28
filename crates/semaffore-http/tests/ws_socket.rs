@@ -2,8 +2,11 @@
 //! `websocket_write_error_test.go`, `websocket_panic_test.go`, `websocket_release_test.go` and the WebSocket rows of
 //! `close_bounded_test.go`.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
@@ -18,15 +21,15 @@ mod rows {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use futures_util::{Sink, Stream};
+    use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ConfigIdentity, Difference};
-    use semaffore_core::{FlagSetState, Registry, Snapshot, Status};
-    use semaffore_http::{AppState, MainService, Settings};
+    use semaffore_core::{FlagSetState, Registry, Snapshot};
     use semaffore_http::{Broadcaster, Closed, WS_PATH, serve_socket};
+    use semaffore_http::{MainService, Settings};
     use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
-    use semaffore_testhelpers::FixedClock;
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
     use tower::ServiceExt as _;
@@ -180,12 +183,7 @@ mod rows {
 
         /// Pass the gate of the stream and run the task of a connection over a socket of `mode`.
         async fn client(&self, mode: Mode) -> Client {
-            let state = AppState {
-                registry: Arc::clone(&self.registry),
-                status: Arc::new(Status::new()),
-                clock: Arc::new(FixedClock::epoch()),
-                settings: Arc::new(Settings::default()),
-            };
+            let state = app_state(Arc::clone(&self.registry), Settings::default());
             let (admitted, mut streams) = mpsc::unbounded_channel();
             let routes = Router::new().route(
                 WS_PATH,
@@ -264,64 +262,48 @@ mod rows {
         assert!(client.dropped.load(Ordering::Acquire), "{name}: released");
     }
 
+    #[rstest]
+    #[case::fails(Mode::Fails, 1, 0)]
+    #[case::panics(Mode::Panics, 1, 0)]
+    #[case::stalls(Mode::Stalls, 0, 1)]
     #[tokio::test(start_paused = true)]
-    async fn a_write_that_goes_wrong_ends_its_client_alone() {
-        for (name, mode, closed) in [
-            (
-                "fails",
-                Mode::Fails,
-                Closed {
-                    write_errors: 1,
-                    ..Closed::default()
-                },
-            ),
-            (
-                "panics",
-                Mode::Panics,
-                Closed {
-                    write_errors: 1,
-                    ..Closed::default()
-                },
-            ),
-            (
-                "stalls",
-                Mode::Stalls,
-                Closed {
-                    write_timeouts: 1,
-                    ..Closed::default()
-                },
-            ),
-        ] {
-            let rig = Rig::new();
-            let mut healthy = rig.client(Mode::Healthy).await;
-            let broken = rig.client(mode).await;
-            // the second waits behind the first
-            rig.change();
-            rig.change();
-            ends(broken, name).await;
-            for _ in 0..2 {
-                assert!(healthy.texts.recv().await.is_some(), "{name}: served");
-            }
-            assert_eq!(rig.broadcaster.closed(), closed, "{name}");
-            assert_eq!(rig.broadcaster.clients(), 1, "{name}");
-            assert_eq!(rig.broadcaster.writes(), 2, "{name}");
-            assert_eq!(rig.limiter.open(), 1, "{name}: the place is free");
+    async fn a_write_that_goes_wrong_ends_its_client_alone(
+        #[case] mode: Mode,
+        #[case] write_errors: u64,
+        #[case] write_timeouts: u64,
+    ) {
+        let want = Closed {
+            write_errors,
+            write_timeouts,
+            ..Closed::default()
+        };
+        let rig = Rig::new();
+        let mut healthy = rig.client(Mode::Healthy).await;
+        let broken = rig.client(mode).await;
+        // the second waits behind the first
+        rig.change();
+        rig.change();
+        ends(broken, "broken").await;
+        for _ in 0..2 {
+            assert!(healthy.texts.recv().await.is_some(), "served");
         }
+        assert_eq!(rig.broadcaster.closed(), want);
+        assert_eq!(rig.broadcaster.clients(), 1);
+        assert_eq!(rig.broadcaster.writes(), 2);
+        assert_eq!(rig.limiter.open(), 1, "the place is free");
     }
 
+    #[rstest]
+    #[case::takes_it(Mode::Healthy)]
+    #[case::takes_none(Mode::StallsClose)]
     #[tokio::test(start_paused = true)]
-    async fn a_revoked_client_is_let_go_even_when_it_takes_no_close() {
-        for (name, mode) in [
-            ("takes it", Mode::Healthy),
-            ("takes none", Mode::StallsClose),
-        ] {
-            let rig = Rig::new();
-            let client = rig.client(mode).await;
-            rig.registry.store(Snapshot::new(vec![set(Vec::new())]));
-            ends(client, name).await;
-            assert_eq!(rig.broadcaster.flag_sets(), 0, "{name}");
-            assert_eq!(rig.broadcaster.closed(), Closed::default(), "{name}");
-        }
+    async fn a_revoked_client_is_let_go_even_when_it_takes_no_close(#[case] mode: Mode) {
+        let rig = Rig::new();
+        let client = rig.client(mode).await;
+        rig.registry.store(Snapshot::new(vec![set(Vec::new())]));
+        ends(client, "revoked").await;
+        assert_eq!(rig.broadcaster.flag_sets(), 0);
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
 
     /// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`, on the WebSocket: a stop of the relay while a write

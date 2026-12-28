@@ -2,8 +2,11 @@
 //! that stays carries no such header (semaphore `CloseUnreadBody`, `net/http` `chunkWriter.writeHeader`). A client
 //! that disconnects does not end the store call of its lookup.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::collections::{BTreeMap, HashSet};
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -16,16 +19,17 @@ mod rows {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use futures_util::StreamExt as _;
+    use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{
         BoxFuture, CallBound, Command, ConnStates, InProcess, Registry, Reply, SegmentSetup,
-        SegmentsHandle, Snapshot, Status, Store, StoreError,
+        SegmentsHandle, Snapshot, Store, StoreError,
     };
     use semaffore_eval::Queries;
     use semaffore_http::{
-        AppState, COLLECT, CollectLimits, DEFAULT_DRAIN, ListenLimits, Settings, router, serve_any,
+        COLLECT, CollectLimits, DEFAULT_DRAIN, ListenLimits, Settings, router, serve_any,
     };
-    use semaffore_testhelpers::{FixedClock, ManualTicker};
+    use semaffore_testhelpers::ManualTicker;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::Semaphore;
@@ -143,19 +147,17 @@ mod rows {
         );
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
-        let app = router(AppState {
+        let app = router(app_state(
             registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings {
+            Settings {
                 in_process: Some(Arc::new(InProcess::default())),
                 collector: CollectLimits {
                     body_bytes: 70_000,
                     ..CollectLimits::default()
                 },
                 ..Settings::default()
-            }),
-        });
+            },
+        ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve_any(
@@ -247,134 +249,75 @@ mod rows {
         Some((status, close))
     }
 
-    struct Case {
-        name: &'static str,
-        sent: Sent<'static>,
-        status: u16,
-        closes: bool,
-    }
-
-    #[cfg(test)]
-    fn cases() -> Vec<Case> {
-        let case = |name, sent, status, closes| Case {
-            name,
-            sent,
-            status,
-            closes,
-        };
-        let chunked = |sent: Sent<'static>| Sent {
+    fn chunked(sent: Sent<'static>) -> Sent<'static> {
+        Sent {
             chunked: true,
             ..sent
-        };
-        let text = |sent: Sent<'static>| Sent {
-            kind: "text/plain",
-            ..sent
-        };
-        let unkeyed = |sent: Sent<'static>| Sent { key: false, ..sent };
-        let expecting = |sent: Sent<'static>| Sent {
-            expect: true,
-            ..sent
-        };
-        vec![
-            case(
-                "a declared length over the limit",
-                post(ONE, OVER),
-                400,
-                true,
-            ),
-            case(
-                "a declared length over the limit, bulk",
-                post(BULK, OVER),
-                400,
-                true,
-            ),
-            case(
-                "a chunked body over the limit",
-                chunked(post(ONE, OVER)),
-                400,
-                true,
-            ),
-            case(
-                "a chunked body over the limit, bulk",
-                chunked(post(BULK, OVER)),
-                400,
-                true,
-            ),
-            case("another content type", text(post(ONE, UNDER)), 400, false),
-            case(
-                "another content type, bulk",
-                text(post(BULK, UNDER)),
-                400,
-                false,
-            ),
-            case(
-                "another content type, chunked",
-                text(chunked(post(ONE, UNDER))),
-                400,
-                false,
-            ),
-            case(
-                "another content type, chunked and huge",
-                text(chunked(post(ONE, HUGE))),
-                400,
-                true,
-            ),
-            case("no key, with a body", unkeyed(post(ONE, UNDER)), 401, true),
-            case(
-                "a flag configuration over the limit",
-                post("/v1/flag/configuration", 2_000_000),
-                413,
-                true,
-            ),
-            case(
-                "collected data over the limit",
-                post(COLLECT, OVER),
-                413,
-                true,
-            ),
-            case("an unknown path", post("/nowhere", UNDER), 404, false),
-            case(
-                "an unknown path, a huge body",
-                post("/nowhere", HUGE),
-                404,
-                true,
-            ),
-            case(
-                "a client that waits for 100 Continue",
-                expecting(text(post(ONE, UNDER))),
-                400,
-                true,
-            ),
-        ]
+        }
     }
 
-    #[tokio::test]
-    async fn the_header_is_on_an_answer_exactly_when_the_connection_closes() {
-        let (address, _) = serve(true, false).await;
-        let mut failures = Vec::new();
-        for case in cases() {
-            let stream = TcpStream::connect(address).await.unwrap();
-            let (read, mut write) = stream.into_split();
-            let mut read = BufReader::new(read);
-            let bytes = case.sent.bytes();
-            let next = post(ONE, 0).bytes();
-            // the answer is read while the body is written: a refused body is not waited for
-            let writing = tokio::spawn(async move {
-                // a connection that closes may refuse the rest
-                let _ = write.write_all(&bytes).await;
-                write
-            });
-            let first = answer(&mut read).await;
-            let mut write = writing.await.unwrap();
-            let _ = write.write_all(&next).await;
-            let got = (first, answer(&mut read).await);
-            let next = (!case.closes).then_some((200, false));
-            let want = (Some((case.status, case.closes)), next);
-            if got != want {
-                failures.push(format!("{}: want {want:?}, got {got:?}", case.name));
-            }
+    fn text(sent: Sent<'static>) -> Sent<'static> {
+        Sent {
+            kind: "text/plain",
+            ..sent
         }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn unkeyed(sent: Sent<'static>) -> Sent<'static> {
+        Sent { key: false, ..sent }
+    }
+
+    fn expecting(sent: Sent<'static>) -> Sent<'static> {
+        Sent {
+            expect: true,
+            ..sent
+        }
+    }
+
+    /// `closes`: the answer says `Connection: close`; else the next request of the connection is answered.
+    #[rstest]
+    #[case::a_declared_length_over_the_limit(post(ONE, OVER), 400, true)]
+    #[case::a_declared_length_over_the_limit_bulk(post(BULK, OVER), 400, true)]
+    #[case::a_chunked_body_over_the_limit(chunked(post(ONE, OVER)), 400, true)]
+    #[case::a_chunked_body_over_the_limit_bulk(chunked(post(BULK, OVER)), 400, true)]
+    #[case::another_content_type(text(post(ONE, UNDER)), 400, false)]
+    #[case::another_content_type_bulk(text(post(BULK, UNDER)), 400, false)]
+    #[case::another_content_type_chunked(text(chunked(post(ONE, UNDER))), 400, false)]
+    #[case::another_content_type_chunked_and_huge(text(chunked(post(ONE, HUGE))), 400, true)]
+    #[case::no_key_with_a_body(unkeyed(post(ONE, UNDER)), 401, true)]
+    #[case::a_flag_configuration_over_the_limit(
+        post("/v1/flag/configuration", 2_000_000),
+        413,
+        true
+    )]
+    #[case::collected_data_over_the_limit(post(COLLECT, OVER), 413, true)]
+    #[case::an_unknown_path(post("/nowhere", UNDER), 404, false)]
+    #[case::an_unknown_path_a_huge_body(post("/nowhere", HUGE), 404, true)]
+    #[case::a_client_that_waits_for_100_continue(expecting(text(post(ONE, UNDER))), 400, true)]
+    #[tokio::test]
+    async fn the_header_is_on_an_answer_exactly_when_the_connection_closes(
+        #[case] sent: Sent<'static>,
+        #[case] status: u16,
+        #[case] closes: bool,
+    ) {
+        let (address, _) = serve(true, false).await;
+        let stream = TcpStream::connect(address).await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut read = BufReader::new(read);
+        let bytes = sent.bytes();
+        let next = post(ONE, 0).bytes();
+        // the answer is read while the body is written: a refused body is not waited for
+        let writing = tokio::spawn(async move {
+            // a connection that closes may refuse the rest
+            let _ = write.write_all(&bytes).await;
+            write
+        });
+        let first = answer(&mut read).await;
+        let mut write = writing.await.unwrap();
+        let _ = write.write_all(&next).await;
+        let got = (first, answer(&mut read).await);
+        let next = (!closes).then_some((200, false));
+        assert_eq!(got, (Some((status, closes)), next));
     }
 
     #[tokio::test]
@@ -433,34 +376,18 @@ mod rows {
 
     /// Only a client that was never told to send is not waited for: one that asked for `100 Continue` and got it
     /// keeps its connection, and so does one whose `Expect` asks for something else.
+    #[rstest]
+    #[case::told_to_send("/piece", "100-continue", true, false)]
+    #[case::told_to_send_any_case("/piece", "100-Continue", true, false)]
+    #[case::never_told("/nothing", "100-continue", false, true)]
+    #[case::another_expectation("/nothing", "other", false, false)]
     #[tokio::test]
-    async fn the_body_is_taken_unless_the_client_still_waits_for_100_continue() {
-        struct Case {
-            name: &'static str,
-            path: &'static str,
-            expect: &'static str,
-            told: bool,
-            closes: bool,
-        }
-        let case = |name, path, expect, told, closes| Case {
-            name,
-            path,
-            expect,
-            told,
-            closes,
-        };
-        let cases = [
-            case("told to send", "/piece", "100-continue", true, false),
-            case(
-                "told to send, any case",
-                "/piece",
-                "100-Continue",
-                true,
-                false,
-            ),
-            case("never told", "/nothing", "100-continue", false, true),
-            case("another expectation", "/nothing", "other", false, false),
-        ];
+    async fn the_body_is_taken_unless_the_client_still_waits_for_100_continue(
+        #[case] path: &str,
+        #[case] expect: &str,
+        #[case] told: bool,
+        #[case] closes: bool,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let app = Router::new()
@@ -473,29 +400,19 @@ mod rows {
             ListenLimits::api(false, DEFAULT_DRAIN),
             std::future::pending::<()>(),
         ));
-        let mut failures = Vec::new();
-        for case in cases {
-            let stream = TcpStream::connect(address).await.unwrap();
-            let mut stream = BufReader::new(stream);
-            let head = format!(
-                "POST {} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: {}\r\n\r\n",
-                case.path, case.expect
-            );
-            let body = b"1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
-            stream.write_all(head.as_bytes()).await.unwrap();
-            if case.told {
-                let told = answer(&mut stream).await;
-                assert_eq!(told, Some((100, false)), "{}", case.name);
-                stream.write_all(body).await.unwrap();
-            } else if !case.closes {
-                stream.write_all(body).await.unwrap();
-            }
-            let got = answer(&mut stream).await;
-            let want = Some((503, case.closes));
-            if got != want {
-                failures.push(format!("{}: want {want:?}, got {got:?}", case.name));
-            }
+        let stream = TcpStream::connect(address).await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: {expect}\r\n\r\n"
+        );
+        let body = b"1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.unwrap();
+        if told {
+            assert_eq!(answer(&mut stream).await, Some((100, false)));
+            stream.write_all(body).await.unwrap();
+        } else if !closes {
+            stream.write_all(body).await.unwrap();
         }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(answer(&mut stream).await, Some((503, closes)));
     }
 }
