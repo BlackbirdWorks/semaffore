@@ -2,8 +2,11 @@
 //! `websocket_write_error_test.go`, `websocket_panic_test.go`, `websocket_release_test.go` and the WebSocket rows of
 //! `close_bounded_test.go`.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
@@ -22,12 +25,11 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ConfigIdentity, Difference};
-    use semaffore_core::{FlagSetState, Registry, Snapshot, Status};
-    use semaffore_http::{AppState, MainService, Settings};
+    use semaffore_core::{FlagSetState, Registry, Snapshot};
     use semaffore_http::{Broadcaster, Closed, WS_PATH, serve_socket};
+    use semaffore_http::{MainService, Settings};
     use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
-    use semaffore_testhelpers::FixedClock;
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
     use tower::ServiceExt as _;
@@ -181,12 +183,7 @@ mod rows {
 
         /// Pass the gate of the stream and run the task of a connection over a socket of `mode`.
         async fn client(&self, mode: Mode) -> Client {
-            let state = AppState {
-                registry: Arc::clone(&self.registry),
-                status: Arc::new(Status::new()),
-                clock: Arc::new(FixedClock::epoch()),
-                settings: Arc::new(Settings::default()),
-            };
+            let state = app_state(Arc::clone(&self.registry), Settings::default());
             let (admitted, mut streams) = mpsc::unbounded_channel();
             let routes = Router::new().route(
                 WS_PATH,

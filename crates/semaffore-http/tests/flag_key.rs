@@ -5,18 +5,20 @@
 #[path = "../../../fuzz/shared/leak.rs"]
 pub mod leak;
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::sync::Arc;
 
     use axum::body::{Body, Bytes};
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
     use rstest::rstest;
-    use semaffore_core::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Snapshot};
     use semaffore_eval::Queries;
-    use semaffore_http::{AppState, Settings, router};
-    use semaffore_testhelpers::FixedClock;
+    use semaffore_http::{Settings, router};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -47,12 +49,7 @@ mod rows {
             "v".to_owned(),
             Arc::default(),
         )]));
-        let app = router(AppState {
-            registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
-            settings: Arc::new(Settings::default()),
-        });
+        let app = router(app_state(registry, Settings::default()));
         let request = Request::post(format!("/ofrep/v1/evaluate/flags/{path}"))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(r#"{"context":{"targetingKey":"k"}}"#))

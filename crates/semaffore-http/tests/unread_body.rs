@@ -2,8 +2,11 @@
 //! that stays carries no such header (semaphore `CloseUnreadBody`, `net/http` `chunkWriter.writeHeader`). A client
 //! that disconnects does not end the store call of its lookup.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::collections::{BTreeMap, HashSet};
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -20,13 +23,13 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::{
         BoxFuture, CallBound, Command, ConnStates, InProcess, Registry, Reply, SegmentSetup,
-        SegmentsHandle, Snapshot, Status, Store, StoreError,
+        SegmentsHandle, Snapshot, Store, StoreError,
     };
     use semaffore_eval::Queries;
     use semaffore_http::{
-        AppState, COLLECT, CollectLimits, DEFAULT_DRAIN, ListenLimits, Settings, router, serve_any,
+        COLLECT, CollectLimits, DEFAULT_DRAIN, ListenLimits, Settings, router, serve_any,
     };
-    use semaffore_testhelpers::{FixedClock, ManualTicker};
+    use semaffore_testhelpers::ManualTicker;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::Semaphore;
@@ -144,19 +147,17 @@ mod rows {
         );
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
-        let app = router(AppState {
+        let app = router(app_state(
             registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings {
+            Settings {
                 in_process: Some(Arc::new(InProcess::default())),
                 collector: CollectLimits {
                     body_bytes: 70_000,
                     ..CollectLimits::default()
                 },
                 ..Settings::default()
-            }),
-        });
+            },
+        ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve_any(

@@ -1,5 +1,8 @@
 //! A handler that panics is answered with 500 under the headers of the main port, and the service keeps serving.
 
+pub mod common;
+
+use common::app_state;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -14,21 +17,14 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use http_body_util::BodyExt;
-use semaffore_core::{
-    Attr, Component, Registry, ServerStart, Span, SpanEnd, Status, Trace, Tracer,
-};
+use semaffore_core::{Attr, Component, Registry, ServerStart, Span, SpanEnd, Trace, Tracer};
 use semaffore_http::Traced;
 use semaffore_http::{AppState, MainService, Settings, ops_service};
-use semaffore_testhelpers::{FixedClock, capture_logs};
+use semaffore_testhelpers::capture_logs;
 use tower::{Service, ServiceExt, service_fn};
 
 fn state() -> AppState {
-    AppState {
-        registry: Arc::new(Registry::new()),
-        status: Arc::new(Status::new()),
-        clock: Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
-        settings: Arc::new(Settings::default()),
-    }
+    app_state(Arc::new(Registry::new()), Settings::default())
 }
 
 /// The answer of `service` to one request that carries a marker in its path and headers.

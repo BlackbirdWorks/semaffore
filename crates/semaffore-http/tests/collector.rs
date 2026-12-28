@@ -3,6 +3,9 @@
 //! `collector_answer_bytes_test.go`. The golden rows are the bodies and answers that semaphore recorded for its reader.
 #![cfg(test)]
 
+pub mod common;
+
+use common::app_state;
 use semaffore_testhelpers::wait_until;
 use std::future::Future as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,16 +26,16 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     ClientEvent, EventCounts, EventIntake, EventKind, EventSink, FlagSetState, InProcess, Registry,
-    Snapshot, Status, UsageLedger,
+    Snapshot, UsageLedger,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{
     Admission, Budget, COLLECT, CollectError, CollectLimits, ListenLimits, decode_events,
 };
-use semaffore_http::{AppState, MainService, Settings, router};
 use semaffore_http::{Connections, Counted, serve_any};
+use semaffore_http::{MainService, Settings, router};
+use semaffore_testhelpers::capture_all_logs;
 use semaffore_testhelpers::capture_logs;
-use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
@@ -163,19 +166,17 @@ fn relay(sink: Option<Arc<Recorder>>, limits: CollectLimits, keys: Vec<ApiKey>) 
     let ledger = Arc::new(UsageLedger::new());
     let events = Arc::new(sink.map_or_else(EventIntake::default, |sink| EventIntake::new(sink)));
     let budget = Arc::<Budget>::default();
-    let app = router(AppState {
-        registry: Arc::clone(&registry),
-        status: Arc::new(Status::new()),
-        clock: Arc::new(FixedClock::epoch()),
-        settings: Arc::new(Settings {
+    let app = router(app_state(
+        Arc::clone(&registry),
+        Settings {
             in_process: Some(Arc::new(InProcess::default())),
             usage: Some(Arc::clone(&ledger)),
             collector: limits,
             events: Arc::clone(&events),
             collector_budget: Arc::clone(&budget),
             ..Settings::default()
-        }),
-    });
+        },
+    ));
     registry.store(Snapshot::new(vec![flag_set(keys)]));
     Relay {
         app,
@@ -1481,18 +1482,16 @@ fn relay_over(sink: Arc<dyn EventSink>) -> Relay {
     let mut relay = relay(None, CollectLimits::default(), Vec::new());
     let events = Arc::new(EventIntake::new(sink));
     relay.events = Arc::clone(&events);
-    relay.app = router(AppState {
-        registry: Arc::clone(&relay.registry),
-        status: Arc::new(Status::new()),
-        clock: Arc::new(FixedClock::epoch()),
-        settings: Arc::new(Settings {
+    relay.app = router(app_state(
+        Arc::clone(&relay.registry),
+        Settings {
             in_process: Some(Arc::new(InProcess::default())),
             collector: CollectLimits::default(),
             events,
             collector_budget: Arc::clone(&relay.budget),
             ..Settings::default()
-        }),
-    });
+        },
+    ));
     relay
 }
 

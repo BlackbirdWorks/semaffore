@@ -1,6 +1,9 @@
 //! The change stream over SSE, through the router: frames, resume, rights and the drain. The rows of semaphore
 //! `resume_test.go`, `sse_newest_test.go` and `keys_test.go`.
 
+pub mod common;
+
+use common::app_state;
 use std::convert::Infallible;
 use std::io::Read as _;
 use std::sync::Arc;
@@ -20,13 +23,12 @@ use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
-use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot, Status};
+use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot};
 use semaffore_http::{AppState, Settings, route_template, router};
 use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, WS_PATH, serve_any};
 use semaffore_http::{SSE_PATH, SseSettings, Streamed};
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
-use semaffore_testhelpers::FixedClock;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpSocket;
 use tokio::sync::Notify;
@@ -85,12 +87,7 @@ impl Rig {
             }),
             ..Settings::default()
         };
-        let state = AppState {
-            registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(settings),
-        };
+        let state = app_state(registry, settings);
         Self {
             state,
             hub,

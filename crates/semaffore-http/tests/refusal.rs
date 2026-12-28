@@ -1,8 +1,11 @@
 //! The refusal of a wrong or missing API key: its answer, and everything it must not reach (the body, the log, the
 //! segment store, the usage ledger). The public surface is the router of the main port and its listener.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,16 +113,14 @@ mod rows {
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
-        let state = AppState {
+        let state = app_state(
             registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings {
+            Settings {
                 usage: Some(Arc::clone(&ledger)),
                 in_process: Some(Arc::new(InProcess::default())),
                 ..Settings::default()
-            }),
-        };
+            },
+        );
         let app = router(state.clone());
         Relay {
             app,

@@ -2,8 +2,11 @@
 //! `ws_guard_test.go`, `websocket_test.go`, `websocket_newest_test.go`, `websocket_join_test.go` and
 //! `websocket_pool_test.go`. The frame of a change has the text recorded from the Go relay.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::fmt::Write as _;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -17,14 +20,13 @@ mod rows {
     use semaffore_core::InProcess;
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
-    use semaffore_core::{FlagSetState, Registry, Snapshot, Status};
-    use semaffore_http::{AppState, Settings, router};
+    use semaffore_core::{FlagSetState, Registry, Snapshot};
     use semaffore_http::{
         Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, origin_allowed, publish_changes,
     };
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
+    use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
-    use semaffore_testhelpers::FixedClock;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpSocket, TcpStream};
     use tokio_tungstenite::WebSocketStream;
@@ -120,12 +122,7 @@ mod rows {
                 }),
                 ..Settings::default()
             };
-            let state = AppState {
-                registry: Arc::clone(&registry),
-                status: Arc::new(Status::new()),
-                clock: Arc::new(FixedClock::epoch()),
-                settings: Arc::new(settings),
-            };
+            let state = app_state(Arc::clone(&registry), settings);
             // a small buffer, so that a client that does not read holds a write back
             let socket = TcpSocket::new_v4().expect("socket");
             socket.set_send_buffer_size(1 << 14).expect("buffer");
@@ -687,12 +684,7 @@ mod rows {
     /// With the stream off the paths are not there, whatever the request carries.
     #[tokio::test]
     async fn with_the_stream_off_its_path_is_not_found() {
-        let state = AppState {
-            registry: Arc::new(Registry::new()),
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings::default()),
-        };
+        let state = app_state(Arc::new(Registry::new()), Settings::default());
         let request = axum::extract::Request::get(WS_PATH)
             .body(axum::body::Body::empty())
             .expect("request");

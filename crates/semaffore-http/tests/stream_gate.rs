@@ -2,8 +2,11 @@
 //! `TestQueryValue_SameAsURLQuery`), then the cap (`stream_limiter_test.go`). The routes are the ones of the test: the
 //! relay has none yet.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
@@ -19,13 +22,13 @@ mod rows {
     use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer};
-    use semaffore_core::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};
     use semaffore_http::{OpenStream, StreamGate, query_value};
     use semaffore_stream::limiter::{Caps, Limiter, Slot, Transport};
-    use semaffore_testhelpers::{FixedClock, ManualTicker, capture_all_logs};
+    use semaffore_testhelpers::{ManualTicker, capture_all_logs};
     use tower::ServiceExt;
 
     const KEY: &str = "c3RyZWFtLWtleQ==";
@@ -69,12 +72,7 @@ mod rows {
             .collect();
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(sets));
-        AppState {
-            registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings::default()),
-        }
+        app_state(registry, Settings::default())
     }
 
     fn limiter(max: u64) -> Arc<Limiter> {

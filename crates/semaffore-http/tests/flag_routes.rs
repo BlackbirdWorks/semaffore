@@ -4,6 +4,9 @@
 
 #![cfg(test)]
 
+pub mod common;
+
+use common::app_state;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future as _, poll_fn};
@@ -22,12 +25,12 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
-    SegmentsHandle, ShownEnrichment, Snapshot, Status, Store, SystemTicker,
+    SegmentsHandle, ShownEnrichment, Snapshot, Store, SystemTicker,
 };
 use semaffore_eval::Queries;
 use semaffore_http::decode_flag_list;
 use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};
-use semaffore_testhelpers::{FixedClock, MemoryStore, segments_file};
+use semaffore_testhelpers::{MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
@@ -99,11 +102,9 @@ impl Relay {
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
         Self {
-            state: AppState {
+            state: app_state(
                 registry,
-                status: Arc::new(Status::new()),
-                clock: Arc::new(FixedClock::epoch()),
-                settings: Arc::new(Settings {
+                Settings {
                     in_process: in_process.map(|enrichment| {
                         Arc::new(InProcess {
                             enrichment,
@@ -111,8 +112,8 @@ impl Relay {
                         })
                     }),
                     ..Settings::default()
-                }),
-            },
+                },
+            ),
         }
     }
 

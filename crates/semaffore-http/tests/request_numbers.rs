@@ -1,6 +1,9 @@
 //! A request number is a float64 before it is a rule's number, as in semaphore (`jsonkit.Unmarshal`, then
 //! `evalcore.ConvertEvaluationCtxFromRequest`): an integer beyond 2^53 is rounded, whatever way it is written.
 
+pub mod common;
+
+use common::app_state;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -11,10 +14,9 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use rstest::rstest;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot, Status};
+use semaffore_core::{Registry, Snapshot};
 use semaffore_eval::Queries;
-use semaffore_http::{AppState, Settings, router};
-use semaffore_testhelpers::FixedClock;
+use semaffore_http::{Settings, router};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -57,12 +59,7 @@ async fn request_integers_are_rounded_as_in_semaphore(
     );
     let registry = Arc::new(Registry::new());
     registry.store(Snapshot::new(vec![set]));
-    let app = router(AppState {
-        registry,
-        status: Arc::new(Status::new()),
-        clock: Arc::new(FixedClock::epoch()),
-        settings: Arc::new(Settings::default()),
-    });
+    let app = router(app_state(registry, Settings::default()));
 
     let request = Request::post(format!("/ofrep/v1/evaluate/flags/{flag}"))
         .header(header::CONTENT_TYPE, "application/json")
