@@ -108,12 +108,13 @@ fn explosive(levels: usize, fan: usize) -> String {
 /// Small expansions are read, large ones are refused: both reach the aliases.
 #[rstest]
 #[case::levels_2_fan_2(2, 2, true)]
-// under Miri every second case
+// Miri runs one accepted and one refused case: an attribute above a `#[case]` applies to that case only, one below
+// the last case would apply to all of them
 #[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
 #[case::levels_4_fan_5(4, 5, true)]
 #[case::levels_10_fan_5(10, 5, false)]
-#[case::levels_11_fan_5(11, 5, false)]
 #[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
+#[case::levels_11_fan_5(11, 5, false)]
 fn an_alias_explosion_is_expanded_up_to_a_bound(
     #[case] levels: usize,
     #[case] fan: usize,
