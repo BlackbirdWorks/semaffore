@@ -548,6 +548,8 @@ enum Via<'a> {
     Slot(&'a Shard<GlideNode>),
     /// The node that owns every slot of the batch, of which there may be several.
     Node(&'a Shard<GlideNode>),
+    /// The cluster client, routed to the primary of this slot: with replica reads its own routing picks a replica.
+    Primary(u16),
 }
 
 /// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a

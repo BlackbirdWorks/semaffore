@@ -47,7 +47,7 @@ use tasks::{
     start_flushers,
 };
 use telemetry::{Return, Telemetry, count_drops, logging, report_state, report_to};
-pub use telemetry::{log_filter, log_panics};
+pub use telemetry::{log_filter, log_panics, under_panic_hook};
 
 /// Why the relay stopped with an error.
 #[derive(Debug, Error)]

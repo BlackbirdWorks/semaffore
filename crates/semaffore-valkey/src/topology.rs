@@ -20,19 +20,22 @@ pub(super) enum Topology {
     Cluster,
     /// Ask the server.
     Detect,
+    /// Ask the server; several addresses that are no cluster are a primary and its replicas, for the standalone
+    /// client. The topology of a code that names a read strategy.
+    DetectOrSingle,
 }
 
 impl Topology {
-    /// The code's `cluster` forces the cluster client; else `forceSingleClient`, a read-only endpoint and a read
-    /// strategy of the code (several addresses are then a primary and its replicas) force the standalone one.
+    /// The code's `cluster` forces the cluster client; else `forceSingleClient` and a read-only endpoint force the
+    /// standalone one. A read strategy of the code does not: a cluster is one also with replica reads, as for
+    /// semaphore's library.
     pub(super) const fn of(conn: &ValkeyConnection, options: &GlideOptions) -> Self {
         if options.cluster {
             Self::Cluster
-        } else if conn.force_single_client
-            || options.read_only_endpoint
-            || options.read_from.is_some()
-        {
+        } else if conn.force_single_client || options.read_only_endpoint {
             Self::Single
+        } else if options.read_from.is_some() {
+            Self::DetectOrSingle
         } else {
             Self::Detect
         }
@@ -71,12 +74,15 @@ async fn slots(link: &Link, address: &(String, u16)) -> Result<bool, GlideError>
 /// # Errors
 /// The error of the last address when none answered; the server's own reply when several addresses are given and they
 /// are no cluster, as semaphore's client is then never made.
-async fn is_cluster(link: &Link) -> Result<bool, GlideError> {
+async fn is_cluster(link: &Link, replicas_given: bool) -> Result<bool, GlideError> {
     let mut last = GlideError::Configuration("no address".to_owned());
     for address in &link.addresses {
         match slots(link, address).await {
             Ok(cluster) => return Ok(cluster),
-            Err(err) if Failure::says_no_cluster(&err) && link.addresses.len() == 1 => {
+            Err(err)
+                if Failure::says_no_cluster(&err)
+                    && (replicas_given || link.addresses.len() == 1) =>
+            {
                 return Ok(false);
             }
             Err(err) => last = err,
@@ -101,7 +107,8 @@ pub(super) async fn connect(
     let cluster = match topology {
         Topology::Single => false,
         Topology::Cluster => true,
-        Topology::Detect => Box::pin(is_cluster(link)).await?,
+        Topology::Detect => Box::pin(is_cluster(link, false)).await?,
+        Topology::DetectOrSingle => Box::pin(is_cluster(link, true)).await?,
     };
     if !cluster {
         return Box::pin(link.clone().standalone(false))

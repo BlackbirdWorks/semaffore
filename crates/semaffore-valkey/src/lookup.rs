@@ -1,7 +1,7 @@
 //! The lookups and the snapshot reads: the port [`Store`] and the sends below it.
 
 use futures::{FutureExt, StreamExt};
-use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
+use glide::{GlideError, PipelineExt, PipelineOptions, Route, SlotType, ValkeyValue, pipe};
 use semaffore_core::{
     Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, MetaRead, Reply,
     SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
@@ -216,7 +216,7 @@ impl ValkeyStore {
         via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         let shard = match via {
-            Via::Cluster => None,
+            Via::Cluster | Via::Primary(_) => None,
             Via::Slot(shard) | Via::Node(shard) => Some(shard),
         };
         if let Some(shard) = shard {
@@ -254,7 +254,16 @@ impl ValkeyStore {
             shard: None,
             sent: Instant::now(),
         };
-        let result = Self::run_on(&client, pipeline, inline).await;
+        let result = match (&*client, via) {
+            (Client::Cluster(cluster), Via::Primary(slot_id)) => {
+                let slot_type = SlotType::Primary;
+                let route = Some(Route::SlotId { slot_id, slot_type });
+                cluster
+                    .exec(pipeline, !inline, route, &PipelineOptions::default())
+                    .await
+            }
+            _ => Self::run_on(&client, pipeline, inline).await,
+        };
         self.refused_redial(&client, &result);
         if !matches!(result, Err(GlideError::Timeout(_))) {
             call.store = None;
@@ -270,6 +279,35 @@ impl ValkeyStore {
             }
             other => other,
         }
+    }
+
+    /// Is the reading of this connection from its primaries only?
+    const fn reads_primary(&self) -> bool {
+        matches!(self.cluster_link.read_from, ReadFrom::Primary)
+    }
+
+    /// The commands of a snapshot read, as words with the key second. They go to the primary also with replica reads,
+    /// as semaphore's do (`isSnapshotCommand`): a cursor belongs to one node, and a version or metadata read from
+    /// replicas in turn can go back in time. On a cluster each then goes by itself to the primary of its key.
+    async fn primary_read(
+        &self,
+        commands: &[Vec<&str>],
+        inline: bool,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        let routed =
+            !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        if !routed {
+            return self
+                .run_mode(&of_words(commands), inline, Via::Cluster)
+                .await;
+        }
+        let each = commands.iter().map(|words| {
+            let slot = words.get(1).map_or(0, |key| slot_of(key));
+            let pipeline = of_words(std::slice::from_ref(words));
+            async move { self.run_mode(&pipeline, inline, Via::Primary(slot)).await }
+        });
+        let replies = futures::future::try_join_all(each).await?;
+        Ok(replies.into_iter().flatten().collect())
     }
 
     /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
@@ -763,14 +801,14 @@ impl ValkeyStore {
             .await
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();
-        let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
         let cluster = matches!(*client, Client::Cluster(_));
-        let mut owner = if cluster && primary {
+        // the clients of the nodes are made for reads from primaries only
+        let mut owner = if cluster && self.reads_primary() {
             self.scan_owner(key, &client, again).await
         } else {
             None
         };
-        let mut unpinned = cluster && primary && owner.is_none();
+        let mut unpinned = cluster && owner.is_none();
         let slot = slot_of(key);
         let mut before = if unpinned {
             self.primary_of(&client, slot).await
@@ -787,7 +825,7 @@ impl ValkeyStore {
             let cursor = scan.cursor().to_string();
             let count = SCAN_COUNT.to_string();
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
-            let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+            let via = self.scan_via(owner.as_deref(), slot);
             let page = self.scan_page(&words, via, unpinned, asking).await;
             let lost = |err: StoreError| {
                 if owner.is_some() {
@@ -914,12 +952,11 @@ impl ValkeyStore {
         unpinned: bool,
         asking: bool,
     ) -> Result<Result<Page, GlideError>, Elapsed> {
-        let primary = matches!(self.cluster_link.read_from, ReadFrom::Primary);
         loop {
             let run_allowed = !self.run_id_refused.load(Ordering::Relaxed);
             let atomic = unpinned && run_allowed;
-            let ask_id = primary && !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
-            let ask_run = primary && run_allowed && (atomic || !unpinned);
+            let ask_id = !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
+            let ask_run = run_allowed && (atomic || !unpinned);
             let mut pipeline = pipe();
             if atomic {
                 pipeline.atomic();
@@ -996,6 +1033,16 @@ impl ValkeyStore {
                 None
             }
             other => other,
+        }
+    }
+
+    /// How a page of a scan is sent: to the owner's node, else by the client, which with replica reads is told the
+    /// primary of the slot.
+    const fn scan_via<'a>(&self, owner: Option<&'a Shard<GlideNode>>, slot: u16) -> Via<'a> {
+        match owner {
+            Some(owner) => Via::Node(owner),
+            None if self.reads_primary() => Via::Cluster,
+            None => Via::Primary(slot),
         }
     }
 
@@ -1153,10 +1200,8 @@ impl Store for ValkeyStore {
 
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
         Box::pin(async move {
-            let mut pipeline = pipe();
-            pipeline.cmd("SCARD").arg(key);
             let words = [vec!["SCARD", key]];
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
             match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
@@ -1191,18 +1236,8 @@ impl Store for ValkeyStore {
                 return Ok(Vec::new());
             }
             // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
-            let mut pipeline = pipe();
-            for key in keys {
-                let command = pipeline.cmd("HMGET").arg(key);
-                for field in META_FIELDS {
-                    command.arg(field);
-                }
-            }
             let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
-            let send = tokio::time::timeout(
-                self.io_timeout,
-                self.run_mode(&pipeline, true, Via::Cluster),
-            );
+            let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
             match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
@@ -1239,23 +1274,10 @@ impl Store for ValkeyStore {
             }
             // one pipelined call (no transaction): a `GET` for each version key, then one `HMGET` for each metadata key, the
             // error replies kept one by one
-            let mut pipeline = pipe();
-            for key in versions {
-                pipeline.cmd("GET").arg(key);
-            }
-            for key in meta {
-                let command = pipeline.cmd("HMGET").arg(key);
-                for field in META_FIELDS {
-                    command.arg(field);
-                }
-            }
             let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
             let words: Vec<Vec<&str>> =
                 gets.chain(meta.iter().map(|key| meta_words(key))).collect();
-            let send = tokio::time::timeout(
-                self.io_timeout,
-                self.run_mode(&pipeline, true, Via::Cluster),
-            );
+            let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
             match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
@@ -1283,10 +1305,8 @@ impl Store for ValkeyStore {
 
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move {
-            let mut pipeline = pipe();
-            pipeline.cmd("GET").arg(key);
             let words = [vec!["GET", key]];
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
             match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
@@ -1306,6 +1326,20 @@ impl Store for ValkeyStore {
             }
         })
     }
+}
+
+/// A pipeline of commands given as words.
+fn of_words(commands: &[Vec<&str>]) -> glide::pipeline::Pipeline {
+    let mut pipeline = pipe();
+    for words in commands {
+        if let Some((name, rest)) = words.split_first() {
+            let command = pipeline.cmd(name);
+            for word in rest {
+                command.arg(*word);
+            }
+        }
+    }
+    pipeline
 }
 
 /// The words of the `HMGET` of one metadata key.
