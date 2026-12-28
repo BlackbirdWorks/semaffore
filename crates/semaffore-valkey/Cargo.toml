@@ -34,7 +34,6 @@ jiff = { workspace = true, features = ["serde"] }
 rcgen.workspace = true
 rstest.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
-rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde.workspace = true
 serde_json.workspace = true
