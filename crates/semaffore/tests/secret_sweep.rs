@@ -11,9 +11,9 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use semaffore_testhelpers::test_timeout;
 
 // Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
 const NAMES: [&str; 3] = [
@@ -427,9 +427,6 @@ fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
     (dir, text)
 }
 
-/// The most a start is waited for. A start that says neither is a failure of the test, not a pass.
-const CEILING: Duration = Duration::from_secs(120);
-
 /// What the start logs, on standard error, until it has read the files, serves without reading them, or has ended.
 fn started(folder: &Path, what: &str) -> String {
     let mut child = command(folder, &[])
@@ -448,7 +445,7 @@ fn started(folder: &Path, what: &str) -> String {
     });
     let mut told = String::new();
     loop {
-        match read.recv_timeout(CEILING) {
+        match read.recv_timeout(test_timeout()) {
             Ok(line) => {
                 let ended = END.iter().any(|end| line.contains(end));
                 told.push_str(&line);
