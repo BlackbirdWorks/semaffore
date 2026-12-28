@@ -250,6 +250,8 @@ pub(super) struct PassState {
     pub(super) unconfirmed: BTreeSet<String>,
     /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
     pub(super) collapsed: BTreeMap<String, Vec<(String, Problem)>>,
+    /// The flag set files with no file read now: `/info` tells each once.
+    pub(super) told_whole: BTreeSet<String>,
     /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
     pub(super) changed_sets: usize,
     /// The flag set files that a flag set was served from when this discovery began.
@@ -278,6 +280,7 @@ impl Default for PassState {
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             collapsed: BTreeMap::new(),
+            told_whole: BTreeSet::new(),
             changed_sets: 0,
             served_from: BTreeSet::new(),
             unread_files: None,
@@ -374,10 +377,8 @@ impl Loader {
             if !lost.contains(file) && !self.lost_files.contains(&format!("{connection}/{key}")) {
                 continue;
             }
-            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
-                && !entry.last.committed_under(&def.api_keys)
-            {
-                entry.last.withhold();
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
+                entry.last.withhold_rekeyed(&def.api_keys);
             }
         }
     }
