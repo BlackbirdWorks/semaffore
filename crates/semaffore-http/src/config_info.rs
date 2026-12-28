@@ -361,14 +361,14 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
     };
     // a format that is not read: nothing else of the metadata is shown
     let sdk = match state.unsupported {
-        Some((format, failed)) => Some(SdkInfo {
+        Some((format, failed, pending)) => Some(SdkInfo {
             format: Some(format),
             mismatches: Vec::new(),
             format_unsupported: true,
             updated_at: None,
             members: None,
             version: 0,
-            pending: false,
+            pending,
             stale: failed,
         }),
         None => state.meta.map(shown),

@@ -903,7 +903,7 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again()
     for case in [
         Case {
             name: "an unsupported format",
-            meta: MetaRead::Unsupported(Some(2)),
+            meta: MetaRead::Unsupported(Some(2), false),
             line: "a segment uses an unsupported metadata format",
         },
         Case {

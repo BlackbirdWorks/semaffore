@@ -748,7 +748,7 @@ struct MetaTable {
     failed: HashSet<String>,
     bad: HashSet<String>,
     /// The formats told as not read, to tell each change once.
-    unsupported: HashMap<String, Option<u64>>,
+    unsupported: HashMap<String, (Option<u64>, bool)>,
     /// The writer settings that differ, as told, to tell each change once.
     mismatched: HashMap<String, String>,
     /// Segments whose metadata read was answered at least once: until then the format of a set is not known.

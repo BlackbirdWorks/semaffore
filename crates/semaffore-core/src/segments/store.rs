@@ -102,8 +102,8 @@ pub enum MetaRead {
     /// A hash that cannot be decoded, or a key of another kind: read as absent, told once.
     Bad,
     /// A hash in a format that is not read; its number, `None` when it is not one. The segment is not asked and not
-    /// pulled until the format is read again.
-    Unsupported(Option<u64>),
+    /// pulled until the format is read again. Then whether the hash has the pending mark.
+    Unsupported(Option<u64>, bool),
     /// The user may not read it (`NOPERM`, unknown command).
     Denied,
     /// The read of this key failed.
