@@ -75,6 +75,10 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call(#[case] atomic
 
 const SLOT_NAMES: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 
+/// A failed hash slot group of a cluster call fails its own lookups only (semaphore `fillAll` on the indexes of the
+/// group in `transaction`): the user may not run `EXISTS`, so the transaction of a `missingKey: unknown` set is
+/// aborted as a whole, while the groups of the other slots are answered. All groups failing fails every lookup; no
+/// command at all is no group and no call.
 #[rstest]
 #[case::one_group_fails(&["alpha"], &SLOT_NAMES, true)]
 #[case::all_groups_fail(&SLOT_NAMES, &SLOT_NAMES, true)]
@@ -1282,7 +1286,7 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
 #[rstest]
 #[case::back_first("back-first", 2)]
 #[case::back_mid("back-mid", 3)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of_a_set(
     #[case] tag: &str,
     #[case] at: usize,

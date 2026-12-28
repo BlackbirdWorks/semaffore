@@ -27,6 +27,7 @@ fn refused(code: &str, command: Option<&str>) -> WriteError {
 }
 
 #[rstest]
+// The replies that are final or that stop the flush.
 #[case::noperm_on_the_marker_command(
     signalled("PermissionDenied: User u has no permissions to run the 'set' command"),
     Some("NOPERM"),
@@ -72,6 +73,7 @@ fn refused(code: &str, command: Option<&str>) -> WriteError {
     Some("EXECABORT"),
     WriteError::ReadOnly
 )]
+// The replies that leave the counts owed.
 #[case::loading_stays_owed(
     signalled("BusyLoadingError: Valkey is loading the dataset in memory"),
     Some("LOADING"),

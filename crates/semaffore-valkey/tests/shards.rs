@@ -169,6 +169,7 @@ async fn send_within(shard: &Shard<Double>, bound: Duration) -> (Got, Duration) 
 async fn a_shard_costs_only_what_its_node_does(
     #[case] behaviour: Behaviour,
     #[case] dial_takes: Duration,
+    // the bound the caller puts on each request
     #[case] bound: Duration,
     #[case] want: [(Got, Duration); 2],
     #[case] down_and_sends: (bool, u64),

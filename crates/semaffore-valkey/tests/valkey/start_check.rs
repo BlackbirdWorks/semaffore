@@ -394,6 +394,7 @@ fn the_classifier_is_not_steered_by_the_host_name(
     GlideError::Request("something else".to_owned()),
     Class::Other
 )]
+// the words that used to decide are only words
 #[case::words_that_are_only_words(
     GlideError::Request("the tls dns ssl certificate handshake timeout".to_owned()),
     Class::Other
@@ -513,6 +514,8 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
     ", tls: {enable: true}",
     Check::Failed(Class::Tls, "")
 )]
+// the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
+// handshake ends at its deadline too: `timeout`, not `tls`
 #[case::tls_against_a_plaintext_server(
     Target::Plain,
     ", tls: {enable: true}",

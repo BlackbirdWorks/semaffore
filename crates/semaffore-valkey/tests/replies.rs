@@ -1436,6 +1436,7 @@ async fn a_metadata_time_is_read_as_go_reads_it(
 
 /// A scan fails at `MaxScanPages` pages (more than the wire rows can send; Go `scanSet`), and at once at a cursor it
 /// has returned before, which would never end (semaphore stops the shortest such loop, `ErrCursorLoop`).
+/// The page count in the want tells the second 7 of the loop from the first.
 #[rstest]
 #[case::a_scan_stops_at_the_page_limit(1.., (MAX_SCAN_PAGES, StoreError::Protocol))]
 #[case::a_longer_cursor_loop_fails_at_the_first_cursor_that_returns([7, 8, 9, 7], (4, StoreError::CursorLoop))]
@@ -1684,6 +1685,7 @@ fn two_pages() -> Vec<String> {
 /// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
 /// page, three times in all, and a refusal of the command ends it at once.
 #[rstest]
+// A server that changes, or says who it is in another way.
 #[case::moved_at_the_second_page(scan_of(SAME_ID, moved_once(), started_again()))]
 #[case::moved_at_the_second_page_in_a_cluster(ScanRow {
     cluster: true,
@@ -1709,6 +1711,7 @@ fn two_pages() -> Vec<String> {
     two_pages(),
     both(&["0", "5"])
 ))]
+// Who answered, and a slot whose owner has no client.
 #[case::a_passing_error_to_the_connection_id_keeps_the_check(scan_of(
     &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
     lost_then_again(),

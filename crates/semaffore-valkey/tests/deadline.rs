@@ -125,7 +125,7 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline(#[case] extr
 /// A store that never made its connection is refused at once, whatever the retry block and `atomic` say: the read
 /// retries are for a connection that was made, and nothing is sent (the row of an established connection that is lost
 /// is in the emulator rows, `a_lost_connection_is_read_again_until_the_deadline`). The sends are counted by the store,
-/// the time is the paused clock.
+/// the time is the paused clock. Rows: `retry` block present or absent, `atomic` on (the default) or off.
 #[rstest]
 #[case::no_retry_block_default_atomic("")]
 #[case::no_retry_block_atomic_true(", atomic: true")]
