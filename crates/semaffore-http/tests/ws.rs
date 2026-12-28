@@ -460,6 +460,15 @@ mod rows {
         rig.gone(0).await;
     }
 
+    /// The read of the relay fails: the client is let go, and no close of the relay is counted.
+    #[tokio::test]
+    async fn a_client_that_leaves_without_a_close_is_let_go() {
+        let rig = Rig::new();
+        drop(rig.client(KEY_A_B64).await);
+        rig.gone(0).await;
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
+    }
+
     #[tokio::test]
     async fn a_message_above_the_limit_closes_with_1009() {
         let rig = Rig::new();
