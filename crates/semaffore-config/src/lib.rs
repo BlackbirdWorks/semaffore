@@ -167,20 +167,11 @@ impl Names {
         declared.map_or_default(|(_, place)| *place)
     }
 
-    /// Where the value `name` at the key path `path` stands. A list that was read without some of its elements has the
-    /// later ones at a lower index, so the first one further down that writes the name stands for it.
+    /// Where the value `name` at the key path `path`, its indexes those of the file, stands. No other value that
+    /// writes the name stands in for it: that could be another line than the one meant.
     fn value_place(&self, path: &str, name: &str) -> Place {
-        let written = |(text, _): &&(String, Place)| text == name;
-        let (list, rest) = path.split_once('[').unwrap_or((path, ""));
-        let (index, key) = rest.split_once(']').unwrap_or_default();
-        let index: usize = index.parse().unwrap_or_default();
-        let later = || {
-            (index..self.references.len())
-                .filter_map(|at| self.references.get(&format!("{list}[{at}]{key}")))
-                .find(written)
-        };
-        let exact = self.references.get(path).filter(written);
-        exact.or_else(later).map_or_default(|(_, place)| *place)
+        let written = self.references.get(path).filter(|(text, _)| text == name);
+        written.map_or_default(|(_, place)| *place)
     }
 
     /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its

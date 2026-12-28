@@ -71,6 +71,10 @@ impl Node {
     }
 
     /// Whether `key` of this mapping is a setting of it or a name the owner chooses, so that it may be told.
+    ///
+    /// ```
+    /// assert!(semaffore_config::schema::BOOTSTRAP.knows("connections"));
+    /// ```
     #[must_use]
     pub fn knows(&self, key: &str) -> bool {
         match self {

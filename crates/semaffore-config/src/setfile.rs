@@ -1,11 +1,14 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
+use std::collections::BTreeMap;
+
 use serde::de::{Error, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::MEMBER;
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
+use crate::rules::written_places;
 use crate::{Names, Told, UNWRITTEN, valid_name};
 
 /// One line of the flags or segments list of a flag set file.
@@ -296,18 +299,18 @@ impl SetFile {
     /// ```
     #[must_use]
     pub fn partial(text: &str) -> Option<Self> {
-        let mut file: Self = ConfigError::partial(text)?;
+        let (mut file, places) = ConfigError::partial::<Self>(text)?;
         let names = ConfigError::read_names(text);
-        file.unname(&names);
+        file.unname(&names, &places);
         Some(file)
     }
 
     /// Every refused `name` and `connection` as it is told.
-    fn unname(&mut self, names: &Names) {
+    fn unname(&mut self, names: &Names, places: &BTreeMap<String, Vec<usize>>) {
         unname(&mut self.name, "name", names);
         for (list, entries) in [("flags", &mut self.flags), ("segments", &mut self.segments)] {
             for (at, entry) in entries.iter_mut().enumerate() {
-                let path = format!("{list}[{at}].connection");
+                let path = written_places(&format!("{list}[{at}].connection"), places);
                 unname(&mut entry.connection, &path, names);
             }
         }
@@ -383,7 +386,7 @@ impl SetFile {
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
         let names = ConfigError::read_names(text);
-        file.unname(&names);
+        file.unname(&names, &BTreeMap::new());
         Ok(file)
     }
 

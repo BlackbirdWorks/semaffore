@@ -59,7 +59,7 @@ pub struct Serves {
 pub struct ClientBlock {
     values: BTreeMap<String, Value>,
     /// Where the file writes each key: a key that is not told is named by its line.
-    written: Vec<(String, Place)>,
+    written: BTreeMap<String, Place>,
 }
 
 /// As Go compares a map: the order of the keys is no part of what the block says.
@@ -74,13 +74,12 @@ impl Eq for ClientBlock {}
 impl ClientBlock {
     /// Where `key` of the block stands.
     pub(crate) fn place(&self, key: &str) -> Place {
-        let written = self.written.iter().find(|(one, _)| one == key);
-        written.map_or(Place::Unknown, |(_, place)| *place)
+        self.written.get(key).copied().unwrap_or_default()
     }
 
     /// Take the places of `keys`, every key of the block as the file writes it.
     pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
-        self.written = keys.to_vec();
+        self.written = keys.iter().cloned().collect();
     }
 }
 
@@ -100,9 +99,7 @@ impl<'de> Deserialize<'de> for ClientBlock {
             ) -> Result<ClientBlock, A::Error> {
                 let mut block = ClientBlock::default();
                 while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    if block.values.insert(key.clone(), value).is_none() {
-                        block.written.push((key, Place::Unknown));
-                    }
+                    block.values.insert(key, value);
                 }
                 Ok(block)
             }

@@ -101,7 +101,7 @@ impl Walk {
 
     /// The fault of the typed reading of the node at `path`.
     fn read_fault(&mut self, path: &str, at: Id, error: ReadError) {
-        let mut marked = error.at(self.tree.place(at)).marked();
+        let mut marked = error.in_node(at).at(self.tree.place(at)).marked();
         self.tree.find_unknown(&mut marked);
         let mut path = path.to_owned();
         let inner = path_text(&marked.path);

@@ -418,6 +418,10 @@ const MAX_UNKNOWN_PATHS: usize = 10;
 const MAX_CHECKED_PATHS: usize = 2 * MAX_UNKNOWN_PATHS;
 const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
+/// What was read of a text that does not decode, and where in the file each element of a list stands that another one
+/// was taken out before ([`written_places`](crate::rules::written_places)).
+pub(super) type Partial<T> = (T, BTreeMap<String, Vec<usize>>);
+
 /// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
 ///
 /// Returned by [`Flags::from_yaml_noting`](super::Flags::from_yaml_noting), which has an example.
@@ -754,6 +758,21 @@ impl Tree {
         }
     }
 
+    /// Of each list of the root that was read without some elements ([`judge`]), where in the file those that are
+    /// left stand.
+    fn places_left(&self) -> BTreeMap<String, Vec<usize>> {
+        let lists = ["flags", "segments"].into_iter().filter_map(|list| {
+            let Node::Seq(items, _) = self.nodes.get(self.target(self.node_at(&[list])?))? else {
+                return None;
+            };
+            let kept = items.iter().enumerate();
+            let kept = kept.filter(|(_, id)| !self.skipped.contains(*id));
+            let kept: Vec<usize> = kept.map(|(at, _)| at).collect();
+            (kept.len() < items.len()).then(|| (list.to_owned(), kept))
+        });
+        lists.collect()
+    }
+
     /// The node at `path`: a step is a key of a mapping or the index of a list.
     fn node_at(&self, path: &[&str]) -> Option<Id> {
         path.iter().try_fold(self.root?, |id, wanted| {
@@ -865,8 +884,7 @@ impl Tree {
 
     /// Where the node `id` stands.
     fn key_place(&self, id: Id) -> Place {
-        let (line, column) = self.place(id);
-        Place::At(line, column)
+        Place::from(Some(self.place(id)))
     }
 
     /// The path of an unknown key: the last step is that key, told by where it stands.
@@ -2058,7 +2076,9 @@ impl Tree {
     }
 
     /// Where the key of an unknown field stands when the reading did not say: a mapping read by its `type` is taken
-    /// apart first, so its fields have no marks there. It is looked for below the value the fault came through.
+    /// apart first, so its fields have no marks there. A place is given only when it is certain: when one key of that
+    /// name stands at or below the value the fault came through. The schema does not choose between two, as its
+    /// settings of a connection or of credentials are those of every type together. With two or none, no place.
     pub(super) fn find_unknown(&self, marked: &mut Marked) {
         const FIELD: &str = "unknown field `";
         let message = marked.error.to_string();
@@ -2073,24 +2093,27 @@ impl Tree {
             .rsplit_once("`, expected ")
             .or_else(|| rest.rsplit_once("`, there are no fields"))
             .map_or(rest, |(name, _)| name);
-        // the value the fault came through, else the one at its place, else the whole document
-        let at = marked.at;
-        let placed = (0..self.nodes.len()).find(|id| at == Some(self.place(*id)));
-        let found = [marked.node, placed, self.root]
+        // the whole document where the value holds no key of that name, as a value the tolerant reading put there does
+        let found = [marked.node, self.root]
             .into_iter()
             .flatten()
-            .find_map(|id| self.key_named(id, name));
-        if let Some(key) = found {
-            marked.key_at = self.key_place(key);
-            marked.at = Some(self.place(key));
-        }
+            .map(|id| self.keys_named(id, name))
+            .find(|keys| !keys.is_empty());
+        let found = match found.as_deref() {
+            Some(&[only]) => Some(only),
+            _ => None,
+        };
+        marked.key_at = found.map_or(Place::Unknown, |key| self.key_place(key));
+        // the place of the value around the key is not that of the key
+        marked.at = found.map(|key| self.place(key));
     }
 
-    /// The first key `name` of a mapping at or below the node `id`, in the order of the file. Each node is looked at
-    /// once, so aliases cost nothing.
-    fn key_named(&self, id: Id, name: &str) -> Option<Id> {
+    /// The keys `name` of the mappings at and below the node `id`, two at most: more say no more. Each node is looked
+    /// at once, so aliases cost nothing.
+    fn keys_named(&self, id: Id, name: &str) -> Vec<Id> {
         let mut seen = BTreeSet::new();
         let mut open = vec![id];
+        let mut found = Vec::new();
         while let Some(id) = open.pop() {
             let id = self.target(id);
             if !seen.insert(id) {
@@ -2098,19 +2121,19 @@ impl Tree {
             }
             match self.nodes.get(id) {
                 Some(Node::Map(pairs, _)) => {
-                    let found = pairs.iter().map(|(key, _)| *key).find(|key| {
-                        matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == name)
-                    });
-                    if found.is_some() {
-                        return found;
+                    for (key, value) in pairs {
+                        let named = matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == name);
+                        if named && found.len() < 2 {
+                            found.push(*key);
+                        }
+                        open.push(*value);
                     }
-                    open.extend(pairs.iter().rev().map(|(_, value)| *value));
                 }
-                Some(Node::Seq(items, _)) => open.extend(items.iter().rev().copied()),
+                Some(Node::Seq(items, _)) => open.extend(items),
                 _ => {}
             }
         }
-        None
+        found
     }
 
     /// The key and value nodes one `step` below the node `id`; of an element of a list both are the element.
@@ -2693,16 +2716,17 @@ impl ConfigError {
     }
 
     /// What `T` reads of a flag set file without the values it refuses.
-    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<T> {
+    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<Partial<T>> {
         let mut tree = Tree::parse_as(text, true).ok()?;
         tree.drop_repeated();
         let whole = tree.whole()?;
         let judged = judge::<T>(&mut tree, &whole);
         // past the cut of the faults the values are still read
         if judged.value.is_none() && !judged.stop {
-            return fields_of::<T>(&mut tree, &whole).value;
+            let fields = fields_of::<T>(&mut tree, &whole);
+            return fields.value.map(|value| (value, fields.places));
         }
-        judged.value
+        judged.value.map(|value| (value, tree.places_left()))
     }
 
     /// The line of the deepest part of each path (`flags[2].connection`) that a file writes, from one reading of it.

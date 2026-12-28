@@ -67,6 +67,11 @@ fn flag_files_list_unknown_keys_in_the_order_of_semaphore(
     1,
     &["segments[0].<name on line 4 column 10>"]
 )]
+#[case::a_json_text_has_no_lines(
+    r#"{"apiVersion":"semaphore/v1","kind":"Segments","segments":[],"a":1,"b":2}"#,
+    2,
+    &["<name not shown>", "<name not shown>"]
+)]
 fn segments_file_unknown_keys(#[case] yaml: &str, #[case] count: usize, #[case] paths: &[&str]) {
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     assert_eq!(got.count(), count);

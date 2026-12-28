@@ -244,12 +244,30 @@ impl Bootstrap {
     }
 
     /// The name of a connection of this file, as a text tells it.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let yaml = "version: 2\nconnections: {c: {type: file, path: .}}\nflagSets: {sources: [{connection: c}]}";
+    /// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
+    /// assert_eq!(bootstrap.connection_name("cache").to_string(), "cache");
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     #[must_use]
     pub fn connection_name<'a>(&self, name: &'a str) -> Told<'a> {
         self.names.connection(name)
     }
 
     /// The name of an exporter of this file, as a text tells it.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let yaml = "version: 2\nconnections: {c: {type: file, path: .}}\nflagSets: {sources: [{connection: c}]}";
+    /// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
+    /// assert_eq!(bootstrap.exporter_name("usage").to_string(), "usage");
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     #[must_use]
     pub fn exporter_name<'a>(&self, name: &'a str) -> Told<'a> {
         self.names.exporter(name)

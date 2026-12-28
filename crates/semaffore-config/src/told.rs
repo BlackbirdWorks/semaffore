@@ -7,6 +7,10 @@ use std::fmt;
 use crate::{UNWRITTEN, valid_name};
 
 /// Where a written name stands in its document, both from 1. The text around it names the file.
+///
+/// ```
+/// assert_eq!(semaffore_config::Place::from(Some((0, 0))), semaffore_config::Place::Unknown);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Place {
     /// The reader has no mark for it.
@@ -16,9 +20,11 @@ pub enum Place {
     At(usize, usize),
 }
 
+/// The one way a mark of a reader becomes a place: line 0 is none (a JSON text has no lines).
 impl From<Option<(usize, usize)>> for Place {
     fn from(mark: Option<(usize, usize)>) -> Self {
-        mark.map_or(Self::Unknown, |(line, column)| Self::At(line, column))
+        mark.filter(|(line, _)| *line > 0)
+            .map_or(Self::Unknown, |(line, column)| Self::At(line, column))
     }
 }
 
@@ -95,6 +101,12 @@ impl fmt::Debug for Told<'_> {
 }
 
 /// A [`Told`] that owns its name, for what is kept and shown later.
+///
+/// ```
+/// use semaffore_config::{Name, Told};
+///
+/// assert_eq!(Name::of(Told::accepted("cache")).to_string(), "cache");
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct Name {
     text: String,

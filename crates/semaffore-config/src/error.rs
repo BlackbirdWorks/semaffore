@@ -147,7 +147,10 @@ impl YamlError {
     pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
         Self {
             message: message.to_owned(),
-            location: at.map(|(line, column)| Location { line, column }),
+            // line 0 is no line (a JSON text has none)
+            location: at
+                .filter(|(line, _)| *line > 0)
+                .map(|(line, column)| Location { line, column }),
             fault: YamlFault::Syntax,
         }
     }
