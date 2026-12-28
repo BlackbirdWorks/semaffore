@@ -549,10 +549,10 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"password:MARKER\": {type: valkey, addresses: ['h:1']}\n  \"token:MARKER\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: \"token:MARKER\", prefix: flagsets/}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connections.key 2 of the block (24 characters): name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
-            "error: bootstrap.yaml: connections.key 3 of the block (21 characters): name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
-            "warning: bootstrap.yaml: not checked: connections.key 2 of the block (24 characters): the store is not dialled",
-            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, key 3 of the block (21 characters)); give each its folder with --connection-folder NAME=FOLDER",
+            "error: bootstrap.yaml: bootstrap file: connections.<name on line 4 column 3>: name does not match ^[a-z][a-z0-9-]{0,62}$",
+            "error: bootstrap.yaml: connections.<name on line 5 column 3>: name does not match ^[a-z][a-z0-9-]{0,62}$",
+            "warning: bootstrap.yaml: not checked: connections.<name on line 4 column 3>: the store is not dialled",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (<name on line 5 column 3>, control); give each its folder with --connection-folder NAME=FOLDER",
         ],
     },
     Whole {
@@ -801,14 +801,14 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nnotifiers: [x]\nserver:\n  frob: MARKER\n  unixSocketPath: /x\n  configSync: {minInterval: 1ms}\n  listeners:\n    - {name: api, address: nope, protocols: [h2c, h2], extra: 1}\n",
         )],
         want: &[
-            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 13)",
-            "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `extra`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56",
-            "error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `frob`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3",
+            "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `<name on line 13 column 56>`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56",
+            "error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `<name on line 9 column 3>`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3",
             "error: bootstrap.yaml: server.configSync.minInterval: expected at least 1s (line 11)",
             "error: bootstrap.yaml: server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 13)",
             "error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore (line 10)",
             "warning: bootstrap.yaml: ignored: notifiers",
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
     },
@@ -820,8 +820,8 @@ const WHOLE_CASES: &[Whole] = &[
         )],
         want: &[
             "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 9)",
-            "error: bootstrap.yaml: bootstrap file: yaml: flagSets: unknown field `nope`, expected one of `pollInterval`, `jitter`, `maxObjects`, `eventAccelerator`, `sources` at line 6 column 3",
-            "error: bootstrap.yaml: bootstrap file: yaml: observability.tracing: unknown field `bogus`, expected one of `otlpEndpoint`, `serviceName`, `sampler`, `skipPaths`, `spanAttributes`, `trustedCaller` at line 11 column 13",
+            "error: bootstrap.yaml: bootstrap file: yaml: flagSets: unknown field `<name on line 6 column 3>`, expected one of `pollInterval`, `jitter`, `maxObjects`, `eventAccelerator`, `sources` at line 6 column 3",
+            "error: bootstrap.yaml: bootstrap file: yaml: observability.tracing: unknown field `<name on line 11 column 13>`, expected one of `otlpEndpoint`, `serviceName`, `sampler`, `skipPaths`, `spanAttributes`, `trustedCaller` at line 11 column 13",
             "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
             "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 11)",
             "error: bootstrap.yaml: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 11)",
@@ -843,7 +843,7 @@ const WHOLE_CASES: &[Whole] = &[
         ],
         want: &[
             "error: bootstrap.yaml: bootstrap file: connections.control.path: required value missing (line 3)",
-            "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `colour`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 12",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `<name on line 3 column 25>`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 25",
             "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
         ],
     },
@@ -861,7 +861,7 @@ const WHOLE_CASES: &[Whole] = &[
             ("flags/a.yaml", "f:\n  variations: {a: 1}\n"),
         ],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `colour`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 12",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `<name on line 3 column 34>`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 34",
             "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
         ],
     },
@@ -906,10 +906,10 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  Bad_Name: {type: file, path: .}\n  control: {type: file, path: ., path: MARKER}\n  red: {type: redis}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: red, prefix: a/}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connections.Bad_Name: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 3)",
+            "error: bootstrap.yaml: bootstrap file: connections.<name on line 3 column 3>: name does not match ^[a-z][a-z0-9-]{0,62}$",
             "error: bootstrap.yaml: bootstrap file: connections.control.path: the key is written twice at line 4",
             "error: bootstrap.yaml: connections.red.type: redis: not supported by semaffore (line 5)",
-            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (Bad_Name, control); give each its folder with --connection-folder NAME=FOLDER",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (<name on line 3 column 3>, control); give each its folder with --connection-folder NAME=FOLDER",
         ],
     },
     Whole {
@@ -972,7 +972,7 @@ const WHOLE_CASES: &[Whole] = &[
             "error: flags/s.yaml: line 5: segments[1].members[2]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
             "error: flags/s.yaml: segments[0].members[1]: decode error at line 4 (named by flagsets/a.yaml)",
             "error: flags/s.yaml: segments[1].members[0]: decode error at line 5 (named by flagsets/a.yaml)",
-            "warning: flags/s.yaml: unknown key segments[1].extra is ignored",
+            "warning: flags/s.yaml: unknown key segments[1].<name on line 5 column 39> is ignored",
         ],
     },
     Whole {
@@ -1052,7 +1052,7 @@ const WHOLE_CASES: &[Whole] = &[
             ("flags/b.yaml", "g:\n  variations: {a: 1}\n"),
         ],
         want: &[
-            "error: control/flagsets/a.yaml: yaml: flags[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 4 column 25",
+            "error: control/flagsets/a.yaml: yaml: flags[1]: unknown field `<name on line 4 column 25>`, expected one of `connection`, `key`, `prefix` at line 4 column 25",
             "error: flags/b.yaml: line 1: g.defaultRule: missing default rule (named by flagsets/a.yaml)",
         ],
     },
@@ -1127,7 +1127,7 @@ const WHOLE_CASES: &[Whole] = &[
         want: &[
             "error: bootstrap.yaml: bootstrap file: flags.apiKeys[0]: invalid value: an API key is not empty (line 9)",
             "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: missing field `connection` at line 7 column 7",
-            "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: unknown field `colour`, expected one of `connection`, `prefix`, `key` at line 7 column 20",
+            "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: unknown field `<name on line 7 column 20>`, expected one of `connection`, `prefix`, `key` at line 7 column 20",
             "error: bootstrap.yaml: bootstrap file: yaml: flags: missing field `sources` at line 9 column 3",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],

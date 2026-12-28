@@ -351,6 +351,9 @@ const MAX_UNKNOWN_PATHS: usize = 10;
 pub struct UnknownFields {
     kind: &'static str,
     name: String,
+    /// The connection and key of the object, which `name` hides in a hash: the operator opens this file at the line
+    /// a path of `keys` says.
+    file: String,
     keys: UnknownKeys,
 }
 
@@ -370,7 +373,12 @@ impl UnknownFields {
             crate::text::hex(place.get(..6).unwrap_or_default()),
             crate::text::hex(content.get(..4).unwrap_or_default())
         );
-        Self { kind, name, keys }
+        Self {
+            kind,
+            name,
+            file: label(id),
+            keys,
+        }
     }
 }
 
@@ -408,8 +416,12 @@ impl Loader {
         for kind in ["flags", "segments"] {
             let mut count = 0usize;
             let mut fields: Vec<String> = Vec::new();
+            let mut files: Vec<&str> = Vec::new();
             for object in objects.values().filter(|object| object.kind == kind) {
                 count = count.saturating_add(object.keys.count());
+                if object.keys.count() > 0 && files.len() < MAX_UNKNOWN_PATHS {
+                    files.push(&object.file);
+                }
                 for path in object.keys.paths() {
                     if fields.len() >= MAX_UNKNOWN_PATHS {
                         break;
@@ -425,7 +437,8 @@ impl Loader {
             if count > 0 {
                 // a log field holds no list: the value is the JSON text of one
                 let listed = serde_json::to_string(&fields).unwrap_or_default();
-                tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
+                let files = files.join(", ");
+                tracing::warn!(kind, count, fields = %listed, files = %files, "unknown fields in flag files and segments files");
             } else {
                 tracing::info!(
                     kind,

@@ -34,9 +34,13 @@ fn a_reading_error_holds_no_value_of_the_document(#[case] yaml: &str, #[case] va
 }
 
 #[test]
-fn an_unknown_key_is_named() {
+fn an_unknown_key_is_told_by_its_line() {
     let err = semaffore_testhelpers::bootstrap("version: 2\nzzUnknown: 1\n").unwrap_err();
-    assert!(err.to_string().contains("zzUnknown"), "{err}");
+    let told = err.to_string();
+    assert!(
+        told.contains("<name on line 2 column 1>") && !told.contains("zzUnknown"),
+        "{told}"
+    );
 }
 
 /// Below a free-form block neither the start nor a check names a key of the owner's data, and both keep the reason.

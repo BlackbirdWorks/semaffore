@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides, printable};
 use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_eval::Clock;
 use tokio::sync::watch;
@@ -167,7 +167,7 @@ impl Reloader {
                 // the reload is applied from here on: a panic in telling of it does not make it a rejected one
                 let _ = guarded_call("reload", || {
                     if read.ignored != self.told_ignored {
-                        crate::unapplied::warn(&read.ignored);
+                        crate::unapplied::warn(&read.ignored, &self.file.config);
                         self.told_ignored = read.ignored;
                     }
                     if applied {
@@ -207,6 +207,7 @@ impl Reloader {
                 let _ = guarded_call("reload", || {
                     tracing::error!(
                         error = %error.report(),
+                        file = %printable(&self.file.config.display().to_string()),
                         "the reload of the bootstrap file was refused, the relay keeps its settings"
                     );
                 });

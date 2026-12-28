@@ -292,14 +292,26 @@ fn the_table_has_the_fields_of_the_readers() {
             all.insert(way(&place));
             let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
             let told = told(&document, root);
+            // the key that stands in for the unknown one, told by where it stands
+            let before = document
+                .split_once(UNKNOWN)
+                .map_or_default(|(before, _)| before);
+            let line = before.matches('\n').count().saturating_add(1);
+            let column = before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count();
+            // a quoted key stands at its quote
+            let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
+            let unknown = format!("unknown field `<name on line {line} column {column}>`");
             let listed: BTreeSet<&str> = told
                 .lines()
                 .next()
                 .into_iter()
                 .chain(told.lines())
-                .filter(|line| {
-                    line.contains("unknown field `zzUnknown`") || line.contains("unknown field,")
-                })
+                .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
                 .flat_map(|line| line.split("unknown field").skip(1))
                 .filter_map(|rest| rest.split_once("expected "))
                 .flat_map(|(_, list)| {

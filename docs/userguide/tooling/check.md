@@ -28,14 +28,12 @@ Example output:
 
 ```text
 error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (named by flagsets/checkout.yaml)
-warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
+warning: flags/search.yaml: unknown key ranking.<name on line 4 column 3> is ignored
 ```
 
-## Key names that look like secrets
+## Keys and names that are not shown
 
-An unknown or refused key is named in the start log, the refusal and the `check` output. A refused name that looks like a secret (an API key, a password or a URL typed where a name stands) is replaced by its place and length, such as `key 3 of the block (41 characters)`; count the keys of that mapping in the file to find it. Where the place is not known, such as a name written in a flag set file, only the length is shown: `a key (41 characters)`. The same rule holds for a refused flag set name and for a connection a file refers to. A connection with a refused name can still be given its folder: `--connection-folder` takes the name as the bootstrap file writes it. A refused name is shown only if it has at most 32 ASCII letters, digits, `_` or `-`, at least one letter (unless it has at most 4 characters), no run of 16 or more hex digits and no UUID shape; the merge key `<<` and an empty name are shown too.
-
-Names the file accepts are shown whole: the name of a connection or an exporter that matches `^[a-z][a-z0-9-]{0,62}$`, and the name of a flag or a variation. Do not use a secret as a name. An OTLP header name that looks like a secret is shown as `header 2 (41 characters)`, its place in the variable.
+A key or a name that is unknown or refused is never printed, because an API key or a password can be typed where a name stands. The start log and `semaffore check` show where it is instead, such as `<name on line 4 column 3>`, in a line that also names the file. A key the relay knows at that place, a documented option of the client library and a name the file accepts are shown whole, so do not use a secret as a name. Some lines have no line number: a few start refusals give only the file and the key path (a listener name, a segments file that names a refused connection, a missing `flags.sources`), an OTLP header is reported by the environment variable that holds it, and a `--connection-folder` argument by its position. A connection with a refused name can still be given its folder: `--connection-folder` takes the name as the bootstrap file writes it.
 
 ## Exit codes
 

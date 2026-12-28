@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::{
-    ApiKey, ConfigError, Entry, FlagSetDocument, Place, SetFile, Told, valid_name,
-};
+use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile, valid_name};
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -159,18 +157,28 @@ proptest! {
     #[test]
     fn a_set_file_reads_to_what_it_says(file in set_file()) {
         let text = written(&file);
-        // a connection name that no bootstrap file may declare is held as it is told
-        let mut held = file;
-        for entry in held.flags.iter_mut().chain(&mut held.segments) {
-            entry.connection = entry.connection.take().map(|name| {
-                if name.is_empty() || valid_name(&name) {
-                    name
-                } else {
-                    Told::written(&name, Place::Unknown).to_string()
-                }
+        // a connection name that no bootstrap file may declare is held as the line it stands in
+        let unnamed = |mut file: SetFile| {
+            file.name = file.name.take().map(|name| {
+                if name.is_empty() || valid_name(&name) { name } else { "refused".to_owned() }
             });
+            for entry in file.flags.iter_mut().chain(&mut file.segments) {
+                entry.connection = entry.connection.take().map(|name| {
+                    if name.is_empty() || valid_name(&name) {
+                        name
+                    } else {
+                        "refused".to_owned()
+                    }
+                });
+            }
+            file
+        };
+        let read = SetFile::from_yaml(&text).ok();
+        for entry in read.iter().flat_map(|read| read.flags.iter().chain(&read.segments)) {
+            let held = entry.connection.as_deref().unwrap_or_default();
+            prop_assert!(held.is_empty() || valid_name(held) || held.starts_with("<name on line "), "{}", held);
         }
-        prop_assert_eq!(SetFile::from_yaml(&text).ok(), Some(held));
+        prop_assert_eq!(read.map(unnamed), Some(unnamed(file)));
     }
 
     #[test]

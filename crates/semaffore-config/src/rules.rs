@@ -973,8 +973,6 @@ pub(crate) struct Tolerant<T> {
     pub(crate) cut: bool,
     /// The names of the connections and exporters in the order the file writes them, repeated ones too.
     pub(crate) written: crate::Names,
-    /// The keys of the `client` block of each connection, as `written`.
-    pub(crate) clients: BTreeMap<String, Vec<String>>,
 }
 
 /// `line` with each place in a list that an element was taken out of written as the file has it.

@@ -192,7 +192,7 @@ fn a_glued_exporter_name_is_told_by_its_place_on_stderr() {
     let (ok, stderr) = run(&yaml);
     assert!(!ok);
     assert!(
-        stderr.contains("exporters.key 1 of the block (19 characters):"),
+        stderr.contains("exporters.<name on line 5 column 13>:"),
         "{stderr}"
     );
     assert!(!stderr.contains(marker), "{stderr}");

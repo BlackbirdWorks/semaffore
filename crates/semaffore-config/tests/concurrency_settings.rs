@@ -20,7 +20,7 @@ const BELOW: &str =
 #[case::a_limit_of_zero("{concurrency: {limit: 0}}", Ok(Some(0)))]
 #[case::a_limit("{concurrency: {limit: 64}}", Ok(Some(64)))]
 #[case::a_negative_limit("{concurrency: {limit: -1}}", Err(BELOW))]
-#[case::an_unknown_key("{concurrency: {max: 1}}", Err("unknown field `max`"))]
+#[case::an_unknown_key("{concurrency: {max: 1}}", Err("unknown field `<name on line "))]
 fn the_concurrency_sub_object_is_read(
     #[case] default: &str,
     #[case] want: Result<Option<i64>, &str>,

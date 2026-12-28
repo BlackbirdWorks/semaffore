@@ -70,6 +70,18 @@ impl Node {
         }
     }
 
+    /// Whether `key` of this mapping is a setting of it or a name the owner chooses, so that it may be told.
+    #[must_use]
+    pub fn knows(&self, key: &str) -> bool {
+        match self {
+            Self::Struct { fields, .. } => {
+                key == "<<" || fields.iter().any(|(name, _)| *name == key)
+            }
+            Self::Map(_) => true,
+            Self::Value | Self::List(_) => false,
+        }
+    }
+
     /// How many of the `steps`, outermost first, may be told.
     #[must_use]
     pub fn told<'a>(&'static self, steps: impl IntoIterator<Item = Step<'a>>) -> usize {

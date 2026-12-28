@@ -50,7 +50,7 @@ fn a_refusal_of_the_start_tells_a_connection_name_that_does_not_print_by_its_pla
     assert_eq!(
         (
             error.contains('\u{202e}'),
-            error.contains("connections.key 1 of the block (3 characters): ")
+            error.contains("connections.<name on line 3 column 3>: ")
         ),
         (false, true),
         "{error}"

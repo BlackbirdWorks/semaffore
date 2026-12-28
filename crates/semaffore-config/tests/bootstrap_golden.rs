@@ -269,8 +269,8 @@ fn corpus_rows(text: &'static str) -> Vec<&'static str> {
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 
-// go-test-0272: semaphore tells a connection name of 64 characters whole; a name over 32 is told by its length here,
-// as it can be a secret.
+// semaphore tells a refused or unknown name of a connection or an exporter; here it is told by its line
+// (go-test-0059, go-test-0272, the two `add unknown` rows).
 const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
 
 /// What one part of the corpus found.

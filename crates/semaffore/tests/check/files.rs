@@ -30,7 +30,7 @@ fn file_cases() -> Vec<Case> {
             name: "unknown key of a flag is a warning",
             files: one(&format!("{FLAG}  colour: red\n")),
             code: 0,
-            err: &["warning: flags/a.yaml: unknown key f.colour is ignored"],
+            err: &["warning: flags/a.yaml: unknown key f.<name on line 4 column 3> is ignored"],
         },
         Case {
             name: "every finding of every flag, with line and path",
@@ -53,7 +53,7 @@ fn file_cases() -> Vec<Case> {
             code: 1,
             err: &[
                 "error: control/flagsets/a.yaml: ",
-                "unknown field `colour`, expected one of",
+                "unknown field `<name on line 1 column 1>`, expected one of",
             ],
         },
         Case {
@@ -268,8 +268,8 @@ fn refusal_cases() -> Vec<Case> {
             )],
             code: 1,
             err: &[
-                "unknown field `colour`, expected one of",
-                "unknown field `shape`, expected one of",
+                "unknown field `<name on line 1 column 1>`, expected one of",
+                "unknown field `<name on line 2 column 1>`, expected one of",
                 "flags: invalid value",
             ],
         },

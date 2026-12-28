@@ -2207,6 +2207,32 @@ fn bad_stream_files() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Unknown keys of these files. The Go relay prints each one (`unknown key: "name"`, the name in the path too, an empty
+/// one for a key that is a list); semaffore never prints an unknown key, since a secret can be typed there, and gives
+/// its line and column instead. Each pair is the Go line and the one of semaffore.
+const KNOWN_NAME_DIFFERENCES: &[(&str, &str)] = &[
+    (
+        r#"server.streams.zzqqbanana: unknown key: "zzqqbanana""#,
+        r#"server.streams.<name on line 8 column 13>: unknown key: "<name on line 8 column 13>""#,
+    ),
+    (
+        r#"server.streams.: unknown key: """#,
+        r#"server.streams.<name on line 8 column 37>: unknown key: "<name on line 8 column 37>""#,
+    ),
+    (
+        r#"server.streams.: unknown key: """#,
+        r#"server.streams.<name on line 8 column 34>: unknown key: "<name on line 8 column 34>""#,
+    ),
+    (
+        r#"server.collector.banana: unknown key: "banana""#,
+        r#"server.collector.<name on line 8 column 15>: unknown key: "<name on line 8 column 15>""#,
+    ),
+    (
+        r#"server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: "count""#,
+        r#"server.inProcessEvaluation.maxInlinedSegmentSize.<name on line 14 column 49>: unknown key: "<name on line 14 column 49>""#,
+    ),
+];
+
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
 /// refuses it at the same paths with the same texts.
 #[tokio::test]
@@ -2301,6 +2327,16 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         let mut go: Vec<String> = go.iter().map(|line| in_semaphore_words(line)).collect();
         go.sort_unstable();
         ours.sort_unstable();
+        for &(theirs, own) in KNOWN_NAME_DIFFERENCES {
+            let at = (
+                go.iter().position(|line| line == theirs),
+                ours.iter().position(|line| line == own),
+            );
+            if let (Some(go_at), Some(ours_at)) = at {
+                go.remove(go_at);
+                ours.remove(ours_at);
+            }
+        }
         assert_eq!(ours, go, "{server}");
     }
 }

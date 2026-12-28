@@ -203,7 +203,7 @@ fn refused_names_keep_their_definitions_and_are_not_shown() {
     let part = checked.part.expect("a readable file");
     assert_eq!(part.connections.len(), 4, "{:?}", part.connections.keys());
     assert_eq!(part.exporters.len(), 2, "{:?}", part.exporters.keys());
-    let told_name = "key 2 of the block (7 characters)";
+    let told_name = "<name on line 4 column 3>";
     assert!(part.connections.contains_key(told_name));
     let held = format!("{part:?}");
     assert!(!held.contains("other") && !held.contains(&long), "{held}");

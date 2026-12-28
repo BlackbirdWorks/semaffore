@@ -38,6 +38,15 @@ impl At {
         }
     }
 
+    /// Whether `key` of the mapping here is a setting or a name the schema accepts.
+    fn knows(self, key: &str) -> bool {
+        match self {
+            Self::Free => true,
+            Self::Known(node) => node.knows(key),
+            Self::Cut => false,
+        }
+    }
+
     /// The keys that say which kind the mapping here is.
     const fn kinds(self) -> &'static [&'static str] {
         match self {
@@ -118,7 +127,6 @@ impl ConfigError {
             places: BTreeMap::new(),
             cut: false,
             written: Names::default(),
-            clients: BTreeMap::new(),
         };
         let mut tree = match Tree::parse_as(text, false) {
             Ok(tree) => tree,
@@ -130,19 +138,7 @@ impl ConfigError {
         tree.bootstrap = true;
         tree.schema = Some(schema::BOOTSTRAP);
         // before a repeated key is dropped: every place that is shown counts the keys as written
-        answer.written = Names {
-            connections: tree.written_keys(&["connections"]),
-            exporters: tree.written_keys(&["exporters"]),
-        };
-        answer.clients = answer
-            .written
-            .connections
-            .iter()
-            .map(|name| {
-                let keys = tree.written_keys(&["connections", name, "client"]);
-                (name.clone(), keys)
-            })
-            .collect();
+        answer.written = tree.names();
         answer.faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(root) = tree.root else {
             return (answer, None);
@@ -445,11 +441,13 @@ impl<'t> Reading<'t> {
                 // names of the bootstrap file can hold a secret: the path is built of what may be told, and that is
                 // also what is matched against the rules, which are built the same way
                 if self.tree.bootstrap {
-                    let place = self.tree.position_of(*id).into();
+                    let place = self.tree.key_place(*id);
                     let told = if is_named(path) {
                         Told::chosen(key, place)
+                    } else if at.knows(key) {
+                        Told::accepted(key)
                     } else {
-                        Told::written(key, place)
+                        Told::at(place)
                     };
                     below_key(path, &told.to_string())
                 } else {

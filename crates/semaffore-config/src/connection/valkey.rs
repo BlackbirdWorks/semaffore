@@ -173,7 +173,8 @@ impl ValkeyConnection {
         for key in self.client.keys().filter(|key| topology_key(key)) {
             refused.push(ConfigError::not_supported(format!(
                 "connections.{name}.client.{} (the GLIDE client finds and follows the topology itself)",
-                Told::written(key, self.client.position(key).into())
+                // an option of the client library, so no user's text
+                Told::accepted(key)
             )));
         }
         for key in self.client.keys() {
@@ -182,10 +183,7 @@ impl ValkeyConnection {
                 .find(|(option, _)| option.eq_ignore_ascii_case(key))
             {
                 errs.push(ConfigError::invalid(
-                    format!(
-                        "connections.{name}.client.{}",
-                        Told::written(key, self.client.position(key).into())
-                    ),
+                    format!("connections.{name}.client.{}", Told::accepted(key)),
                     *reason,
                 ));
             }
@@ -194,7 +192,8 @@ impl ValkeyConnection {
             &format!("connections.{name}.client"),
             self.client
                 .iter()
-                .map(|(key, value)| (self.client.position(key), key.as_str(), value)),
+                .map(|(key, value)| (self.client.place(key), key.as_str(), value)),
+            &self.client,
             errs,
         );
         // `Dialer.Timeout` is written as a mapping in the block
@@ -207,8 +206,10 @@ impl ValkeyConnection {
             }
             for key in options.keys().filter_map(Value::as_str) {
                 if key.eq_ignore_ascii_case("Timeout") {
+                    // both are options of the client library, however their letters are cased
+                    let (block, refused) = (Told::accepted(dialer), Told::accepted(key));
                     errs.push(ConfigError::invalid(
-                        format!("connections.{name}.client.{dialer}.{key}"),
+                        format!("connections.{name}.client.{block}.{refused}"),
                         "use timeouts.connect",
                     ));
                 }
@@ -371,4 +372,13 @@ impl ValkeyConnection {
     pub(super) const fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
         (&self.client, &[])
     }
+}
+
+/// Is `key` of a `client` block an option that the client library documents, so that it may be told?
+pub(super) fn documented_option(key: &str) -> bool {
+    topology_key(key)
+        || OWN_SETTINGS
+            .iter()
+            .any(|(option, _)| option.eq_ignore_ascii_case(key))
+        || valkey_options::field(key)
 }

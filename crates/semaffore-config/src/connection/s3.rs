@@ -50,6 +50,23 @@ impl S3Connection {
     /// Flag and segments files are read from a bucket.
     pub(super) const SERVES: Serves = Serves { flags: true };
 
+    /// Is `key` an option of the `client` block that semaphore documents for S3, however its letters are cased?
+    pub(super) fn documented_option(key: &str) -> bool {
+        [
+            "retryMode",
+            "useDualStackEndpoint",
+            "useFIPSEndpoint",
+            "disableRequestCompression",
+            "requestMinCompressSizeBytes",
+            "useAccelerate",
+            "useARNRegion",
+            "disableMultiRegionAccessPoints",
+            "http",
+        ]
+        .iter()
+        .any(|option| option.eq_ignore_ascii_case(key))
+    }
+
     /// The keys of the `client` block that are applied.
     const APPLIED_CLIENT: &'static [&'static str] = &["retryMode"];
 

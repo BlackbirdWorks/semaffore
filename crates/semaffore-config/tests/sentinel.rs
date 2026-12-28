@@ -43,12 +43,14 @@ fn replica_read_settings_of_the_client_block_are_refused(#[case] setting: &str) 
     let yaml = format!(
         "version: 2\nconnections:\n  vk: {{type: valkey, addresses: ['127.0.0.1:6379'], client: {{{setting}}}}}\nflagSets:\n  sources:\n    - {{connection: vk}}\n"
     );
-    let name = setting.split(':').next().unwrap_or_default();
     match semaffore_testhelpers::bootstrap(&yaml) {
-        Err(ConfigError::NotSupported { key }) => assert!(
-            key.starts_with(&format!("connections.vk.client.{name}")),
-            "{key}"
-        ),
+        Err(ConfigError::NotSupported { key }) => {
+            let option = setting.split(':').next().unwrap_or_default();
+            assert!(
+                key.starts_with(&format!("connections.vk.client.{option} ")),
+                "{key}"
+            );
+        }
         other => panic!("{other:?}"),
     }
 }

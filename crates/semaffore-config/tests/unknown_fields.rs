@@ -18,27 +18,27 @@ fn owned(paths: &[&str]) -> Vec<String> {
     (
         5,
         owned(&[
-            "f.bogusFlag",
-            "f.defaultRule.bogusDefault",
-            "f.targeting[0].bogusRule",
-            "f.targeting[1].aa",
-            "f.targeting[1].zz",
+            "f.<name on line 4 column 3>",
+            "f.defaultRule.<name on line 3 column 31>",
+            "f.targeting[0].<name on line 6 column 48>",
+            "f.targeting[1].<name on line 7 column 56>",
+            "f.targeting[1].<name on line 7 column 49>",
         ]),
     )
 )]
 #[case::no_unknown_key(flag(""), (0, Vec::new()))]
 #[case::the_first_ten_in_the_order_of_the_names_not_of_the_file(
     flag(&(0..14).rev().fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))),
-    (14, (0..10).map(|n| format!("f.x{n:02}")).collect())
+    (14, (0..10).map(|n| format!("f.<name on line {} column 3>", 17_usize.saturating_sub(n))).collect())
 )]
 #[case::a_long_path_is_cut_at_128_bytes(
     format!("{}: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n", "n".repeat(200)),
     (1, vec!["n".repeat(128)])
 )]
-// semaphore tells both names; here they look like secrets
+// semaphore tells both names; here an unknown key is told by its line
 #[case::a_long_key_is_told_by_its_place(
     flag(&format!("  {}: 1\n", "n".repeat(200))),
-    (1, vec!["f.key 3 of the block (200 characters)".to_owned()])
+    (1, vec!["f.<name on line 4 column 3>".to_owned()])
 )]
 #[case::a_long_path_is_cut_at_a_character_boundary_and_nothing_follows_it(
     format!("? {}\n: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n", "\u{e9}".repeat(100)),
@@ -46,7 +46,7 @@ fn owned(paths: &[&str]) -> Vec<String> {
 )]
 #[case::a_control_character_is_told_by_its_place(
     flag("  \"a\\tb\": 1\n"),
-    (1, vec!["f.key 3 of the block (3 characters)".to_owned()])
+    (1, vec!["f.<name on line 4 column 3>".to_owned()])
 )]
 fn flag_files_list_unknown_keys_in_the_order_of_semaphore(
     #[case] input: String,
@@ -60,12 +60,12 @@ fn flag_files_list_unknown_keys_in_the_order_of_semaphore(
 #[case::segments_files_list_unknown_keys(
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: one, members: [a], onEror: member}\n  - {name: two, members: [b]}\nextra: 1\n",
     2,
-    &["extra", "segments[0].onEror"]
+    &["<name on line 6 column 1>", "segments[0].<name on line 4 column 31>"]
 )]
 #[case::a_merge_key_of_a_segments_file_brings_its_unknown_keys(
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - <<: {qq: 1}\n    name: beta\n    members: [u]\n",
     1,
-    &["segments[0].qq"]
+    &["segments[0].<name on line 4 column 10>"]
 )]
 fn segments_file_unknown_keys(#[case] yaml: &str, #[case] count: usize, #[case] paths: &[&str]) {
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
@@ -84,5 +84,5 @@ fn a_byte_order_mark_inside_a_value_of_a_segments_file_is_kept() {
     let (got, unknown) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     let members: Vec<_> = got.segments.iter().map(|s| s.members.clone()).collect();
     assert_eq!(members, [Some(vec!["x \u{feff}y".to_owned()])]);
-    assert_eq!(unknown.paths(), ["key 3 of the block (7 characters)"]);
+    assert_eq!(unknown.paths(), ["<name on line 3 column 1>"]);
 }

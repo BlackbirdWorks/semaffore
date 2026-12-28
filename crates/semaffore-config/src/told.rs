@@ -1,31 +1,31 @@
 //! The one way a name that a user wrote reaches a text. An API key, a password or a URL with credentials can be written
-//! where a name stands, so every text that names one is built with [`Told`].
+//! where a name stands, so a key or a name that the reader refuses or does not know is never told: only where it
+//! stands is. Every text that names one is built with [`Told`].
 
 use std::fmt;
 
-use crate::{looks_like_secret, shown_name, valid_name};
+use crate::{UNWRITTEN, valid_name};
 
-/// Where a written name stands in its block, for the form that does not tell it.
+/// Where a written name stands in its document, both from 1. The text around it names the file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Place {
-    /// The place is not known where the text is built.
+    /// The reader has no mark for it.
     #[default]
     Unknown,
-    /// The position in the block, from 1.
-    At(usize),
+    /// Line and column.
+    At(usize, usize),
 }
 
-impl From<Option<usize>> for Place {
-    fn from(position: Option<usize>) -> Self {
-        position.map_or(Self::Unknown, Self::At)
+impl From<Option<(usize, usize)>> for Place {
+    fn from(mark: Option<(usize, usize)>) -> Self {
+        mark.map_or(Self::Unknown, |(line, column)| Self::At(line, column))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rule {
     Accepted,
-    Key(Place),
-    Header(Place),
+    Unnamed(Place),
 }
 
 /// A name a user wrote, as a text may tell it. `Display` and `Debug` are the same.
@@ -33,9 +33,9 @@ enum Rule {
 /// ```
 /// use semaffore_config::{Place, Told};
 ///
-/// assert_eq!(Told::written("timeoutt", Place::At(3)).to_string(), "timeoutt");
-/// assert_eq!(Told::written("a name", Place::At(3)).to_string(), "key 3 of the block (6 characters)");
-/// assert_eq!(format!("{:?}", Told::written("a name", Place::Unknown)), "a key (6 characters)");
+/// assert_eq!(Told::accepted("cache").to_string(), "cache");
+/// assert_eq!(Told::at(Place::At(14, 5)).to_string(), "<name on line 14 column 5>");
+/// assert_eq!(format!("{:?}", Told::chosen("a b", Place::Unknown)), "<name not shown>");
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Told<'a> {
@@ -45,7 +45,7 @@ pub struct Told<'a> {
 
 impl<'a> Told<'a> {
     /// A name the schema accepts: the operator chose it as an identifier, so it is told whole. Only for code that has
-    /// the schema's verdict; every other code uses [`Told::chosen`] or [`Told::written`].
+    /// the schema's verdict; every other code uses [`Told::chosen`] or [`Told::at`].
     #[must_use]
     pub const fn accepted(name: &'a str) -> Self {
         Self {
@@ -54,54 +54,36 @@ impl<'a> Told<'a> {
         }
     }
 
-    /// An unknown key, a repeated setting key, a `client` key or a refused name: told only if it does not look like a
-    /// secret ([`looks_like_secret`]).
+    /// A key or a name that is unknown or refused: told by where it stands, never by what it is.
     #[must_use]
-    pub const fn written(name: &'a str, place: Place) -> Self {
+    pub const fn at(place: Place) -> Self {
         Self {
-            name,
-            rule: Rule::Key(place),
+            name: "",
+            rule: Rule::Unnamed(place),
         }
     }
 
-    /// A header name, the place being that of its entry in the list.
-    #[must_use]
-    pub const fn header(name: &'a str, place: Place) -> Self {
-        Self {
-            name,
-            rule: Rule::Header(place),
-        }
-    }
-
-    /// The name of a connection or an exporter: whole if the schema accepts it ([`valid_name`]), else as
-    /// [`Told::written`].
+    /// The name of a connection or an exporter: whole if the schema accepts it ([`valid_name`]), else as [`Told::at`].
     #[must_use]
     pub fn chosen(name: &'a str, place: Place) -> Self {
-        if valid_name(name) {
+        // the empty name and the one that stands in for a value that is not written are no user's text
+        if valid_name(name) || name.is_empty() || name == UNWRITTEN {
             Self::accepted(name)
         } else {
-            Self::written(name, place)
+            Self::at(place)
         }
     }
 }
 
+/// The one wording for a name that is not told.
 impl fmt::Display for Told<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (what, place) = match self.rule {
-            Rule::Accepted => return f.write_str(self.name),
-            Rule::Key(place) => ("key", place),
-            Rule::Header(place) => ("header", place),
-        };
-        if !looks_like_secret(self.name) {
-            return f.write_str(&shown_name(self.name));
-        }
-        let length = self.name.chars().count();
-        match place {
-            Place::Unknown => write!(f, "a {what} ({length} characters)"),
-            Place::At(at) if what == "key" => {
-                write!(f, "key {at} of the block ({length} characters)")
+        match self.rule {
+            Rule::Accepted => f.write_str(self.name),
+            Rule::Unnamed(Place::At(line, column)) => {
+                write!(f, "<name on line {line} column {column}>")
             }
-            Place::At(at) => write!(f, "{what} {at} ({length} characters)"),
+            Rule::Unnamed(Place::Unknown) => f.write_str("<name not shown>"),
         }
     }
 }

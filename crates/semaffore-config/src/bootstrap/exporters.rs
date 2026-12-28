@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::AnyKeys;
 use crate::ignored::IgnoredKey;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
-use crate::{Place, Told};
+use crate::valid_name;
 
 /// Exporter kinds semaffore implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -120,10 +120,12 @@ pub(super) fn served_exporters<'de, D: serde::Deserializer<'de>>(
         .filter(|(_, entry)| !IgnoredKey::unserved_exporter(entry))
         .map(|(name, entry)| match Exporter::deserialize(entry) {
             Ok(exporter) => Ok((name, exporter)),
-            Err(error) => Err(serde::de::Error::custom(format!(
-                "exporters.{}: {error}",
-                Told::chosen(&name, Place::Unknown)
-            ))),
+            // a name that is not one is told by its line, which the reader adds to the refusal
+            Err(error) => Err(serde::de::Error::custom(if valid_name(&name) {
+                format!("exporters.{name}: {error}")
+            } else {
+                error.to_string()
+            })),
         })
         .collect()
 }

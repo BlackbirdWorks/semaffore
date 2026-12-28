@@ -1,5 +1,6 @@
 //! The connections of the bootstrap file: one module per kind and the one place that tells them apart.
 
+use crate::Place;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -45,20 +46,20 @@ pub struct Serves {
 
 /// The `client` block of a connection: free-form settings of the client library.
 ///
-/// `Debug` prints the names and no value, as an operator may write a password there, each name as
-/// [`Told::written`] allows.
+/// `Debug` prints no value, as an operator may write a password there, and no key: a key of the block is free text,
+/// told by where it stands ([`Told::at`]).
 ///
 /// ```
 /// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
 /// assert!(block.contains_key("Password"));
-/// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
+/// assert_eq!(format!("{block:?}"), r#"{"<name not shown>"}"#);
 /// # Ok::<(), yaml_serde::Error>(())
 /// ```
 #[derive(Clone, Default)]
 pub struct ClientBlock {
     values: BTreeMap<String, Value>,
-    /// The keys in the order of the file: a key that is not told is named by its place.
-    written: Vec<String>,
+    /// Where the file writes each key: a key that is not told is named by its line.
+    written: Vec<(String, Place)>,
 }
 
 /// As Go compares a map: the order of the keys is no part of what the block says.
@@ -71,14 +72,14 @@ impl PartialEq for ClientBlock {
 impl Eq for ClientBlock {}
 
 impl ClientBlock {
-    /// The place of `key` in the block as written, from 1.
-    pub(crate) fn position(&self, key: &str) -> Option<usize> {
-        let at = self.written.iter().position(|one| one == key)?;
-        Some(at.saturating_add(1))
+    /// Where `key` of the block stands.
+    pub(crate) fn place(&self, key: &str) -> Place {
+        let written = self.written.iter().find(|(one, _)| one == key);
+        written.map_or(Place::Unknown, |(_, place)| *place)
     }
 
-    /// Count places by `keys`, every key of the block as the file writes it: the reading drops a repeated one.
-    pub(crate) fn as_written(&mut self, keys: &[String]) {
+    /// Take the places of `keys`, every key of the block as the file writes it.
+    pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
         self.written = keys.to_vec();
     }
 }
@@ -100,7 +101,7 @@ impl<'de> Deserialize<'de> for ClientBlock {
                 let mut block = ClientBlock::default();
                 while let Some((key, value)) = map.next_entry::<String, Value>()? {
                     if block.values.insert(key.clone(), value).is_none() {
-                        block.written.push(key);
+                        block.written.push((key, Place::Unknown));
                     }
                 }
                 Ok(block)
@@ -130,7 +131,7 @@ impl std::fmt::Debug for ClientBlock {
             .entries(
                 self.values
                     .keys()
-                    .map(|key| Told::written(key, self.position(key).into()).to_string()),
+                    .map(|key| Told::at(self.place(key)).to_string()),
             )
             .finish()
     }
@@ -233,7 +234,6 @@ impl Connection {
         }
     }
 
-    /// The `client` block, and the keys of it that are applied.
     /// The `client` block, for the reader of a refused file to count its places.
     pub(crate) const fn client_block_mut(&mut self) -> Option<&mut ClientBlock> {
         match self {
@@ -243,6 +243,16 @@ impl Connection {
         }
     }
 
+    /// Is `key` of its `client` block an option that the client library documents, so that it may be told?
+    pub(crate) fn documents_option(&self, key: &str) -> bool {
+        match self {
+            Self::Valkey(_) => valkey::documented_option(key),
+            Self::S3(_) => S3Connection::documented_option(key),
+            Self::File(_) | Self::Unsupported => false,
+        }
+    }
+
+    /// The `client` block, and the keys of it that are applied.
     pub(crate) const fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),

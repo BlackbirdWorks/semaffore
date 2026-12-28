@@ -1,102 +1,45 @@
-//! A key name that looks like a secret is told by its place and length, in the start refusal, the ignored keys and the
-//! findings of a check.
+//! A key or a name that is unknown or refused is told by where it stands, never by what it is, in the start refusal,
+//! the ignored keys and the findings of a check.
 
 #![cfg(test)]
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::*;
 use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, Place, Told, looks_like_secret, schema, valid_name};
+use semaffore_config::{Bootstrap, Overrides, Place, Told, valid_name};
 
 // Secret-looking names are kept encoded.
-const UUID: &str = "M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm";
-const HEX32: &str = "OWY4NmQwODE4ODRjN2Q2NTlhMmZlYWEwYzU1YWQwMTU=";
-const BASE64: &str = "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==";
 const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
 const SPACED: &str = "Q29ycmVjdEhvcnNlIEJhdHRlcnlTdGFwbGU=";
-const LONG: &str = "cVJzVHVWd1h5WmFCY0RlRmdIaUprTG1Ob1BxUnNUdVZ3WHlaYUI=";
-const DIGITS: &str = "OTA4MTcyNjM1NDQ1";
-const DOTTED: &str = "a1E3enB4Mi5sZDl2d3I=";
 
 fn decoded(encoded: &str) -> String {
     String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text")
 }
 
 #[rstest]
-#[case::a_plain_typo("timeoutt")]
-#[case::another_spelling("apiKey")]
-#[case::snake_case("api_keys")]
-#[case::a_known_key("responseChecksumValidation")]
-#[case::a_key_of_another_relay("readFrom")]
-#[case::a_header_name("x-honeycomb-team")]
-#[case::the_empty_name("")]
-#[case::the_merge_key("<<")]
-#[case::a_short_number("1")]
-fn a_plain_name_is_told(#[case] name: &str) {
-    assert!(!looks_like_secret(name), "{name}");
-    assert_eq!(Told::header(name, Place::At(1)).to_string(), name);
+#[case::a_mark(Told::at(Place::At(14, 5)), "<name on line 14 column 5>")]
+#[case::no_mark(Told::at(Place::Unknown), "<name not shown>")]
+#[case::a_refused_name(Told::chosen("a b", Place::At(3, 3)), "<name on line 3 column 3>")]
+#[case::an_accepted_name(Told::chosen("cache", Place::At(3, 3)), "cache")]
+fn there_is_one_wording(#[case] told: Told<'_>, #[case] want: &str) {
+    assert_eq!(told.to_string(), want);
+    assert_eq!(format!("{told:?}"), want);
 }
 
-#[rstest]
-#[case::a_uuid(UUID)]
-#[case::a_hex_string(HEX32)]
-#[case::base64_with_marks(BASE64)]
-#[case::a_user_and_a_host(USER_AT_HOST)]
-#[case::a_name_with_a_space(SPACED)]
-#[case::a_long_name(LONG)]
-#[case::a_number(DIGITS)]
-#[case::a_dotted_name(DOTTED)]
-fn a_secret_looking_name_is_not_told(#[case] encoded: &str) {
-    let name = decoded(encoded);
-    assert!(looks_like_secret(&name));
-    assert_eq!(
-        Told::header(&name, Place::At(2)).to_string(),
-        format!("header 2 ({} characters)", name.chars().count())
-    );
-}
-
-fn known_keys(node: &'static schema::Node, into: &mut Vec<&'static str>) {
-    match node {
-        schema::Node::Struct { fields, .. } => {
-            for (name, below) in *fields {
-                into.push(name);
-                known_keys(below, into);
-            }
-        }
-        schema::Node::Map(below) | schema::Node::List(below) => known_keys(below, into),
-        schema::Node::Value => {}
-    }
-}
-
-#[test]
-fn every_key_the_relay_knows_is_told() {
-    let mut keys = Vec::new();
-    for root in [
-        schema::BOOTSTRAP,
-        schema::SET_FILE,
-        schema::FLAG_SET_DOCUMENT,
-        schema::FLAG_FILE,
-        schema::SEGMENTS_FILE,
-    ] {
-        known_keys(root, &mut keys);
-    }
-    keys.retain(|key| looks_like_secret(key));
-    assert_eq!(keys, Vec::<&str>::new());
-}
-
-/// A key that is taken out for being written twice keeps its place, and the keys after it keep theirs.
+/// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
 #[test]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
     let (first, after) = (decoded(SPACED), decoded(USER_AT_HOST));
     let yaml = format!(
-        "version: 2\nflags: {{sources: [], \"{first}\": 1, \"{first}\": 2, \"{after}\": 3}}\n"
+        "version: 2\nflags:\n  sources: []\n  \"{first}\": 1\n  \"{first}\": 2\n  \"{after}\": 3\n"
     );
     let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
     let told = format!("{:?} {:?}", checked.faults, checked.rules);
-    for (place, name) in [(3, &first), (4, &after)] {
-        let want = format!("key {place} of the block ({} characters)", name.len());
+    for line in [4, 5, 6] {
+        let want = format!("<name on line {line} column 3>");
         assert!(told.contains(&want), "{want} in {told}");
     }
+    assert!(!told.contains(&first) && !told.contains(&after), "{told}");
 }
 
 /// What is not read is listed under the name as it is told, which the rules are built with too.
@@ -107,9 +50,9 @@ fn what_is_not_read_is_listed_under_the_name_as_told() {
         "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
     );
     let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
-    let told_name = Told::written(&name, Place::At(1));
+    let told_name = Told::at(Place::At(3, 3));
     let lost = [
-        format!("connections.{told_name}.database"),
+        format!("connections.{told_name}.<name on line 3 column 80>"),
         format!("connections.{told_name}.masterName"),
     ];
     for path in &lost {
@@ -126,8 +69,8 @@ fn what_is_not_read_is_listed_under_the_name_as_told() {
 
 proptest! {
     #[test]
-    fn no_piece_of_a_secret_shaped_name_is_told(
-        name in "([a-zA-Z0-9]{8}[=@ :/+][a-zA-Z0-9]{8,30})|([0-9a-f]{32,40})",
+    fn no_piece_of_an_unknown_or_refused_name_is_told(
+        name in "([a-zA-Z0-9]{8}[=@ :/+][a-zA-Z0-9]{8,30})|([0-9a-f]{32,40})|(q[qxzj]{8,16})",
         place in 0_usize..3,
     ) {
         let yaml = match place {

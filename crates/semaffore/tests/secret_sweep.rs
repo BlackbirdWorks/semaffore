@@ -1,19 +1,17 @@
-//! A sweep over the places where a user writes a key or a name: each gets one secret-looking name, and neither
-//! `semaffore check` nor the start may tell the name or a piece of it. The names are all refused by the schema, so none
-//! is one the operator chose as an identifier.
+//! A sweep over the places where a user writes a key or a name: each gets one that the reader refuses or does not know,
+//! a secret-looking one and a plain typo, and neither `semaffore check` nor the start may tell it or a piece of it. Both
+//! tell the file and the line it stands in.
 
 #![cfg(test)]
 
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use semaffore_testhelpers::test_timeout;
+use semaffore_testhelpers::{free_port, test_timeout};
 
 // Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
 const NAMES: [&str; 3] = [
@@ -22,8 +20,22 @@ const NAMES: [&str; 3] = [
     "cVI3J3ZLOSJtVDJ4QHBMNHdaOHNC",
 ];
 
-/// The lines after which a start has nothing more to say of the files.
-const END: [&str; 1] = ["\"runtime reload\""];
+/// A plain typo, which is no more told than a secret.
+const TYPO: &str = "Timeuotqx";
+
+/// What stands before the line of a name that is not told.
+const MARK: &str = "<name on line ";
+/// What stands for one where the reader has no line.
+const UNPLACED: &str = "<name not shown>";
+
+/// The line a start logs when it has read the files.
+const READ: &str = "\"runtime reload\"";
+/// What that line says of the pass that read the file [`tick`] wrote again.
+const TICKED: &str = "\"flags.updated\":1,";
+/// A flag set of its own, whose flag a test changes to see a later pass.
+const TICK_SET: &str = "name: tick\npublic: true\nflags:\n  - key: tick.yaml\n";
+/// The start of the line a start ends with when it refuses what it was given.
+const REFUSED: &str = "semaffore: ";
 
 const FILES: &str = "connections:\n  files: {type: file, path: .}\n";
 const SOURCES: &str = "flagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";
@@ -320,7 +332,9 @@ fn documents(all: &mut Vec<Place>) {
         "NAME: x\nNAME: y\n",
     ];
     for text in sets {
-        let rest = if text.starts_with("flags:") {
+        let rest = if text.starts_with("segments:") {
+            "public: true\nflags:\n  - key: flags/a.yaml\n"
+        } else if text.starts_with("flags:") {
             "public: true\n"
         } else {
             SET
@@ -350,12 +364,12 @@ fn documents(all: &mut Vec<Place>) {
     }
     let segments = [
         "NAME: x\n",
-        "segments:\n  - {name: q, NAME: x}\n",
-        "segments:\n  - {name: q, \"NAME\": 1, \"NAME\": 2}\n",
-        "segments:\n  - {name: q, rules: [{NAME: x}]}\n",
-        "segments:\n  - {name: q, lru: {NAME: 1}}\n",
-        "segments:\n  - {name: q, breaker: {NAME: 1}}\n",
-        "segments:\n  - {name: q, connection: \"NAME\"}\n",
+        "segments:\n  - {name: q, members: [u], NAME: x}\n",
+        "segments:\n  - {name: q, members: [u], \"NAME\": 1, \"NAME\": 2}\n",
+        "segments:\n  - {name: q, members: [u], rules: [{NAME: x}]}\n",
+        "segments:\n  - {name: q, members: [u], lru: {NAME: 1}}\n",
+        "segments:\n  - {name: q, members: [u], breaker: {NAME: 1}}\n",
+        "segments:\n  - {name: q, members: [u], connection: \"NAME\"}\n",
     ];
     for text in segments {
         all.push(Place {
@@ -392,17 +406,39 @@ fn output_of(folder: &Path, arguments: &[&OsStr]) -> String {
     told
 }
 
-/// The folder of a run with the sound files and the one of `place`, and the text of that one.
-fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
+/// Write the flag of [`TICK_SET`] with the value `a`, whole at once.
+fn tick(folder: &Path, a: u8) {
+    let flag = format!("tick:\n  variations: {{a: {a}}}\n  defaultRule: {{variation: a}}\n");
+    write(folder, "tick.tmp", &flag);
+    std::fs::rename(folder.join("tick.tmp"), folder.join("tick.yaml")).expect("renamed");
+}
+
+/// `text` with a listener on a port of its own, so that starts that run side by side each reach their files, and with
+/// the shortest time between two passes.
+fn listening(text: &str) -> String {
+    let text = text.replacen("flagSets:\n", "flagSets:\n  pollInterval: 1s\n", 1);
+    let address = format!("127.0.0.1:{}", free_port());
+    let listeners =
+        format!("  listeners:\n    - {{name: api, address: \"{address}\", role: api}}\n");
+    if text.contains("  listeners:") {
+        text.replace(
+            "address: \"127.0.0.1:1\"",
+            &format!("address: \"{address}\""),
+        )
+    } else if text.contains("\nserver:\n") {
+        text.replacen("\nserver:\n", &format!("\nserver:\n{listeners}"), 1)
+    } else {
+        format!("{text}server:\n{listeners}")
+    }
+}
+
+/// The folder of a run with the sound files and the one of `place`, and the text of its bootstrap file.
+fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String, String) {
     let dir = tempfile::tempdir().expect("a folder");
     let folder = dir.path();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a port")
-        .port();
-    let base = format!("version: 2\n{FILES}{SOURCES}");
-    write(folder, "bootstrap.yaml", &base);
     write(folder, "sets/one.yaml", SET);
+    write(folder, "sets/tick.yaml", TICK_SET);
+    tick(folder, 1);
     write(folder, "flags/a.yaml", FLAG);
     write(folder, "segs.yaml", SEGMENTS);
     write(folder, "a.yaml", FLAG);
@@ -410,25 +446,35 @@ fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
         write(folder, path, text);
     }
     let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut text = place
+    let text = place
         .text
         .replace("NAME:", "\"NAME\":")
         .replace("\"\"NAME\":\"", "\"NAME\":")
         .replace("\"\"NAME\"\"", "\"NAME\"")
         .replace("NAMED", "unknownSetting")
         .replace("NAME", &quoted);
-    if place.file == "bootstrap.yaml" && !text.contains("\nserver:") {
-        let _ = write!(
-            text,
-            "server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\", role: api}}\n"
-        );
-    }
-    write(folder, place.file, &text);
-    (dir, text)
+    let bootstrap = if place.file == "bootstrap.yaml" {
+        listening(&text)
+    } else {
+        write(folder, place.file, &text);
+        listening(&format!("version: 2\n{FILES}{SOURCES}"))
+    };
+    write(folder, "bootstrap.yaml", &bootstrap);
+    let document = std::fs::read_to_string(folder.join(place.file)).expect("written");
+    (dir, bootstrap, document)
 }
 
-/// What the start logs, on standard error, until it has read the files, serves without reading them, or has ended.
-fn started(folder: &Path, what: &str) -> String {
+/// How a start ends once it has said what it has to say of the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// It has read them, and then once more: what is wrong with a content is told by the second pass that finds it.
+    Read,
+    /// It refuses the bootstrap file.
+    Refused,
+}
+
+/// What the start logs until it has read the files or has ended, and how it got there: `None` when it did neither.
+fn started(folder: &Path) -> (String, Option<End>) {
     let mut child = command(folder, &[])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -444,35 +490,44 @@ fn started(folder: &Path, what: &str) -> String {
         }
     });
     let mut told = String::new();
-    loop {
+    let mut read_once = false;
+    let end = loop {
         match read.recv_timeout(test_timeout()) {
             Ok(line) => {
-                let ended = END.iter().any(|end| line.contains(end));
                 told.push_str(&line);
                 told.push('\n');
-                if ended {
-                    break;
+                if line.contains(READ) {
+                    if read_once && line.contains(TICKED) {
+                        break Some(End::Read);
+                    }
+                    if !read_once {
+                        read_once = true;
+                        tick(folder, 2);
+                    }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                panic!("the start of {what} said no end line: {told}");
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break told
+                    .lines()
+                    .any(|line| line.starts_with(REFUSED))
+                    .then_some(End::Refused);
             }
+            Err(mpsc::RecvTimeoutError::Timeout) => break None,
         }
-    }
+    };
     let _ = child.kill();
     let mut rest = child.stdout.take().expect("piped");
     rest.read_to_string(&mut told).expect("text");
     child.wait().expect("ended");
     drop(read);
     reader.join().expect("read");
-    told
+    (told, end)
 }
 
-/// What `check` says of `place` with `name` in it, and with `start` what the start logs too.
-fn told(place: &Place, name: &str, start: bool) -> String {
-    let (dir, text) = folder_of(place, name);
+/// What `check` says of `place` with `name` in it, and with `start` what the start logs too. An error is a start that
+/// did not get as far as the place asks, so that its log shows nothing.
+fn told(place: &Place, name: &str, start: bool) -> Result<(Vec<String>, String), String> {
+    let (dir, text, document) = folder_of(place, name);
     let folder = dir.path();
     let bootstrap = folder.join("bootstrap.yaml");
     let check = OsStr::new("check");
@@ -494,32 +549,131 @@ fn told(place: &Place, name: &str, start: bool) -> String {
         ];
         told.push_str(&output_of(folder, &arguments));
     }
-    // a bootstrap file that loads and has its own listeners would serve where another test may: check covers it
-    let own_server = place.file == "bootstrap.yaml" && place.text.contains("server:");
-    let read =
-        semaffore_config::Bootstrap::from_yaml_with(&text, &semaffore_config::Overrides::default());
-    if start && !(own_server && read.is_ok()) {
-        told.push_str(&started(folder, &place.what));
+    if !start {
+        return Ok((vec![told], document));
     }
-    told
+    let loads =
+        semaffore_config::Bootstrap::from_yaml_with(&text, &semaffore_config::Overrides::default())
+            .is_ok();
+    let want = if loads { End::Read } else { End::Refused };
+    let (log, end) = started(folder);
+    if end != Some(want) {
+        let last = log.lines().last().unwrap_or_default();
+        return Err(format!(
+            "the start did not get to {want:?}, its last line: {last}"
+        ));
+    }
+    Ok((vec![told, log], document))
 }
 
-fn leak(place: &Place, name: &str, start: bool) -> Option<String> {
-    let output = told(place, name, start);
+/// Where the start, and only the start, tells a fault by the file and the key path without the line of the name.
+fn no_line_at_start(place: &Place, output: &str) -> bool {
+    let what = place.what.as_str();
+    let told = |path: &str| output.contains(place.file) && output.contains(path);
+    // a rule of a value: the start tells its key path, and no line
+    what.contains("{name: \"NAME\"") && told("server.listeners[0].name")
+        // the start stops at the missing `sources` of the block before it reads the connection
+        || what.starts_with("flags:\n  segments:") && told("flags: missing field `sources` at line")
+        // of a refused segments file the start tells the first problem by its key path
+        || place.file == "segs.yaml" && what.contains("connection: \"NAME\"") && told("segments[0]")
+}
+
+/// Places where nothing is said of the name itself.
+fn silent(place: &Place) -> bool {
+    let what = place.what.as_str();
+    // the block is ignored whole, and one line names the block
+    what.starts_with("notifiers:")
+        // `server.timeouts` is no setting: the refusal is of that key, above the name
+        || what.starts_with("server:\n  timeouts:")
+        // a type with no adapter is not read below its name, so its keys are not judged
+        || what.starts_with("connection http NAME:")
+        || what.starts_with("connection redis NAME:")
+        // an exporter of a kind with no adapter is left out whole: its keys are not modelled
+        || what.starts_with("key of an exporter of kind ")
+        // `meta` is a map under names the operator chooses, so every key of it is accepted
+        || what == "exporter meta key"
+}
+
+/// What is wrong with what `check`, and with `start` the start, say of `name` in `place`.
+fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
+    let (outputs, document) = match told(place, name, start) {
+        Ok(told) => told,
+        Err(failure) => return Some(format!("{}: {failure}", place.what)),
+    };
     let characters: Vec<char> = name.chars().collect();
-    let pieces: Vec<String> = characters.windows(8).map(|w| w.iter().collect()).collect();
-    let line = output
-        .lines()
-        .find(|line| pieces.iter().any(|piece| line.contains(piece.as_str())))?;
-    Some(format!("{}: {line}", place.what))
+    let pieces: Vec<String> = characters.windows(6).map(|w| w.iter().collect()).collect();
+    let leaked = outputs
+        .iter()
+        .flat_map(|output| output.lines())
+        .find(|line| pieces.iter().any(|piece| line.contains(piece.as_str())));
+    if let Some(line) = leaked {
+        return Some(format!("{}: tells the name: {line}", place.what));
+    }
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+    let written: Vec<usize> = (1_usize..)
+        .zip(document.lines())
+        .filter(|(_, line)| line.contains(&quoted))
+        .map(|(at, _)| at)
+        .collect();
+    let file = place.file.rsplit('/').next().unwrap_or(place.file);
+    for (output, who) in outputs.iter().zip(["check", "the start"]) {
+        let marked: Vec<(&str, usize)> = output
+            .lines()
+            .flat_map(|line| {
+                line.split(MARK).skip(1).filter_map(move |rest| {
+                    let at = rest.split_once(' ')?.0.parse().ok()?;
+                    Some((line, at))
+                })
+            })
+            .collect();
+        let named_there = marked
+            .iter()
+            .any(|(line, at)| written.contains(at) && line.contains(file));
+        // a line that needs no name of the key tells where it is as the reader does
+        let told_there = output.lines().any(|line| {
+            line.contains(file)
+                && written
+                    .iter()
+                    .any(|at| line.contains(&format!("line {at}")))
+        });
+        let excepted = who == "the start" && no_line_at_start(place, output);
+        // every line that holds the token names the file and the line it refers to
+        let stray = output.lines().find(|line| {
+            let placed = marked
+                .iter()
+                .filter(|(one, _)| one == line)
+                .map(|(_, at)| written.contains(at))
+                .fold(None, |all, right| Some(all.unwrap_or(true) && right));
+            // where nothing is said of the name itself, a token is that of a key above it, on another line
+            (line.contains(MARK)
+                && !((placed == Some(true) || silent(place)) && line.contains(file)))
+                || line.contains(UNPLACED)
+        });
+        if let Some(line) = stray.filter(|_| !excepted) {
+            return Some(format!(
+                "{}: {who} has a token without {file} and line {written:?}: {line}",
+                place.what
+            ));
+        }
+        let quiet = silent(place) || excepted;
+        if !(quiet || named_there || told_there && marked.is_empty()) {
+            let lines: Vec<&str> = output.lines().filter(|line| line.contains(MARK)).collect();
+            return Some(format!(
+                "{}: {who} tells no {file} with line {written:?}: {lines:?}",
+                place.what
+            ));
+        }
+    }
+    None
 }
 
 #[test]
-fn no_place_tells_a_secret_looking_name() {
+fn no_place_tells_an_unknown_or_refused_name() {
     let places = places();
     let names: Vec<String> = NAMES
         .iter()
         .map(|encoded| String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text"))
+        .chain([TYPO.to_owned()])
         .collect();
     let mut leaks = Vec::new();
     for chunk in places.chunks(8) {
@@ -530,7 +684,7 @@ fn no_place_tells_a_secret_looking_name() {
                     names
                         .iter()
                         .enumerate()
-                        .find_map(|(at, name)| leak(place, name, at == 0))
+                        .find_map(|(at, name)| wrong(place, name, at == 0 || name == TYPO))
                 }));
             }
             leaks.extend(runs.into_iter().filter_map(|run| run.join().expect("ran")));

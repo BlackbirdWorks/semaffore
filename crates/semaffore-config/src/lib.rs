@@ -13,7 +13,6 @@ mod overrides;
 pub mod rules;
 mod scalar;
 pub mod schema;
-mod secretname;
 mod segments;
 mod setfile;
 mod spanattr;
@@ -59,7 +58,6 @@ pub use flags::{
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
-pub use secretname::looks_like_secret;
 pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
@@ -69,7 +67,6 @@ pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
 use unicode_general_category::{GeneralCategory, get_general_category};
-use yaml_serde::Value;
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
@@ -137,15 +134,18 @@ pub fn shown_name(name: &str) -> String {
         .collect()
 }
 
-/// A run of hex digits this long is taken for key material.
-const HEX_RUN: usize = 16;
-
-/// The names of the connections and exporters in the order the file writes them: one that is not told is named by its
-/// place. No part of what a bootstrap file says: two files that differ only in the order are equal.
+/// Where the file writes its names: one that is not told is named by its line. No part of what a bootstrap file
+/// says: two files that differ only in where a name stands are equal.
 #[derive(Clone, Default)]
 struct Names {
-    connections: Vec<String>,
-    exporters: Vec<String>,
+    /// The keys of the `connections` block, in the order of the file.
+    connections: Vec<(String, Place)>,
+    /// The keys of the `exporters` block, in the order of the file.
+    exporters: Vec<(String, Place)>,
+    /// The first place of every other scalar: a reference to a name that no block declares.
+    anywhere: std::collections::BTreeMap<String, Place>,
+    /// The keys of each `client` block, by connection.
+    clients: std::collections::BTreeMap<String, Vec<(String, Place)>>,
 }
 
 /// It holds names as written, so it shows none.
@@ -162,59 +162,23 @@ impl PartialEq for Names {
 }
 
 impl Names {
-    fn of(root: &Value) -> Self {
-        let keys = |block: &str| {
-            root.get(block)
-                .and_then(Value::as_mapping)
-                .into_iter()
-                .flatten()
-                .filter_map(|(name, _)| name.as_str().map(str::to_owned))
-                .collect()
-        };
-        Self {
-            connections: keys("connections"),
-            exporters: keys("exporters"),
-        }
+    fn place_in(&self, block: &[(String, Place)], name: &str) -> Place {
+        let declared = block.iter().find(|(one, _)| one == name);
+        declared
+            .map(|(_, place)| *place)
+            .or_else(|| self.anywhere.get(name).copied())
+            .unwrap_or_default()
+    }
+
+    fn anywhere(&self, name: &str) -> Told<'static> {
+        Told::at(self.anywhere.get(name).copied().unwrap_or_default())
     }
 
     fn connection<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, place(&self.connections, name).into())
+        Told::chosen(name, self.place_in(&self.connections, name))
     }
 
     fn exporter<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, place(&self.exporters, name).into())
+        Told::chosen(name, self.place_in(&self.exporters, name))
     }
-}
-
-fn place(names: &[String], name: &str) -> Option<usize> {
-    let at = names.iter().position(|one| one == name)?;
-    Some(at.saturating_add(1))
-}
-
-fn is_fixed(name: &str) -> bool {
-    name.is_empty() || name == "<<" || name == UNWRITTEN
-}
-
-fn plain(name: &str, most: usize) -> bool {
-    name.chars().count() <= most
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
-        && !name
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .any(|run| run.len() >= HEX_RUN)
-        && !has_uuid(name)
-}
-
-/// Whether 36 characters of `name` are five groups of 8, 4, 4, 4 and 12 hex digits joined by `-`.
-fn has_uuid(name: &str) -> bool {
-    name.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(at, byte)| {
-            if [8, 13, 18, 23].contains(&at) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }

@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
-use crate::{Names, Place, Told, UNWRITTEN};
+use crate::{Names, Told, UNWRITTEN};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -49,13 +49,14 @@ impl Bootstrap {
         let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
         if let Ok(Some(AnyKeys(tree))) = &tree {
             // first: every text told after this holds only names that passed
-            let names = Names::of(tree);
+            let names = ConfigError::read_names(text);
             refuse_bad_names(tree, &names)?;
             refuse_unusable(tree, &names)?;
         }
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
-        parsed.names = Names::of(&tree);
+        parsed.names = ConfigError::read_names(text);
+        client_places(&mut parsed);
         let (mut errs, sources) = overrides.apply(&mut parsed);
         errs.extend(Connection::unusable_startup(&tree, &parsed.names));
         // a load takes the first of what the relay cannot run without
@@ -116,7 +117,6 @@ impl Bootstrap {
             places,
             cut,
             written: names,
-            clients,
         } = read;
         // the rules are judged on a reading where what is refused still counts as written
         let standing = ConfigError::read_tolerant::<Self, AnyKeys>(text, true).0;
@@ -139,10 +139,10 @@ impl Bootstrap {
         };
         let declared = declared_connections(tree.as_ref());
         parsed.names = names;
-        client_places(&mut parsed, &clients);
+        client_places(&mut parsed);
         let mut written = standing.unwrap_or_else(|| parsed.clone());
         written.names = parsed.names.clone();
-        client_places(&mut written, &clients);
+        client_places(&mut written);
         let together = written.together(overrides, &declared, &rule_places);
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
@@ -652,14 +652,16 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
         ("exporters", &names.exporters),
     ] {
         let entries = IgnoredKey::get(root, block).and_then(Value::as_mapping);
-        let mut found: Vec<(&str, usize)> = entries
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, _)| name.as_str())
-            .filter_map(|name| Some((name, crate::place(written, name)?)))
-            .collect();
-        found.sort_unstable();
-        for (name, at) in found {
+        let entry = |name: &str| {
+            let mut all = entries.into_iter().flatten();
+            all.any(|(one, _)| one.as_str() == Some(name))
+        };
+        let mut seen = BTreeSet::new();
+        for (name, place) in written {
+            let name = name.as_str();
+            if !entry(name) || !seen.insert(name) {
+                continue;
+            }
             let why = if name == "default" {
                 "name \"default\" is reserved"
             } else if !valid_name(name) {
@@ -668,7 +670,7 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
                 continue;
             };
             errs.push(ConfigError::invalid(
-                format!("{block}.{}", Told::chosen(name, Place::At(at))),
+                format!("{block}.{}", Told::chosen(name, *place)),
                 why,
             ));
         }
@@ -676,10 +678,11 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
     errs
 }
 
-/// Count the places in each `client` block by its keys as written.
-fn client_places(bootstrap: &mut Bootstrap, clients: &BTreeMap<String, Vec<String>>) {
+/// Take the places of the keys of each `client` block.
+fn client_places(bootstrap: &mut Bootstrap) {
     for (name, connection) in &mut bootstrap.connections {
-        if let (Some(keys), Some(client)) = (clients.get(name), connection.client_block_mut()) {
+        let keys = bootstrap.names.clients.get(name);
+        if let (Some(keys), Some(client)) = (keys, connection.client_block_mut()) {
             client.as_written(keys);
         }
     }
@@ -703,7 +706,7 @@ fn hide_refused(bootstrap: &mut Bootstrap) -> Renamed {
     let renamed = names
         .connections
         .iter()
-        .map(|name| (name.clone(), connection(name)))
+        .map(|(name, _)| (name.clone(), connection(name)))
         .filter(|(written, told)| written != told)
         .collect();
     for map in [
@@ -810,7 +813,7 @@ impl Checked {
     ///
     /// let text = "version: 2\nconnections:\n  a b: {type: file, path: .}\n";
     /// let checked = Bootstrap::check_rules(text, &Overrides::default());
-    /// assert_eq!(checked.folder_name("a b"), Some("key 1 of the block (3 characters)"));
+    /// assert_eq!(checked.folder_name("a b"), Some("<name on line 3 column 3>"));
     /// assert_eq!(checked.folder_name("files"), None);
     /// ```
     #[must_use]

@@ -199,11 +199,11 @@ const UNKNOWN_F1_NAME: &str = "f-2afce97f4663-58304645";
 /// The paths the Go relay logged for `UNKNOWN_F1`, with the name of its object.
 fn f1_paths() -> Vec<String> {
     [
-        "f.bogusFlag",
-        "f.defaultRule.bogusDefault",
-        "f.targeting[0].bogusRule",
-        "f.targeting[1].aa",
-        "f.targeting[1].zz",
+        "f.<name on line 4 column 3>",
+        "f.defaultRule.<name on line 3 column 31>",
+        "f.targeting[0].<name on line 6 column 48>",
+        "f.targeting[1].<name on line 7 column 56>",
+        "f.targeting[1].<name on line 7 column 49>",
     ]
     .map(|path| format!("{UNKNOWN_F1_NAME}/{path}"))
     .to_vec()
@@ -247,7 +247,11 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     ];
     let sink = crate::capture();
     let mut rig = Rig::start(&files, "").await;
-    let first = [f1_paths(), vec!["f-aace06e0943f-fee1e5a4/g.zzz".to_owned()]].concat();
+    let first = [
+        f1_paths(),
+        vec!["f-aace06e0943f-fee1e5a4/g.<name on line 4 column 3>".to_owned()],
+    ]
+    .concat();
     let lines = unknown_lines(&sink);
     assert_eq!(lines.len(), 1, "the first read: {lines:?}");
     for piece in warned(6, &first) {
@@ -260,11 +264,20 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     let capped = [
         f1_paths(),
         (0..5)
-            .map(|n| format!("f-aace06e0943f-efcb0e4a/g.x{n:02}"))
+            .map(|n| {
+                format!(
+                    "f-aace06e0943f-efcb0e4a/g.<name on line {} column 3>",
+                    n + 4
+                )
+            })
             .collect(),
     ]
     .concat();
-    let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
+    let moved = [
+        f1_paths(),
+        vec!["f-aace06e0943f-f9995f34/g.<name on line 4 column 3>".to_owned()],
+    ]
+    .concat();
     // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
     let steps = [
         Case {
@@ -343,7 +356,7 @@ async fn unknown_keys_of_two_sources_are_told_together() {
     };
     let logged = |object: &str, key: &str, count: usize| -> Vec<String> {
         (0..count)
-            .map(|n| format!("{object}/{key}.x{n:02}"))
+            .map(|n| format!("{object}/{key}.<name on line {} column 3>", n + 4))
             .collect()
     };
     let dir = tempfile::tempdir().unwrap();

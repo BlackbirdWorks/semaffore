@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Place,
-    Role, Startup, Told, printable, valid_name,
+    AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
+    Startup, printable, valid_name,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -48,6 +48,19 @@ struct Arguments {
 }
 
 const TWICE: &str = "--connection-folder is given twice for one connection";
+
+/// How the `--connection-folder` argument at `index` is named: it is never echoed.
+fn folder_argument(index: usize) -> String {
+    let at = index.saturating_add(1);
+    let suffix = match (at % 10, at % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("the {at}{suffix} --connection-folder argument")
+}
 
 /// The two parts of a `NAME=FOLDER` argument.
 fn named_folder(argument: &str) -> Option<(&str, &str)> {
@@ -114,13 +127,12 @@ pub fn command(
         }
     };
     let mut named = HashSet::new();
-    for argument in &arguments.connection_folders {
+    for (at, argument) in arguments.connection_folders.iter().enumerate() {
         let Some((name, _)) = named_folder(argument) else {
-            let told = Told::written(argument, Place::Unknown).to_string();
             let _ = writeln!(
                 std::io::stderr(),
-                "error: invalid value '{}' for '--connection-folder <NAME=FOLDER>': expected NAME=FOLDER",
-                printable(&told)
+                "error: {}: expected NAME=FOLDER",
+                folder_argument(at)
             );
             return ExitCode::from(2);
         };
@@ -144,6 +156,9 @@ pub fn command(
         findings,
         wrong_arguments,
     } = runtime.block_on(findings(&arguments, overrides, telemetry));
+    let bootstrap = arguments.bootstrap.display().to_string();
+    let mut findings = findings;
+    name_the_files(&mut findings, &bootstrap);
     for finding in &findings {
         let level = match finding.severity {
             Severity::Problem => "error",
@@ -167,6 +182,37 @@ pub fn command(
     }
     let _ = writeln!(std::io::stdout(), "Valid semaffore configuration");
     ExitCode::SUCCESS
+}
+
+/// What stands before the line of a name that is not told.
+const UNTOLD: &str = "<name on line ";
+
+/// A name that is not told stands for a line, so its own line of output names the file of that line, where it does not
+/// already: a flag set by the set file that writes its name, a connection by the bootstrap file.
+fn name_the_files(findings: &mut [Finding], bootstrap: &str) {
+    // the refusals of flag set names: each name as it is told, and its file
+    let sets: Vec<(String, String)> = findings
+        .iter()
+        .filter_map(|one| {
+            let (_, rest) = one.text.split_once("the flag set name \"")?;
+            let (name, _) = rest.split_once('"')?;
+            name.starts_with(UNTOLD)
+                .then(|| (name.to_owned(), one.file.clone()))
+        })
+        .collect();
+    for finding in findings {
+        if let Some((name, file)) = sets.iter().find(|(name, _)| *name == finding.file) {
+            finding.file = format!("{name} of {file}");
+            continue;
+        }
+        // a name of a connection leads the path of each file read through it
+        let through = [&finding.file, &finding.text]
+            .iter()
+            .any(|part| part.contains(UNTOLD) && part.contains(">/"));
+        if through && !finding.file.contains(bootstrap) && !finding.text.contains(bootstrap) {
+            finding.text = format!("{} (the name is in {bootstrap})", finding.text);
+        }
+    }
 }
 
 fn finding(severity: Severity, file: &str, text: String) -> Finding {
@@ -246,6 +292,8 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
         .split('\n')
         .zip(lines)
         .map(|(fault, line)| {
+            // a name that is told by its line says the line itself
+            let line = line.filter(|_| !fault.contains("<name on line "));
             line.map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
         })
         .collect()
@@ -673,10 +721,18 @@ fn folders(
     if given.is_empty() {
         return Ok(given);
     }
-    if given.keys().any(|name| !flag_connections.contains(&name)) {
+    let unmatched = arguments.connection_folders.iter().position(|argument| {
+        resolved(argument, checked).is_some_and(|(name, _)| {
+            given.contains_key(&name) && !flag_connections.contains(&&name)
+        })
+    });
+    if let Some(at) = unmatched {
         return Err((
             Severity::Problem,
-            "--connection-folder names no flag connection of the file".to_owned(),
+            format!(
+                "{} names no flag connection of the file",
+                folder_argument(at)
+            ),
         ));
     }
     let missing: Vec<&str> = flag_connections

@@ -196,7 +196,7 @@ impl YamlError {
         }
     }
 
-    /// The part of a decode message that holds no value: a field name ([`Told`], at its `at` place) or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: where an unknown field stands (`at`) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str, at: Place) -> String {
         let quoted = [
@@ -221,21 +221,18 @@ impl YamlError {
         // the last one: the value stands before what was expected and may hold the same words
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {
-            // a key is a name the author wrote and is told, but not where a secret may stand as that name
-            let (field, rest) = match parts {
+            // an unknown key is told by where it stands; beside secret settings not even that is said
+            let rest = match parts {
                 Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
                     return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
                 }
-                Some((field, expected)) => (field, format!(", expected {expected}")),
+                Some((_, expected)) => format!(", expected {expected}"),
                 None => match tail.rsplit_once(", there are no fields") {
-                    Some((field, _)) => (field, ", there are no fields".to_owned()),
+                    Some(_) => ", there are no fields".to_owned(),
                     None => return format!("{path}{UNKNOWN_FIELD}"),
                 },
             };
-            let name = field
-                .split_once('`')
-                .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", Told::written(name, at));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", Told::at(at));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),

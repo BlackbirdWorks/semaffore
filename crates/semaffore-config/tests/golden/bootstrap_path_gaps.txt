@@ -1609,3 +1609,6 @@ go-test-3271
 go-test-3275
 go-test-3276
 go-test-0272
+go-test-0059
+add unknown to connections
+add unknown to exporters

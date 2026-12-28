@@ -340,6 +340,7 @@ async fn read_bootstrap(
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
     logging(&bootstrap, returned, program);
+    crate::unapplied::warn(&bootstrap.ignored, config);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;

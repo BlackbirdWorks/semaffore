@@ -106,7 +106,7 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     assert!(
         unknown
             .err
-            .contains("--connection-folder names no flag connection"),
+            .contains("the 1st --connection-folder argument names no flag connection"),
         "{}",
         unknown.err
     );
@@ -344,23 +344,21 @@ fn a_key_of_the_flags_block_that_is_also_an_admin_key_is_told_once() {
     }
 }
 
-/// An argument without its folder is repeated as a name is told: one that could forge a line, as one that looks like a
-/// secret, is told by its length.
+/// An argument without its folder is not repeated: it is named by its ordinal.
 #[test]
 fn a_refused_argument_cannot_forge_a_line() {
-    let refused = |argument: &str| {
-        let ran = run(&["boot.yaml", "--connection-folder", argument]);
-        assert_eq!(ran.code, Some(2), "{}", ran.err);
-        ran.err
-    };
-    let told = refused("a\nerror: forged\u{1b}[2J");
-    assert!(told.contains("a key (19 characters)"), "{told}");
+    let argument = "a\nerror: forged\u{1b}[2J";
+    let ran = run(&["boot.yaml", "--connection-folder", argument]);
+    assert_eq!(ran.code, Some(2), "{}", ran.err);
+    let told = ran.err;
+    assert!(
+        told.contains("the 1st --connection-folder argument"),
+        "{told}"
+    );
     assert!(
         !told.contains("forged") && !told.contains('\u{1b}'),
         "{told}"
     );
-    let told = refused("control");
-    assert!(told.contains("invalid value 'control'"), "{told}");
 }
 
 /// A set file that cannot be used was still found: it is not told as missing.

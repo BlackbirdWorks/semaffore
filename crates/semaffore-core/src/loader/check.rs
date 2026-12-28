@@ -1,7 +1,6 @@
 //! What is wrong with the files a loader reads, told in full: the pass of the relay, then every fault of each file it
 //! refused. Nothing here decides whether a file is good; the pass does.
 
-use semaffore_config::{Place, Told};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::AtomicBool;
@@ -691,9 +690,7 @@ impl Loader {
                 .and_then(|fields| fields.name)
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| crate::loader::stem(&set.1));
-            // the file may name its flag set as it likes, one that is refused too
-            let told = Told::written(&name, Place::Unknown).to_string();
-            found.extend(defined_twice(&told, &definitions, &kept_in));
+            found.extend(defined_twice(&name, &definitions, &kept_in));
         }
         found
     }

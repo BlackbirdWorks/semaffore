@@ -56,7 +56,7 @@ fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
 #[rstest]
 #[case::version_missing("connections: {}\n", "missing field `version`")]
 #[case::wrong_version("version: 1\n", "version: version 2 required")]
-#[case::unknown_key("version: 2\nbogus: 1\n", "unknown field `bogus`")]
+#[case::unknown_key("version: 2\nbogus: 1\n", "unknown field `<name on line 2 column 1>`")]
 #[case::http_connection(
     "version: 2\nconnections:\n  f: {type: http, url: x}\nflags: {sources: [{connection: f, key: a.yaml}]}\n",
     "connections.f.type: http: not supported by semaffore"

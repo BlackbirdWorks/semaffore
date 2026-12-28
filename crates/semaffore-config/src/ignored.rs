@@ -168,7 +168,11 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
                     name: Name::of(file.connection_name(name)),
-                    key: Name::of(Told::written(key, client.position(key).into())),
+                    key: Name::of(if connection.documents_option(key) {
+                        Told::accepted(key)
+                    } else {
+                        Told::at(client.place(key))
+                    }),
                 }),
         );
     }

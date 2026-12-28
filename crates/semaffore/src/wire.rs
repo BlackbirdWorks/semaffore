@@ -480,7 +480,6 @@ pub async fn from_bootstrap(
 ) -> Result<Parts, WireError> {
     offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
-    crate::unapplied::warn(&bootstrap.ignored);
     let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());

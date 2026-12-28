@@ -32,7 +32,7 @@ pub fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
                 "error: bootstrap.yaml: bootstrap file: version: the key is written twice at line 10",
                 "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 6 column 11",
                 "error: bootstrap.yaml: bootstrap file: yaml: flagSets.maxObjects: expected an integer at line 7 column 15",
-                "error: bootstrap.yaml: bootstrap file: yaml: unknown field `colour`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 2 column 1",
+                "error: bootstrap.yaml: bootstrap file: yaml: unknown field `<name on line 2 column 1>`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 2 column 1",
                 "warning: bootstrap: no flag set file was found under flagSets.sources",
             ],
         },
@@ -55,11 +55,11 @@ pub fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
                 "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: {marker}\nflags:\n  sources:\n    - {{key: a.yaml}}\n    - {{connection: control, key: b.yaml, colour: {marker}}}\n    - {{key: c.yaml}}\n"
             )),
             want: &[
+                "error: b.yaml: the object does not exist",
                 "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 5 column 11",
                 "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[0]: missing field `connection` at line 8 column 7",
-                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 9 column 42",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[1]: unknown field `<name on line 9 column 42>`, expected one of `connection`, `key`, `prefix` at line 9 column 42",
                 "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[2]: missing field `connection` at line 10 column 7",
-                "error: b.yaml: the object does not exist",
             ],
         },
     ]
@@ -82,7 +82,7 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
             want: &[
                 "error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)",
                 "error: control/flagsets/b.yaml: line 11: segments[0]: each entry sets exactly one of key and prefix",
-                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"a key (8 characters)\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"<name on line 1 column 7>\" does not match ^[a-z][a-z0-9-]{0,62}$",
                 "error: control/flagsets/b.yaml: line 2: apiKeys[1]: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]",
                 "error: control/flagsets/b.yaml: line 3: public: public: true cannot be combined with apiKeys",
                 "error: control/flagsets/b.yaml: line 7: flags[2]: each entry sets exactly one of key and prefix",
@@ -103,12 +103,12 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
                 ("deploy/values.yaml", format!("image: {marker}\n")),
             ],
             want: &[
-                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"Bad\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"<name on line 1 column 7>\" does not match ^[a-z][a-z0-9-]{0,62}$",
                 "error: control/flagsets/b.yaml: line 5: flags[0]: each entry sets exactly one of key and prefix",
                 "error: control/flagsets/b.yaml: line 6: flags[1]: each entry sets exactly one of key and prefix",
                 "error: control/flagsets/b.yaml: line 7: flags[2].connection: connection \"nowhere\" is not one that holds files",
                 "error: control/flagsets/b.yaml: yaml: public: wrong type at line 2 column 9",
-                "error: control/flagsets/b.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
+                "error: control/flagsets/b.yaml: yaml: unknown field `<name on line 3 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
             ],
         },
         Matrix {
@@ -120,8 +120,8 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
             want: &[
                 "error: control/flagsets/b.yaml: apiKeys: flag set has no API keys (add apiKeys or set public: true)",
                 "error: control/flagsets/b.yaml: line 3: flags: needs at least one source",
-                "error: control/flagsets/b.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 1 column 1",
-                "error: control/flagsets/b.yaml: yaml: unknown field `shape`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
+                "error: control/flagsets/b.yaml: yaml: unknown field `<name on line 1 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 1 column 1",
+                "error: control/flagsets/b.yaml: yaml: unknown field `<name on line 2 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
             ],
         },
         Matrix {
@@ -173,7 +173,7 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
                 "error: flags/a.yaml: one: the key is written twice at line 11 (named by flagsets/a.yaml)",
                 "error: flags/a.yaml: three.variations.a: invalid-value at line 9 (named by flagsets/a.yaml)",
                 "error: flags/a.yaml: two.disable: decode error at line 5 (named by flagsets/a.yaml)",
-                "warning: flags/a.yaml: unknown key two.extra is ignored",
+                "warning: flags/a.yaml: unknown key two.<name on line 6 column 3> is ignored",
             ],
         },
         Matrix {
@@ -202,10 +202,10 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
                 "error: segs.yaml: line 1: apiVersion: unsupported apiVersion (named by flagsets/a.yaml)",
                 "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
                 "error: segs.yaml: line 7: segments[2].connection: the connection cannot serve this definition",
+                "error: segs.yaml: line 9: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
                 "error: segs.yaml: segments[1].members: decode error at line 5 (named by flagsets/a.yaml)",
                 "error: segs.yaml: segments[2].connection: the key is written twice at line 8 (named by flagsets/a.yaml)",
-                "error: segs.yaml: line 9: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
-                "warning: segs.yaml: unknown key segments[0].memberz is ignored",
+                "warning: segs.yaml: unknown key segments[0].<name on line 4 column 15> is ignored",
             ],
         },
         Matrix {
@@ -242,7 +242,7 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
             want: &[
                 "error: flags/a.yaml: line 1: f.defaultRule: missing default rule",
                 "error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
-                "warning: segs.yaml: unknown key segments[1].extra is ignored",
+                "warning: segs.yaml: unknown key segments[1].<name on line 5 column 44> is ignored",
             ],
         },
     ]
@@ -330,7 +330,7 @@ pub fn together_cases(marker: &str) -> Vec<Together> {
                     .to_owned(),
             ),
             told: &[
-                "connections.Bad_Name: name does not match",
+                "connections.<name on line 4 column 3>: name does not match",
                 "connections.dyn.type: dynamodb",
                 "connections.kin.type: kinesis",
                 "connections.vk.sentinel",
@@ -447,10 +447,10 @@ fn together_file_cases(marker: &str) -> Vec<Together> {
             name: "flag file: nothing below any unknown key is judged",
             files: one(&format!("{FLAG}{ignored}g:\n  disable: [1]\n")),
             told: &[
-                "unknown key f.zz29 is ignored",
+                "unknown key f.<name on line 23 column 3> is ignored",
                 "2 more unknown keys are not told",
             ],
-            untold: &["written twice", "unknown key f.zz30"],
+            untold: &["written twice", "unknown key f.<name on line 24 "],
         },
     ]
 }

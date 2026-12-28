@@ -9,6 +9,7 @@ pub mod from_bootstrap;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, ConfigError};
 use semaffore_testhelpers::{capture_logs, install_logs};
+use std::path::Path;
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const VALKEY: &str = "  v: {type: valkey, addresses: [\"127.0.0.1:1\"]";
@@ -166,8 +167,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
             parts: [
-                "keys=connections.s.client.k100,",
-                "connections.s.client.k124",
+                "keys=connections.s.client.<name on line ",
+                "connections.s.client.<name",
                 "total=25",
                 "more=0",
             ],
@@ -176,8 +177,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than the bound",
             keys: 205,
             parts: [
-                "connections.s.client.k100,",
-                "connections.s.client.k299 ",
+                "keys=connections.s.client.<name on line ",
+                "connections.s.client.<name",
                 "total=205",
                 "more=5",
             ],
@@ -200,6 +201,7 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             "{}",
             case.name
         );
+        semaffore::unapplied::warn(&bootstrap.ignored, Path::new("bootstrap.yaml"));
         let text = log.text();
         let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
         assert_eq!(lines.len(), 1, "{}: {text}", case.name);
@@ -249,7 +251,7 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
             "  v: {type: valkey, sentinel: {addresses: [\"h:1\"], masterName: m}}\n",
             "connections.v.sentinel",
         ),
-        refusal("unknown key", "zzUnknown: 1\n", "unknown field `zzUnknown`"),
+        refusal("unknown key", "zzUnknown: 1\n", "unknown field `<name on line "),
         refusal(
             "unknown type",
             "  z: {type: zz}\n",
@@ -258,7 +260,7 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
         refusal(
             "unknown key of a served exporter",
             "exporters: {u: {kind: valkey, zzUnknown: 1}}\n",
-            "exporters.u: unknown field `zzUnknown`",
+            "exporters.u: unknown field `<name on line ",
         ),
         refusal("wrong type", "flagSets: {maxObjects: many}\n", "yaml"),
         refusal(
