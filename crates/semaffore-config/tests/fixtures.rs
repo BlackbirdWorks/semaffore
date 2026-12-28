@@ -1,5 +1,6 @@
 //! Parity tests: real semaphore documents load into typed values.
 
+use rstest::rstest;
 use std::time::Duration as Std;
 
 use semaffore_config::{
@@ -52,61 +53,28 @@ fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
     assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
 
-#[test]
-fn bootstrap_table() {
-    struct Row {
-        name: &'static str,
-        text: &'static str,
-        want: &'static str,
-    }
-    let rows = [
-        Row {
-            name: "version missing",
-            text: "connections: {}\n",
-            want: "missing field `version`",
-        },
-        Row {
-            name: "wrong version",
-            text: "version: 1\n",
-            want: "version: version 2 required",
-        },
-        Row {
-            name: "unknown key",
-            text: "version: 2\nbogus: 1\n",
-            want: "unknown field `bogus`",
-        },
-        Row {
-            name: "http connection",
-            text: "version: 2\nconnections:\n  f: {type: http, url: x}\nflags: {sources: [{connection: f, key: a.yaml}]}\n",
-            want: "connections.f.type: http: not supported by semaffore",
-        },
-        Row {
-            name: "unknown connection ref",
-            text: "version: 2\nflags:\n  sources:\n    - {connection: nope, key: a.yaml}\n",
-            want: "connection: \"nope\" is not a connection of the file",
-        },
-        Row {
-            name: "zero duration",
-            text: "version: 2\nstartTimeout: 0s\n",
-            want: "expected a positive duration",
-        },
-        Row {
-            name: "secret with two sources",
-            text: "version: 2\nauth:\n  adminKeys:\n    - {fromEnv: A, fromFile: /b}\n",
-            want: "auth.adminKeys[0]: a secret takes exactly one",
-        },
-    ];
-    for row in rows {
-        let err = semaffore_testhelpers::bootstrap(row.text)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains(row.want),
-            "{}: got {err:?}, want {:?}",
-            row.name,
-            row.want
-        );
-    }
+#[rstest]
+#[case::version_missing("connections: {}\n", "missing field `version`")]
+#[case::wrong_version("version: 1\n", "version: version 2 required")]
+#[case::unknown_key("version: 2\nbogus: 1\n", "unknown field `bogus`")]
+#[case::http_connection(
+    "version: 2\nconnections:\n  f: {type: http, url: x}\nflags: {sources: [{connection: f, key: a.yaml}]}\n",
+    "connections.f.type: http: not supported by semaffore"
+)]
+#[case::unknown_connection_ref(
+    "version: 2\nflags:\n  sources:\n    - {connection: nope, key: a.yaml}\n",
+    "connection: \"nope\" is not a connection of the file"
+)]
+#[case::zero_duration("version: 2\nstartTimeout: 0s\n", "expected a positive duration")]
+#[case::secret_with_two_sources(
+    "version: 2\nauth:\n  adminKeys:\n    - {fromEnv: A, fromFile: /b}\n",
+    "auth.adminKeys[0]: a secret takes exactly one"
+)]
+fn bootstrap_table(#[case] text: &str, #[case] want: &str) {
+    let err = semaffore_testhelpers::bootstrap(text)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(want), "got {err:?}, want {want:?}");
 }
 
 #[test]
@@ -175,74 +143,64 @@ fn quoted_strings_stay_strings() {
     );
 }
 
+#[rstest]
+#[case::a_date("2030-01-01", "2030-01-01T00:00:00+00:00")]
+#[case::a_local_time("2030-01-01T12:00:00", "2030-01-01T12:00:00+00:00")]
+#[case::a_local_time_after_a_space("2030-01-01 12:00:00", "2030-01-01T12:00:00+00:00")]
+#[case::an_offset("2030-01-01T12:00:00+02:00", "2030-01-01T10:00:00+00:00")]
+#[case::a_zulu_time("2030-01-01T12:00:00Z", "2030-01-01T12:00:00+00:00")]
+fn zone_less_times_are_utc(#[case] text: &str, #[case] want: &str) {
+    assert_eq!(
+        text.parse::<UtcTime>().unwrap().unix_nanos(),
+        want.parse::<jiff::Timestamp>().unwrap().as_nanosecond()
+    );
+}
+
 #[test]
-fn zone_less_times_are_utc() {
-    let rows = [
-        ("2030-01-01", "2030-01-01T00:00:00+00:00"),
-        ("2030-01-01T12:00:00", "2030-01-01T12:00:00+00:00"),
-        ("2030-01-01 12:00:00", "2030-01-01T12:00:00+00:00"),
-        ("2030-01-01T12:00:00+02:00", "2030-01-01T10:00:00+00:00"),
-        ("2030-01-01T12:00:00Z", "2030-01-01T12:00:00+00:00"),
-    ];
-    for (text, want) in rows {
-        assert_eq!(
-            text.parse::<UtcTime>().unwrap().unix_nanos(),
-            want.parse::<jiff::Timestamp>().unwrap().as_nanosecond(),
-            "{text}"
-        );
-    }
+fn a_word_is_no_time() {
     assert!(matches!(
         "yesterday".parse::<UtcTime>(),
         Err(ScalarError::Date)
     ));
 }
 
-#[test]
-fn durations_follow_go() {
-    let rows = [
-        ("30s", Some(30_000_u128)),
-        ("1m30s", Some(90_000)),
-        (".5s", Some(500)),
-        ("+2h", Some(7_200_000)),
-        ("100ms", Some(100)),
-        ("0s", None),
-        ("30", None),
-        ("-1s", None),
-        ("", None),
-        ("1 s", None),
-    ];
-    for (text, want_ms) in rows {
-        let got = text
-            .parse::<semaffore_config::Duration>()
-            .ok()
-            .map(|d| d.get().as_millis());
-        assert_eq!(got, want_ms, "{text:?}");
-    }
+#[rstest]
+#[case::seconds("30s", Some(30_000_u128))]
+#[case::minutes_and_seconds("1m30s", Some(90_000))]
+#[case::a_fraction_of_a_second(".5s", Some(500))]
+#[case::a_plus_sign("+2h", Some(7_200_000))]
+#[case::milliseconds("100ms", Some(100))]
+#[case::zero("0s", None)]
+#[case::no_unit("30", None)]
+#[case::negative("-1s", None)]
+#[case::empty("", None)]
+#[case::a_space("1 s", None)]
+fn durations_follow_go(#[case] text: &str, #[case] want_ms: Option<u128>) {
+    let got = text
+        .parse::<semaffore_config::Duration>()
+        .ok()
+        .map(|d| d.get().as_millis());
+    assert_eq!(got, want_ms);
 }
 
-#[test]
-fn byte_sizes() {
-    let rows = [
-        ("4096", Some(4096)),
-        ("1 MiB", Some(1 << 20)),
-        ("2KiB", Some(2048)),
-        ("1.5k", Some(1500)),
-        ("1KB", Some(1000)),
-        ("1.5KiB", Some(1536)),
-        ("3 mb", Some(3_000_000)),
-        ("12b", Some(12)),
-        ("x", None),
-        ("1.5", None),
-    ];
-    for (text, want) in rows {
-        assert_eq!(
-            text.parse::<semaffore_config::ByteSize>()
-                .ok()
-                .map(semaffore_config::ByteSize::bytes),
-            want,
-            "{text:?}"
-        );
-    }
+#[rstest]
+#[case::plain_bytes("4096", Some(4096))]
+#[case::one_mib("1 MiB", Some(1 << 20))]
+#[case::two_kib("2KiB", Some(2048))]
+#[case::a_fraction_of_k("1.5k", Some(1500))]
+#[case::one_kb("1KB", Some(1000))]
+#[case::a_fraction_of_kib("1.5KiB", Some(1536))]
+#[case::small_mb("3 mb", Some(3_000_000))]
+#[case::small_b("12b", Some(12))]
+#[case::not_a_number("x", None)]
+#[case::a_fraction_of_a_byte("1.5", None)]
+fn byte_sizes(#[case] text: &str, #[case] want: Option<u64>) {
+    assert_eq!(
+        text.parse::<semaffore_config::ByteSize>()
+            .ok()
+            .map(semaffore_config::ByteSize::bytes),
+        want
+    );
 }
 
 #[test]
@@ -350,21 +308,20 @@ fn secret_looking_values_stay_encoded() {
     );
 }
 
-#[test]
-fn valkey_atomic_unset_stays_unset_for_the_store_default() {
-    let table = [
-        ("", None),
-        (", atomic: true", Some(true)),
-        (", atomic: false", Some(false)),
-    ];
-    for (extra, want) in table {
-        let yaml = format!(
-            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"h:1\"]{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
-        );
-        let boot = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-        let Some(Connection::Valkey(conn)) = boot.connections.get("v") else {
-            panic!("not valkey");
-        };
-        assert_eq!(conn.atomic, want, "{extra}");
-    }
+#[rstest]
+#[case::unset("", None)]
+#[case::atomic_true(", atomic: true", Some(true))]
+#[case::atomic_false(", atomic: false", Some(false))]
+fn valkey_atomic_unset_stays_unset_for_the_store_default(
+    #[case] extra: &str,
+    #[case] want: Option<bool>,
+) {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"h:1\"]{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+    );
+    let boot = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = boot.connections.get("v") else {
+        panic!("not valkey");
+    };
+    assert_eq!(conn.atomic, want);
 }
