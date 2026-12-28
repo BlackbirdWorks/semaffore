@@ -12,6 +12,7 @@ mod rows {
     use axum::body::{Body, Bytes};
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
+    use rstest::rstest;
     use semaffore_core::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::{AppState, Settings, router};
@@ -65,62 +66,25 @@ mod rows {
         (status, body.to_bytes())
     }
 
+    #[rstest]
+    #[case::an_encoded_slash("a%2Fb", "a/b", "slash")]
+    #[case::an_encoded_slash_in_lower_case("a%2fb", "a/b", "slash")]
+    #[case::an_escape_is_decoded_once("a%252Fb", "a%2Fb", "written escape")]
+    #[case::an_encoded_blank("a%20b", "a b", "blank")]
+    #[case::an_encoded_percent_sign("100%25", "100%", "percent")]
+    #[case::encoded_utf_8("%C3%A9", "é", "letter")]
     #[tokio::test]
-    async fn a_flag_whose_key_needs_an_escape_is_served() {
-        struct Case {
-            name: &'static str,
-            path: &'static str,
-            key: &'static str,
-            value: &'static str,
-        }
-        let cases = [
-            Case {
-                name: "an encoded slash",
-                path: "a%2Fb",
-                key: "a/b",
-                value: "slash",
-            },
-            Case {
-                name: "an encoded slash in lower case",
-                path: "a%2fb",
-                key: "a/b",
-                value: "slash",
-            },
-            Case {
-                name: "an escape is decoded once",
-                path: "a%252Fb",
-                key: "a%2Fb",
-                value: "written escape",
-            },
-            Case {
-                name: "an encoded blank",
-                path: "a%20b",
-                key: "a b",
-                value: "blank",
-            },
-            Case {
-                name: "an encoded percent sign",
-                path: "100%25",
-                key: "100%",
-                value: "percent",
-            },
-            Case {
-                name: "encoded UTF-8",
-                path: "%C3%A9",
-                key: "é",
-                value: "letter",
-            },
-        ];
-        for case in cases {
-            let (status, answer) = ask(case.path).await;
-            assert_eq!(status, StatusCode::OK, "{}: {answer}", case.name);
-            assert_eq!(
-                (answer.get("key"), answer.get("value")),
-                (Some(&json!(case.key)), Some(&json!(case.value))),
-                "{}",
-                case.name
-            );
-        }
+    async fn a_flag_whose_key_needs_an_escape_is_served(
+        #[case] path: &str,
+        #[case] key: &str,
+        #[case] value: &str,
+    ) {
+        let (status, answer) = ask(path).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            (answer.get("key"), answer.get("value")),
+            (Some(&json!(key)), Some(&json!(value)))
+        );
     }
 
     #[tokio::test]
@@ -130,65 +94,44 @@ mod rows {
         assert_eq!(answer, json!({"message": "Not Found"}));
     }
 
+    // the flag key is echoed, and JSON writes its control characters as escapes that end in "f"
+    #[rstest]
+    #[case::the_fuzz_input(
+        "\"r\"currentreaDateTime\"re%1first2\\u0\"flags\"000Time\"/.",
+        "\"r\"currentreaDateTime\"re\u{1f}irst2\\u0\"flags\"000Time\""
+    )]
+    #[case::a_unit_separator("%1first", "\u{1f}irst")]
+    #[case::a_unit_separator_in_upper_case("%1First", "\u{1f}irst")]
+    #[case::a_form_feed("%0Cirst", "\u{c}irst")]
+    #[case::a_cut_unicode_escape("%1first\\u", "\u{1f}irst\\u")]
+    #[case::a_whole_unicode_escape_as_text("%1first\\u0066irst", "\u{1f}irst\\u0066irst")]
+    #[case::a_repeated_name("\"flags\"%1first\"flags\"", "\"flags\"\u{1f}irst\"flags\"")]
     #[tokio::test]
-    async fn an_escape_of_the_answer_does_not_spell_a_word_of_the_key() {
-        // the flag key is echoed, and JSON writes its control characters as escapes that end in "f"
-        let cases = [
-            (
-                "the fuzz input",
-                "\"r\"currentreaDateTime\"re%1first2\\u0\"flags\"000Time\"/.",
-                "\"r\"currentreaDateTime\"re\u{1f}irst2\\u0\"flags\"000Time\"",
-            ),
-            ("a unit separator", "%1first", "\u{1f}irst"),
-            ("a unit separator in upper case", "%1First", "\u{1f}irst"),
-            ("a form feed", "%0Cirst", "\u{c}irst"),
-            ("a cut unicode escape", "%1first\\u", "\u{1f}irst\\u"),
-            (
-                "a whole unicode escape as text",
-                "%1first\\u0066irst",
-                "\u{1f}irst\\u0066irst",
-            ),
-            (
-                "a repeated name",
-                "\"flags\"%1first\"flags\"",
-                "\"flags\"\u{1f}irst\"flags\"",
-            ),
-        ];
-        for (name, path, key) in cases {
-            let (status, body) = ask_bytes(path).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
-            let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
-            assert_eq!(
-                (answer.get("errorCode"), answer.get("key")),
-                (Some(&json!("FLAG_NOT_FOUND")), Some(&json!(key))),
-                "{name}"
-            );
-            // without these bytes the row would not test the check
-            assert!(
-                body.windows(5).any(|part| part == b"first"),
-                "{name}: {body:?}"
-            );
-            assert!(!answer_holds(&body, "first"), "{name}: {body:?}");
-        }
+    async fn an_escape_of_the_answer_does_not_spell_a_word_of_the_key(
+        #[case] path: &str,
+        #[case] key: &str,
+    ) {
+        let (status, body) = ask_bytes(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
+        assert_eq!(
+            (answer.get("errorCode"), answer.get("key")),
+            (Some(&json!("FLAG_NOT_FOUND")), Some(&json!(key)))
+        );
+        // without these bytes the row would not test the check
+        assert!(body.windows(5).any(|part| part == b"first"), "{body:?}");
+        assert!(!answer_holds(&body, "first"), "{body:?}");
     }
 
-    #[test]
-    fn a_word_that_the_answer_holds_is_found() {
-        let cases: [(&str, &[u8], bool); 7] = [
-            ("in a value", br#"{"errorDetails":"the first one"}"#, true),
-            ("in a name", br#"{"first":1}"#, true),
-            (
-                "deep in a list",
-                br#"{"flags":[{"metadata":{"a":["first"]}}]}"#,
-                true,
-            ),
-            ("written with an escape", br#"{"key":"\u0066irst"}"#, true),
-            ("in a body that is not JSON", b"refused: first", true),
-            ("spelled by an escape", br#"{"key":"\u001first"}"#, false),
-            ("in no body", b"", false),
-        ];
-        for (name, body, held) in cases {
-            assert_eq!(answer_holds(body, "first"), held, "{name}");
-        }
+    #[rstest]
+    #[case::in_a_value(br#"{"errorDetails":"the first one"}"#, true)]
+    #[case::in_a_name(br#"{"first":1}"#, true)]
+    #[case::deep_in_a_list(br#"{"flags":[{"metadata":{"a":["first"]}}]}"#, true)]
+    #[case::written_with_an_escape(br#"{"key":"\u0066irst"}"#, true)]
+    #[case::in_a_body_that_is_not_json(b"refused: first", true)]
+    #[case::spelled_by_an_escape(br#"{"key":"\u001first"}"#, false)]
+    #[case::in_no_body(b"", false)]
+    fn a_word_that_the_answer_holds_is_found(#[case] body: &[u8], #[case] held: bool) {
+        assert_eq!(answer_holds(body, "first"), held);
     }
 }
