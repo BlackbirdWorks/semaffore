@@ -321,7 +321,7 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         return MetaRead::Bad;
     };
     if let Some(format) = format.as_deref().filter(|format| *format != META_FORMAT) {
-        return MetaRead::Unsupported(format_number(format));
+        return MetaRead::Unsupported(format_number(format), pending.is_some());
     }
     let pending = pending.is_some();
     // the writer's hints count: a hash that has one of them alone is not an absent one, it is malformed

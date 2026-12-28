@@ -341,7 +341,9 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
     let key = [meta_key("", "beta")];
     for row in rows {
         let want = match (row.read.as_str(), row.meta) {
-            ("unsupported", None) => MetaRead::Unsupported(row.format),
+            ("unsupported", None) => {
+                MetaRead::Unsupported(row.format, row.fields.contains_key("pending"))
+            }
             ("absent", None) => MetaRead::Absent,
             ("bad", None) => MetaRead::Bad,
             ("found", Some(meta)) => MetaRead::Found(SdkMeta {
@@ -476,6 +478,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
                 vector
                     .want_format_label
                     .and_then(|label| label.parse().ok()),
+                vector.want_pending,
             ),
             "ok" | "pendingOnly" => MetaRead::Found(SdkMeta {
                 version: vector.want_version,

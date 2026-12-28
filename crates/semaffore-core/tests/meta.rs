@@ -186,7 +186,7 @@ async fn a_declared_version_does_not_hide_an_unsupported_format() {
         let store = Arc::new(MemoryStore::new());
         store.put_set(SET, &["alice"]);
         store.put_version("ver", "1");
-        store.put_meta(META, MetaRead::Unsupported(Some(9)));
+        store.put_meta(META, MetaRead::Unsupported(Some(9), false));
         let (segments, _) = segments_on(yaml, &store);
         pass(&segments).await;
         let got = segments
@@ -323,7 +323,7 @@ async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it
     store.put_meta(META, announced(1));
     let (segments, _) = segments_on(SNAPSHOT, &store);
     assert_eq!(pass(&segments).await, 0);
-    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_meta(META, MetaRead::Unsupported(Some(2), false));
     store.put_set(SET, &["dora"]);
     for round in 0..2 {
         assert_eq!(pass(&segments).await, 0, "round {round}");
@@ -351,7 +351,7 @@ async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cach
     let (segments, _) = segments_on(yaml, &store);
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    store.put_meta(META, MetaRead::Unsupported(None));
+    store.put_meta(META, MetaRead::Unsupported(None, false));
     assert_eq!(pass(&segments).await, 0);
     let calls = store.calls();
     assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
@@ -404,10 +404,10 @@ async fn writer_settings_that_differ_are_told_once_and_shown_until_they_match() 
     assert_eq!(told("segment writer settings match"), 1);
     assert_eq!(segments.info().snapshots.remove(0).mismatches, []);
     // a format that is not read is shown with its label
-    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_meta(META, MetaRead::Unsupported(Some(2), false));
     assert_eq!(pass(&segments).await, 0);
     let shown = segments.info().snapshots.remove(0);
-    assert_eq!(shown.unsupported, Some(("2".to_owned(), false)));
+    assert_eq!(shown.unsupported, Some(("2".to_owned(), false, false)));
 }
 
 async fn status(segments: &Segments) -> SegmentStatus {
@@ -433,7 +433,7 @@ async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
     });
     let pulling = async || store.set_reads() == 1;
     assert!(wait_until(Duration::from_millis(1), pulling).await);
-    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_meta(META, MetaRead::Unsupported(Some(2), false));
     segments.follow_meta().await;
     store.let_go();
     assert_eq!(pull.await.unwrap(), 1, "the pull fails");
@@ -449,7 +449,7 @@ async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported()
     segments.follow_meta().await;
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(status(&segments).await, SegmentStatus::Healthy);
-    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_meta(META, MetaRead::Unsupported(Some(2), false));
     // the read of a build: no watcher pass follows it
     segments.follow_meta().await;
     assert_eq!(status(&segments).await, SegmentStatus::Stale);
@@ -462,7 +462,7 @@ async fn an_unsupported_format_stops_a_lookup_that_has_no_cache_too() {
     store.put_set(SET, &["alice"]);
     let yaml = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n";
     let (segments, _) = segments_on(yaml, &store);
-    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_meta(META, MetaRead::Unsupported(Some(2), false));
     assert_eq!(pass(&segments).await, 0);
     let calls = store.calls();
     assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
