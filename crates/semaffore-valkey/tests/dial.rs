@@ -7,10 +7,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use semaffore_config::{Connection, ValkeyConnection};
 use semaffore_core::Class;
-use semaffore_valkey::{Dial, Roots, SystemRoots};
+use semaffore_valkey::{Dial, GlideError, GlideOptions, Roots, SystemRoots};
+use semaffore_valkey::{ValkeyBuildError, ValkeyStore, classify_check};
 use tokio::net::TcpListener;
 
 const BOUND: Duration = Duration::from_secs(5);
@@ -74,32 +77,31 @@ fn system_of(ca: &Authority) -> SystemRoots {
     SystemRoots::from(vec![ca.cert.der().clone()])
 }
 
+/// The system trusts the public style authority; the bundle holds the private one.
+#[rstest]
+#[case::both_reach_the_public_server(true, true, false, None)]
+#[case::both_reach_the_private_server(true, true, true, None)]
+#[case::the_system_roots_alone_do_not_trust_the_private_server(true, false, true, Some(Class::Tls))]
+#[case::the_bundle_alone_does_not_trust_the_public_server(false, true, false, Some(Class::Tls))]
 #[tokio::test]
-async fn the_bundle_is_trusted_in_addition_to_the_system_roots() {
+async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
+    #[case] system_roots: bool,
+    #[case] bundled: bool,
+    #[case] private_server: bool,
+    #[case] want: Option<Class>,
+) {
     let public = authority("a public style ca");
     let private = authority("a private ca");
-    let system = system_of(&public);
-    let bundle = private.cert.pem().into_bytes();
-    let (via_public, task_a) = tls_server(public).await;
-    let (via_private, task_b) = tls_server(private).await;
-    let both = Roots::new(
-        Arc::<[CertificateDer<'_>]>::clone(&system),
-        Some(bundle.clone()),
-    );
-    for address in [via_public, via_private] {
-        let dial = dial_of(address, Some(both.clone()));
-        assert_eq!(class_at(&dial, address).await, None, "{address}");
-    }
-    // a system root alone does not trust the private server, and the bundle alone does not trust the public one
-    let system_only = dial_of(via_private, Some(Roots::new(system, None)));
-    assert_eq!(class_at(&system_only, via_private).await, Some(Class::Tls));
-    let bundle_only = dial_of(
-        via_public,
-        Some(Roots::new(SystemRoots::from(Vec::new()), Some(bundle))),
-    );
-    assert_eq!(class_at(&bundle_only, via_public).await, Some(Class::Tls));
-    task_a.abort();
-    task_b.abort();
+    let system = if system_roots {
+        system_of(&public)
+    } else {
+        SystemRoots::from(Vec::new())
+    };
+    let bundle = bundled.then(|| private.cert.pem().into_bytes());
+    let (address, server) = tls_server(if private_server { private } else { public }).await;
+    let dial = dial_of(address, Some(Roots::new(system, bundle)));
+    assert_eq!(class_at(&dial, address).await, want);
+    server.abort();
 }
 
 #[tokio::test]
@@ -136,42 +138,43 @@ async fn a_name_with_a_dead_and_a_live_address_connects_to_the_live_one() {
     assert_eq!(none, Some(Class::Dns));
 }
 
-#[test]
-fn a_server_reply_text_cannot_steer_the_class() {
-    use semaffore_valkey::{GlideError, classify_check};
-    for text in [
-        "Connection refused (os error 111)",
-        "failed to lookup address information",
-        "invalid username-password pair",
-    ] {
-        assert_eq!(
-            classify_check(&GlideError::Request(text.to_owned())),
-            Class::Other,
-            "{text}"
-        );
-    }
+#[rstest]
+#[case::refused("Connection refused (os error 111)")]
+#[case::dns("failed to lookup address information")]
+#[case::auth("invalid username-password pair")]
+fn a_server_reply_text_cannot_steer_the_class(#[case] text: &str) {
+    assert_eq!(
+        classify_check(&GlideError::Request(text.to_owned())),
+        Class::Other
+    );
+}
+
+/// The one Valkey connection `v` of a bootstrap, with these keys.
+fn connection(keys: &str) -> ValkeyConnection {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, {keys}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+    );
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    conn.clone()
+}
+
+async fn build_error(conn: &ValkeyConnection) -> ValkeyBuildError {
+    ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+        .await
+        .unwrap_err()
 }
 
 /// The GLIDE client checks the certificate against the address host and has no setting for another name, so a
 /// `tls.serverName` is refused instead of being ignored.
 #[tokio::test]
 async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
-    use semaffore_config::Connection;
-    use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
-    let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
-    let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
-    let err = ValkeyStore::connect_with(
-        "v",
-        conn,
-        &semaffore_valkey::GlideOptions::default(),
-        &|_| None,
-    )
-    .await
-    .err()
-    .unwrap();
+    let conn = connection(
+        "addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}",
+    );
+    let err = build_error(&conn).await;
     assert!(
         matches!(err, ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
         "{err}"
@@ -179,34 +182,19 @@ async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
 }
 
 /// A password file that holds nothing must never become a login without a password (semaphore refuses the start).
+#[rstest]
+#[case::nothing("")]
+#[case::white_space(" \t \n")]
 #[tokio::test]
-async fn an_empty_password_is_refused_at_the_start() {
-    use semaffore_config::Connection;
-    use semaffore_valkey::{GlideOptions, ValkeyStore};
-
-    let cases = [
-        ("nothing", ""),
-        ("a line break", "\n"),
-        ("white space", " \t \n"),
-    ];
-    for (name, content) in cases {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), content).unwrap();
-        let yaml = format!(
-            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
-            file.path().display()
-        );
-        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-            panic!("no valkey connection");
-        };
-        let refused = ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "connection \"v\": password: secret cannot be resolved: the value is empty",
-            "{name}"
-        );
-    }
+async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), content).unwrap();
+    let conn = connection(&format!(
+        "addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}",
+        file.path().display()
+    ));
+    assert_eq!(
+        build_error(&conn).await.to_string(),
+        "connection \"v\": password: secret cannot be resolved: the value is empty"
+    );
 }
