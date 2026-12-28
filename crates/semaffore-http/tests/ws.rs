@@ -12,6 +12,7 @@ mod rows {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use futures_util::{SinkExt as _, StreamExt as _};
+    use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::InProcess;
     use semaffore_core::Monotonic;
@@ -24,6 +25,7 @@ mod rows {
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_stream::limiter::{Caps, Limiter};
     use semaffore_testhelpers::FixedClock;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpSocket, TcpStream};
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
@@ -293,79 +295,72 @@ mod rows {
         );
     }
 
-    #[tokio::test]
-    async fn a_request_that_may_not_open_the_stream_is_answered_as_by_semaphore() {
-        let rig = Rig::new();
-        for (name, key_b64, origin, want) in [
-            ("no key", None, None, Some(401)),
-            (
-                "another origin",
-                Some(KEY_A_B64),
-                Some("https://other.test"),
-                Some(403),
-            ),
-            (
-                "a listed origin",
-                Some(KEY_A_B64),
-                Some("https://listed.test"),
-                None,
-            ),
-        ] {
-            let got = rig.connect(WS_PATH, key_b64, origin).await;
-            assert_eq!(got.err().map(|refused| refused.0), want, "{name}");
-        }
+    /// A connection to the listener that has sent `request`.
+    async fn sent(rig: &Rig, request: &str) -> TcpStream {
         let mut plain = TcpStream::connect(rig.address).await.expect("connect");
+        plain.write_all(request.as_bytes()).await.expect("write");
+        plain
+    }
+
+    #[rstest]
+    #[case::no_key(None, None, Some(401))]
+    #[case::another_origin(Some(KEY_A_B64), Some("https://other.test"), Some(403))]
+    #[case::a_listed_origin(Some(KEY_A_B64), Some("https://listed.test"), None)]
+    #[tokio::test]
+    async fn a_request_that_may_not_open_the_stream_is_answered_as_by_semaphore(
+        #[case] key_b64: Option<&str>,
+        #[case] origin: Option<&str>,
+        #[case] want: Option<u16>,
+    ) {
+        let got = Rig::new().connect(WS_PATH, key_b64, origin).await;
+        assert_eq!(got.err().map(|refused| refused.0), want);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_no_handshake_is_a_bad_request() {
         let request = format!(
             "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: close\r\n\r\n",
             key(KEY_A_B64)
         );
-        tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
-            .await
-            .expect("write");
+        let rig = Rig::new();
+        let mut plain = sent(&rig, &request).await;
         let mut answer = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut plain, &mut answer)
-            .await
-            .expect("read");
+        plain.read_to_string(&mut answer).await.expect("read");
         assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         assert!(answer.ends_with("\r\n\r\nBad Request\n"), "{answer}");
     }
 
     /// The Go relay still serves a deprecated path; this relay never did, so it is a path like any unknown one.
+    #[rstest]
+    #[case::no_key(None)]
+    #[case::a_key(Some(KEY_A_B64))]
     #[tokio::test]
-    async fn the_deprecated_path_of_the_go_relay_is_an_unknown_path() {
+    async fn the_deprecated_path_of_the_go_relay_is_an_unknown_path(#[case] key_b64: Option<&str>) {
         let rig = Rig::new();
-        for (name, header) in [
-            ("no key", String::new()),
-            ("a key", format!("X-API-Key: {}\r\n", key(KEY_A_B64))),
-        ] {
-            let answer = async |path: &str| {
-                let request = format!(
-                    "GET {path} HTTP/1.1\r\nHost: x\r\n{header}Connection: Upgrade, close\r\n\
-                     Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
-                     Sec-WebSocket-Key: {}\r\n\r\n",
-                    STANDARD.encode([7_u8; 16])
-                );
-                let mut plain = TcpStream::connect(rig.address).await.expect("connect");
-                tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
-                    .await
-                    .expect("write");
-                let mut answer = String::new();
-                let read = tokio::io::AsyncReadExt::read_to_string(&mut plain, &mut answer);
-                let read = tokio::time::timeout(Duration::from_secs(60), read).await;
-                read.expect("an answer that ends").expect("read");
-                // the date is the only part that differs from one answer to the next
-                let lines = answer.split("\r\n");
-                let lines = lines.filter(|line| !line.starts_with("date: "));
-                lines.map(str::to_owned).collect::<Vec<_>>()
-            };
-            let unknown = answer("/nope").await;
-            assert_eq!(
-                unknown.first().map(String::as_str),
-                Some("HTTP/1.1 404 Not Found"),
-                "{name}"
+        let header = key_b64.map_or_else(String::new, |b64| format!("X-API-Key: {}\r\n", key(b64)));
+        let answer = async |path: &str| {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: x\r\n{header}Connection: Upgrade, close\r\n\
+                 Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: {}\r\n\r\n",
+                STANDARD.encode([7_u8; 16])
             );
-            assert_eq!(answer("/ws/v1/flag/change").await, unknown, "{name}");
-        }
+            let mut plain = sent(&rig, &request).await;
+            let mut answer = String::new();
+            let read = plain.read_to_string(&mut answer);
+            let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+            read.expect("an answer that ends").expect("read");
+            // the date is the only part that differs from one answer to the next
+            let lines = answer.split("\r\n");
+            let lines = lines.filter(|line| !line.starts_with("date: "));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let unknown = answer("/nope").await;
+        assert_eq!(
+            unknown.first().map(String::as_str),
+            Some("HTTP/1.1 404 Not Found")
+        );
+        assert_eq!(answer("/ws/v1/flag/change").await, unknown);
     }
 
     /// What waits for a connection goes out ahead of what its client sent, so a client that never stops sending does
@@ -620,61 +615,64 @@ mod rows {
         drop(silent);
     }
 
+    const NONE: &[&str] = &[];
+    const APP: &[&str] = &["https://app.example"];
+    const PORT: &[&str] = &["https://app.example:8443"];
+    const PLAIN: &[&str] = &["http://app.example"];
+    const STAR: &[&str] = &["*"];
+    const LOOPBACK: &[&str] = &["http://127.0.0.1"];
+
     /// The rows of semaphore `ws_guard_test.go` `TestWSFlagChange_Handler_origin`; the entries are as the configuration
     /// reads them, without the default port and in lower case.
-    #[test]
-    fn the_origin_rows_of_semaphore() {
-        let app: &[String] = &["https://app.example".to_owned()];
-        let port: &[String] = &["https://app.example:8443".to_owned()];
-        let plain: &[String] = &["http://app.example".to_owned()];
-        let star: &[String] = &["*".to_owned()];
-        let loopback: &[String] = &["http://127.0.0.1".to_owned()];
-        let user = format!("https://user{}app.example", '@');
-        for (origin, allowed, want) in [
-            ("", &[][..], true),
-            ("http://relay.test:1031", &[], true),
-            ("https://evil.example", &[], false),
-            ("https://app.example", app, true),
-            ("https://APP.example", app, true),
-            ("https://evil.example", app, false),
-            ("http://app.example", plain, true),
-            ("https://app.example:8443", port, true),
-            ("https://app.example", port, false),
-            ("https://app.example:8443", app, false),
-            ("https://app.example:443", app, true),
-            ("https://anything.example", star, true),
-            ("://", &[], false),
-            ("null", &[], false),
-            ("ht\ttp://relay.test:1031", &[], false),
-            ("http:\\\\relay.test:1031", &[], false),
-            ("ws://app.example", &[], false),
-            (user.as_str(), app, false),
-            ("https://app.example/path", app, false),
-            ("https://app.example?q=1", app, false),
-            ("https://app.example#frag", app, false),
-            ("https://app.example/", app, false),
-            ("https://app.example/.", app, false),
-            ("https://app.example/..", app, false),
-            ("https://app.example/%2e", app, false),
-            ("https:app.example", app, false),
-            ("https:/app.example", app, false),
-            ("https:///app.example", app, false),
-            ("https://@app.example", app, false),
-            ("https://app.example?", app, true),
-            ("https://app.example#", app, true),
-            ("https://app.example??", app, false),
-            ("https://app.example##", app, false),
-            ("https://app.example:", app, true),
-            ("https://app.example:0443", app, false),
-            ("HTTPS://APP.Example:443", app, true),
-            ("http://RELAY.test:1031", &[], true),
-            ("http://relay.test:1031/.", &[], false),
-            ("http://relay.test:01031", &[], false),
-            ("http://127.1", loopback, false),
-        ] {
-            let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, allowed);
-            assert_eq!(got, want, "{origin:?} {allowed:?}");
-        }
+    #[rstest]
+    #[case::no_origin("", NONE, true)]
+    #[case::same_host("http://relay.test:1031", NONE, true)]
+    #[case::another_host("https://evil.example", NONE, false)]
+    #[case::listed("https://app.example", APP, true)]
+    #[case::listed_in_upper_case("https://APP.example", APP, true)]
+    #[case::not_listed("https://evil.example", APP, false)]
+    #[case::listed_plain("http://app.example", PLAIN, true)]
+    #[case::listed_port("https://app.example:8443", PORT, true)]
+    #[case::without_the_listed_port("https://app.example", PORT, false)]
+    #[case::a_port_not_listed("https://app.example:8443", APP, false)]
+    #[case::the_default_port("https://app.example:443", APP, true)]
+    #[case::star("https://anything.example", STAR, true)]
+    #[case::no_scheme_no_host("://", NONE, false)]
+    #[case::null("null", NONE, false)]
+    #[case::a_tab_in_the_scheme("ht\ttp://relay.test:1031", NONE, false)]
+    #[case::backslashes("http:\\\\relay.test:1031", NONE, false)]
+    #[case::ws_scheme("ws://app.example", NONE, false)]
+    #[case::user_info("https://user\u{40}app.example", APP, false)]
+    #[case::a_path("https://app.example/path", APP, false)]
+    #[case::a_query("https://app.example?q=1", APP, false)]
+    #[case::a_fragment("https://app.example#frag", APP, false)]
+    #[case::a_slash("https://app.example/", APP, false)]
+    #[case::a_dot_segment("https://app.example/.", APP, false)]
+    #[case::two_dot_segment("https://app.example/..", APP, false)]
+    #[case::an_encoded_dot("https://app.example/%2e", APP, false)]
+    #[case::no_slashes("https:app.example", APP, false)]
+    #[case::one_slash("https:/app.example", APP, false)]
+    #[case::three_slashes("https:///app.example", APP, false)]
+    #[case::an_empty_user("https://\u{40}app.example", APP, false)]
+    #[case::an_empty_query("https://app.example?", APP, true)]
+    #[case::an_empty_fragment("https://app.example#", APP, true)]
+    #[case::two_question_marks("https://app.example??", APP, false)]
+    #[case::two_hashes("https://app.example##", APP, false)]
+    #[case::an_empty_port("https://app.example:", APP, true)]
+    #[case::a_port_with_a_zero("https://app.example:0443", APP, false)]
+    #[case::upper_case_scheme_and_host("HTTPS://APP.Example:443", APP, true)]
+    #[case::same_host_in_upper_case("http://RELAY.test:1031", NONE, true)]
+    #[case::same_host_with_a_path("http://relay.test:1031/.", NONE, false)]
+    #[case::same_host_port_with_a_zero("http://relay.test:01031", NONE, false)]
+    #[case::a_short_loopback("http://127.1", LOOPBACK, false)]
+    fn origin_allowed_answers_as_semaphore(
+        #[case] origin: &str,
+        #[case] allowed: &[&str],
+        #[case] want: bool,
+    ) {
+        let allowed: Vec<String> = allowed.iter().map(|&entry| entry.to_owned()).collect();
+        let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, &allowed);
+        assert_eq!(got, want);
     }
 
     /// With the stream off the paths are not there, whatever the request carries.
@@ -693,105 +691,69 @@ mod rows {
         assert_eq!(answer.expect("infallible").status(), 404);
     }
 
+    const SWITCHED: &str = "HTTP/1.1 101 ";
+    const BAD: &str = "HTTP/1.1 400 ";
+    /// A nonce of 16 bytes and one of 15.
+    const NONCE: [u8; 16] = [7; 16];
+
+    fn nonce(length: usize) -> String {
+        STANDARD.encode(NONCE.get(..length).unwrap_or_default())
+    }
+
     /// The rows of gorilla `Upgrade`, which semaphore answers a handshake with.
+    #[rstest]
+    #[case::a_plain_one("Upgrade", "websocket", "13", nonce(16), SWITCHED)]
+    #[case::a_list_of_versions("Upgrade", "websocket", "12, 13", nonce(16), SWITCHED)]
+    #[case::a_list_of_protocols("Upgrade", "h2c, WebSocket", "13", nonce(16), SWITCHED)]
+    #[case::no_base64("Upgrade", "websocket", "13", "x".to_owned(), BAD)]
+    #[case::an_origin_that_is_no_ascii(
+        "Upgrade",
+        "websocket\r\nOrigin: http://\u{e9}vil.test",
+        "13",
+        nonce(16),
+        "HTTP/1.1 403 "
+    )]
+    #[case::fifteen_bytes("Upgrade", "websocket", "13", nonce(15), BAD)]
+    #[case::another_protocol("Upgrade", "h2c", "13", nonce(16), "HTTP/1.1 426 ")]
+    #[case::two_lines_of_connection(
+        "keep-alive\r\nConnection: Upgrade",
+        "websocket",
+        "13",
+        nonce(16),
+        SWITCHED
+    )]
+    #[case::upgrade_behind_what_is_no_token_list(
+        "keep alive, Upgrade",
+        "websocket",
+        "13",
+        nonce(16),
+        BAD
+    )]
     #[tokio::test]
-    async fn a_handshake_is_read_as_by_the_upgrader_of_semaphore() {
+    async fn a_handshake_is_read_as_by_the_upgrader_of_semaphore(
+        #[case] connection: &str,
+        #[case] upgrade: &str,
+        #[case] version: &str,
+        #[case] nonce: String,
+        #[case] want: &str,
+    ) {
+        let request = format!(
+            "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
+             Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
+             Sec-WebSocket-Key: {nonce}\r\n\r\n",
+            key(KEY_A_B64)
+        );
         let rig = Rig::new();
-        let good = STANDARD.encode([7_u8; 16]);
-        let short = STANDARD.encode([7_u8; 15]);
-        let switched = "HTTP/1.1 101 ";
-        let bad = "HTTP/1.1 400 ";
-        let two = "keep-alive\r\nConnection: Upgrade";
-        for (name, connection, upgrade, version, nonce, want) in [
-            (
-                "a plain one",
-                "Upgrade",
-                "websocket",
-                "13",
-                good.as_str(),
-                switched,
-            ),
-            (
-                "a list of versions",
-                "Upgrade",
-                "websocket",
-                "12, 13",
-                good.as_str(),
-                switched,
-            ),
-            (
-                "a list of protocols",
-                "Upgrade",
-                "h2c, WebSocket",
-                "13",
-                good.as_str(),
-                switched,
-            ),
-            ("no base64", "Upgrade", "websocket", "13", "x", bad),
-            (
-                "an origin that is no ASCII",
-                "Upgrade",
-                "websocket\r\nOrigin: http://\u{e9}vil.test",
-                "13",
-                good.as_str(),
-                "HTTP/1.1 403 ",
-            ),
-            (
-                "15 bytes",
-                "Upgrade",
-                "websocket",
-                "13",
-                short.as_str(),
-                bad,
-            ),
-            (
-                "another protocol",
-                "Upgrade",
-                "h2c",
-                "13",
-                good.as_str(),
-                "HTTP/1.1 426 ",
-            ),
-            (
-                "two lines of Connection",
-                two,
-                "websocket",
-                "13",
-                good.as_str(),
-                switched,
-            ),
-            (
-                "upgrade behind what is no token list",
-                "keep alive, Upgrade",
-                "websocket",
-                "13",
-                good.as_str(),
-                bad,
-            ),
-        ] {
-            let request = format!(
-                "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
-                 Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
-                 Sec-WebSocket-Key: {nonce}\r\n\r\n",
-                key(KEY_A_B64)
-            );
-            let mut plain = TcpStream::connect(rig.address).await.expect("connect");
-            tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
-                .await
-                .expect("write");
-            let mut answer = Vec::new();
-            while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
-                let read = tokio::io::AsyncReadExt::read_buf(&mut plain, &mut answer);
-                assert_ne!(read.await.expect("read"), 0, "{name}");
-            }
-            let answer = String::from_utf8_lossy(&answer).to_lowercase();
-            assert!(answer.starts_with(&want.to_lowercase()), "{name}: {answer}");
-            if want.ends_with("426 ") {
-                assert!(
-                    answer.contains("\r\nupgrade: websocket\r\n"),
-                    "{name}: {answer}"
-                );
-            }
+        let mut plain = sent(&rig, &request).await;
+        let mut answer = Vec::new();
+        while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
+            let read = plain.read_buf(&mut answer);
+            assert_ne!(read.await.expect("read"), 0);
+        }
+        let answer = String::from_utf8_lossy(&answer).to_lowercase();
+        assert!(answer.starts_with(&want.to_lowercase()), "{answer}");
+        if want.ends_with("426 ") {
+            assert!(answer.contains("\r\nupgrade: websocket\r\n"), "{answer}");
         }
     }
 
