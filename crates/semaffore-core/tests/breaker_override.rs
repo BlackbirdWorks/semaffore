@@ -82,8 +82,8 @@ fn defaults(failures: i64, cooldown: u64) -> BreakerTuning {
     BreakerTuning::new(Some(failures), Some(Duration::from_secs(cooldown)))
 }
 
-// `on`: whether the default block is on. `s`, `t`: the lookups of each segment at [`TIMES`]. The default block: 2
-// failures, 10 s.
+// `on`: whether the default block is on. `s`, `t`: The lookups of `s` and of `t` at [`TIMES`].
+// the default block: 2 failures, 10 s
 #[rstest]
 #[case::no_override(true, "", "CCrrrCr", "CCrrrCr")]
 #[case::failures_the_cool_down_falls_back(true, ", breaker: {failures: 1}", "CrrrrCr", "CCrrrCr")]
@@ -130,7 +130,8 @@ async fn a_segment_override_changes_the_breaker_of_that_segment_only(
     assert_eq!(got, [s, t]);
 }
 
-// `want_s`: three lookups of `s` after the reload; the one of `t` is refused, its breaker opened before it.
+// Three lookups of `s` and one of `t` after the reload, both opened before it.
+// `want_s`: those of `s`; the one of `t` is refused.
 #[rstest]
 #[case::an_override_is_added("", ", breaker: {failures: 1}", "Crr")]
 #[case::an_override_changes(", breaker: {failures: 1}", ", breaker: {failures: 3}", "CCC")]

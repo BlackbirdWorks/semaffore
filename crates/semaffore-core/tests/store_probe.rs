@@ -128,8 +128,9 @@ enum Fault {
     WrongType,
 }
 
-// `sets`: one flag set for each: its segments file, and what its store does. `check`: the level of each line of a
-// failed check. `refresh`: the warnings and the detail lines of sets that could not be refreshed.
+// `sets`: One flag set for each: its segments file, and what its store does.
+// `check`: The level of each line of a failed check.
+// `refresh`: The warnings and the detail lines of sets that could not be refreshed.
 #[rstest]
 #[case::lookup_segments_the_reads_work(&[(LOOKUP, Fault::None)], "WARN", (0, 0))]
 #[case::lookup_segments_every_command_refused(&[(LOOKUP, Fault::MetadataDenied)], "DEBUG", (0, 0))]
@@ -190,7 +191,7 @@ async fn the_lines_of_a_pass_are_detail_while_the_connection_is_down_for_every_f
     assert_eq!((refreshed("WARN"), refreshed("DEBUG")), refresh, "{all:?}");
 }
 
-// `looked_up`: a lookup failed before the step, so the connection is down.
+// `looked_up`: A lookup that failed before the step: the connection is down.
 #[rstest]
 #[case::nothing_says_the_connection_is_down(false, "WARN")]
 #[case::a_lookup_failed_the_connection_is_down(true, "DEBUG")]
@@ -403,7 +404,7 @@ impl Watched {
     }
 }
 
-// `of_each`: the segments files of each flag set. `files_read`: the files that are read, each sent and told once.
+// `of_each`: The segments files of each flag set. `files_read`: the files that are read, each sent and told once.
 // semaphore: 10 refused sends and one warning in 10 s for one segments file, however many flag sets read it
 #[rstest]
 #[case::one_flag_set(&[vec![0]], 1)]

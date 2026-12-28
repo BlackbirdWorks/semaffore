@@ -168,7 +168,7 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
 
 /// A held set that is installed starts a new generation, as semaphore `RefreshHeld` does: an answer that was asked
 /// before it is neither cached nor joined, so it cannot come back when the set stops being held.
-// `ends_first`: the old call ends before the set stops being held; else a later lookup finds it still on its way.
+// `ends_first`: The old call ends before the set stops being held; else a later lookup finds it still on its way.
 #[rstest]
 #[case::the_late_answer_is_not_cached(true)]
 #[case::the_old_call_is_not_joined(false)]

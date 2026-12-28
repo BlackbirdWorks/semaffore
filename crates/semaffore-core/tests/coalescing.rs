@@ -66,7 +66,7 @@ fn told(got: &Prefetched, id: &str) -> (SegmentState, u64, u64, Option<Class>) {
     )
 }
 
-/// State, own store calls, coalesced and failure class of one evaluation.
+/// State, own store calls, coalesced and failure class of each evaluation.
 type Told = (SegmentState, u64, u64, Option<Class>);
 
 #[rstest]

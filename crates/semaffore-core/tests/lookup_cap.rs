@@ -114,7 +114,7 @@ async fn leave(rig: &Rig, segment: &str, id: &str) {
     assert_eq!(now(asked).await, None, "{segment} {id} waits");
 }
 
-// `second`: what the second of two calls at once gives before the store answers any.
+// `second`: What the second of two calls at once gives before the store answers any.
 #[rstest]
 #[case::no_cap_by_default(0, None, 2, 0)]
 #[case::under_the_cap(2, None, 2, 0)]

@@ -155,7 +155,8 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
     }
 }
 
-/// One evaluation: the store down or not, at this second; the answer for a new id and the calls made so far.
+/// One evaluation: the store down or not, at this second. The answer for a new id, the calls made so far and the class
+/// told of a failure.
 #[derive(Clone, Copy)]
 struct Ask(bool, u64, SegmentState, usize);
 
@@ -229,7 +230,7 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
 
 /// semaphore `TestBreaker_Revive`: a revived open breaker probes before its cool-down, once; a failed probe opens it
 /// for a whole cool-down again.
-// `want`: allowed while open, the state after, and allowed again a second later.
+// `want`: Allowed while open, the state after, and allowed again a second later.
 #[rstest]
 #[case::not_revived(false, Failure, (false, Open, false))]
 #[case::revived_the_probe_fails(true, Failure, (true, Open, false))]

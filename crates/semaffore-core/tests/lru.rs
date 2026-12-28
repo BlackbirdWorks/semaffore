@@ -13,7 +13,7 @@ enum Step {
 }
 use Step::{Get, Put};
 
-// `want`: of `a`, `b` and `c`, the ones still held.
+// `want`: Of `a`, `b` and `c`, the ones still held.
 #[rstest]
 #[case::the_oldest_goes(2, &[Put("a"), Put("b"), Put("c")], "bc")]
 #[case::a_read_keeps_an_answer(2, &[Put("a"), Put("b"), Get("a", 1), Put("c")], "ac")]
