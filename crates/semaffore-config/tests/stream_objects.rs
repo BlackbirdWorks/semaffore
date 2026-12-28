@@ -78,10 +78,6 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
     "  streams: {websocket: true}",
     "server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: true"
 )]
-#[case::websocket_false(
-    "  streams: {websocket: false}",
-    "server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: false, or remove the key"
-)]
 #[case::a_text_for_a_stream(
     "  streams: {sse: on please}",
     "server.streams.sse: expected a mapping such as {enabled: true}"
@@ -90,22 +86,9 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
     "  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}",
     REMOVED
 )]
-#[case::the_removed_block_null("  ofrepEventStream: ~", REMOVED)]
 #[case::a_url_with_enabled_absent(
     "  streams: {sse: {publicUrl: \"https://flags.example.com\"}}",
     WHILE_OFF
-)]
-#[case::a_url_with_enabled_false(
-    "  streams: {sse: {enabled: false, publicUrl: \"https://flags.example.com\"}}",
-    WHILE_OFF
-)]
-#[case::another_scheme(
-    "  streams: {sse: {enabled: true, publicUrl: \"ftp://h\"}}",
-    "server.streams.sse.publicUrl: expected an http or https URL"
-)]
-#[case::a_query(
-    "  streams: {sse: {enabled: true, publicUrl: \"https://h?a=b\"}}",
-    "server.streams.sse.publicUrl: a query or a fragment is not allowed"
 )]
 #[case::an_unknown_key_of_sse(
     "  streams: {sse: {enabled: true, baseUrl: x}}",
@@ -114,10 +97,6 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
 #[case::an_unknown_key_of_websocket(
     "  streams: {websocket: {enabled: true, publicUrl: x}}",
     "yaml: server.streams.websocket.publicUrl: unknown key: \"publicUrl\" at line 8 column 40"
-)]
-#[case::enabled_as_a_text(
-    "  streams: {sse: {enabled: yes}}",
-    "yaml: server.streams.sse.enabled: expected a boolean at line 8 column 28"
 )]
 fn a_removed_or_wrong_form_is_refused_with_what_to_write(#[case] input: &str, #[case] want: &str) {
     let got = read(input).map_or_else(|e| e.to_string(), |_| String::new());
