@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
     BoxFuture, CallBound, Child, Command, ConnStates, Loader, LoaderConfig, Object, ObjectInfo,
@@ -119,8 +120,14 @@ async fn a_new_source_and_store_pass_the_port_rows() {
     .await;
 }
 
+#[rstest]
+#[case::a_member("ann", json!("A"))]
+#[case::not_a_member("zed", json!("B"))]
 #[tokio::test]
-async fn a_new_source_and_store_load_and_evaluate() {
+async fn a_new_source_and_store_load_and_evaluate(
+    #[case] user: &str,
+    #[case] want: serde_json::Value,
+) {
     let source = MapSource(BTreeMap::from([
         (
             "sets/s.yaml",
@@ -173,15 +180,13 @@ async fn a_new_source_and_store_load_and_evaluate() {
     let snapshot = registry.load();
     let set = snapshot.sets().next().unwrap();
     let clock: &(dyn Clock + Send + Sync) = &FixedClock(jiff::Timestamp::UNIX_EPOCH);
-    for (user, want) in [("ann", json!("A")), ("zed", json!("B"))] {
-        let context = Context {
-            key: "k".into(),
-            attributes: serde_json::Map::from_iter([("userId".to_owned(), json!(user))]),
-            ..Context::default()
-        };
-        let outcome = evaluate_one_in(set, "f", &context, clock, &mut Child::default())
-            .await
-            .unwrap();
-        assert_eq!(outcome.value.as_deref(), Some(&want), "{user}");
-    }
+    let context = Context {
+        key: "k".into(),
+        attributes: serde_json::Map::from_iter([("userId".to_owned(), json!(user))]),
+        ..Context::default()
+    };
+    let outcome = evaluate_one_in(set, "f", &context, clock, &mut Child::default())
+        .await
+        .unwrap();
+    assert_eq!(outcome.value.as_deref(), Some(&want));
 }
