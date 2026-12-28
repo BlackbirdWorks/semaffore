@@ -420,8 +420,9 @@ impl SegmentSetup {
                     Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
                     _ => SnapshotVersion::Always,
                 };
-                segments.add_snapshot(
+                segments.add_defined_snapshot(
                     &def.name,
+                    snapshot_identity(def, missing, layout),
                     SnapshotSpec {
                         connection: connection.clone(),
                         key,
@@ -435,9 +436,6 @@ impl SegmentSetup {
                         interval,
                     },
                 );
-                if let Some(snap) = segments.snapshots.get_mut(&def.name).and_then(Arc::get_mut) {
-                    snap.definition = Some(snapshot_identity(def, missing, layout));
-                }
             }
             Mode::Lookup => {
                 let own = def.lru;
@@ -508,6 +506,21 @@ fn identity(def: &SegmentDefinition, missing: MissingKey, layout: Layout) -> Seg
     same.layout = Some(layout);
     same.breaker = None;
     same
+}
+
+impl Segments {
+    /// A snapshot segment that a definition wrote, with what a reload compares to keep its set.
+    fn add_defined_snapshot(
+        &mut self,
+        name: &str,
+        definition: SegmentDefinition,
+        spec: SnapshotSpec,
+    ) {
+        self.add_snapshot(name, spec);
+        if let Some(snap) = self.snapshots.get_mut(name).and_then(Arc::get_mut) {
+            snap.definition = Some(definition);
+        }
+    }
 }
 
 /// As [`identity`], for a snapshot segment: an omitted mode is the one written out, and the interval of the version
