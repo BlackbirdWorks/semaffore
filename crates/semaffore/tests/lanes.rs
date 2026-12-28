@@ -5,6 +5,7 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
+use rstest::rstest;
 use semaffore_core::{PassTrace, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use std::collections::BTreeMap;
@@ -10808,4 +10809,90 @@ async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
     .await;
     assert_eq!(logs.lines_with("is read again"), 0);
     rig.stopped().await;
+}
+
+/// A flag set with the API key `key` (base64) and the one flag file `file`.
+fn one_file_set(name: &str, key: &str, file: &str, padding: usize) -> String {
+    // the double versions a file by its length: the padding makes each new text another one
+    format!(
+        "name: {name}\napiKeys: [{}]\nflags:\n  - key: {file}\n#{}\n",
+        decoded(key),
+        "#".repeat(padding)
+    )
+}
+
+/// The flag sets that the two keys of a row read.
+fn read_by_both(hand: &Hand) -> [Option<String>; 2] {
+    let snapshot = hand.registry.load();
+    [OTHER_KEY, THIRD_KEY].map(|key| {
+        let set = snapshot.resolve(&decoded(key));
+        set.map(|set| set.name.clone())
+    })
+}
+
+/// A flag set file that loses a claim and changed its keys keeps nothing that a later change could serve again
+/// (semaphore `dropChangedUnserved`). `sets/x.yaml` holds the name `x`; `sets/y.yaml` is served as `y` under
+/// `OTHER_KEY` and then takes each step in turn. A step is its name, its key and whether its flag file is there.
+#[rstest]
+#[case::new_keys_with_the_clash_then_the_old_key(&[("x", THIRD_KEY, true), ("z", OTHER_KEY, false)])]
+#[case::the_same_under_the_first_name(&[("x", THIRD_KEY, true), ("y", OTHER_KEY, false)])]
+#[case::new_keys_without_a_flag_file(&[("x", THIRD_KEY, false), ("z", OTHER_KEY, false)])]
+#[case::a_key_taken_by_last_good_content_then_left(
+    &[("y", THIRD_KEY, false), ("x", OTHER_KEY, true), ("y", OTHER_KEY, false)]
+)]
+#[tokio::test]
+async fn a_lost_name_with_other_keys_leaves_nothing(#[case] steps: &[(&str, &str, bool)]) {
+    let double = Double::new(&one_file_set("x", SERVED_KEY, "f.yaml", 0), ONE);
+    double.put("g.yaml", ONE);
+    double.put("sets/y.yaml", &one_file_set("y", OTHER_KEY, "g.yaml", 0));
+    let mut hand = Hand::new(&[Arc::clone(&double)]);
+    hand.read(0).await;
+    assert_eq!(read_by_both(&hand), [Some("y".to_owned()), None], "served");
+    for (step, (name, key, there)) in steps.iter().enumerate() {
+        if *there {
+            double.put("g.yaml", ONE);
+        } else {
+            double.files().remove("g.yaml");
+        }
+        let text = one_file_set(name, key, "g.yaml", 3 * (step + 1));
+        double.put("sets/y.yaml", &text);
+        hand.read(0).await;
+    }
+    assert_eq!(read_by_both(&hand), [None, None]);
+}
+
+/// The same when the claim goes to a file of another source that appears together with the change.
+#[rstest]
+#[case::the_renamed_file_loses_its_key("moved", THIRD_KEY, "g.yaml")]
+#[case::the_file_loses_its_key("y", THIRD_KEY, "g.yaml")]
+#[case::the_renamed_file_loses_its_key_and_does_not_build("moved", THIRD_KEY, "missing.yaml")]
+#[case::the_file_loses_its_key_and_does_not_build("y", THIRD_KEY, "missing.yaml")]
+#[tokio::test]
+async fn a_key_lost_to_another_source_leaves_nothing(
+    #[case] name: &str,
+    #[case] key: &str,
+    #[case] file: &str,
+) {
+    let other = Double::new(&one_file_set("stays", SERVED_KEY, "f.yaml", 0), ONE);
+    let double = Double::new(&one_file_set("y", OTHER_KEY, "g.yaml", 0), ONE);
+    double.put("g.yaml", ONE);
+    let mut hand = Hand::new(&[Arc::clone(&other), Arc::clone(&double)]);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(read_by_both(&hand), [Some("y".to_owned()), None], "served");
+    double.put("sets/x.yaml", &one_file_set(name, key, file, 3));
+    other.put("sets/holder.yaml", &one_file_set("holder", key, "f.yaml", 0));
+    hand.read(0).await;
+    hand.read(1).await;
+    let holder = Some("holder".to_owned());
+    assert_eq!(read_by_both(&hand), [None, holder], "lost");
+    // the winner goes and the file is back under its first key, with a flag file that is not there
+    other.files().remove("sets/holder.yaml");
+    double.files().remove("g.yaml");
+    double.put("sets/x.yaml", &one_file_set(name, OTHER_KEY, "g.yaml", 6));
+    // the file's place is read while the winner still stands, then the winner's
+    hand.read(1).await;
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(read_by_both(&hand), [None, None]);
 }

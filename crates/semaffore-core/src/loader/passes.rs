@@ -374,10 +374,8 @@ impl Loader {
             if !lost.contains(file) && !self.lost_files.contains(&format!("{connection}/{key}")) {
                 continue;
             }
-            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
-                && !entry.last.committed_under(&def.api_keys)
-            {
-                entry.last.withhold();
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
+                entry.last.withhold_rekeyed(&def.api_keys);
             }
         }
     }

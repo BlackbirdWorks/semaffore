@@ -84,6 +84,17 @@ impl LastServed {
         }
     }
 
+    /// semaphore `dropChangedUnserved`, for a file that lost a claim: what is held goes when the keys of the file are not
+    /// the ones it is held under, which are those it was last restated with (semaphore `serveLastGood`).
+    pub(super) fn withhold_rekeyed(&mut self, keys: &[ApiKey]) {
+        let changed = self
+            .state()
+            .is_some_and(|held| !(within(keys, &held.api_keys) && within(&held.api_keys, keys)));
+        if changed {
+            self.withhold();
+        }
+    }
+
     /// Serve the content of the record again as `state`, which is made of it for the definition of now. The keys that
     /// it was committed under stay.
     pub(super) fn restate(&mut self, state: FlagSetState) {
