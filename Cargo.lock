@@ -3758,6 +3758,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "jiff",
+ "rstest",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
