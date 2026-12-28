@@ -74,6 +74,7 @@ fn members() -> [Command; 1] {
 #[rstest]
 #[case::no_retry_block("100ms", "", None, 100)]
 #[case::attempts_1("100ms", ", retry: {attempts: 1}", None, 100)]
+#[case::attempts_2("100ms", ", retry: {attempts: 2}", None, 100)]
 #[case::attempts_3("100ms", ", retry: {attempts: 3}", None, 100)]
 #[case::a_lookup_timeout_of_ten_milliseconds("10ms", "", None, 10)]
 #[case::the_call_timeout_bounds_the_wait_for_the_first_dial(
@@ -109,6 +110,7 @@ async fn a_store_that_never_answers_ends_the_call_at_the_bound(
 #[rstest]
 #[case::no_retry_block("")]
 #[case::an_empty_block(", retry: {}")]
+#[case::attempts_1(", retry: {attempts: 1}")]
 #[case::attempts_10(", retry: {attempts: 10}")]
 #[tokio::test(start_paused = true)]
 async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline(#[case] extra: &str) {
@@ -126,6 +128,9 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline(#[case] extr
 /// the time is the paused clock.
 #[rstest]
 #[case::no_retry_block_default_atomic("")]
+#[case::no_retry_block_atomic_true(", atomic: true")]
+#[case::no_retry_block_atomic_false(", atomic: false")]
+#[case::retry_block_default_atomic(", retry: {attempts: 3}")]
 #[case::retry_block_atomic_true(", atomic: true, retry: {attempts: 3}")]
 #[case::retry_block_atomic_false(", atomic: false, retry: {attempts: 3}")]
 #[case::retry_block_with_attempts_0_atomic_false(", atomic: false, retry: {attempts: 0}")]

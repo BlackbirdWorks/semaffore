@@ -143,9 +143,12 @@ async fn the_lookups_after_an_outage_are_answered() {
 /// A store whose connect takes `delay` (nothing is answered before it): the first lookup waits for the dial and
 /// answers the true membership (semaphore `connection.await`); the lookups after it use the connection made. The delay
 /// is the input, so the time has a lower bound only.
+#[rstest]
+#[case::ms_300(300)]
+#[case::ms_600(600)]
 #[tokio::test]
-async fn a_store_with_a_slow_connect_is_answered_after_the_dial() {
-    let delay = Duration::from_millis(300);
+async fn a_store_with_a_slow_connect_is_answered_after_the_dial(#[case] delay: u64) {
+    let delay = Duration::from_millis(delay);
     let server = Server::start("slow").await;
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
@@ -712,6 +715,7 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
 #[case::an_empty_block(", retry: {}", true)]
 #[case::attempts_0(", retry: {attempts: 0}", false)]
 #[case::attempts_1(", retry: {attempts: 1}", true)]
+#[case::attempts_10(", retry: {attempts: 10}", true)]
 #[case::a_backoff_only(", retry: {backoff: 10ms}", true)]
 #[tokio::test]
 async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero(

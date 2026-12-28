@@ -793,74 +793,89 @@ enum Change {
 /// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
 /// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
 /// redirects, scans.
-#[rstest]
-#[case::asked("asked", Change::Unfinished, false, "")]
-#[case::asked_empty("asked-empty", Change::UnfinishedToEmpty, false, "")]
-#[case::failed("failed", Change::Failover, false, "")]
-#[case::moved("moved", Change::Migration, false, "")]
-#[case::nohost_failed("nohost-failed", Change::Failover, true, "")]
-#[case::nohost_moved("nohost-moved", Change::Migration, true, "")]
-#[case::nohost_plain("nohost-plain", Change::Migration, true, ", atomic: false")]
-#[tokio::test]
-async fn a_scan_whose_slot_changes_server_holds_every_member(
-    #[case] tag: &str,
-    #[case] change: Change,
-    #[case] unnamed: bool,
-    #[case] extra: &str,
-) {
-    let wire = Arc::new(Wire::default());
-    let nodes = proxied_cluster(tag, &wire).await;
-    if unnamed {
-        for (server, _) in &nodes {
-            server.cli(&[
-                "CONFIG",
-                "SET",
-                "cluster-preferred-endpoint-type",
-                "unknown-endpoint",
-            ]);
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_whose_slot_changes_server_holds_every_member() {
+    struct Row {
+        tag: &'static str,
+        change: Change,
+        unnamed: bool,
+        extra: &'static str,
+    }
+    let row = |tag, change, unnamed, extra| Row {
+        tag,
+        change,
+        unnamed,
+        extra,
+    };
+    for Row {
+        tag,
+        change,
+        unnamed,
+        extra,
+    } in [
+        row("asked", Change::Unfinished, false, ""),
+        row("asked-empty", Change::UnfinishedToEmpty, false, ""),
+        row("failed", Change::Failover, false, ""),
+        row("moved", Change::Migration, false, ""),
+        row("nohost-failed", Change::Failover, true, ""),
+        row("nohost-moved", Change::Migration, true, ""),
+        row("nohost-plain", Change::Migration, true, ", atomic: false"),
+    ] {
+        let wire = Arc::new(Wire::default());
+        let nodes = proxied_cluster(tag, &wire).await;
+        if unnamed {
+            for (server, _) in &nodes {
+                server.cli(&[
+                    "CONFIG",
+                    "SET",
+                    "cluster-preferred-endpoint-type",
+                    "unknown-endpoint",
+                ]);
+            }
         }
-    }
-    let key = default_key("", "big", semaffore_config::Layout::Set);
-    let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
-    cli_of(
-        &parties.from,
-        &[
-            "EVAL",
-            "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
-            "1",
-            &key,
-        ],
-    );
-    assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
-    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
-    let seeds: Vec<String> = nodes
-        .iter()
-        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
-        .collect();
-    if change == Change::UnfinishedToEmpty {
-        parties.empty_target(&nodes).await;
-    }
-    let store = connect(&seeds, extra, &GlideOptions::default()).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+        let key = default_key("", "big", semaffore_config::Layout::Set);
+        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+        cli_of(
+            &parties.from,
+            &[
+                "EVAL",
+                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+                "1",
+                &key,
+            ],
+        );
+        assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
+        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+        let seeds: Vec<String> = nodes
+            .iter()
+            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+            .collect();
+        if change == Change::UnfinishedToEmpty {
+            parties.empty_target(&nodes).await;
+        }
+        let store = connect(&seeds, extra, &GlideOptions::default()).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await);
 
-    let (moved, hand) = (key.clone(), Arc::clone(&parties));
-    *wire.hand_over.lock().unwrap() = Some((3, Box::new(move || hand.hand_over(&moved, change))));
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        *wire.hand_over.lock().unwrap() =
+            Some((3, Box::new(move || hand.hand_over(&moved, change))));
 
-    let mut read = None;
-    let complete = wait_until(Duration::from_millis(200), async || {
-        read = store.members(&key).await.ok().flatten();
-        read.is_some()
-    })
-    .await;
-    assert!(complete, "{tag}: the set was never read");
-    assert!(
-        wire.hand_over.lock().unwrap().is_none(),
-        "{tag}: no hand-over"
-    );
-    let missing = all.difference(&read.unwrap()).count();
-    assert_eq!(missing, 0, "{tag}");
-    if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
-        parties.follows_to_the_end(&store, &key, all).await;
+        let mut read = None;
+        let complete = wait_until(Duration::from_millis(200), async || {
+            read = store.members(&key).await.ok().flatten();
+            read.is_some()
+        })
+        .await;
+        assert!(complete, "{tag}: the set was never read");
+        assert!(
+            wire.hand_over.lock().unwrap().is_none(),
+            "{tag}: no hand-over"
+        );
+        let missing = all.difference(&read.unwrap()).count();
+        assert_eq!(missing, 0, "{tag}");
+        if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
+            parties.follows_to_the_end(&store, &key, all).await;
+        }
     }
 }
 

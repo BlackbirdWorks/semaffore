@@ -32,10 +32,20 @@ fn refused(code: &str, command: Option<&str>) -> WriteError {
     Some("NOPERM"),
     refused("NOPERM", Some("set"))
 )]
+#[case::noperm_on_a_counter_command(
+    signalled("PermissionDenied: User u has no permissions to run the 'hincrby' command"),
+    Some("NOPERM"),
+    refused("NOPERM", Some("hincrby"))
+)]
 #[case::noperm_for_a_user_whose_name_holds_a_quote(
     signalled("PermissionDenied: User to-run-the-'z has no permissions to run the 'set' command"),
     Some("NOPERM"),
     refused("NOPERM", Some("set"))
+)]
+#[case::noperm_for_a_user_named_like_the_end_of_the_text(
+    signalled("PermissionDenied: User x'-command has no permissions to run the 'hincrby' command"),
+    Some("NOPERM"),
+    refused("NOPERM", Some("hincrby"))
 )]
 #[case::noperm_on_a_subcommand(
     signalled("PermissionDenied: User u has no permissions to run the 'config|get' command"),
@@ -87,6 +97,11 @@ fn refused(code: &str, command: Option<&str>) -> WriteError {
         "BUSY: Valkey is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE."
     ),
     Some("BUSY"),
+    WriteError::Owed
+)]
+#[case::oom_stays_owed(
+    request("OOM: command not allowed when used memory > 'maxmemory'."),
+    Some("OOM"),
     WriteError::Owed
 )]
 #[case::a_text_with_no_code_word_is_never_err(request("upstream timeout"), None, WriteError::Owed)]

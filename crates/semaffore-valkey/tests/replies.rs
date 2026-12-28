@@ -553,7 +553,9 @@ fn all(wanted: &[(&'static str, &'static str)], state: (SegmentState, bool)) -> 
 /// A command split by a TCP read is whole only with the terminator of its last payload.
 #[rstest]
 #[case::no_terminator(b"*1\r\n$4\r\nPING", None)]
+#[case::no_line_feed(b"*1\r\n$4\r\nPING\r", None)]
 #[case::half_a_payload(b"*1\r\n$4\r\nPI", None)]
+#[case::whole(b"*1\r\n$4\r\nPING\r\n", Some(14))]
 #[case::whole_and_the_start_of_the_next(b"*1\r\n$4\r\nPING\r\n*1\r\n", Some(14))]
 fn a_command_is_whole_only_with_its_last_terminator(
     #[case] bytes: &[u8],
@@ -614,6 +616,8 @@ enum Place {
     Exec,
 }
 
+const CLUSTERDOWN: &str = "-CLUSTERDOWN The cluster is down\r\n";
+const NOAUTH: &str = "-NOAUTH Authentication required.\r\n";
 const LOADING: &str = "-LOADING Valkey is loading the dataset in memory\r\n";
 const ERR: &str = "-ERR something broke\r\n";
 const READONLY: &str = "-READONLY You can't write against a read only replica.\r\n";
@@ -626,15 +630,23 @@ const MOVED_REPLY: &str = "-MOVED 3999 127.0.0.1:6381\r\n";
 #[case::err_queued(ERR, Place::Queued)]
 #[case::err_at_exec(ERR, Place::Exec)]
 #[case::loading_alone(LOADING, Place::Alone)]
+#[case::loading_queued(LOADING, Place::Queued)]
+#[case::loading_at_exec(LOADING, Place::Exec)]
 #[case::readonly_alone(READONLY, Place::Alone)]
 #[case::readonly_queued(READONLY, Place::Queued)]
 #[case::readonly_at_exec(READONLY, Place::Exec)]
 #[case::moved_alone(MOVED_REPLY, Place::Alone)]
 #[case::moved_queued(MOVED_REPLY, Place::Queued)]
 #[case::moved_at_exec(MOVED_REPLY, Place::Exec)]
-#[case::clusterdown_alone("-CLUSTERDOWN The cluster is down\r\n", Place::Alone)]
-#[case::noauth_alone("-NOAUTH Authentication required.\r\n", Place::Alone)]
+#[case::clusterdown_alone(CLUSTERDOWN, Place::Alone)]
+#[case::clusterdown_queued(CLUSTERDOWN, Place::Queued)]
+#[case::clusterdown_at_exec(CLUSTERDOWN, Place::Exec)]
+#[case::noauth_alone(NOAUTH, Place::Alone)]
+#[case::noauth_queued(NOAUTH, Place::Queued)]
+#[case::noauth_at_exec(NOAUTH, Place::Exec)]
 #[case::wrongtype_alone(WRONG_TYPE, Place::Alone)]
+#[case::wrongtype_queued(WRONG_TYPE, Place::Queued)]
+#[case::wrongtype_at_exec(WRONG_TYPE, Place::Exec)]
 #[tokio::test]
 async fn an_error_reply_is_never_an_answer(#[case] raw: &str, #[case] place: Place) {
     let extra = match place {
@@ -685,6 +697,8 @@ const SET_AND_KEYS: &[(&str, &str)] = &[("beta", "alice"), ("flags", "alice")];
 #[case::a_reply_of_the_wrong_type("+OK\r\n", SET_AND_KEYS, false)]
 #[case::a_reply_of_the_wrong_type_in_a_transaction("+OK\r\n", SET_AND_KEYS, true)]
 #[case::a_count_that_is_not_0_or_1(":7\r\n", &[("flags", "alice")], false)]
+#[case::a_count_that_is_not_0_or_1_in_a_transaction(":7\r\n", &[("flags", "alice")], true)]
+#[case::a_list_of_the_wrong_length_alone("*1\r\n:1\r\n", &[("beta", "alice"), ("beta", "carol")], false)]
 #[case::a_list_of_the_wrong_length("*1\r\n:1\r\n", &[("beta", "alice"), ("beta", "carol")], true)]
 #[case::a_stream_that_does_not_parse("?garbage\r\n", SET_AND_KEYS, false)]
 #[case::a_stream_that_does_not_parse_in_a_transaction("?garbage\r\n", SET_AND_KEYS, true)]
@@ -1103,6 +1117,7 @@ async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
     (Settlement::NotApplied, 0)
 )]
 #[case::the_marker_key_holds_another_type(WRONG_TYPE, 0, (Settlement::Unknown, 1))]
+#[case::the_server_is_loading("-LOADING Valkey is loading the dataset in memory\r\n", 0, (Settlement::Unknown, 1))]
 #[case::no_marker("$-1\r\n", 0, (Settlement::NotApplied, 0))]
 #[case::the_marker_of_another_attempt("$5\r\nrow-0\r\n", 0, (Settlement::NotApplied, 0))]
 #[case::no_marker_after_its_safe_age("$-1\r\n", 86_400, (Settlement::Expired, 0))]
@@ -1245,6 +1260,7 @@ fn one_page(items: &[&[u8]]) -> Vec<u8> {
 #[case::a_simple_string(&[b"+ada\r\n".as_slice()], 0, [SegmentState::NotMember, SegmentState::Member])]
 #[case::an_integer(&[b"$3\r\nada\r\n".as_slice(), b":7\r\n".as_slice()], 1, [SegmentState::Unknown, SegmentState::Unknown])]
 #[case::a_nil(&[b"$-1\r\n".as_slice()], 1, [SegmentState::Unknown, SegmentState::Unknown])]
+#[case::a_list(&[b"*0\r\n".as_slice()], 1, [SegmentState::Unknown, SegmentState::Unknown])]
 #[tokio::test]
 async fn a_scanned_member_is_never_rewritten_and_must_be_a_string(
     #[case] items: &[&[u8]],
@@ -1301,6 +1317,7 @@ fn unversioned(client: Arc<dyn Store>) -> Segments {
 #[case::the_cursor_is_not_a_number("*2\r\n$3\r\nabc\r\n*0\r\n", 1)]
 #[case::the_cursor_has_a_sign("*2\r\n$2\r\n+5\r\n*0\r\n", 1)]
 #[case::the_items_are_not_a_list("*2\r\n$1\r\n0\r\n:1\r\n", 1)]
+#[case::an_item_is_not_a_string("*2\r\n$1\r\n0\r\n*2\r\n$3\r\nbob\r\n:1\r\n", 1)]
 #[case::the_cursor_comes_back("*2\r\n$1\r\n7\r\n*0\r\n", 2)]
 #[tokio::test]
 async fn a_refused_scan_page_keeps_the_last_good_members(
@@ -1379,6 +1396,7 @@ async fn versions_are_compared_without_loss() {
 #[case::second_59("2026-12-31T23:59:59Z", Some("2026-12-31T23:59:59Z"))]
 #[case::a_comma_fraction("2026-12-31T23:59:59,5Z", Some("2026-12-31T23:59:59.5Z"))]
 #[case::second_60("2026-12-31T23:59:60Z", None)]
+#[case::second_60_with_an_offset("2026-12-31T23:59:60.5+01:00", None)]
 #[case::no_colons("2026-12-31T235959+00:00", None)]
 #[tokio::test]
 async fn a_metadata_time_is_read_as_go_reads_it(
@@ -1685,6 +1703,11 @@ fn two_pages() -> Vec<String> {
     SAME_ID,
     vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
     (Err(StoreError::WrongType), &["0", "5"])
+))]
+#[case::a_user_that_may_not_ask_the_connection_id(scan_of(
+    &["-NOPERM no\r\n"],
+    two_pages(),
+    both(&["0", "5"])
 ))]
 #[case::a_passing_error_to_the_connection_id_keeps_the_check(scan_of(
     &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],

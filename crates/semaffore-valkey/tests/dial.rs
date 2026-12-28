@@ -184,6 +184,7 @@ async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
 /// A password file that holds nothing must never become a login without a password (semaphore refuses the start).
 #[rstest]
 #[case::nothing("")]
+#[case::a_line_break("\n")]
 #[case::white_space(" \t \n")]
 #[tokio::test]
 async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {

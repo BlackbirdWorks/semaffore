@@ -205,6 +205,7 @@ async fn a_user_without_hmget_turns_the_following_off() {
 #[case::nanoseconds_and_an_offset("2026-12-20T10:00:00.123456789+01:00", true)]
 #[case::a_space("2026-12-20 10:00:00Z", false)]
 #[case::a_small_t("2026-12-20t10:00:00Z", false)]
+#[case::a_small_z("2026-12-20T10:00:00z", false)]
 #[case::an_offset_without_a_colon("2026-12-20T10:00:00+0100", false)]
 #[case::no_offset("2026-12-20T10:00:00", false)]
 #[tokio::test]

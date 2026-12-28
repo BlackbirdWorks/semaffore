@@ -116,6 +116,7 @@ fn held_lookup() -> ProbeSegment {
     Some("commands=\"SCARD and SSCAN\"")
 )]
 #[case::no_scard_with_a_lookup_set_that_is_not_held(&["-scard"], probed_lookup(), Check::Passed, None)]
+#[case::no_scard_with_a_snapshot(&["-scard"], probed_snapshot(), Check::Passed, None)]
 #[case::no_smismember_with_a_snapshot(
     &["-smismember"],
     probed_snapshot(),
@@ -336,31 +337,43 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
     );
 }
 
+/// A host name that holds a word of another class decides nothing: every text shape with every such name.
+#[rstest]
+#[case::refused(
+    GlideError::Connection,
+    "Connection refused (os error 111) HOST:6379",
+    Class::Refused
+)]
+#[case::wrapped_refusal(
+    GlideError::Connection,
+    "Standalone connect failed - IoError: Received error for address `HOST:6379`: Connection refused (os error 111)",
+    Class::Refused
+)]
+#[case::timed_out(
+    GlideError::Request,
+    "Standalone connect failed - IoError: Received error for address `HOST:6379`: timed out\n",
+    Class::Timeout
+)]
+#[case::failed_lookup(
+    GlideError::Connection,
+    "Standalone connect failed - IoError: Received error for address `HOST:6379`: failed to lookup address information: Name or service not known",
+    Class::Dns
+)]
+fn the_classifier_is_not_steered_by_the_host_name(
+    #[case] kind: fn(String) -> GlideError,
+    #[case] text: &str,
+    #[case] want: Class,
+    #[values("tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass")] host: &str,
+) {
+    let err = kind(text.replace("HOST", host));
+    assert_eq!(semaffore_valkey::classify_check(&err), want);
+}
+
 /// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
 /// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
 /// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
 /// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
 #[rstest]
-#[case::a_refused_connection_to_tls_cache(
-    GlideError::Connection("Connection refused (os error 111) tls-cache:6379".to_owned()),
-    Class::Refused
-)]
-#[case::a_refused_connection_to_wrongpass(
-    GlideError::Connection("Connection refused (os error 111) wrongpass:6379".to_owned()),
-    Class::Refused
-)]
-#[case::a_wrapped_refusal_from_ssl_proxy(
-    GlideError::Connection("Standalone connect failed - IoError: Received error for address `ssl-proxy:6379`: Connection refused (os error 111)".to_owned()),
-    Class::Refused
-)]
-#[case::a_timed_out_connect_to_dns_01(
-    GlideError::Request("Standalone connect failed - IoError: Received error for address `dns-01:6379`: timed out\n".to_owned()),
-    Class::Timeout
-)]
-#[case::a_failed_lookup_of_noauth_db(
-    GlideError::Connection("Standalone connect failed - IoError: Received error for address `noauth-db:6379`: failed to lookup address information: Name or service not known".to_owned()),
-    Class::Dns
-)]
 #[case::wrongpass(
     GlideError::Request("WRONGPASS invalid username-password pair or user is disabled.".to_owned()),
     Class::Auth
@@ -502,6 +515,11 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
 )]
 #[case::tls_against_a_plaintext_server(
     Target::Plain,
+    ", tls: {enable: true}",
+    Check::Failed(Class::Timeout, "")
+)]
+#[case::tls_against_a_server_that_never_answers(
+    Target::Silent,
     ", tls: {enable: true}",
     Check::Failed(Class::Timeout, "")
 )]
