@@ -134,16 +134,8 @@ impl Bootstrap {
                 places,
             };
         };
-        // a connection whose settings are refused is still one the file declares
-        let declared: BTreeSet<&str> = tree
-            .as_ref()
-            .and_then(|tree| IgnoredKey::get(tree, "connections"))
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, _)| name.as_str())
-            .collect();
-        parsed.names = tree.as_ref().map(Names::of).unwrap_or_default();
+        let declared = declared_connections(tree.as_ref());
+        parsed.names = tree.as_ref().map_or_default(Names::of);
         let mut written = standing.unwrap_or_else(|| parsed.clone());
         written.names = parsed.names.clone();
         let together = written.together(overrides, &declared, &rule_places);
@@ -663,6 +655,16 @@ fn used_connections(root: &Value) -> Vec<&str> {
 
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
 /// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
+/// The connections that the file declares, one whose settings are refused too.
+fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
+    tree.and_then(|tree| IgnoredKey::get(tree, "connections"))
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, _)| name.as_str())
+        .collect()
+}
+
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
     ConfigError::collect(bad_names(root))
 }

@@ -543,16 +543,16 @@ const WHOLE_CASES: &[Whole] = &[
         ],
     },
     Whole {
-        name: "a connection name that holds a value after a colon is told without it",
+        name: "a connection name that holds a value after a colon is told by its place",
         files: &[(
             "bootstrap.yaml",
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"password:MARKER\": {type: valkey, addresses: ['h:1']}\n  \"token:MARKER\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: \"token:MARKER\", prefix: flagsets/}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connections.password: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
-            "error: bootstrap.yaml: connections.token: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
-            "warning: bootstrap.yaml: not checked: connections.password: the store is not dialled",
-            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, token); give each its folder with --connection-folder NAME=FOLDER",
+            "error: bootstrap.yaml: bootstrap file: connections.key 2 of the block (24 characters): name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
+            "error: bootstrap.yaml: connections.key 3 of the block (21 characters): name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
+            "warning: bootstrap.yaml: not checked: connections.key 2 of the block (24 characters): the store is not dialled",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, key 3 of the block (21 characters)); give each its folder with --connection-folder NAME=FOLDER",
         ],
     },
     Whole {

@@ -58,7 +58,6 @@ pub use flags::{
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
-pub(crate) use secretname::{Names, shown_chosen};
 pub use secretname::{looks_like_secret, shown_header_name, shown_key};
 pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
@@ -68,6 +67,7 @@ pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEn
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 use unicode_general_category::{GeneralCategory, get_general_category};
+use yaml_serde::Value;
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
@@ -133,4 +133,114 @@ pub fn shown_name(name: &str) -> String {
         .take(SHOWN)
         .flat_map(escaped)
         .collect()
+}
+
+/// The most characters of a name the owner chooses (a connection, an exporter) that is told.
+const CHOSEN: usize = 40;
+/// A run of hex digits this long is taken for key material.
+const HEX_RUN: usize = 16;
+
+/// As [`looks_like_secret`] for a name the owner chooses: dots and up to 40 characters are told.
+fn chosen_name_looks_like_secret(name: &str) -> bool {
+    !is_fixed(name) && !plain(name, CHOSEN, "_.-")
+}
+
+/// As [`shown_key`] for a name the owner chooses.
+fn shown_chosen(name: &str, position: Option<usize>) -> String {
+    if is_hidden(name) || !chosen_name_looks_like_secret(name) {
+        shown_name(name)
+    } else {
+        hidden("key", position, name)
+    }
+}
+
+/// The names of the connections and exporters in the order the file writes them: one that is not told is named by its
+/// place. No part of what a bootstrap file says: two files that differ only in the order are equal.
+#[derive(Debug, Clone, Default)]
+struct Names {
+    connections: Vec<String>,
+    exporters: Vec<String>,
+}
+
+impl PartialEq for Names {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Names {
+    fn of(root: &Value) -> Self {
+        let keys = |block: &str| {
+            root.get(block)
+                .and_then(Value::as_mapping)
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, _)| name.as_str().map(str::to_owned))
+                .collect()
+        };
+        Self {
+            connections: keys("connections"),
+            exporters: keys("exporters"),
+        }
+    }
+
+    fn connection(&self, name: &str) -> String {
+        shown_chosen(name, place(&self.connections, name))
+    }
+
+    fn exporter(&self, name: &str) -> String {
+        shown_chosen(name, place(&self.exporters, name))
+    }
+}
+
+fn place(names: &[String], name: &str) -> Option<usize> {
+    let at = names.iter().position(|one| one == name)?;
+    Some(at.saturating_add(1))
+}
+
+fn is_fixed(name: &str) -> bool {
+    name.is_empty() || name == "<<" || name == UNWRITTEN
+}
+
+fn plain(name: &str, most: usize, marks: &str) -> bool {
+    name.chars().count() <= most
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+        && !name
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|run| run.len() >= HEX_RUN)
+        && !has_uuid(name)
+}
+
+/// What stands for a name that is not told: `key 3 of the block (41 characters)`.
+fn hidden(what: &str, position: Option<usize>, name: &str) -> String {
+    let length = name.chars().count();
+    position.map_or_else(
+        || format!("a {what} ({length} characters)"),
+        |at| format!("{what} {at} of the block ({length} characters)"),
+    )
+}
+
+/// Whether `name` is already what [`hidden`] says of a key.
+fn is_hidden(name: &str) -> bool {
+    (name.starts_with("key ") || name.starts_with("a key ("))
+        && name.ends_with(" characters)")
+        && name.split([' ', '(', ')']).all(|word| {
+            ["", "a", "key", "of", "the", "block", "characters"].contains(&word)
+                || word.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Whether 36 characters of `name` are five groups of 8, 4, 4, 4 and 12 hex digits joined by `-`.
+fn has_uuid(name: &str) -> bool {
+    name.as_bytes().windows(36).any(|window| {
+        window.iter().enumerate().all(|(at, byte)| {
+            if [8, 13, 18, 23].contains(&at) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+    })
 }

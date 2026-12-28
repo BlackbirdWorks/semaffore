@@ -31,6 +31,10 @@ error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (
 warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
 ```
 
+## Key names that look like secrets
+
+An unknown or refused key is named in the start log, the refusal and the `check` output. A name that looks like a secret (an API key, a password or a URL typed where a name stands) is replaced by its place and length, such as `key 3 of the block (41 characters)`; count the keys of that mapping in the file to find it. An unknown key is shown only if it has at most 32 ASCII letters, digits, `_` or `-`, at least one letter (unless it has at most 4 characters), no run of 16 or more hex digits and no UUID shape; the merge key `<<` and an empty name are shown too. The name of a connection or an exporter may also use `.` and have up to 40 characters. An OTLP header name that fails the first rule is shown as `header 2 (41 characters)`, its place in the variable.
+
 ## Exit codes
 
 | Exit code | Meaning |

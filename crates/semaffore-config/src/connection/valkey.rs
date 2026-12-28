@@ -363,7 +363,7 @@ impl ValkeyConnection {
         .collect()
     }
 
-    pub(super) fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
+    pub(super) const fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
         (&self.client, &[])
     }
 }

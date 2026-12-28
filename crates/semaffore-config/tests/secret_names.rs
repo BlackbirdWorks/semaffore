@@ -1,6 +1,8 @@
 //! A key name that looks like a secret is told by its place and length, in the start refusal, the ignored keys and the
 //! findings of a check.
 
+#![cfg(test)]
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::*;
 use rstest::rstest;

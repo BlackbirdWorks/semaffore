@@ -220,7 +220,7 @@ impl Connection {
     }
 
     /// The `client` block, and the keys of it that are applied.
-    pub(crate) fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
+    pub(crate) const fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),
             Self::Valkey(valkey) => Some(valkey.client_block()),
