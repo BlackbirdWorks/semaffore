@@ -1,13 +1,15 @@
 //! The counter of the segment stores, as the exporter receives it.
 #![cfg(test)]
 
+pub mod common;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use semaffore_core::{BoxFuture, Command, Reply, Store, StoreError};
-use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_otel::RuntimeMetrics;
 
 /// A store that has refused this many lookups.
 struct Refused(u64);
@@ -38,16 +40,7 @@ impl Store for Refused {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
