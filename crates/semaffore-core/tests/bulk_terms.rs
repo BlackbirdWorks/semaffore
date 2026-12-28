@@ -5,15 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::{
-    Child, LookupSpec, Normalize, Segments, SegmentsHandle, Snapshot, default_key, evaluate_many_in,
-};
+use semaffore_config::Layout;
+use semaffore_core::{Child, Segments, SegmentsHandle, Snapshot, default_key, evaluate_many_in};
 use semaffore_eval::{Clock, Context, Queries, Reason};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
 
 const COUNT: usize = 300;
 
@@ -35,7 +32,7 @@ fn published() -> (Snapshot, Arc<Segments>) {
         let name = format!("s{at:03}");
         let key = default_key("", &name, Layout::Set);
         store.put_set(&key, &[if at % 2 == 0 { "alice" } else { "bob" }]);
-        segments.add_lookup(&name, lookup(key));
+        segments.add_lookup(&name, lookup_spec(key));
         let _ = writeln!(
             yaml,
             "f{at:03}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - {{query: 'targetingKey in segment(\"{name}\")', variation: on}}\n  defaultRule: {{variation: off}}"
@@ -43,25 +40,6 @@ fn published() -> (Snapshot, Arc<Segments>) {
     }
     let segments = Arc::new(segments);
     (set_of(&yaml, &segments), segments)
-}
-
-fn lookup(key: String) -> LookupSpec {
-    LookupSpec {
-        connection: "v".to_owned(),
-        layout: Layout::Set,
-        key,
-        missing: MissingKey::NotMember,
-        on_error: SegmentOnError::NotMember,
-        normalize: Normalize::None,
-        ttl: Duration::from_secs(30),
-        negative_ttl: Duration::from_secs(5),
-        max_entries: 10,
-        shards: 1,
-        hold: false,
-        meta_key: None,
-        version_key: None,
-        interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
-    }
 }
 
 fn set_of(yaml: &str, segments: &Arc<Segments>) -> Snapshot {
@@ -136,7 +114,7 @@ async fn a_disabled_flag_asks_no_segment(#[case] wanted: &[&str], #[case] member
     for name in ["live", "old", "new"] {
         let key = default_key("", name, Layout::Set);
         store.put_set(&key, &["alice"]);
-        segments.add_lookup(name, lookup(key));
+        segments.add_lookup(name, lookup_spec(key));
     }
     let segments = Arc::new(segments);
     let set = set_of(RETIRED, &segments).public().unwrap();

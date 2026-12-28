@@ -1,13 +1,12 @@
 //! The answers of a prefetch are the same below and above the size where they are kept by a scan (8).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::{LookupSpec, Normalize, Segments, Trace, default_key};
+use semaffore_config::Layout;
+use semaffore_core::{Segments, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
 use serde_json::Value;
 
 /// `count` segments; `alice` is a member of the even ones.
@@ -19,25 +18,7 @@ fn segments(count: usize) -> Segments {
         let name = format!("s{at}");
         let key = default_key("", &name, Layout::Set);
         store.put_set(&key, &[if at % 2 == 0 { "alice" } else { "bob" }]);
-        segments.add_lookup(
-            &name,
-            LookupSpec {
-                connection: "v".to_owned(),
-                layout: Layout::Set,
-                key,
-                missing: MissingKey::NotMember,
-                on_error: SegmentOnError::NotMember,
-                normalize: Normalize::None,
-                ttl: Duration::from_secs(30),
-                negative_ttl: Duration::from_secs(5),
-                max_entries: 10,
-                shards: 1,
-                hold: false,
-                meta_key: None,
-                version_key: None,
-                interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
-            },
-        );
+        segments.add_lookup(&name, lookup_spec(key));
     }
     segments
 }

@@ -17,9 +17,7 @@ use semaffore_core::{
     Store, Trace, run_holder_traced, run_meta_watch,
 };
 use semaffore_eval::Queries;
-use semaffore_testhelpers::{
-    ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, wait_until,
-};
+use semaffore_testhelpers::{ManualWaiter, MemoryStore, Passes, capture_logs, wait_until};
 use tokio::sync::watch;
 
 const LOOKUP: &str = "segments:\n  - {name: beta, connection: a, mode: lookup}\n";
@@ -33,13 +31,8 @@ fn setup(states: &ConnStates, store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: states.clone(),
-        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     }
 }
 
@@ -439,9 +432,9 @@ async fn a_failing_check_is_sent_once_a_second_and_told_once_for_each_segments_f
         })
         .collect();
     let watched = Watched::over(sets).await;
-    for seconds in [10, 20] {
+    for seconds in [10_usize, 20] {
         watched.ten_seconds().await;
-        assert_eq!(store.init_plans().len(), seconds * files_read);
+        assert_eq!(store.init_plans().len(), seconds.saturating_mul(files_read));
     }
     assert_eq!(log.lines_with(LINE), files_read);
     watched.end().await;

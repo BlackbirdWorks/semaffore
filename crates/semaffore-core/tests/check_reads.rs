@@ -86,7 +86,7 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
     let sources = BTreeMap::from([("control".to_owned(), held)]);
     let status = Arc::new(Status::new());
     let mut loader = Loader::new(cfg, sources, Arc::new(Registry::new()), status);
-    assert!(!loader.check().await.is_empty());
+    assert!(!loader.check().await.is_empty(), "the set file is refused");
     let reads = source
         .reads
         .lock()

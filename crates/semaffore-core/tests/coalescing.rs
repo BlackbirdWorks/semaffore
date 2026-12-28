@@ -9,12 +9,12 @@ use std::sync::atomic::Ordering;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, Class, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments,
-    Store, StoreError, TimerWaiter, Trace,
+    BoxFuture, CallBound, Class, Command, Prefetched, Reply, SegmentSetup, Segments, Store,
+    StoreError, TimerWaiter, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, SwitchStore};
+use semaffore_testhelpers::SwitchStore;
 use tokio::sync::Semaphore;
 
 /// No span: the calls of these rows are not traced.
@@ -35,13 +35,8 @@ fn gated() -> (Arc<SwitchStore>, Segments) {
     let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let definitions =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
@@ -146,13 +141,8 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
     let dynamic: Arc<dyn Store> = Arc::<HalfAnswering>::clone(&gate);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let yaml = "segments:\n  - {name: s, connection: c, mode: lookup, lru: {enabled: false, hold: false}}\n  - {name: t, connection: c, mode: lookup, onError: member, lru: {enabled: false, hold: false}}\n";
     let definitions =
@@ -197,13 +187,8 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
             ("hung".to_owned(), dynamic(&hung)),
             ("healthy".to_owned(), dynamic(&healthy)),
         ]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let yaml = "segments:\n  - {name: a, connection: hung, mode: lookup, lru: {hold: false}}\n  - {name: b, connection: healthy, mode: lookup, lru: {hold: false}}\n";
     let definitions =

@@ -62,13 +62,10 @@ fn rig_with(limit: usize, breaker: Option<BreakerTuning>) -> Rig {
             ("c".to_owned(), Arc::clone(&dynamic)),
             ("d".to_owned(), dynamic),
         ]),
-        prefixes: BTreeMap::new(),
         clock: ticker,
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
         states: states.clone(),
         call,
+        ..semaffore_testhelpers::segment_setup()
     };
     let segments = Rig::build(&setup);
     Rig {

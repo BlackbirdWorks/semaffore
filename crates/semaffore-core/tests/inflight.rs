@@ -101,14 +101,9 @@ fn rig_on(yaml: &str, clock: &Arc<ManualTicker>) -> (Arc<Segments>, Arc<MemorySt
     });
     let shared: Arc<dyn Store> = Arc::<Gated>::clone(&gated);
     let setup = SegmentSetup {
-        states: semaffore_core::ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();

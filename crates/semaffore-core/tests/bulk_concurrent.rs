@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, BreakerTuning, CallBound, Child, Command, ConnStates, FileId, FlagSetState,
-    LookupSpec, Normalize, Reply, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store,
-    StoreError, Ticker, Waiter, default_key, evaluate_many_in, evaluate_one_in,
+    BoxFuture, BreakerTuning, CallBound, Child, Command, FileId, FlagSetState, Reply, SegmentSetup,
+    Segments, SegmentsHandle, Snapshot, Store, StoreError, Ticker, Waiter, default_key,
+    evaluate_many_in, evaluate_one_in,
 };
 use semaffore_eval::{Clock, Context, Queries};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, lookup_spec};
 use tokio::sync::{Barrier, Semaphore};
 
 const SETS: [&str; 3] = ["a", "b", "c"];
@@ -79,25 +79,7 @@ fn set_over(name: &str, store: Arc<dyn Store>, call: CallBound) -> FlagSetState 
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
     segments.set_call_bound(call);
     segments.add_store("v", store);
-    segments.add_lookup(
-        &segment,
-        LookupSpec {
-            connection: "v".to_owned(),
-            layout: Layout::Set,
-            key,
-            missing: MissingKey::NotMember,
-            on_error: SegmentOnError::NotMember,
-            normalize: Normalize::None,
-            ttl: Duration::from_secs(30),
-            negative_ttl: Duration::from_secs(5),
-            max_entries: 10,
-            shards: 1,
-            hold: false,
-            meta_key: None,
-            version_key: None,
-            interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
-        },
-    );
+    segments.add_lookup(&segment, lookup_spec(key));
     asking(
         name,
         &format!("targetingKey in segment(\"{segment}\")"),
@@ -323,17 +305,13 @@ async fn sets_that_share_a_lookup_segment_wait_for_its_probe() {
     let shared: Arc<dyn Store> = Arc::<Once>::clone(&store);
     let clock: Arc<dyn Ticker> = Arc::<ManualTicker>::clone(&ticker);
     let setup = SegmentSetup {
-        states: ConnStates::default(),
         call: CallBound::default().with_breaker(Some(BreakerTuning::new(
             Some(1),
             Some(Duration::from_secs(1)),
         ))),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
         clock,
-        lru: None,
-        max_id: 0,
-        normalize: Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     };
     let body = semaffore_testhelpers::segments_file(
         "segments:\n  - {name: x, connection: v, mode: lookup, onError: notMember}\n",

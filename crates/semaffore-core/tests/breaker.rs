@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, ConnStates, SegmentSetup,
-    Store, TimerWaiter, Trace,
+    Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, SegmentSetup, Store,
+    TimerWaiter, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -199,13 +199,9 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(tuning),
+        ..semaffore_testhelpers::segment_setup()
     };
     let parsed =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
@@ -259,7 +255,7 @@ fn a_revived_breaker_probes_at_once_and_once(
     let got = (
         probe.is_some(),
         breaker.state(),
-        breaker.allow(second * 2).is_some(),
+        breaker.allow(Duration::from_secs(2)).is_some(),
     );
     assert_eq!(got, want);
 }
@@ -280,14 +276,10 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
         clock,
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
+        ..semaffore_testhelpers::segment_setup()
     };
     let segments = setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))

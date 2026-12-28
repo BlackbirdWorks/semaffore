@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, Class, Command, ConnStates, MetaRead, Reply, SegmentSetup, Store,
-    StoreError, Trace, Waiter,
+    BoxFuture, CallBound, Class, Command, MetaRead, Reply, SegmentSetup, Store, StoreError, Trace,
+    Waiter,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, SwitchStore};
+use semaffore_testhelpers::SwitchStore;
 
 /// A timer whose every wait is over at once; it records the delays asked of it.
 #[derive(Default)]
@@ -43,18 +43,12 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
     let timer = Arc::new(Over::default());
     let store: Arc<dyn Store> = Arc::new(SwitchStore::silent());
     let setup = SegmentSetup {
-        states: ConnStates::default(),
         call: CallBound::new(configured, Arc::<Over>::clone(&timer)),
         stores: BTreeMap::from([("a".to_owned(), store)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     };
     let yaml = format!(
-        "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {}, lru: {{hold: false}}}}\n",
-        on_error
+        "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {on_error}, lru: {{hold: false}}}}\n"
     );
     let segments = setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
@@ -72,7 +66,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
     assert_eq!(
         *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
         // the drop is a backstop: a store that keeps the bound itself has answered by then
-        [Duration::from_secs(seconds) + Duration::from_millis(100)]
+        [Duration::from_secs(seconds).saturating_add(Duration::from_millis(100))]
     );
 }
 
@@ -126,14 +120,8 @@ impl Store for Failing {
 async fn a_timeout_of_any_command_is_the_timeout_of_the_call(#[case] failures: [StoreError; 2]) {
     let store: Arc<dyn Store> = Arc::new(Failing(failures));
     let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), store)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..semaffore_testhelpers::segment_setup()
     };
     let yaml = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}}\n  - {name: t, connection: a, mode: lookup, lru: {hold: false}}\n";
     let segments = setup.build(

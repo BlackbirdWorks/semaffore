@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Bindings, BreakerTuning, CallBound, ConnStates, FileId, SegmentSetup, Segments, Store,
-    TimerWaiter, Trace, connection_counts,
+    Bindings, BreakerTuning, CallBound, FileId, SegmentSetup, Segments, Store, TimerWaiter, Trace,
+    connection_counts,
 };
 use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
@@ -41,13 +41,9 @@ impl Rig {
         let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-            prefixes: BTreeMap::new(),
             clock: Arc::<ManualTicker>::clone(&clock),
-            lru: None,
-            max_id: 0,
-            normalize: semaffore_core::Normalize::None,
-            states: ConnStates::default(),
             call: call(CallBound::new(None, Arc::new(TimerWaiter))),
+            ..semaffore_testhelpers::segment_setup()
         };
         Self {
             clock,
@@ -124,7 +120,8 @@ async fn a_segment_override_changes_the_breaker_of_that_segment_only(
     let mut got = [String::new(), String::new()];
     let mut now = 0;
     for at in TIMES {
-        rig.clock.advance(Duration::from_secs(at - now));
+        rig.clock
+            .advance(Duration::from_secs(at.saturating_sub(now)));
         now = at;
         for (name, seen) in ["s", "t"].into_iter().zip(&mut got) {
             seen.push(rig.ask(&segments, name).await);

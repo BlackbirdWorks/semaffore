@@ -12,24 +12,15 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
 use semaffore_rules::SegmentStatus;
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
 
 fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnError) -> LookupSpec {
     LookupSpec {
-        connection: "v".to_owned(),
         layout,
-        key: default_key("", name, layout),
         missing,
         on_error,
-        normalize: Normalize::None,
-        ttl: Duration::from_secs(30),
-        negative_ttl: Duration::from_secs(5),
-        max_entries: 10,
         shards: 16,
-        hold: false,
-        meta_key: None,
-        version_key: None,
-        interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
+        ..lookup_spec(default_key("", name, layout))
     }
 }
 
@@ -143,7 +134,7 @@ async fn cache_ttl_capacity_and_zero_calls(#[case] layout: Layout, #[case] name:
     assert_eq!(ask(&segments, name, "carol").await, NotMember);
     let before = store.calls();
     assert_eq!(ask(&segments, name, "alice").await, Member);
-    assert_eq!(store.calls(), before + 1);
+    assert_eq!(store.calls(), before.saturating_add(1));
 }
 
 #[rstest]

@@ -57,13 +57,10 @@ fn rig() -> Rig {
     states.time_lookups(Arc::<Timed>::clone(&timed));
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-        prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
         states: states.clone(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let definitions =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))

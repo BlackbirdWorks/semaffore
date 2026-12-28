@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_config::LruSettings;
-use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, TimerWaiter, Trace};
+use semaffore_core::{CallBound, SegmentSetup, Store, TimerWaiter, Trace};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::Member;
-use semaffore_testhelpers::{ManualTicker, SwitchStore};
+use semaffore_testhelpers::SwitchStore;
 
 const HUGE: i64 = 1_000_000_000_000_000;
 
@@ -40,16 +40,12 @@ async fn a_huge_cache_setting_is_not_allocated_up_front(
     });
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), store)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
         lru: bootstrap.map(|(entries, shards)| {
             let settings = serde_json::json!({"maxEntries": entries, "shards": shards});
             serde_json::from_value::<LruSettings>(settings).unwrap()
         }),
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
     };
     let segments = setup.build(&definitions);
     let got = segments
