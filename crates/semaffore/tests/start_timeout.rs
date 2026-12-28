@@ -146,7 +146,7 @@ fn line<'a>(text: &'a str, part: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {part}: {text}"))
 }
 
-/// The made-up marker, `marker-value`, base64 as the environment gives it.
+/// The made-up marker, base64 as the environment gives it.
 const MARKER_KEY: &str = "bWFya2VyLXZhbHVl";
 
 /// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line

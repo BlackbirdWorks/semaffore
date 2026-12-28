@@ -25,7 +25,7 @@ const DEFAULT: &str = "flags:\n  sources: [{connection: fs, key: flags.yaml}]\n 
 const SETS: &str = "flagSets: {jitter: 0, sources: [{connection: fs, prefix: sets/}]}\n";
 const REDIS: &str = "  r: {type: redis, addr: \"127.0.0.1:1\"}\n";
 
-// admin-one, set-one, set-two
+// The admin key and the two set keys, base64.
 const KEYS: [(&str, &str); 3] = [
     ("KEY_A", "YWRtaW4tb25l"),
     ("KEY_S", "c2V0LW9uZQ=="),

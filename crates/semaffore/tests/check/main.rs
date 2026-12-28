@@ -46,11 +46,11 @@ use tokio::sync::watch;
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
-/// `marker-key-zq81`
+/// The marker API key that no output may hold, base64.
 const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
-/// `key-of-a`
+/// The API key of set a, base64.
 const KEY_A_B64: &str = "a2V5LW9mLWE=";
-/// `key-of-b`
+/// The API key of set b, base64.
 const KEY_B_B64: &str = "a2V5LW9mLWI=";
 /// The words the start logs, which a check must say too.
 const DEFINED_TWICE: &str = "a segment name is defined twice";
@@ -68,6 +68,34 @@ fn decoded(key: &str) -> String {
 
 fn marker() -> String {
     decoded(MARKER_B64)
+}
+
+/// Set in the process that the panic row starts: it is the one that panics.
+const PANIC_CHILD: &str = "SEMAFFORE_CHECK_PANIC_CHILD";
+
+/// The row runs itself again: the hook writes to the standard error of the process, which a test cannot read of itself.
+#[test]
+fn a_panic_under_the_hook_of_the_program_tells_its_location_and_not_its_message() {
+    if std::env::var_os(PANIC_CHILD).is_some() {
+        semaffore::app::under_panic_hook(|| panic!("cannot use apiKeys {}", marker()));
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "a_panic_under_the_hook_of_the_program_tells_its_location_and_not_its_message",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(PANIC_CHILD, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8(child.stdout).unwrap();
+    let err = String::from_utf8(child.stderr).unwrap();
+    let location = err.contains("panic at ") && err.contains("main.rs:");
+    let marker_told = out.contains(&marker()) || err.contains(&marker());
+    assert_eq!(
+        (child.status.success(), location, marker_told),
+        (false, true, false)
+    );
 }
 
 struct Ran {

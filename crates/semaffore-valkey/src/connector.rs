@@ -246,7 +246,9 @@ impl Dial {
         // connect timeout
         let bound = match self.topology {
             Topology::Single => self.bound,
-            Topology::Cluster | Topology::Detect => self.bound.saturating_mul(3),
+            Topology::Cluster | Topology::Detect | Topology::DetectOrSingle => {
+                self.bound.saturating_mul(3)
+            }
         };
         tokio::time::timeout(
             bound,

@@ -2241,7 +2241,8 @@ fn refusals(server: &Server, command: &str) -> u64 {
 }
 
 /// A user with `SMISMEMBER` and without `SCARD` and `SSCAN` on a held lookup set: the check of the watcher passes and
-/// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered.
+/// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered,
+/// also after a round of the holder, whose refused `SCARD` is counted and ends it before any `SSCAN`.
 #[tokio::test]
 async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_intervals() {
     let server = Server::start("probe-acl-log").await;
@@ -2309,6 +2310,13 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
     assert_eq!(refusals(&server, "scard"), 1);
     assert_eq!(refusals(&server, "sscan"), 1);
     assert_eq!(log.lines_with("holding a lookup set in memory needs"), 1);
+    // one round of the holder: its count is refused, so no scan follows and no set is held
+    assert_eq!(
+        semaffore_testhelpers::refresh_held(&segments, None).await,
+        1
+    );
+    assert_eq!(refusals(&server, "scard"), 2);
+    assert_eq!(refusals(&server, "sscan"), 1);
     assert_eq!(
         state(&segments, "big", "alice").await.0,
         SegmentState::Member
@@ -5655,5 +5663,216 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
         assert_eq!(read, Ok(Some(all.clone())), "{tag}");
         // the next pass reads it whole
         assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
+    }
+}
+
+/// One primary that owns every slot, with `replicas` replicas: a cluster of one shard. The primary is first.
+async fn one_shard_cluster(tag: &str, replicas: usize) -> Vec<Server> {
+    let mut servers: Vec<Server> = Vec::new();
+    for i in 0..=replicas {
+        let mut last = String::new();
+        let mut started = None;
+        for _ in 0..START_TRIES {
+            let (port, bus) = (free_port(), free_port().to_string());
+            let tried = Server::try_start(
+                &format!("{tag}{i}"),
+                port,
+                &[
+                    "--cluster-enabled",
+                    "yes",
+                    "--cluster-announce-ip",
+                    "127.0.0.1",
+                    "--cluster-port",
+                    &bus,
+                    "--cluster-config-file",
+                    "/tmp/nodes.conf",
+                ],
+                &[],
+            )
+            .await;
+            match tried {
+                Ok(server) => {
+                    started = Some((server, bus));
+                    break;
+                }
+                Err(why) => last = why,
+            }
+        }
+        let (server, bus) = started.unwrap_or_else(|| panic!("{last}"));
+        if let Some(primary) = servers.first() {
+            let port = server.port.to_string();
+            primary.cli(&["CLUSTER", "MEET", "127.0.0.1", &port, &bus]);
+        } else {
+            server.cli(&["CLUSTER", "ADDSLOTSRANGE", "0", "16383"]);
+        }
+        servers.push(server);
+    }
+    let id = servers.first().unwrap().cli(&["CLUSTER", "MYID"]);
+    for replica in servers.iter().skip(1) {
+        let joined = wait_until(Duration::from_millis(100), async || {
+            replica.cli(&["CLUSTER", "REPLICATE", &id]) == "OK"
+        })
+        .await;
+        assert!(joined, "the replica did not join");
+    }
+    let ready = wait_until(Duration::from_millis(100), async || {
+        servers.iter().skip(1).all(|replica| {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("master_link_status:up")
+                && replica
+                    .cli(&["CLUSTER", "INFO"])
+                    .contains("cluster_state:ok")
+        })
+    })
+    .await;
+    assert!(ready, "cluster not ok");
+    let listed = wait_until(Duration::from_millis(100), async || {
+        servers.iter().all(|server| {
+            let slots = server.cli(&["CLUSTER", "SLOTS"]);
+            servers
+                .iter()
+                .all(|other| slots.lines().any(|line| line == other.port.to_string()))
+        })
+    })
+    .await;
+    assert!(listed, "not every node lists every replica");
+    servers
+}
+
+async fn wait_replicated_all(servers: &[Server], key: &str, count: &str) {
+    let done = wait_until(Duration::from_millis(100), async || {
+        servers
+            .iter()
+            .skip(1)
+            .all(|r| r.cli(&["-c", "SCARD", key]) == count)
+    })
+    .await;
+    assert!(done, "the replicas did not catch up");
+}
+
+/// The options of a library caller that wants replica reads. `cluster` is left unset: the server is asked.
+fn replica_reads() -> GlideOptions {
+    GlideOptions {
+        read_from: Some(glide_read_from()),
+        ..GlideOptions::default()
+    }
+}
+
+const WHOLE: usize = 5000;
+
+/// The set `key` of [`WHOLE`] members, written at `primary` and caught up on every other node that holds it.
+fn add_members(primary: &Server, key: &str) {
+    let members: Vec<String> = (0..WHOLE).map(|i| format!("m{i}")).collect();
+    let mut add = vec!["-c", "SADD", key];
+    add.extend(members.iter().map(String::as_str));
+    assert_eq!(primary.cli(&add), WHOLE.to_string());
+}
+
+/// With two replicas a cursor of one must not be sent to the other: the snapshot reads (`SSCAN`, `SCARD`, the
+/// version and the metadata) go to the primary, as semaphore's do (`isSnapshotCommand`); lookups use the replicas.
+#[tokio::test]
+async fn replica_reads_in_a_cluster_take_the_snapshot_reads_to_the_primary() {
+    let servers = one_shard_cluster("two", 2).await;
+    let primary = servers.first().unwrap();
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    add_members(primary, &key);
+    assert_eq!(primary.cli(&["SET", "ver", "7"]), "OK");
+    wait_replicated_all(&servers, &key, &WHOLE.to_string()).await;
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
+    let options = GlideOptions {
+        cluster: true,
+        ..replica_reads()
+    };
+    let store = connect(&nodes, "", &options).await;
+    assert!(store.wait_up(test_timeout()).await);
+    for attempt in 0..3 {
+        let got = store.members(&key).await.map(|m| m.map(|m| m.len()));
+        assert_eq!(got, Ok(Some(WHOLE)), "scan {attempt}");
+    }
+    assert_eq!(store.size(&key).await, Ok(Some(WHOLE)));
+    assert_eq!(store.version("ver").await, Ok(Some("v:7".to_owned())));
+    let replica_calls =
+        |command: &str| -> u64 { servers.iter().skip(1).map(|s| s.calls(command)).sum() };
+    for command in ["sscan", "scard", "get"] {
+        assert_eq!(replica_calls(command), 0, "{command} went to a replica");
+    }
+    let segments = segments(
+        Arc::clone(&store),
+        "segments:\n  - {name: big, connection: v, mode: lookup, lru: {enabled: false}}\n",
+    );
+    assert_eq!(
+        state(&segments, "big", "m1").await,
+        (SegmentState::Member, false)
+    );
+    assert!(replica_calls("smismember") > 0, "no lookup on a replica");
+}
+
+/// A cluster is found also when the caller asks for replica reads and does not say that it is one: snapshots and
+/// lookups of every shard are answered, and still are when a replica is gone.
+#[tokio::test]
+async fn replica_reads_find_the_cluster_and_outlast_a_replica() {
+    let servers = replicated_cluster("replica").await;
+    let first = servers.first().unwrap();
+    // one name in each shard's range of slots
+    let names = ["alpha", "bravo", "charlie", "delta"];
+    let keys = names.map(|n| default_key("", n, semaffore_config::Layout::Set));
+    let mut defs = String::from("segments:\n");
+    for (name, key) in names.iter().zip(&keys) {
+        add_members(first, key);
+        assert_eq!(
+            first.cli(&["-c", "SET", &format!("{{{name}}}:ver"), name]),
+            "OK"
+        );
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, lru: {{enabled: false}}}}"
+        )
+        .unwrap();
+    }
+    // every key is on the replica of its shard: the replicas together hold as many keys as the primaries
+    let synced = wait_until(Duration::from_millis(100), async || {
+        let keys_of = |role: &str| -> usize {
+            servers
+                .iter()
+                .filter(|s| s.cli(&["ROLE"]).starts_with(role))
+                .map(|s| s.cli(&["DBSIZE"]).parse::<usize>().unwrap())
+                .sum()
+        };
+        keys_of("slave") == keys_of("master")
+    })
+    .await;
+    assert!(synced, "the replicas did not catch up");
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
+    let store = connect(&nodes, "", &replica_reads()).await;
+    assert!(store.wait_up(test_timeout()).await);
+    let segments = segments(Arc::clone(&store), &defs);
+    let versions = names.map(|n| format!("{{{n}}}:ver"));
+    let want: Vec<_> = names.iter().map(|n| Some(format!("v:{n}"))).collect();
+    let replica = servers
+        .iter()
+        .find(|s| s.cli(&["ROLE"]).starts_with("slave"))
+        .unwrap();
+    for stopped in [false, true] {
+        if stopped {
+            replica.signal("stop");
+        }
+        let answered = wait_until(Duration::from_millis(200), async || {
+            let mut whole = true;
+            for (name, key) in names.iter().zip(&keys) {
+                whole &= store.members(key).await.map(|m| m.map(|m| m.len())) == Ok(Some(WHOLE));
+                whole &= state(&segments, name, "m1").await == (SegmentState::Member, false);
+            }
+            let watched = store.watch(&versions, &[]).await;
+            whole
+                && watched.is_ok_and(|w| {
+                    w.versions
+                        .into_iter()
+                        .map(Result::ok)
+                        .eq(want.iter().cloned().map(Some))
+                })
+        })
+        .await;
+        assert!(answered, "replica stopped: {stopped}");
     }
 }

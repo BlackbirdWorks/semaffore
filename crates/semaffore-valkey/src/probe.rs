@@ -121,7 +121,7 @@ impl ValkeyStore {
         }
         if !denied.is_empty() && !self.hold_warned.swap(true, Ordering::Relaxed) {
             let commands = denied.join(" and ");
-            tracing::warn!(connection = %self.name, commands, "the valkey user may not run a command that holding a lookup set in memory needs: no set is held, so lookups go to valkey (an answer is still cached for its ttl); grant +scard +sscan to the user or set lru.hold to false");
+            tracing::warn!(connection = %self.name, commands, "the valkey user may not run a command that holding a lookup set in memory needs: a set with members is not held, so its lookups go to valkey (an answer is still cached for its ttl; with +scard, an empty or missing set with missingKey notMember is held without sscan); grant +scard +sscan to the user or set lru.hold to false");
         }
     }
 

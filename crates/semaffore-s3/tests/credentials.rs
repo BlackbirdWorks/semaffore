@@ -12,11 +12,11 @@ use semaffore_config::{CredentialsKind, S3Connection};
 use semaffore_core::{Source, SourceError};
 use semaffore_s3::S3Source;
 
-/// `static-id`, `chain-id`, `issued-id`: the access key ids that tell the signers apart.
+/// The access key ids that tell the signers apart, base64.
 const STATIC_ID: &str = "c3RhdGljLWlk";
 const CHAIN_ID: &str = "Y2hhaW4taWQ=";
 const ISSUED_ID: &str = "aXNzdWVkLWlk";
-/// `signing-value`, `session-value`, `identity-value`, `external-value`.
+/// The secret values of the signing rows, base64.
 const SIGNING: &str = "c2lnbmluZy12YWx1ZQ==";
 const SESSION: &str = "c2Vzc2lvbi12YWx1ZQ==";
 const IDENTITY: &str = "aWRlbnRpdHktdmFsdWU=";

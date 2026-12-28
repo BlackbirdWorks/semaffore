@@ -590,9 +590,9 @@ fn decoded(key: &str) -> String {
     String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
 }
 
-// "key-one"
+// The first API key of the set, base64.
 const FIRST: &str = "a2V5LW9uZQ==";
-// "key-rotated-longer"
+// The key the set is rotated to, longer than the first, base64.
 const ROTATED: &str = "a2V5LXJvdGF0ZWQtbG9uZ2Vy";
 
 struct Rotation {
@@ -692,7 +692,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
         admin: Vec::new(),
     })
     .await;
-    // "key-one"
+    // the first API key
     let key = decoded("a2V5LW9uZQ==");
     write_file(
         relay.dir.path(),
