@@ -892,7 +892,15 @@ async fn folder_findings(
         wire::max_objects(bootstrap),
         &wire::span_entries(bootstrap).refused_headers,
     )
-    .with_declared_connections(bootstrap.connections.keys().cloned());
+    .with_declared_connections(
+        // those that are not read are declared all the same
+        bootstrap
+            .connections
+            .keys()
+            .map(String::as_str)
+            .chain(bootstrap.declared_names())
+            .map(str::to_owned),
+    );
     let mut found = loader.check().await;
     found.extend(
         status

@@ -258,6 +258,20 @@ impl Bootstrap {
         self.names.connection(name)
     }
 
+    /// The connection names the file writes that the schema accepts, of a connection that is not read too.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nconnections:\n  spare: 5\n  files: {type: file, path: .}\n";
+    /// let part = Bootstrap::check_rules(text, &Overrides::default()).part;
+    /// assert!(part.is_some_and(|part| part.declared_names().any(|name| name == "spare")));
+    /// ```
+    pub fn declared_names(&self) -> impl Iterator<Item = &str> {
+        let written = self.names.connections.iter().map(|(name, _)| &**name);
+        written.filter(|name| valid_name(name))
+    }
+
     /// The name of an exporter of this file, as a text tells it.
     ///
     /// ```

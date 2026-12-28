@@ -16,6 +16,14 @@ fn aliased_entries() -> (String, Option<String>) {
     (BOOTSTRAP.to_owned(), Some(set))
 }
 
+/// A flag set file that names one entry with a long `key` again and again, a faulty entry before each.
+fn aliased_between_faulty_entries() -> (String, Option<String>) {
+    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900_000));
+    let pairs = ", {key: [1]}, *e".repeat(80);
+    let set = format!("public: true\nflags: [{entry}{pairs}]\n");
+    (BOOTSTRAP.to_owned(), Some(set))
+}
+
 /// A `connections` block whose keys are one long name, again and again.
 fn aliased_connection_names() -> (String, Option<String>) {
     let head = format!(
@@ -30,6 +38,10 @@ fn aliased_connection_names() -> (String, Option<String>) {
 
 #[rstest]
 #[case::entries(aliased_entries(), "the document is too deep or too large")]
+#[case::between_faulty_entries(
+    aliased_between_faulty_entries(),
+    "the document is too deep or too large"
+)]
 #[case::connection_names(aliased_connection_names(), "the key is written twice")]
 fn check_ends_with_a_refusal_of_aliased_names(
     #[case] files: (String, Option<String>),

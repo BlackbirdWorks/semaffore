@@ -39,14 +39,13 @@ const ALIAS_RATIO_HIGH: usize = 4_000_000;
 /// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
 const ALIAS_MIN_COUNT: usize = 100;
 const ALIAS_MIN_DECODES: usize = 1_000;
-/// The bytes of the keys of all `client` blocks that are kept with their places, and how many mappings below a block
-/// are walked for them.
 /// The bytes of scalars that may be read through aliases. Each such read copies its text, and the alias ratio counts
 /// decodes, not bytes: a long text named by many aliases would be copied once for each.
 const MAX_ALIASED_BYTES: usize = 64 << 20;
 /// What [`NameReading`] may spend on one document: the nodes it steps over, and the bytes it copies.
 const MAX_NAME_VISITS: usize = ALIAS_RATIO_HIGH;
 const MAX_NAME_BYTES: usize = 1 << 20;
+/// How many mappings below a `client` block are walked for the places of their keys.
 const MAX_CLIENT_DEPTH: usize = 3;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;

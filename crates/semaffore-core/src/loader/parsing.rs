@@ -27,6 +27,7 @@ use semaffore_eval::Queries;
 use semaffore_eval::validate_flag_file;
 use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
@@ -266,19 +267,35 @@ fn set_file_problem(error: &ConfigError) -> String {
     )
 }
 
-impl super::Loader {
-    /// [`SetFile::tell_undeclared`] for every entry of `file`, read from `body`.
-    pub(super) fn tell_undeclared(&self, body: &[u8], file: &mut SetFile) {
-        let Some(text) = crate::text::document(body) else {
-            return;
-        };
-        let flags = file.flags.iter_mut().enumerate();
-        let segments = file.segments.iter_mut().enumerate();
-        let entries = flags
-            .map(|(at, entry)| ("flags", at, entry))
-            .chain(segments.map(|(at, entry)| ("segments", at, entry)));
-        SetFile::tell_undeclared(&text, entries, |name| self.declares(name));
+/// [`SetFile::tell_undeclared`] for every entry of `file`, read from `body`.
+pub(super) fn tell_undeclared(body: &[u8], file: &mut SetFile, declared: impl Fn(&str) -> bool) {
+    let Some(text) = crate::text::document(body) else {
+        return;
+    };
+    let flags = file.flags.iter_mut().enumerate();
+    let segments = file.segments.iter_mut().enumerate();
+    let entries = flags
+        .map(|(at, entry)| ("flags", at, entry))
+        .chain(segments.map(|(at, entry)| ("segments", at, entry)));
+    SetFile::tell_undeclared(&text, entries, declared);
+}
+
+/// [`parse_set`], the connections that `declared` lacks told by place. A second read of the text may be needed for
+/// that, so it is done here too, off the async workers.
+pub(super) fn parse_set_told(
+    object: Object,
+    key: &str,
+    declared: &BTreeSet<String>,
+) -> (Object, SetParsed) {
+    let (object, (mut parsed, mut claims_only)) = parse_set(object, key);
+    let known = |name: &str| declared.contains(name);
+    if let Ok(file) = &mut parsed {
+        tell_undeclared(&object.body, file, known);
     }
+    if let Some(file) = &mut claims_only {
+        tell_undeclared(&object.body, Arc::make_mut(file), known);
+    }
+    (object, (parsed, claims_only))
 }
 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

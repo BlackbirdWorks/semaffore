@@ -22,7 +22,7 @@ use super::history::ReadEnd;
 use super::label;
 use super::parse_of;
 use super::parsing::parse_flags;
-use super::parsing::parse_set;
+use super::parsing::parse_set_told;
 use super::problems::ProblemKind;
 use super::problems::invalid;
 use super::set_file::CachedSetFile;
@@ -317,16 +317,11 @@ impl Loader {
         let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
-        let (object, (mut parsed, mut claims_only)) = self
+        let declared = self.declared_names();
+        let (object, (parsed, claims_only)) = self
             .set_parsing
-            .run(parse_of, move || parse_set(object, &key))
+            .run(parse_of, move || parse_set_told(object, &key, &declared))
             .await;
-        if let Ok(file) = &mut parsed {
-            self.tell_undeclared(&object.body, file);
-        }
-        if let Some(file) = &mut claims_only {
-            self.tell_undeclared(&object.body, Arc::make_mut(file));
-        }
         // only now: a pass dropped while the parse runs keeps the reason
         self.objects.accept_set(&id);
         match parsed {

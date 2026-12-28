@@ -1308,6 +1308,13 @@ impl Loader {
             || self.cfg.unusable.contains_key(name)
     }
 
+    /// Every name that [`Self::declares`], to hand to a blocking thread.
+    fn declared_names(&self) -> BTreeSet<String> {
+        let declared = self.connections_declared.iter();
+        let used = self.sources.keys().chain(self.cfg.unusable.keys());
+        declared.chain(used).cloned().collect()
+    }
+
     /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.
     #[must_use]
     pub fn with_max_objects(mut self, max: Option<usize>) -> Self {

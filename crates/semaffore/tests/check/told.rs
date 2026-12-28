@@ -559,3 +559,60 @@ fn a_set_name_from_the_file_name_is_escaped(#[case] stem: &str, #[case] told: &s
     let wanted = format!("the flag set name {told} does not match");
     assert!(ran.err.contains(&wanted), "{}", ran.err);
 }
+
+/// A connection that the file declares and that is not read is declared all the same: a set file may name it.
+#[test]
+fn check_tells_a_declared_connection_that_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = BOOTSTRAP.replacen("flagSets:\n", "  spare: 5\nflagSets:\n", 1);
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let set = "public: true\nflags:\n  - {connection: spare, key: flags/a.yaml}\n";
+    write_file(dir.path(), "flagsets/a.yaml", set);
+    let root = dir.path().to_str().unwrap();
+    let boot = format!("{root}/bootstrap.yaml");
+    let ran = run(&[&boot, "--connection-folder", &format!("control={root}")]);
+    assert!(
+        ran.err.contains("connection \"spare\"") && !ran.err.contains("<name on line"),
+        "{}",
+        ran.err
+    );
+}
+
+/// A JSON text has no lines, so no refused name has a place: two of them stay two connections.
+#[test]
+fn check_keeps_apart_two_refused_names_of_a_json_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"{"version": 2,
+        "connections": {"a b": {"type": "file", "path": "."}, "c d": {"type": "file", "path": "."}},
+        "flagSets": {"sources": [{"connection": "a b", "prefix": "one/"}, {"connection": "c d", "prefix": "two/"}]}}"#;
+    write_file(dir.path(), "bootstrap.json", text);
+    write_file(dir.path(), "a/one/first.yaml", "public: maybe\n");
+    write_file(dir.path(), "c/two/second.yaml", "public: maybe\n");
+    let root = dir.path().display().to_string();
+    let ran = run(&[
+        &format!("{root}/bootstrap.json"),
+        "--connection-folder",
+        &format!("a b={root}/a"),
+        "--connection-folder",
+        &format!("c d={root}/c"),
+    ]);
+    assert!(
+        ran.err.contains("first.yaml") && ran.err.contains("second.yaml"),
+        "{}",
+        ran.err
+    );
+}
+
+/// A bootstrap file in the JSON form has places too: an undeclared connection is told by its place and key path.
+#[test]
+fn check_tells_the_place_of_an_undeclared_connection_of_a_json_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"{"version": 2, "connections": {"control": {"type": "file", "path": "."}},
+        "flagSets": {"sources": [{"connection": "control"}, {"connection": "nowhere", "prefix": "a/"}]}}"#;
+    write_file(dir.path(), "bootstrap.json", text);
+    let root = dir.path().display().to_string();
+    let ran = run(&[&format!("{root}/bootstrap.json")]);
+    let told = "\"<name on line 2 column 76>\" is not a connection of the file (flagSets.sources[1].connection, line 2)";
+    assert!(ran.err.contains(told), "{}", ran.err);
+}

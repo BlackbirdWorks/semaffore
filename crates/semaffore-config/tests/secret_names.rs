@@ -6,7 +6,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::*;
 use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
+use semaffore_config::{Bootstrap, Overrides, Place, SetFile, SoundEntry, Told, valid_name};
 
 // Secret-looking names are kept encoded.
 const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
@@ -137,4 +137,16 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
     let told: Vec<_> = set.flags.into_iter().map(|one| one.connection).collect();
     let want = [3, 5].map(|line| Some(Told::at(Place::At(line, 31)).to_string()));
     assert_eq!(told, want);
+}
+
+/// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
+#[test]
+fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
+    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900_000));
+    let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(80));
+    let [flags, _] = SetFile::sound_entries(&text);
+    let long = |one: &&SoundEntry| one.entry.key.as_ref().is_some_and(|key| key.len() > 1);
+    let kept = flags.iter().filter(long).count();
+    // the written entry and, of the 80 aliases, those that fit into 64 MiB
+    assert!(kept <= 75, "{kept}");
 }

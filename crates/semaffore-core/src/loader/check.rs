@@ -12,6 +12,7 @@ use semaffore_config::{
 };
 use semaffore_eval::{FindingKind, every_flag_fault};
 
+use super::parsing::tell_undeclared;
 use super::{
     EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
     Problem, ProblemKind, REJECTED_DEFINITIONS, SetFault, UNDEFINED_SEGMENT, entry_rules, fetch,
@@ -561,7 +562,7 @@ impl Loader {
             }
         };
         if let Some(mut fields) = fields {
-            self.tell_undeclared(text.as_bytes(), &mut fields);
+            tell_undeclared(text.as_bytes(), &mut fields, |name| self.declares(name));
             // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
             if fields.flags.is_empty() && !unread_flags {
                 ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));

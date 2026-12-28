@@ -95,6 +95,8 @@ struct Reading<'t> {
     lost: Vec<String>,
     places: BTreeMap<String, Vec<usize>>,
     probes: usize,
+    /// The text that was copied before this reading ([`Tree::copy`]): each decode starts from it.
+    copied: usize,
     /// The most probes, from the size of the file as it was written: the reading adds nodes of its own.
     bound: usize,
     cut: bool,
@@ -180,7 +182,10 @@ pub(in crate::flags) fn fields_of<T: de::DeserializeOwned>(
 ) -> Fields<T> {
     // the alias budget of the file is not given anew to each part
     let spent = (tree.decodes.get(), tree.aliased.get());
+    let copied = tree.copied.get();
     let mut reading = Reading::new(tree, part.id);
+    // what the value that is kept copies stays counted
+    reading.copied = copied;
     let value = reading.run::<T>();
     let (places, lost) = (reading.places, reading.lost);
     tree.decodes.set(spent.0);
@@ -248,6 +253,7 @@ impl<'t> Reading<'t> {
             lost: Vec::new(),
             places: BTreeMap::new(),
             probes: 0,
+            copied: 0,
             cut: false,
             stand_in: false,
             merged: BTreeSet::new(),
@@ -267,6 +273,7 @@ impl<'t> Reading<'t> {
         let mut undo: Vec<(Id, Node)> = Vec::new();
         loop {
             self.tree.reset();
+            self.tree.copied.set(self.copied);
             let at = self.tree.places.get(self.root).copied().unwrap_or_default();
             let error = match T::deserialize(self.tree.reader(self.root)) {
                 Ok(value) => {
