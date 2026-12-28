@@ -19,6 +19,7 @@ thiserror.workspace = true
 # names a golden seed after its rule
 sha2.workspace = true
 proptest.workspace = true
+rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 
 [lints]
