@@ -1,5 +1,6 @@
 //! A handler that panics is answered with 500 under the headers of the main port, and the service keeps serving.
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Ready, ready};
@@ -249,48 +250,35 @@ impl Tracer for Events {
     }
 }
 
+/// `event`: the text of the one exception event, when the handler panics.
+#[rstest]
+#[case::a_handler_that_panics(true, Some("panic recovered in a request handler"))]
+#[case::a_handler_that_answers(false, None)]
 #[tokio::test]
-async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text() {
-    struct Case {
-        name: &'static str,
-        panics: bool,
-        want: Vec<(String, String)>,
-    }
-    let cases = [
-        Case {
-            name: "a handler that panics",
-            panics: true,
-            want: vec![(
-                "panic".to_owned(),
-                "panic recovered in a request handler".to_owned(),
-            )],
-        },
-        Case {
-            name: "a handler that answers",
-            panics: false,
-            want: Vec::new(),
-        },
-    ];
-    for case in cases {
-        let events = Events::default();
-        let panics = case.panics;
-        let inner = service_fn(move |_request: Request| async move {
-            if panics {
-                resume_unwind(Box::new("panic text with a marker"));
-            }
-            Ok::<Response, Infallible>(Response::new(Body::empty()))
-        });
-        let mut service = Traced::new(
-            MainService::keyed(inner, &state()),
-            Arc::new(events.clone()),
-        );
-        answer(&mut service, "marker").await;
-        assert_eq!(*events.0.lock().unwrap(), case.want, "{}", case.name);
-        let told = events.1.lock().unwrap().clone();
-        assert!(
-            !told.iter().any(|text| text.contains("panic text")),
-            "{}: {told:?}",
-            case.name
-        );
-    }
+async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text(
+    #[case] panics: bool,
+    #[case] event: Option<&str>,
+) {
+    let want: Vec<_> = event
+        .map(|text| ("panic".to_owned(), text.to_owned()))
+        .into_iter()
+        .collect();
+    let events = Events::default();
+    let inner = service_fn(move |_request: Request| async move {
+        if panics {
+            resume_unwind(Box::new("panic text with a marker"));
+        }
+        Ok::<Response, Infallible>(Response::new(Body::empty()))
+    });
+    let mut service = Traced::new(
+        MainService::keyed(inner, &state()),
+        Arc::new(events.clone()),
+    );
+    answer(&mut service, "marker").await;
+    assert_eq!(*events.0.lock().unwrap(), want);
+    let told = events.1.lock().unwrap().clone();
+    assert!(
+        !told.iter().any(|text| text.contains("panic text")),
+        "{told:?}"
+    );
 }
