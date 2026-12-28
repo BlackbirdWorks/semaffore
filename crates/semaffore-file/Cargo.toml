@@ -28,5 +28,6 @@ workspace = true
 [dev-dependencies]
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 proptest.workspace = true
+rstest.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

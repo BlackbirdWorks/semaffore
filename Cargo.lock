@@ -3626,6 +3626,7 @@ dependencies = [
  "jiff",
  "libc",
  "proptest",
+ "rstest",
  "semaffore-config",
  "semaffore-core",
  "semaffore-testhelpers",
