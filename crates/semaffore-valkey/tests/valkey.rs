@@ -255,6 +255,7 @@ impl Server {
 }
 
 async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> Arc<ValkeyStore> {
+    install_logs();
     let list = addresses
         .iter()
         .map(|a| format!("\"{a}\""))
@@ -547,6 +548,7 @@ async fn connect_timed(
     extra: &str,
     options: &GlideOptions,
 ) -> Arc<ValkeyStore> {
+    install_logs();
     let list = addresses
         .iter()
         .map(|a| format!("\"{a}\""))
