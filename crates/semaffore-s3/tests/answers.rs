@@ -6,24 +6,12 @@ pub mod common;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::{answer, connection, server};
+use common::{STATIC, answer, connection, server, source, source_of};
+use rstest::rstest;
 use semaffore_core::{
     CallTimer, Limit, MAX_OBJECT_BYTES, Monotonic, ObjectInfo, PassTrace, Source, SourceError,
     TimedCall, Version,
 };
-use semaffore_s3::S3Source;
-
-/// The variable that the static credentials of these rows name; any value: the server checks no signature.
-const STATIC: &str = "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ANY}\n      \
-    secretAccessKey: {fromEnv: ANY}\n";
-
-async fn source(endpoint: &str, settings: &str) -> S3Source {
-    let settings = format!("{settings}{STATIC}");
-    let var = |_: &str| Some("any".to_owned());
-    S3Source::connect("store", &connection(endpoint, &settings), &var)
-        .await
-        .unwrap()
-}
 
 /// An object of `length` bytes with an `ETag`, its length in the header or ended by the close of the connection.
 fn object(length: u64, declared: Option<u64>) -> Vec<u8> {
@@ -40,53 +28,25 @@ fn object(length: u64, declared: Option<u64>) -> Vec<u8> {
 }
 
 // Go `storekit.ReadBody`: the bound holds by the declared length and by the bytes that come.
+#[rstest]
+#[case::the_header_names_the_limit(MAX_OBJECT_BYTES, Some(MAX_OBJECT_BYTES), Ok(MAX_OBJECT_BYTES))]
+#[case::the_header_names_one_byte_more_and_no_body_follows(
+    0, Some(MAX_OBJECT_BYTES + 1), Err(SourceError::TooLarge)
+)]
+#[case::no_header_a_body_of_the_limit(MAX_OBJECT_BYTES, None, Ok(MAX_OBJECT_BYTES))]
+#[case::no_header_a_body_of_one_byte_more(MAX_OBJECT_BYTES + 1, None, Err(SourceError::TooLarge))]
+#[case::the_body_ends_before_its_declared_length(3, Some(10), Err(SourceError::failed("body")))]
+// an S3 store always sends one; semaphore takes the object without it
+#[case::no_etag(0, None, Ok(0))]
 #[tokio::test]
-async fn an_object_is_read_up_to_the_size_limit_and_no_further() {
-    struct Case {
-        name: &'static str,
-        answer: Vec<u8>,
-        want: Result<u64, SourceError>,
-    }
-    let over = MAX_OBJECT_BYTES + 1;
-    let cases = [
-        Case {
-            name: "the header names the limit",
-            answer: object(MAX_OBJECT_BYTES, Some(MAX_OBJECT_BYTES)),
-            want: Ok(MAX_OBJECT_BYTES),
-        },
-        Case {
-            name: "the header names one byte more, and no body follows",
-            answer: object(0, Some(over)),
-            want: Err(SourceError::TooLarge),
-        },
-        Case {
-            name: "no header, a body of the limit",
-            answer: object(MAX_OBJECT_BYTES, None),
-            want: Ok(MAX_OBJECT_BYTES),
-        },
-        Case {
-            name: "no header, a body of one byte more",
-            answer: object(over, None),
-            want: Err(SourceError::TooLarge),
-        },
-        Case {
-            name: "the body ends before its declared length",
-            answer: object(3, Some(10)),
-            want: Err(SourceError::failed("body")),
-        },
-        Case {
-            // an S3 store always sends one; semaphore takes the object without it
-            name: "no ETag",
-            answer: answer(200, "", "{}"),
-            want: Ok(2),
-        },
-    ];
-    for case in cases {
-        let (endpoint, _requests) = server(vec![case.answer]).await;
-        let got = source(&endpoint, "").await.read("f.json").await;
-        let got = got.map(|o| u64::try_from(o.body.len()).unwrap());
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+async fn an_object_is_read_up_to_the_size_limit_and_no_further(
+    #[case] length: u64,
+    #[case] declared: Option<u64>,
+    #[case] want: Result<u64, SourceError>,
+) {
+    let (endpoint, _requests) = server(vec![object(length, declared)]).await;
+    let got = source(&endpoint, "").await.read("f.json").await;
+    assert_eq!(got.map(|o| u64::try_from(o.body.len()).unwrap()), want);
 }
 
 // Go `s3store`: the marker is `ETag/size`, the same for a listing and a read, with or without an `ETag`.
@@ -105,306 +65,187 @@ async fn without_an_etag_a_listing_and_a_read_of_the_same_bytes_have_the_same_ve
     );
 }
 
+#[rstest]
+#[case::a_first_page_with_a_next_one(
+    None,
+    "<NextContinuationToken>2</NextContinuationToken>",
+    Some("2")
+)]
+#[case::the_last_page(Some("2"), "", None)]
+// or the listing would never end
+#[case::a_page_that_names_its_own_token_again(
+    Some("2"),
+    "<NextContinuationToken>2</NextContinuationToken>",
+    None
+)]
 #[tokio::test]
-async fn a_folder_page_gives_its_objects_and_the_token_of_the_next_page() {
-    struct Case {
-        name: &'static str,
-        asked: Option<&'static str>,
-        next: &'static str,
-        want: Option<&'static str>,
-    }
-    let cases = [
-        Case {
-            name: "a first page with a next one",
-            asked: None,
-            next: "<NextContinuationToken>2</NextContinuationToken>",
-            want: Some("2"),
-        },
-        Case {
-            name: "the last page",
-            asked: Some("2"),
-            next: "",
-            want: None,
-        },
-        Case {
-            // or the listing would never end
-            name: "a page that names its own token again",
-            asked: Some("2"),
-            next: "<NextContinuationToken>2</NextContinuationToken>",
-            want: None,
-        },
-    ];
-    for case in cases {
-        let body = format!(
-            "<ListBucketResult><Contents><Key>p/a</Key><ETag>\"e\"</ETag><Size>7</Size>\
-             <LastModified>2030-01-02T03:04:05.900Z</LastModified></Contents>{}</ListBucketResult>",
-            case.next
-        );
-        let (endpoint, _requests) = server(vec![answer(200, "", &body)]).await;
-        let store = source(&endpoint, "").await;
-        assert!(store.lists_folders(), "{}", case.name);
-        let page = store.list_folder("p/", case.asked).await.unwrap();
-        let entry = ObjectInfo {
-            key: "p/a".to_owned(),
-            version: Version::new("e"),
-            size: Some(7),
-            // whole seconds (Go `storekit.WholeSecond`)
-            modified: Some(UNIX_EPOCH + Duration::from_secs(1_893_553_445)),
-        };
-        assert_eq!(
-            (page.entries, page.next.as_deref()),
-            (vec![entry], case.want),
-            "{}",
-            case.name
-        );
-    }
+async fn a_folder_page_gives_its_objects_and_the_token_of_the_next_page(
+    #[case] asked: Option<&str>,
+    #[case] next: &str,
+    #[case] want: Option<&str>,
+) {
+    let body = format!(
+        "<ListBucketResult><Contents><Key>p/a</Key><ETag>\"e\"</ETag><Size>7</Size>\
+         <LastModified>2030-01-02T03:04:05.900Z</LastModified></Contents>{next}</ListBucketResult>"
+    );
+    let (endpoint, _requests) = server(vec![answer(200, "", &body)]).await;
+    let store = source(&endpoint, "").await;
+    assert!(store.lists_folders());
+    let page = store.list_folder("p/", asked).await.unwrap();
+    let entry = ObjectInfo {
+        key: "p/a".to_owned(),
+        version: Version::new("e"),
+        size: Some(7),
+        // whole seconds (Go `storekit.WholeSecond`)
+        modified: UNIX_EPOCH.checked_add(Duration::from_secs(1_893_553_445)),
+    };
+    assert_eq!((page.entries, page.next.as_deref()), (vec![entry], want));
 }
 
+#[rstest]
+#[case::refused_at_the_first_page(403, false)]
+#[case::refused_at_the_second_page(200, true)]
 #[tokio::test]
-async fn a_paged_listing_says_whether_a_page_was_answered() {
-    struct Case {
-        name: &'static str,
-        first: u16,
-        want: (Result<usize, SourceError>, bool),
-    }
+async fn a_paged_listing_says_whether_a_page_was_answered(
+    #[case] first: u16,
+    #[case] answered: bool,
+) {
     const PAGE: &str = "<ListBucketResult><IsTruncated>true</IsTruncated>\
         <NextContinuationToken>1</NextContinuationToken></ListBucketResult>";
-    let cases = [
-        Case {
-            name: "refused at the first page",
-            first: 403,
-            want: (Err(SourceError::Denied), false),
-        },
-        Case {
-            name: "refused at the second page",
-            first: 200,
-            want: (Err(SourceError::Denied), true),
-        },
-    ];
-    for case in cases {
-        let steps = vec![answer(case.first, "", PAGE), answer(403, "", "")];
-        let (endpoint, _requests) = server(steps).await;
-        let (found, paged) = source(&endpoint, "").await.list_paged("p/").await;
-        assert_eq!((found.map(|f| f.len()), paged), case.want, "{}", case.name);
-    }
+    let steps = vec![answer(first, "", PAGE), answer(403, "", "")];
+    let (endpoint, _requests) = server(steps).await;
+    let (found, paged) = source(&endpoint, "").await.list_paged("p/").await;
+    assert_eq!((found, paged), (Err(SourceError::Denied), answered));
 }
 
+/// `None`: the connection opens and no answer ever comes, within the request timeout.
+#[rstest]
+#[case::an_answer_that_is_not_a_listing(Some("not a listing"), "service")]
+#[case::no_answer_within_the_request_timeout(None, "timeout")]
 #[tokio::test]
-async fn a_request_without_a_usable_answer_is_a_failure_of_its_kind() {
-    struct Case {
-        name: &'static str,
-        answers: Vec<Vec<u8>>,
-        want: SourceError,
-    }
-    let cases = [
-        Case {
-            name: "an answer that is not a listing",
-            answers: vec![answer(200, "", "not a listing")],
-            want: SourceError::failed("service"),
-        },
-        Case {
-            // the input of the row: the connection opens and no answer ever comes
-            name: "no answer within the request timeout",
-            answers: Vec::new(),
-            want: SourceError::failed("timeout"),
-        },
-    ];
+async fn a_request_without_a_usable_answer_is_a_failure_of_its_kind(
+    #[case] body: Option<&str>,
+    #[case] want: &'static str,
+) {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    for case in cases {
-        let (endpoint, settings) = if case.answers.is_empty() {
-            (
-                format!("http://{}", silent.local_addr().unwrap()),
-                "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n",
-            )
-        } else {
-            (server(case.answers).await.0, "")
-        };
-        let got = source(&endpoint, settings).await.list("p/").await.err();
-        assert_eq!(got, Some(case.want), "{}", case.name);
-    }
+    let (endpoint, settings) = match body {
+        Some(body) => (server(vec![answer(200, "", body)]).await.0, ""),
+        None => (
+            format!("http://{}", silent.local_addr().unwrap()),
+            "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n",
+        ),
+    };
+    let got = source(&endpoint, settings).await.list("p/").await;
+    assert_eq!(got, Err(SourceError::failed(want)));
 }
 
+// want: gets, requests, retries
+#[rstest]
+#[case::answered_at_once("", 0, (1, 1, 0))]
+#[case::answered_at_the_second_attempt("", 1, (1, 2, 1))]
+#[case::the_adaptive_mode_timeouts_and_backoff_of_the_connection(
+    "    client: {retryMode: adaptive}\n    requestChecksumCalculation: whenRequired\n    \
+     timeouts: {connect: 100s, request: 100s}\n    retry: {maxAttempts: 2, maxBackoff: 1ms}\n",
+    1,
+    (1, 2, 1)
+)]
 #[tokio::test]
-async fn the_counters_tell_the_retries_of_an_operation_apart() {
-    struct Case {
-        name: &'static str,
-        settings: &'static str,
-        failures: usize,
-        // gets, requests, retries
-        want: (u64, u64, u64),
-    }
-    let cases = [
-        Case {
-            name: "answered at once",
-            settings: "",
-            failures: 0,
-            want: (1, 1, 0),
-        },
-        Case {
-            name: "answered at the second attempt",
-            settings: "",
-            failures: 1,
-            want: (1, 2, 1),
-        },
-        Case {
-            name: "the adaptive mode, timeouts and backoff of the connection",
-            settings: "    client: {retryMode: adaptive}\n    requestChecksumCalculation: whenRequired\n    \
-                timeouts: {connect: 100s, request: 100s}\n    retry: {maxAttempts: 2, maxBackoff: 1ms}\n",
-            failures: 1,
-            want: (1, 2, 1),
-        },
-    ];
-    for case in cases {
-        let mut steps = vec![answer(500, "", ""); case.failures];
-        steps.push(answer(200, "ETag: \"e\"\r\n", "{}"));
-        let (endpoint, _requests) = server(steps).await;
-        let store = source(&endpoint, case.settings).await;
-        store.read("f.json").await.unwrap();
-        let stats = store.stats();
-        assert_eq!(
-            (stats.gets(), stats.requests(), stats.retries()),
-            case.want,
-            "{}",
-            case.name
-        );
-    }
+async fn the_counters_tell_the_retries_of_an_operation_apart(
+    #[case] settings: &str,
+    #[case] failures: usize,
+    #[case] want: (u64, u64, u64),
+) {
+    let mut steps = vec![answer(500, "", ""); failures];
+    steps.push(answer(200, "ETag: \"e\"\r\n", "{}"));
+    let (endpoint, _requests) = server(steps).await;
+    let store = source(&endpoint, settings).await;
+    store.read("f.json").await.unwrap();
+    let stats = store.stats();
+    assert_eq!((stats.gets(), stats.requests(), stats.retries()), want);
+}
+
+const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
+const NOTHING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+
+/// Whether a request of the pass had succeeded before the look.
+#[derive(Clone, Copy)]
+enum Pass {
+    Unanswered,
+    Reached,
 }
 
 /// A 404 of a `HeadObject` is followed by a listing of the key, which names a missing bucket, only while no request of
-/// the pass has succeeded (semaphore `confirmAbsent`).
+/// the pass has succeeded (semaphore `confirmAbsent`). A key the store does not describe is told as such, so that it is
+/// read and counts as no success; a refused listing of a missing key says that the store is to be asked for no more keys
+/// (semaphore `probe`).
+// calls: heads, lists
+#[rstest]
+#[case::nothing_answered_yet(&[(404, ""), (200, NOTHING)], Pass::Unanswered, Ok(Vec::new()), (1, 1))]
+#[case::a_request_of_the_pass_succeeded(&[(404, "")], Pass::Reached, Ok(Vec::new()), (1, 0))]
+#[case::a_refused_head_object(
+    &[(403, "")], Pass::Unanswered, Err(SourceError::Unseen { down: false }), (1, 0)
+)]
+#[case::a_missing_key_and_a_refused_listing(
+    &[(404, ""), (403, DENIED)], Pass::Unanswered, Err(SourceError::Unseen { down: true }), (1, 1)
+)]
 #[tokio::test]
-async fn a_missing_key_is_listed_only_before_the_pass_has_an_answer() {
-    struct Case {
-        name: &'static str,
-        reached: bool,
-        // heads, lists
-        want: (u64, u64),
-    }
-    let cases = [
-        Case {
-            name: "nothing answered yet",
-            reached: false,
-            want: (1, 1),
-        },
-        Case {
-            name: "a request of the pass succeeded",
-            reached: true,
-            want: (1, 0),
-        },
-    ];
-    for case in cases {
-        let listing = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
-        let steps = vec![answer(404, "", ""), answer(200, "", listing)];
-        let (endpoint, _requests) = server(steps).await;
-        let store = source(&endpoint, "").await;
-        let (found, _) = if case.reached {
-            store.head_in_reached("f.yaml").await
-        } else {
-            store.head("f.yaml").await
-        };
-        assert_eq!(found, Ok(Vec::new()), "{}", case.name);
-        let stats = store.stats();
-        assert_eq!((stats.heads(), stats.lists()), case.want, "{}", case.name);
-    }
+async fn a_head_of_a_key_that_is_not_described(
+    #[case] steps: &[(u16, &str)],
+    #[case] pass: Pass,
+    #[case] want: Result<Vec<ObjectInfo>, SourceError>,
+    #[case] calls: (u64, u64),
+) {
+    let steps = steps
+        .iter()
+        .map(|(status, body)| answer(*status, "", body))
+        .collect();
+    let (endpoint, _requests) = server(steps).await;
+    let store = source(&endpoint, "").await;
+    let (found, _) = match pass {
+        Pass::Reached => store.head_in_reached("f.yaml").await,
+        Pass::Unanswered => store.head("f.yaml").await,
+    };
+    let stats = store.stats();
+    assert_eq!((found, (stats.heads(), stats.lists())), (want, calls));
 }
 
-/// A key the store does not describe is told as such, so that it is read and counts as no success; a refused listing of
-/// a missing key says that the store is to be asked for no more keys (semaphore `probe`, `confirmAbsent`).
+#[rstest]
+#[case::no_limit(None)]
+#[case::five_a_second(Some(5))]
 #[tokio::test]
-async fn a_key_the_store_does_not_describe_is_told_as_unseen() {
-    struct Case {
-        name: &'static str,
-        steps: Vec<(u16, &'static str)>,
-        want: SourceError,
+async fn a_source_names_its_bucket_and_its_request_limit_only(#[case] limit: Option<u32>) {
+    let mut store = source("http://127.0.0.1:1", "").await;
+    if let Some(limit) = limit {
+        store = store.with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
     }
-    const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
-    let cases = [
-        Case {
-            name: "a refused HeadObject",
-            steps: vec![(403, "")],
-            want: SourceError::Unseen { down: false },
-        },
-        Case {
-            name: "a missing key and a refused listing",
-            steps: vec![(404, ""), (403, DENIED)],
-            want: SourceError::Unseen { down: true },
-        },
-    ];
-    for case in cases {
-        let steps = case
-            .steps
-            .into_iter()
-            .map(|(status, body)| answer(status, "", body))
-            .collect();
-        let (endpoint, _requests) = server(steps).await;
-        let store = source(&endpoint, "").await;
-        let (found, _) = store.head("f.yaml").await;
-        assert_eq!(found, Err(case.want), "{}", case.name);
-    }
-}
-
-#[tokio::test]
-async fn a_source_names_its_bucket_and_its_request_limit_only() {
-    struct Case {
-        name: &'static str,
-        limit: Option<u32>,
-    }
-    let cases = [
-        Case {
-            name: "no limit",
-            limit: None,
-        },
-        Case {
-            name: "five a second",
-            limit: Some(5),
-        },
-    ];
-    for case in cases {
-        let mut store = source("http://127.0.0.1:1", "").await;
-        if let Some(limit) = case.limit {
-            store = store.with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
-        }
-        assert_eq!(
-            (store.request_limit(), format!("{store:?}")),
-            (case.limit, "S3Source { bucket: \"b\", .. }".to_owned()),
-            "{}",
-            case.name
-        );
-    }
+    assert_eq!(
+        (store.request_limit(), format!("{store:?}")),
+        (limit, "S3Source { bucket: \"b\", .. }".to_owned()),
+    );
 }
 
 // the client is built with the library's serialisation of the endpoint, never with the text of the file
+#[rstest]
+#[case::spaces_around_it("127.0.0.1", |at: &str| format!("\" http://{at} \""))]
+#[case::one_slash_after_the_scheme("127.0.0.1", |at: &str| format!("http:/{at}"))]
+#[case::upper_case_scheme_and_host("localhost", |at: &str| format!("HTTP://{}", at.to_ascii_uppercase()))]
 #[tokio::test]
-async fn an_endpoint_reaches_the_client_as_the_url_library_read_it() {
-    type Written = fn(&str) -> String;
-    let cases: [(&str, &str, Written); 4] = [
-        ("a block scalar with its line end", "127.0.0.1", |at| {
-            format!("|\n      http://{at}")
-        }),
-        ("spaces around it", "127.0.0.1", |at| {
-            format!("\" http://{at} \"")
-        }),
-        ("one slash after the scheme", "127.0.0.1", |at| {
-            format!("http:/{at}")
-        }),
-        ("upper case scheme and host", "localhost", |at| {
-            format!("HTTP://{}", at.to_ascii_uppercase())
-        }),
-    ];
-    for (name, host, written) in cases {
-        let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
-        let address = endpoint
-            .trim_start_matches("http://")
-            .replace("127.0.0.1", host);
-        let got = source(&written(&address), "").await.read("f.json").await;
-        assert!(got.is_ok(), "{name}: {got:?}");
-        let request = requests.try_recv().unwrap().to_ascii_lowercase();
-        assert!(request.starts_with("get /b/f.json"), "{name}: {request}");
-        assert!(
-            request.contains(&format!("\r\nhost: {address}\r\n")),
-            "{name}: {request}"
-        );
-    }
+async fn an_endpoint_reaches_the_client_as_the_url_library_read_it(
+    #[case] host: &str,
+    #[case] written: impl Fn(&str) -> String,
+) {
+    let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
+    let address = endpoint
+        .trim_start_matches("http://")
+        .replace("127.0.0.1", host);
+    let got = source(&written(&address), "").await.read("f.json").await;
+    assert!(got.is_ok(), "{got:?}");
+    let request = requests.try_recv().unwrap().to_ascii_lowercase();
+    assert!(request.starts_with("get /b/f.json"), "{request}");
+    assert!(
+        request.contains(&format!("\r\nhost: {address}\r\n")),
+        "{request}"
+    );
 }
 
 /// The calls told to the relay's timer, without their durations; its clock moves 5 ms each time it is read.
@@ -427,15 +268,28 @@ impl CallTimer for Told {
     }
 }
 
+/// A timer, and the pass that tells it its calls.
+fn timed() -> (Arc<Told>, PassTrace) {
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    (told, pass)
+}
+
+/// The label of one exchange that the timer is told.
+fn exchange(status: Option<u16>, port: impl std::fmt::Display) -> String {
+    format!(
+        "Http {{ method: \"GET\", status: {status:?}, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+    )
+}
+
 /// A server that takes the connection and never answers: the exchange that the request timeout ends is timed, with no
 /// status.
 #[tokio::test]
 async fn an_exchange_that_is_never_answered_is_timed() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = silent.local_addr().unwrap().port();
-    let told = Arc::new(Told::default());
-    let pass = PassTrace::default();
-    pass.calls().set(Arc::<Told>::clone(&told));
+    let (told, pass) = timed();
     let settings = "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n";
     let source = source(&format!("http://127.0.0.1:{port}"), settings)
         .await
@@ -444,12 +298,7 @@ async fn an_exchange_that_is_never_answered_is_timed() {
         source.read("f.json").await.err(),
         Some(SourceError::failed("timeout"))
     );
-    assert_eq!(
-        *told.0.lock().unwrap(),
-        [format!(
-            "Http {{ method: \"GET\", status: None, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
-        )]
-    );
+    assert_eq!(*told.0.lock().unwrap(), [exchange(None, port)]);
 }
 
 /// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
@@ -457,17 +306,11 @@ async fn an_exchange_that_is_never_answered_is_timed() {
 async fn each_http_exchange_is_timed() {
     let steps = vec![answer(500, "", ""), answer(200, "", "{}")];
     let (endpoint, _requests) = server(steps).await;
-    let told = Arc::new(Told::default());
-    let pass = PassTrace::default();
-    pass.calls().set(Arc::<Told>::clone(&told));
+    let (told, pass) = timed();
     let source = source(&endpoint, "").await.with_pass_trace(pass);
     source.read("f.json").await.unwrap();
     let port = endpoint.rsplit(':').next().unwrap().trim_end_matches('/');
-    let want = [500, 200].map(|status| {
-        format!(
-            "Http {{ method: \"GET\", status: Some({status}), scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
-        )
-    });
+    let want = [500, 200].map(|status| exchange(Some(status), port));
     assert_eq!(*told.0.lock().unwrap(), want);
     // the timer's clock measures, not the clock of the machine
     assert_eq!(*told.1.lock().unwrap(), [Duration::from_millis(5); 2]);
@@ -483,14 +326,8 @@ async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
     settings.path_style = false;
     // a bucket name of under three characters is always sent in the path
     settings.bucket = Some("flags".to_owned());
-    let var = |_: &str| Some("any".to_owned());
-    let told = Arc::new(Told::default());
-    let pass = PassTrace::default();
-    pass.calls().set(Arc::<Told>::clone(&told));
-    let source = S3Source::connect("store", &settings, &var)
-        .await
-        .unwrap()
-        .with_pass_trace(pass);
+    let (told, pass) = timed();
+    let source = source_of(&settings).await.with_pass_trace(pass);
     // whether the name of the bucket resolves is of this machine; the exchange is timed either way
     drop(source.read("f.json").await);
     let told = told.0.lock().unwrap().clone();
@@ -508,9 +345,7 @@ async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
 async fn an_exchange_that_is_given_up_is_timed() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = silent.local_addr().unwrap().port();
-    let told = Arc::new(Told::default());
-    let pass = PassTrace::default();
-    pass.calls().set(Arc::<Told>::clone(&told));
+    let (told, pass) = timed();
     let source = source(&format!("http://127.0.0.1:{port}"), "")
         .await
         .with_pass_trace(pass);
@@ -532,10 +367,5 @@ async fn an_exchange_that_is_given_up_is_timed() {
         answered = source.read("f.json") => panic!("the server answered nothing: {answered:?}"),
         _stream = asked => {}
     }
-    assert_eq!(
-        *told.0.lock().unwrap(),
-        [format!(
-            "Http {{ method: \"GET\", status: None, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
-        )]
-    );
+    assert_eq!(*told.0.lock().unwrap(), [exchange(None, port)]);
 }

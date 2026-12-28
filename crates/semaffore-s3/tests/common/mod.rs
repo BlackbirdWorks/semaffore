@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use semaffore_config::{Bootstrap, Connection, S3Connection};
+use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -77,4 +78,23 @@ pub fn connection(endpoint: &str, settings: &str) -> S3Connection {
         panic!("no S3 connection");
     };
     s3.clone()
+}
+
+/// Static credentials whose variables hold any value: the scripted server checks no signature.
+pub const STATIC: &str = "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ANY}\n      \
+    secretAccessKey: {fromEnv: ANY}\n";
+
+/// The source of the connection `store` with [`STATIC`] credentials and `settings`.
+///
+/// # Panics
+/// When the source cannot be built.
+pub async fn source_of(connection: &S3Connection) -> S3Source {
+    S3Source::connect("store", connection, &|_| Some("any".to_owned()))
+        .await
+        .unwrap()
+}
+
+/// [`source_of`] the connection that names `endpoint` and `settings`.
+pub async fn source(endpoint: &str, settings: &str) -> S3Source {
+    source_of(&connection(endpoint, &format!("{settings}{STATIC}"))).await
 }
