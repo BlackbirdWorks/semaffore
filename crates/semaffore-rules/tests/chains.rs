@@ -18,6 +18,7 @@ const MIDDLE: Option<usize> = Some(TERMS / 2);
 const LAST: Option<usize> = Some(TERMS - 1);
 // a term is 8 tokens (the blanks are tokens): 8n-3 tokens for n terms joined with "or"
 const AT_LIMIT: usize = (MAX_TOKENS + 3) / 8;
+const OVER_LIMIT: usize = AT_LIMIT + 1;
 const OVER_TOKENS: LimitError = LimitError {
     limit: Limit::Tokens,
     value: MAX_TOKENS + 1,
@@ -85,7 +86,7 @@ fn a_chain_of_12000_terms_evaluates_like_go_on_a_small_stack(
 
 #[rstest]
 #[case::terms_at_the_limit(AT_LIMIT, None)]
-#[case::terms_over_the_limit(AT_LIMIT + 1, Some(OVER_TOKENS))]
+#[case::terms_over_the_limit(OVER_LIMIT, Some(OVER_TOKENS))]
 #[case::sixteen_thousand_terms(16_000, Some(OVER_TOKENS))]
 #[cfg_attr(
     miri,
@@ -139,32 +140,32 @@ fn nesting_is_limited_at_200_levels() {
     Limit::Bytes,
     MAX_QUERY_BYTES,
     ParseError::Limit,
-    |n| format!("a eq \"{}\"", "x".repeat(n - "a eq \"\"".len()))
+    |n: usize| format!("a eq \"{}\"", "x".repeat(n.saturating_sub("a eq \"\"".len())))
 )]
 #[case::the_depth_of_a_path(
     Limit::Path,
     MAX_PATH_DEPTH,
     ParseError::Limit,
-    |n| format!("{} eq 1", vec!["a"; n].join("."))
+    |n: usize| format!("{} eq 1", vec!["a"; n].join("."))
 )]
 #[cfg_attr(miri, ignore = "half a million elements; runs in normal CI")]
 #[case::the_elements_of_a_list(
     Limit::Elements,
     MAX_LIST_ELEMENTS,
     ParseError::Limit,
-    |n| format!("a in [{}]", vec!["1"; n].join(","))
+    |n: usize| format!("a in [{}]", vec!["1"; n].join(","))
 )]
 #[case::a_list_inside_parentheses(
     Limit::Nesting,
     MAX_NESTING_DEPTH,
     ParseError::Limit,
-    |n| format!("{}a in [1]{}", "(".repeat(n - 1), ")".repeat(n - 1))
+    |n: usize| format!("{}a in [1]{}", "(".repeat(n.saturating_sub(1)), ")".repeat(n.saturating_sub(1)))
 )]
 #[case::the_depth_of_a_json_logic_rule(
     Limit::Nesting,
     MAX_JSON_DEPTH,
     |l: LimitError| ParseError::JsonLogic(l.into()),
-    |n| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n))
+    |n: usize| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n))
 )]
 fn each_limit_is_refused_one_past_it_with_its_own_error(
     #[case] limit: Limit,
@@ -174,10 +175,10 @@ fn each_limit_is_refused_one_past_it_with_its_own_error(
 ) {
     let at = Query::parse(&rule(max)).map(|_| ());
     assert_eq!(at, Ok(()), "at the limit");
-    let past = Query::parse(&rule(max + 1)).map(|_| ());
+    let past = Query::parse(&rule(max.saturating_add(1))).map(|_| ());
     let want = error(LimitError {
         limit,
-        value: max + 1,
+        value: max.saturating_add(1),
         max,
     });
     assert_eq!(past, Err(want), "one past it");
