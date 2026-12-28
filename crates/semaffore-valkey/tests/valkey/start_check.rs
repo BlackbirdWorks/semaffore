@@ -540,8 +540,13 @@ async fn the_start_check_classes_of_real_errors(
     #[case] extra: &str,
     #[case] want: Check,
 ) {
+    // the ACL denial is asked with the default timeouts
+    let bound = match target {
+        Target::Denied => "",
+        _ => ", timeouts: {connect: 2s, io: 2s}",
+    };
     let (held, address, extra) = aim(target, extra).await;
-    let extra = format!(", timeouts: {{connect: 2s, io: 2s}}{extra}");
+    let extra = format!("{bound}{extra}");
     let store = connect(&[address], &extra, &GlideOptions::default()).await;
     store.declare(&ProbePlan::of(&[probed_lookup()]));
     let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
