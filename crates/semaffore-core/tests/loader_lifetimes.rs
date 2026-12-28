@@ -147,9 +147,11 @@ async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
         // the segments use takes the new content
         assert_eq!(served(&registry, "b"), ["third"], "pass {pass}");
         let report = status.report();
-        let refused = report.place.invalid.iter().any(|file| {
-            file.file == "c/sets/a.yaml" && file.reason.starts_with("flags c/flags/shared.yaml: ")
-        });
+        let refused = report
+            .place
+            .invalid
+            .iter()
+            .any(|file| file.file == "c/sets/a.yaml / flags c/flags/shared.yaml");
         assert!(refused, "pass {pass}: {:?}", report.place.invalid);
     }
 }

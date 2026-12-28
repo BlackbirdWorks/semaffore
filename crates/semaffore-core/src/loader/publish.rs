@@ -329,6 +329,26 @@ impl Loader {
             self.forfeit(&gather.take_forfeited(place));
             self.commit_stood(gather.take_stood(place));
         }
+        self.drop_rekeyed_losers();
+    }
+
+    /// A readable file that lost a claim and changed its keys keeps no served version, from the merge that says so: a
+    /// later change back to the old keys brings nothing back (semaphore `dropChangedUnserved`).
+    fn drop_rekeyed_losers(&mut self) {
+        for def in self.listed.values().flatten() {
+            let Some(file @ (connection, key)) = &def.file else {
+                continue;
+            };
+            if def.cached
+                || def.standing == Standing::Unreadable
+                || !self.lost_files.contains(&format!("{connection}/{key}"))
+            {
+                continue;
+            }
+            if let Some(entry) = self.sets.of_mut(&def.name, Some(file)) {
+                entry.last.withhold_rekeyed(&def.api_keys);
+            }
+        }
     }
 
     /// Forget the carried content that a merge refused, also in the answer that stands for a failed listing.
@@ -538,6 +558,7 @@ impl Loader {
         if own.is_none_or(|entry| entry.last.state().is_none()) {
             self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
+        self.judge_listing(def, &build);
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
