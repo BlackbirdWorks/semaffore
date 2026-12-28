@@ -218,13 +218,13 @@ fn unread(bootstrap: &str, env: &[(&str, &str)]) -> (Child, UnixStream, tempfile
 /// Whether the relay exits; `again` runs before each look.
 async fn exits(relay: &mut Child, mut again: impl FnMut()) -> Option<i32> {
     let mut code = None;
-    let exited = wait_until(Duration::from_millis(20), async || {
+    // a relay still there at the end of the wait has no code, which the callers refuse
+    let _ = wait_until(Duration::from_millis(20), async || {
         again();
         code = relay.try_wait().unwrap();
         code.is_some()
     })
     .await;
-    assert!(exited || code.is_none());
     code.and_then(|status| status.code())
 }
 

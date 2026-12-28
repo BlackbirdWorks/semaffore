@@ -245,7 +245,7 @@ twice.
 | `exporters.<name>.keyPrefix` | text without braces | `semaphore:usage` | Start of the usage keys. |
 | `exporters.<name>.meta` | mapping of texts | none | Accepted; a Valkey exporter does nothing with it. |
 | `exporters.<name>.flushInterval` | duration, 100ms or more | `60s` | Time between two writes. |
-| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`; the uses of one flag in one hour are one record. While its store answers, the counts of a flag reach an exporter's store at the latest after its `flushInterval`; a process killed without a shutdown loses what was not yet written, as with one exporter. |
+| `exporters.<name>.maxEventInMemory` | 1 or more | `100000` | Events held in memory. With several usage exporters, one that has this many records waiting sends them without waiting for its `flushInterval`; after such an early send that failed, no other starts for a pause, and the records wait; the uses of one flag in one hour are one record. `flushInterval` is the wait between two writes, not a bound on delivery: the next write starts that long after the last one ended; a process killed without a shutdown loses what was not yet written, as with one exporter. |
 | `exporters.<name>.drainTimeout` | at most 10m | `10s` | Bound of the last write at shutdown. |
 | `exporters.<name>.retry` | mapping | | Retries of a write. |
 | `exporters.<name>.retry.maxAttempts` | 1 to 20 | `5` | Attempts. |

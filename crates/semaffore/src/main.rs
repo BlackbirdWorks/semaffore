@@ -112,22 +112,30 @@ fn run() -> ExitCode {
     let reason = result
         .as_ref()
         .err()
-        .map(|err| format!("semaffore: {}\n", err.report()));
+        .map_or_else(String::new, |err| format!("semaffore: {}\n", err.report()));
     let log = program.log.take();
-    let written = last.is_ok_and(|last| {
-        last.write(hard_stop, move || {
+    let written = if let Ok(last) = last {
+        last.write(hard_stop, &reason, move || {
             if let Some(log) = log {
                 log.write_out();
             }
-            if let Some(reason) = reason {
-                let _ = std::io::stderr().write_all(reason.as_bytes());
-            }
         })
-    });
+    } else {
+        // no wait to set up: the queued lines get the bounded wait of a plain drop, and the reason may come before one of
+        // them that a slow reader has not taken yet
+        drop(log);
+        say(&reason);
+        false
+    };
     if written && result.is_ok() {
         return ExitCode::SUCCESS;
     }
     ExitCode::FAILURE
+}
+
+/// `reason` straight to standard error; empty when the run did not fail.
+fn say(reason: &str) {
+    let _ = std::io::stderr().write_all(reason.as_bytes());
 }
 
 /// How long the last lines have after a signal.
@@ -154,22 +162,26 @@ impl LastWait {
         Ok(Self { runtime, stops })
     }
 
-    /// Run `write`, the writes that wait for the reader of standard error, on a thread that the process can leave
-    /// behind.
+    /// Run `queued`, which writes the queued lines, and then write `reason`: the writes that wait for the reader of
+    /// standard error, on a thread that the process can leave behind. Without that thread, `queued` is dropped unrun and
+    /// `reason` is still written.
     ///
     /// It has all the time the reader takes, as in semaphore, which writes each line before it goes on. After a hard
     /// stop, or a signal heard since [`Self::listen`], it has [`HARD_STOP_LOG_WAIT`] more, so that a reader that takes
     /// nothing does not leave a process that only SIGKILL ends. Returns whether the writes ended.
-    fn write(self, hard_stop: bool, write: impl FnOnce() + Send + 'static) -> bool {
+    fn write(self, hard_stop: bool, reason: &str, queued: impl FnOnce() + Send + 'static) -> bool {
         let Self { runtime, stops } = self;
         let (done, mut written) = tokio::sync::oneshot::channel();
+        let kept = reason.to_owned();
         let writer = std::thread::Builder::new()
             .name("semaffore-exit".to_owned())
             .spawn(move || {
-                write();
+                queued();
+                say(&kept);
                 let _ = done.send(());
             });
         let Ok(writer) = writer else {
+            say(reason);
             return false;
         };
         let ended = runtime.block_on(async {
