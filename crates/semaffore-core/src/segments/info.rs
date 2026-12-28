@@ -121,7 +121,7 @@ pub struct Bindings {
     /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
     sampled: HashSet<usize>,
     /// The caches that have a row.
-    listed: HashSet<usize>,
+    listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
 }
@@ -144,9 +144,10 @@ impl Bindings {
         for holder in &holders {
             for (name, seg) in &holder.lookups {
                 // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
-                // contents of a file that share a cache are one row
+                // contents of a file that share a cache and a breaker are one row
+                let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
                 if (!holder.shared || Arc::strong_count(seg) > 1)
-                    && self.listed.insert(Arc::as_ptr(&seg.kept).addr())
+                    && self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker))
                 {
                     self.lookups.push(LookupEntries {
                         connection: seg.spec.connection.clone(),
@@ -207,7 +208,7 @@ impl Bindings {
         self.held_members
     }
 
-    /// The cache of each lookup segment, one that flag sets share once, in no order.
+    /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.
     ///
     /// ```
     /// use semaffore_core::Bindings;

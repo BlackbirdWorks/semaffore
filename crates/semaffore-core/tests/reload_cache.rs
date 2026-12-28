@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::{
-    BreakerTuning, CallBound, ConnStates, FileId, SegmentSetup, Segments, Store, TimerWaiter, Trace,
+    Bindings, BreakerTuning, CallBound, ConnStates, FileId, MetaRead, SegmentSetup, Segments,
+    Store, TimerWaiter, Trace,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, MemoryStore, refresh_held};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, announced, refresh_held};
 
 struct Rig {
     clock: Arc<ManualTicker>,
@@ -39,6 +40,36 @@ impl Rig {
             store,
             setup,
         }
+    }
+
+    /// The segments of a file `beta.yaml` after a file `other.yaml` that defines `beta` itself, so no flag set
+    /// holds the `beta` of the second file.
+    fn load_shadowed(&self, gamma: &str) -> Result<Segments, semaffore_config::ConfigError> {
+        let bodies = [
+            (
+                "other.yaml",
+                "segments:\n  - {name: beta, connection: c, mode: lookup, key: other}\n".to_owned(),
+            ),
+            (
+                "beta.yaml",
+                format!(
+                    "segments:\n  - {{name: beta, connection: c, mode: lookup}}\n  \
+                     - {{name: gamma, connection: c, mode: lookup{gamma}}}\n"
+                ),
+            ),
+        ];
+        let mut files = Vec::new();
+        let mut definitions = Vec::new();
+        for (key, body) in bodies {
+            let body = semaffore_testhelpers::segments_file(&body);
+            let file = Arc::new(semaffore_testhelpers::segments_document(&body)?);
+            definitions.extend(file.segments.iter().cloned());
+            files.push((FileId::new("audiences", key, body.as_bytes()), file));
+        }
+        Ok(self
+            .setup
+            .build(&definitions)
+            .checked_by_object(&self.setup, &files))
     }
 
     /// The segments of one file with the lookup segments `beta` and `gamma`, each with its settings.
@@ -151,4 +182,94 @@ async fn a_held_set_is_carried_over_and_read_once_for_both_contents() {
         .unwrap();
     assert_eq!(ask(&third, "alice").await, Member);
     assert_eq!(ask(&second, "alice").await, Member);
+}
+
+const META: &str = "semaphore:segment:{beta}:meta";
+
+/// The store calls of one lookup of `alice` in each content, both out at once.
+async fn calls_of_two(rig: &Rig, first: &Segments, second: &Segments) -> u64 {
+    let before = rig.store.calls();
+    // one thread: the call of the first is still out when the second asks
+    let (one, two) = tokio::join!(ask(first, "alice"), ask(second, "alice"));
+    assert_eq!((one, two), (Member, Member));
+    rig.store.calls().saturating_sub(before)
+}
+
+#[tokio::test]
+async fn the_format_of_the_new_content_stands_after_a_reload() {
+    // (row, what the writer recorded before the reload, after it, the answer for a member then)
+    let rows = [
+        (
+            "not read, then fixed",
+            MetaRead::Unsupported(Some(2)),
+            announced(1),
+            Member,
+        ),
+        (
+            "read, then not",
+            announced(1),
+            MetaRead::Unsupported(Some(2)),
+            NotMember,
+        ),
+    ];
+    for (name, before, after, want) in rows {
+        let rig = Rig::new();
+        rig.store.put_meta(META, before);
+        let first = rig.load("", "").unwrap();
+        first.follow_meta().await;
+        ask(&first, "alice").await;
+        // the earlier content reads no more; the first read of the new one is what tells the change
+        rig.store.put_meta(META, after);
+        let second = rig.load("", ", missingKey: unknown").unwrap();
+        second.follow_meta().await;
+        assert_eq!(ask(&second, "alice").await, want, "{name}");
+        assert_eq!(ask(&first, "alice").await, want, "{name}: the earlier one");
+    }
+}
+
+#[tokio::test]
+async fn a_content_that_does_not_read_a_segment_leaves_its_followed_version() {
+    let rig = Rig::new();
+    rig.store.put_meta(META, announced(1));
+    let first = rig.load("", "").unwrap();
+    first.follow_meta().await;
+    assert_eq!(ask(&first, "alice").await, Member);
+    let second = rig.load_shadowed(", missingKey: unknown").unwrap();
+    second.follow_meta().await;
+    rig.store.set_down(true);
+    assert_eq!(ask(&first, "alice").await, Member, "still cached");
+}
+
+#[tokio::test]
+async fn a_call_is_shared_only_between_contents_that_share_the_breaker() {
+    // (row, settings of `beta` in the new content, store calls for one id asked of both at once)
+    let rows = [
+        ("the same breaker", "", 1),
+        ("another breaker", ", breaker: {enabled: false}", 2),
+    ];
+    for (name, after, want) in rows {
+        let rig = Rig::new();
+        let first = rig.load("", "").unwrap();
+        let second = rig.load(after, ", missingKey: unknown").unwrap();
+        assert_eq!(calls_of_two(&rig, &first, &second).await, want, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn info_lists_a_shared_cache_once_for_each_breaker() {
+    // (row, settings of `beta` in the new content, rows of `beta`)
+    let rows = [
+        ("the same breaker", "", 1),
+        ("another breaker", ", breaker: {enabled: false}", 2),
+    ];
+    for (name, after, want) in rows {
+        let rig = Rig::new();
+        let first = rig.load("", "").unwrap();
+        let second = rig.load(after, ", missingKey: unknown").unwrap();
+        let mut bindings = Bindings::default();
+        bindings.add(&first);
+        bindings.add(&second);
+        let listed = bindings.lookups().iter().filter(|s| s.name == "beta");
+        assert_eq!(listed.count(), want, "{name}");
+    }
 }

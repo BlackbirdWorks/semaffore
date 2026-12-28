@@ -291,6 +291,9 @@ struct LookupSegment {
     declares_version: bool,
     /// What was read and answered for it. Shared as the breaker is, see `Segments::keep_state`.
     kept: Arc<Kept>,
+    /// The calls in flight. Shared only when the breaker is shared too, or a waiter could be told of a refusal by a
+    /// breaker that is not its own.
+    flights: Arc<Flights>,
     /// `None` with `breaker.enabled: false`. Shared with the segment of an earlier content of the same file that it
     /// was kept from, see `Segments::keep_state`.
     breaker: Option<Arc<Breaker>>,
@@ -326,7 +329,6 @@ struct Kept {
     /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
-    flights: Arc<Flights>,
     /// The store's last answer was that it has no such set, and `missingKey` is `unknown`: told once for each change.
     absent: AtomicBool,
     oversize: OversizeLog,
@@ -1310,11 +1312,11 @@ impl Segments {
                 state,
                 breaker: breaker.map(Breaker::new).map(Arc::new),
                 definition,
+                // a segment with no cache still coalesces its lookups
+                flights: Arc::default(),
                 spec,
                 declares_version,
                 kept: Arc::new(Kept {
-                    // a segment with no cache still coalesces its lookups
-                    flights: Arc::default(),
                     cache,
                     held: ArcSwap::from_pointee(None),
                     unsupported: AtomicBool::new(false),
@@ -1332,10 +1334,10 @@ impl Segments {
 
     /// A lookup segment of a new content of a segments file keeps the state of the one of the `earlier` content when
     /// its definition is unchanged, so a reload that changes one segment leaves the others as they are (semaphore
-    /// `resolver.PrepareReconfigure`): the cached answers, the held set, the version and the calls in flight, while a
-    /// flag set holds the earlier one, and the breaker, while its settings are unchanged too. The two share them: a
-    /// call that is still out on the earlier one settles the breaker, a probe included, and the holder reads the set
-    /// once for both.
+    /// `resolver.PrepareReconfigure`): the cached answers, the held set and the version, while a flag set holds the
+    /// earlier one, and the breaker, while its settings are unchanged too; the calls in flight need both. The two
+    /// share them: a call that is still out on the earlier one settles the breaker, a probe included, and the holder
+    /// reads the set once for both.
     fn keep_state(&mut self, earlier: &Self) {
         for (name, seg) in &mut self.lookups {
             let Some(old) = earlier.lookups.get(name) else {
@@ -1349,6 +1351,9 @@ impl Segments {
             if old.breaker.as_ref().map(|b| b.tuning()) == new.breaker.as_ref().map(|b| b.tuning())
             {
                 new.breaker.clone_from(&old.breaker);
+                if held {
+                    new.flights = Arc::clone(&old.flights);
+                }
             }
             if held {
                 new.kept = Arc::clone(&old.kept);

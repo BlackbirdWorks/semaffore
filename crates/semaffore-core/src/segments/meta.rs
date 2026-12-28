@@ -1378,7 +1378,7 @@ impl Segments {
         let verdict = state.observe(connection, pass.denied, pass.answered, now);
         self.apply_meta(connection, wanted, pass, verdict);
         let unread = if settle {
-            self.settle(connection, state)
+            self.settle(wanted, state)
         } else {
             0
         };
@@ -1433,10 +1433,12 @@ impl Segments {
                 Some(format) => table.unsupported.insert(name.clone(), *format),
                 None => table.unsupported.remove(name),
             };
+            // applied at every read, as semaphore does (`inspectSegmentList`): a content that a reload made shares the
+            // segment with the earlier one, which may have marked it, while this table has nothing about it yet
+            self.set_unsupported(name, found.is_some());
             if before.as_ref() == found {
                 continue;
             }
-            self.set_unsupported(name, found.is_some());
             match found {
                 Some(format) => {
                     let format = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
@@ -1534,20 +1536,19 @@ impl Segments {
         *due = None;
     }
 
-    /// Apply the versions the read found to the lookup segments of the connection. A denied connection keeps what its
-    /// segments follow: the cached answers live until their ttl. Returns how many segments could not be read.
-    fn settle(&self, connection: &str, state: &ConnState) -> usize {
+    /// Apply the versions the read found to the lookup segments it asked about, and to no other: a segment may share
+    /// what it holds with one of an earlier content, and this table says nothing of one it never read. A denied
+    /// connection keeps what its segments follow: the cached answers live until their ttl. Returns how many segments
+    /// could not be read.
+    fn settle(&self, wanted: &Keys, state: &ConnState) -> usize {
         if state.is_off() {
             return 0;
         }
         let mut unread = 0_usize;
-        for (name, seg) in &self.lookups {
-            if seg.declares_version
-                || seg.spec.meta_key.is_none()
-                || seg.spec.connection != connection
-            {
+        for (name, _) in wanted {
+            let Some(seg) = self.lookups.get(name).filter(|seg| !seg.declares_version) else {
                 continue;
-            }
+            };
             match self.meta_version(name) {
                 Err(_) => unread = unread.saturating_add(1),
                 Ok(token) => Self::follow(seg, token),
