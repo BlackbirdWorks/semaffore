@@ -1,5 +1,6 @@
 //! A name of the file that holds a character that does not print is told with it escaped.
 
+use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, printable, shown_name};
 
 // used by the library of this package
@@ -11,83 +12,33 @@ use thiserror as _;
 use url as _;
 use yaml_serde as _;
 
-#[test]
-fn a_shown_name_escapes_what_does_not_print() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "a right to left override",
-            input: "a\u{202e}b",
-            want: "a\\u{202e}b",
-        },
-        Case {
-            name: "a line separator",
-            input: "a\u{2028}b",
-            want: "a\\u{2028}b",
-        },
-        Case {
-            name: "a control character is left out",
-            input: "a\tb",
-            want: "ab",
-        },
-        Case {
-            name: "quotes and backslashes stay",
-            input: "a\"b'c\\d é",
-            want: "a\"b'c\\d é",
-        },
-        Case {
-            name: "a Thai name stays readable",
-            input: "ชื่อ",
-            want: "ชื่อ",
-        },
-        Case {
-            name: "a Hindi name stays readable",
-            input: "हिन्दी",
-            want: "हिन्दी",
-        },
-        Case {
-            name: "a decomposed accent stays",
-            input: "cafe\u{301}",
-            want: "cafe\u{301}",
-        },
-        Case {
-            name: "a no-break space stays",
-            input: "a\u{a0}b",
-            want: "a\u{a0}b",
-        },
-        Case {
-            name: "a soft hyphen is a format character",
-            input: "a\u{ad}b",
-            want: "a\\u{ad}b",
-        },
-        Case {
-            name: "an escape sequence loses its escape character",
-            input: "a\u{1b}[31mb",
-            want: "a[31mb",
-        },
-    ];
-    for case in cases {
-        assert_eq!(shown_name(case.input), case.want, "{}", case.name);
-    }
+#[rstest]
+#[case::a_right_to_left_override("a\u{202e}b", "a\\u{202e}b")]
+#[case::a_line_separator("a\u{2028}b", "a\\u{2028}b")]
+#[case::a_control_character_is_left_out("a\tb", "ab")]
+#[case::quotes_and_backslashes_stay("a\"b'c\\d é", "a\"b'c\\d é")]
+#[case::a_thai_name_stays_readable("ชื่อ", "ชื่อ")]
+#[case::a_hindi_name_stays_readable("हिन्दी", "हिन्दी")]
+#[case::a_decomposed_accent_stays("cafe\u{301}", "cafe\u{301}")]
+#[case::a_no_break_space_stays("a\u{a0}b", "a\u{a0}b")]
+#[case::a_soft_hyphen_is_a_format_character("a\u{ad}b", "a\\u{ad}b")]
+#[case::an_escape_sequence_loses_its_escape_character("a\u{1b}[31mb", "a[31mb")]
+fn a_shown_name_escapes_what_does_not_print(#[case] input: &str, #[case] want: &str) {
+    assert_eq!(shown_name(input), want);
 }
 
-#[test]
-fn a_printed_line_escapes_control_and_format_characters_only() {
-    let cases = [
-        ("an escape sequence", "a\u{1b}[31mb", "a\\u{1b}[31mb"),
-        ("a line break", "a\nb", "a\\nb"),
-        ("a bidirectional isolate", "a\u{2066}b", "a\\u{2066}b"),
-        ("a paragraph separator", "a\u{2029}b", "a\\u{2029}b"),
-        ("a combining mark at the start", "\u{301}a", "\u{301}a"),
-        ("Thai and no-break space", "ชื่อ\u{a0}x", "ชื่อ\u{a0}x"),
-    ];
-    for (name, input, want) in cases {
-        assert_eq!(printable(input), want, "{name}");
-    }
+#[rstest]
+#[case::an_escape_sequence("a\u{1b}[31mb", "a\\u{1b}[31mb")]
+#[case::a_line_break("a\nb", "a\\nb")]
+#[case::a_bidirectional_isolate("a\u{2066}b", "a\\u{2066}b")]
+#[case::a_paragraph_separator("a\u{2029}b", "a\\u{2029}b")]
+#[case::a_combining_mark_at_the_start("\u{301}a", "\u{301}a")]
+#[case::thai_and_no_break_space("ชื่อ\u{a0}x", "ชื่อ\u{a0}x")]
+fn a_printed_line_escapes_control_and_format_characters_only(
+    #[case] input: &str,
+    #[case] want: &str,
+) {
+    assert_eq!(printable(input), want);
 }
 
 #[test]
