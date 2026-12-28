@@ -5,9 +5,9 @@
 
 use yaml_serde::{Mapping, Value};
 
+use crate::Told;
 use crate::error::ConfigError;
 use crate::scalar::Duration;
-use crate::shown_key;
 
 /// The number of names that an unknown key is offered (`maxSuggestions`).
 const SUGGESTIONS: usize = 3;
@@ -171,7 +171,7 @@ fn walk<'a>(
     block.sort_unstable_by_key(|(_, key, _)| *key);
     let mut named: Vec<(&str, &str)> = Vec::new();
     for (position, key, value) in block {
-        let shown = shown_key(key, position);
+        let shown = Told::written(key, position.into()).to_string();
         let at = format!("{path}.{shown}");
         // `name:value` written without the blank is one name, which is none of the fields
         let found = fields.iter().find(|field| field.0 == key || field.1 == key);

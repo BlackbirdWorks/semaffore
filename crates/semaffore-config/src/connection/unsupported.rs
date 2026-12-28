@@ -2,6 +2,8 @@
 //! adapter takes its name out of the `serde` aliases of the enum, out of [`NOT_YET_TYPES`] and out of
 //! [`semaphore_serves`].
 
+use crate::Told;
+use crate::connection_place;
 use std::collections::BTreeMap;
 
 use yaml_serde::Value;
@@ -67,6 +69,7 @@ pub(super) fn startup_faults(root: &Value) -> Vec<ConfigError> {
                 _ if kind == "redis" => return None,
                 _ => STARTUP_NOT_SUPPORTED,
             };
+            let name = Told::chosen(name, connection_place(root, name));
             Some(ConfigError::invalid(
                 format!("connections.{name}.startup"),
                 reason,

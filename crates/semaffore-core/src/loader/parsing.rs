@@ -21,6 +21,7 @@ use semaffore_config::YamlFault;
 use semaffore_config::check_span_header;
 use semaffore_config::require_yaml;
 use semaffore_config::valid_name;
+use semaffore_config::{Place, Told};
 use semaffore_eval::FlagFinding;
 use semaffore_eval::PreparedFlag;
 use semaffore_eval::Queries;
@@ -184,7 +185,9 @@ pub(super) fn set_file_rules(file: &SetFile, key: &str) -> Vec<(String, SetFault
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| stem(key));
     if !valid_name(&name) {
-        let reason = format!("the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$");
+        let told = Told::written(&name, Place::Unknown);
+        let reason =
+            format!("the flag set name \"{told}\" does not match ^[a-z][a-z0-9-]{{0,62}}$");
         faults.push(("name".to_owned(), SetFault::Name(reason)));
     } else if name == "default" {
         let reason =

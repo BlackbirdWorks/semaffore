@@ -4,7 +4,7 @@
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
 use http::header::HeaderName;
-use semaffore_config::{Bootstrap, Sampler, Tracing, shown_header_name};
+use semaffore_config::{Bootstrap, Sampler, Told, Tracing};
 use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,7 +378,7 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
 ///
 /// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
 /// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
-/// padding, and one that looks like a secret is told by its place ([`shown_header_name`]). semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
+/// padding, and one that looks like a secret is told by its place ([`Told::header`]). semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
 /// this is stricter about names and follows what is sent.
 fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<String>, usize) {
     let mut all = BTreeSet::new();
@@ -391,7 +391,10 @@ fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<Strin
                 && !value.starts_with('=')
             {
                 let position = semaffore_otel::header_position(signal, variables, &name);
-                names.insert(name.clone(), shown_header_name(&name, position));
+                names.insert(
+                    name.clone(),
+                    Told::header(&name, position.into()).to_string(),
+                );
             }
             all.insert(name);
         }

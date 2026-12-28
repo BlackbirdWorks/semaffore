@@ -83,6 +83,7 @@ use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::UnknownKeys;
 use semaffore_config::require_yaml;
+use semaffore_config::{Place, Told as Name};
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use served::Sets;
@@ -103,12 +104,14 @@ const NO_SOURCE: &str = "needs at least one source";
 
 /// Why a flag set cannot use a connection of a type with no adapter.
 fn unusable_reason(connection: &str, kind: &str) -> String {
-    format!("connection {connection:?} has type {kind:?}, which this relay cannot use")
+    let connection = Name::chosen(connection, Place::Unknown);
+    format!("connection \"{connection}\" has type {kind:?}, which this relay cannot use")
 }
 
 /// Why an entry cannot read files of a connection.
 fn without_files_reason(connection: &str) -> String {
-    format!("connection {connection:?} is not one that holds files")
+    let connection = Name::chosen(connection, Place::Unknown);
+    format!("connection \"{connection}\" is not one that holds files")
 }
 
 /// One place that holds flag set files: a connection and a prefix.
@@ -241,7 +244,13 @@ pub const MAX_PROBLEMS: usize = 20;
 
 /// The name of an object in a log: connection and key.
 fn label(id: &ObjectId) -> String {
-    format!("{}/{}", id.0, id.1)
+    place_label(&id.0, &id.1)
+}
+
+/// A place of a connection in a log: the connection, which a flag set file or a refused bootstrap file may have named
+/// as it likes, and what is read there.
+fn place_label(connection: &str, rest: &str) -> String {
+    format!("{}/{rest}", Name::chosen(connection, Place::Unknown))
 }
 
 /// What a file of a problem holds.

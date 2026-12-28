@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::AnyKeys;
 use crate::ignored::IgnoredKey;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
-use crate::shown_chosen;
+use crate::{Place, Told};
 
 /// Exporter kinds semaffore implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -122,7 +122,7 @@ pub(super) fn served_exporters<'de, D: serde::Deserializer<'de>>(
             Ok(exporter) => Ok((name, exporter)),
             Err(error) => Err(serde::de::Error::custom(format!(
                 "exporters.{}: {error}",
-                shown_chosen(&name, None)
+                Told::chosen(&name, Place::Unknown)
             ))),
         })
         .collect()

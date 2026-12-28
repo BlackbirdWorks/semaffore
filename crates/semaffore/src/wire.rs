@@ -369,22 +369,26 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
                 continue;
             }
         };
+        // the file may be a refused one here: every name of a fault is as it may be told
+        let name = bootstrap.exporter_name(target.name).to_string();
+        let connection = bootstrap.connection_name(target.connection).to_string();
         // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
-        let buckets = usage_retention(target.name, target.exporter).map(drop);
+        let buckets = usage_retention(&name, target.exporter).map(drop);
         note(&mut faults, buckets);
-        let prefix = usage_prefix(target.name, target.exporter).map(drop);
+        let prefix = usage_prefix(&name, target.exporter).map(drop);
         note(&mut faults, prefix);
         let options = GlideOptions::default();
-        let store = ValkeyStore::faults(target.connection, target.valkey, &options);
+        let store = ValkeyStore::faults(&connection, target.valkey, &options);
         faults.extend(store.into_iter().map(WireError::from));
         note(
             &mut faults,
-            flush_settings(target.name, target.exporter).map(drop),
+            flush_settings(&name, target.exporter).map(drop),
         );
     }
-    for (name, connection) in &bootstrap.connections {
+    for (raw, connection) in &bootstrap.connections {
+        let name = &bootstrap.connection_name(raw).to_string();
         if connection.serves().is_some_and(|serves| !serves.flags)
-            && bootstrap_reads_flags_from(bootstrap, name)
+            && bootstrap_reads_flags_from(bootstrap, raw)
         {
             faults.push(WireError::SourceNotBuilt(name.clone()));
         }
@@ -446,7 +450,7 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
             FileSource::new(path)
                 .check_root()
                 .await
-                .map_err(|_| WireError::NoRoot(name.clone()))?;
+                .map_err(|_| WireError::NoRoot(bootstrap.connection_name(name).to_string()))?;
         }
     }
     Ok(())
@@ -839,7 +843,8 @@ fn exporter_target<'a>(
     name: &'a str,
     exporter: &'a semaffore_config::Exporter,
 ) -> Result<ExporterTarget<'a>, WireError> {
-    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
+    let fail =
+        |what: &'static str| WireError::Exporter(bootstrap.exporter_name(name).to_string(), what);
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
     }

@@ -206,7 +206,11 @@ fn refused_names_keep_their_definitions_and_are_not_shown() {
     assert!(part.connections.contains_key("a:other"));
     let told = format!("{:?} {:?}", checked.faults, checked.rules);
     assert!(!told.contains("other") && !told.contains(&long), "{told}");
-    let shown = part.told("connections.a:other.path and \"e:other\"");
+    let shown = format!(
+        "{} {}",
+        part.connection_name("a:other"),
+        part.exporter_name("e:other")
+    );
     assert!(!shown.contains("other"), "{shown}");
 }
 

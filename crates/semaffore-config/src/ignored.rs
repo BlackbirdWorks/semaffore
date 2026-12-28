@@ -7,8 +7,8 @@ use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use yaml_serde::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
-use crate::shown_key;
 use crate::streaming::Collector;
+use crate::{Name, Told};
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,9 +22,7 @@ impl<'de> Deserialize<'de> for Unread {
 
 /// The path of an ignored key.
 ///
-/// It holds names of the file, never a value: connection and exporter names as written (a
-/// text of a refused file is shown through [`Bootstrap::told`](crate::Bootstrap::told)), a key of a `client` block as
-/// [`shown_key`](crate::shown_key) allows.
+/// It holds names of the file, never a value, each as [`Told`] shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IgnoredKey {
     /// A key of a fixed place.
@@ -36,21 +34,21 @@ pub enum IgnoredKey {
     /// A key of a connection.
     Connection {
         /// Connection name.
-        name: String,
+        name: Name,
         /// Key below the connection.
         key: &'static str,
     },
     /// A key of the `client` block of a connection.
     Client {
         /// Connection name.
-        name: String,
+        name: Name,
         /// Key of the block.
-        key: String,
+        key: Name,
     },
     /// An exporter, or one of its keys.
     Exporter {
         /// Exporter name.
-        name: String,
+        name: Name,
         /// Key below the exporter; none when the whole exporter is ignored.
         key: Option<&'static str>,
     },
@@ -139,7 +137,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .ignored_keys()
                 .into_iter()
                 .map(|key| IgnoredKey::Connection {
-                    name: name.clone(),
+                    name: Name::of(file.connection_name(name)),
                     key,
                 }),
         );
@@ -151,8 +149,8 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .keys()
                 .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
-                    name: name.clone(),
-                    key: shown_key(key, client.position(key)),
+                    name: Name::of(file.connection_name(name)),
+                    key: Name::of(Told::written(key, client.position(key).into())),
                 }),
         );
     }
@@ -161,7 +159,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 /// The exporters of a kind with no adapter, and the keys of the served ones that nothing acts on.
 fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     let whole = |name: &str| IgnoredKey::Exporter {
-        name: name.to_owned(),
+        name: Name::of(file.exporter_name(name)),
         key: None,
     };
     out.extend(
@@ -187,7 +185,7 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         ] {
             if set {
                 out.push(IgnoredKey::Exporter {
-                    name: name.clone(),
+                    name: Name::of(file.exporter_name(name)),
                     key: Some(key),
                 });
             }

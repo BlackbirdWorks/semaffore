@@ -29,6 +29,7 @@ use crate::trace::BackgroundSpan;
 use crate::trace::Component;
 use crate::trace::SpanLink;
 use semaffore_config::ApiKey;
+use semaffore_config::{Place, Told};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -169,15 +170,17 @@ impl UnreadConnections {
     /// quoted, as semaphore `troubleOf` shows it.
     pub(super) fn trouble(&self) -> impl Iterator<Item = String> {
         let down = self.down.iter().map(|(connection, detail)| {
-            format!("cannot read the connection {connection:?}: {detail}")
+            let connection = Told::chosen(connection, Place::Unknown);
+            format!("cannot read the connection \"{connection}\": {detail}")
         });
         let silent = self
             .deadlined
             .iter()
             .filter(|(c, _)| !self.answered.contains(*c) && !self.down.contains_key(*c))
             .map(|(connection, count)| {
+                let connection = Told::chosen(connection, Place::Unknown);
                 format!(
-                    "cannot read the connection {connection:?}: no read answered before its deadline ({count} objects took too long)"
+                    "cannot read the connection \"{connection}\": no read answered before its deadline ({count} objects took too long)"
                 )
             });
         down.chain(silent)

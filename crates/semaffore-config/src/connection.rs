@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use yaml_serde::Value;
 
+use crate::Told;
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
-use crate::shown_key;
 
 mod file;
 mod s3;
@@ -45,8 +45,8 @@ pub struct Serves {
 
 /// The `client` block of a connection: free-form settings of the client library.
 ///
-/// `Debug` prints the names and no value, as an operator may write a password there; a name is cut at its first `:`, as
-/// `password:value` written without the blank is one name.
+/// `Debug` prints the names and no value, as an operator may write a password there, each name as
+/// [`Told::written`] allows.
 ///
 /// ```
 /// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
@@ -125,7 +125,7 @@ impl std::fmt::Debug for ClientBlock {
             .entries(
                 self.values
                     .keys()
-                    .map(|key| shown_key(key, self.position(key))),
+                    .map(|key| Told::written(key, self.position(key).into()).to_string()),
             )
             .finish()
     }
@@ -189,7 +189,7 @@ impl Connection {
     /// The checks of the connections block; `refused` takes what the relay cannot run without.
     pub(crate) fn check_declared(
         &self,
-        name: &str,
+        name: Told<'_>,
         errs: &mut Vec<ConfigError>,
         refused: &mut Vec<ConfigError>,
     ) {
@@ -200,7 +200,7 @@ impl Connection {
     }
 
     /// The rules of its own settings.
-    pub(crate) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(crate) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         match self {
             Self::File(file) => file.check(name, errs),
             Self::S3(s3) => s3.check(name, errs),

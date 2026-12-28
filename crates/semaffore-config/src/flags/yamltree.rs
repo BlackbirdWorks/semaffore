@@ -28,9 +28,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError, YamlFault};
-use crate::{
-    ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, looks_like_secret, schema, shown_chosen, shown_key,
-};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, Place, Told, UNWRITTEN, looks_like_secret, schema};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -58,6 +56,15 @@ enum Values {
     Metadata,
     /// A value of the context enrichment: read as any other one, but its map takes a null key.
     Enrichment,
+}
+
+/// What a file holds beside its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// Nothing secret: its names are told.
+    Names,
+    /// API keys, as a flag set file does: a name there may be one of them.
+    ApiKeys,
 }
 
 /// Which scalars a mapping takes for a key.
@@ -118,6 +125,8 @@ impl PathStep {
 
 #[derive(Debug)]
 pub(super) struct Marked {
+    /// The place of an unknown key in its mapping.
+    key_at: Place,
     error: ReadError,
     at: Option<(usize, usize)>,
     /// The steps of the path, innermost first.
@@ -152,6 +161,7 @@ impl ReadError {
                 path: Vec::new(),
                 flag: None,
                 node: None,
+                key_at: Place::Unknown,
             },
         }
     }
@@ -170,17 +180,14 @@ impl ReadError {
         Self::Marked(Box::new(marked))
     }
 
-    /// The error of an unknown key that looks like a secret, naming its place in its mapping in place of it.
-    fn hiding(self, name: &str, position: impl FnOnce() -> Option<usize>) -> Self {
-        match self {
-            Self::Decode(message)
-                if message.starts_with("unknown field") && looks_like_secret(name) =>
-            {
-                let told = shown_key(name, position());
-                Self::Decode(message.replacen(&format!("`{name}`"), &format!("`{told}`"), 1))
-            }
-            other @ (Self::Decode(_) | Self::Reason(_) | Self::Marked(_)) => other,
+    /// The error of an unknown key, with the place of that key in its mapping, for a name that is not told.
+    fn keyed(self, position: impl FnOnce() -> Option<usize>) -> Self {
+        if !self.is_unknown_field() {
+            return self;
         }
+        let mut marked = self.marked();
+        marked.key_at = position().into();
+        Self::Marked(Box::new(marked))
     }
 
     fn is_unknown_field(&self) -> bool {
@@ -255,6 +262,7 @@ impl From<ReadError> for ConfigError {
             path,
             flag,
             node: _,
+            key_at: _,
         } = error.marked();
         // a node of a JSON text has no line (`jsonTree` gives it none)
         let line = at.map(|(line, _)| line).filter(|line| *line > 0);
@@ -360,6 +368,8 @@ pub(super) struct Tree {
     schema: Option<&'static schema::Node>,
     /// Values already told as faulty, read as if they were not written (see [`faults`]).
     skipped: BTreeSet<Id>,
+    /// The file holds API keys beside its names: a flag set file.
+    beside: Beside,
     /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
     repeats: bool,
     /// The place each key had in a mapping that a repeated key was taken out of.
@@ -650,6 +660,7 @@ impl Tree {
             schema: None,
             skipped: BTreeSet::new(),
             repeats: false,
+            beside: Beside::Names,
             written_at: HashMap::new(),
         }
     }
@@ -727,7 +738,7 @@ impl Tree {
             let told = match *step {
                 Step::Key(id) if at.saturating_add(1) == path.len() => match self.named(*step) {
                     Named::Key(key) if looks_like_secret(key) => {
-                        Some(shown_key(key, self.position_of(id)))
+                        Some(Told::written(key, self.position_of(id).into()).to_string())
                     }
                     Named::Key(_) | Named::Index(_) => None,
                 },
@@ -1480,9 +1491,8 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
         seed.deserialize(key).map(Some).map_err(|error: ReadError| {
-            let name = self.value.as_ref().map_or("", |entry| entry.1);
             error
-                .hiding(name, || self.parent.tree.position_of(key_id))
+                .keyed(|| self.parent.tree.position_of(key_id))
                 .in_node(value)
                 .at(self.parent.tree.place(key_id))
         })
@@ -1834,11 +1844,6 @@ impl Tree {
     }
 }
 
-/// Whether the file of `schema` holds API keys beside its names.
-fn beside_keys(schema: &schema::Node) -> bool {
-    std::ptr::eq(schema, schema::SET_FILE) || std::ptr::eq(schema, schema::FLAG_SET_DOCUMENT)
-}
-
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
 fn told_fault(
     tree: &Tree,
@@ -1851,7 +1856,7 @@ fn told_fault(
         root.told(marked.path.iter().rev().map(PathStep::step))
     });
     // names of the bootstrap file and of a flag set file can hold a secret; flag keys keep their `:`
-    if bootstrap || schema.is_some_and(beside_keys) {
+    if bootstrap || tree.beside == Beside::ApiKeys {
         tree.show_keys(&mut marked.path);
     }
     // a reason of the tree itself is about the document, not about a value that does not fit
@@ -1861,7 +1866,7 @@ fn told_fault(
         ReadError::Decode(_) | ReadError::Reason(_) | ReadError::Marked(_) => YamlFault::Syntax,
     };
     let mut message = path_text(&marked.path);
-    let mut told = YamlError::told(&message, &marked.error.to_string());
+    let mut told = YamlError::told(&message, &marked.error.to_string(), marked.key_at);
     if kept < marked.path.len() {
         // innermost first: what is kept is the tail
         message = path_text(
@@ -1886,7 +1891,7 @@ fn told_fault(
 
 impl Tree {
     /// Each key of the path of a fault, innermost first, as it may be told. Of the bootstrap file the name of a
-    /// connection or an exporter is told as [`shown_chosen`] allows, every other key as [`shown_key`] does. For a text
+    /// connection or an exporter is told as [`Told::chosen`] does, every other key as [`Told::written`] does. For a text
     /// only: what is matched keeps the keys as written.
     fn show_keys(&self, path: &mut [PathStep]) {
         let block = match path.last() {
@@ -1898,9 +1903,9 @@ impl Tree {
             if let PathStep::Key(key) = step {
                 *key = match &block {
                     Some(block) if Some(at) == name_at => {
-                        shown_chosen(key, self.place_of_name(block, key))
+                        Told::chosen(key, self.place_of_name(block, key).into()).to_string()
                     }
-                    _ => shown_key(key, None),
+                    _ => Told::written(key, Place::Unknown).to_string(),
                 };
             }
         }
@@ -2199,7 +2204,7 @@ impl Tree {
         lines
     }
 
-    /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
+    /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`Told`] allows, for a file
     /// that can hold a secret where a key name stands.
     fn take_repeated(&mut self, hidden: bool, cap: usize) -> Repeats {
         let mut found = Vec::new();
@@ -2330,7 +2335,7 @@ impl Tree {
         above: Option<usize>,
         (key, hidden): (Id, bool),
     ) -> (String, bool) {
-        let hidden = hidden || self.schema.is_some_and(beside_keys);
+        let hidden = hidden || self.beside == Beside::ApiKeys;
         let mut path = vec![self.step_name(Step::Key(key))];
         path.extend(self.steps_above(steps, above));
         // where the schema ends, judged on the keys as written
@@ -2370,10 +2375,11 @@ impl Tree {
         {
             let at = self.position_of(key);
             *own = if own_is_name {
-                shown_chosen(&scalar.text, at)
+                Told::chosen(&scalar.text, at.into())
             } else {
-                shown_key(&scalar.text, at)
-            };
+                Told::written(&scalar.text, at.into())
+            }
+            .to_string();
         }
     }
 }
@@ -2418,6 +2424,10 @@ impl ConfigError {
         })?;
         tree.bootstrap = bootstrap;
         tree.schema = Some(schema);
+        // every file read here but the bootstrap file is a flag set file
+        if !bootstrap {
+            tree.beside = Beside::ApiKeys;
+        }
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
@@ -2435,6 +2445,7 @@ impl ConfigError {
             Err(error) => return vec![whole_fault(text, &error)],
         };
         tree.schema = Some(schema::SET_FILE);
+        tree.beside = Beside::ApiKeys;
         // a bootstrap file and a flag set file hold secrets
         let mut faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(whole) = tree.whole() else {

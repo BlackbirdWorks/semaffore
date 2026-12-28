@@ -11,7 +11,7 @@ use std::sync::Arc;
 use clap::Parser;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
-    Startup, printable,
+    Startup, Told, printable,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -117,7 +117,7 @@ pub fn command(
             return ExitCode::FAILURE;
         }
     };
-    let Told {
+    let Answer {
         findings,
         wrong_arguments,
     } = runtime.block_on(findings(&arguments, overrides, telemetry));
@@ -155,15 +155,15 @@ fn finding(severity: Severity, file: &str, text: String) -> Finding {
 }
 
 /// What a check has to tell.
-struct Told {
+struct Answer {
     findings: Vec<Finding>,
     /// An argument does not fit the file.
     wrong_arguments: bool,
 }
 
-async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Variables) -> Told {
+async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Variables) -> Answer {
     let file = arguments.bootstrap.display().to_string();
-    let refused = |error: RunError| Told {
+    let refused = |error: RunError| Answer {
         findings: vec![finding(Severity::Problem, &file, error.report())],
         wrong_arguments: false,
     };
@@ -174,7 +174,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     let bootstrap = match Bootstrap::from_yaml_with(&text, overrides) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            return Told {
+            return Answer {
                 findings: refused_findings(&text, error, arguments, overrides, telemetry).await,
                 wrong_arguments: false,
             };
@@ -205,7 +205,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
             found.push(finding(severity, &file, text));
         }
     }
-    Told {
+    Answer {
         findings: found,
         wrong_arguments,
     }
@@ -257,6 +257,7 @@ fn wiring_warnings(bootstrap: &Bootstrap, lost: &[String]) -> Vec<String> {
             let Connection::Valkey(valkey) = connection else {
                 return None;
             };
+            let name = bootstrap.connection_name(name);
             let warning = password_warning(valkey).filter(|_| !unread_tls(lost, name))?;
             Some(format!("connections.{name}: {warning}"))
         })
@@ -275,7 +276,7 @@ fn wiring_warnings(bootstrap: &Bootstrap, lost: &[String]) -> Vec<String> {
 }
 
 /// Is `tls.enable` of the connection `name` not read?
-fn unread_tls(lost: &[String], name: &str) -> bool {
+fn unread_tls(lost: &[String], name: Told<'_>) -> bool {
     let tls = format!("connections.{name}.tls");
     lost.iter()
         .any(|at| *at == tls || at.strip_prefix(&tls) == Some(".enable"))
@@ -343,15 +344,10 @@ async fn refused_findings(
             told.text = checked.written(&told.text);
         }
     }
-    // the lines below name what the file holds as written; a refused name is hidden in them as in the faults
-    for told in &mut beside {
-        told.text = part.told(&told.text);
-    }
     // a key that is refused is not told as ignored too
     beside.retain(|told| !refused_and_ignored(told, &found));
     found.extend(beside);
     found.extend(default_admin_key(&file, part));
-    let shown = part;
     let folder_given = arguments.folder.is_some() || !arguments.connection_folders.is_empty();
     let (part, skipped, keyed) = readable(&checked, part);
     for text in unchecked(&checked.lost, skipped, folder_given) {
@@ -365,8 +361,7 @@ async fn refused_findings(
     match folders(&part, arguments, &checked.lost) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for mut told in folder_findings(&file, &part, &folders).await {
-                told.text = shown.told(&told.text);
+            for told in folder_findings(&file, &part, &folders).await {
                 if !found.contains(&told) {
                     found.push(told);
                 }
@@ -374,14 +369,11 @@ async fn refused_findings(
         }
         Err((severity, text)) => found.push(finding(severity, &file, text)),
     }
-    for told in &mut found {
-        told.text = shown.told(&told.text);
-    }
     found
 }
 
 /// Is the settings of the connection `name` not read, for a fault of its own?
-fn unread_connection(lost: &[String], name: &str) -> bool {
+fn unread_connection(lost: &[String], name: Told<'_>) -> bool {
     let path = format!("connections.{name}");
     lost.iter().any(|at| at == "connections" || *at == path)
 }
@@ -391,7 +383,7 @@ fn unread_entry(lost: &[String], bootstrap: &Bootstrap) -> bool {
     let field_of_one_that_reads = |entry: &str| {
         bootstrap.connections.keys().any(|name| {
             entry
-                .strip_prefix(name.as_str())
+                .strip_prefix(&bootstrap.connection_name(name).to_string())
                 .is_some_and(|rest| rest.starts_with('.'))
         })
     };
@@ -406,6 +398,7 @@ fn unread_entry(lost: &[String], bootstrap: &Bootstrap) -> bool {
 /// What of a refused bootstrap file files can be read by: the sources on a declared connection, with a usable prefix;
 /// the places of those whose connection is not read, and of the set sources with a `key`.
 fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>, Vec<String>) {
+    let checked_part = part;
     let mut part = part.clone();
     // a `flags` block without its sources serves nothing to read
     if checked.lost.iter().any(|at| at == "flags.sources") {
@@ -423,7 +416,8 @@ fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>, Vec
                 .any(|field| *lost == format!("{place}.{field}"))
         });
         let clean = prefix.is_none_or(|prefix| !prefix.starts_with('/') && !prefix.contains(".."));
-        if unread_connection(&checked.lost, connection) {
+        let told = checked_part.connection_name(connection);
+        if unread_connection(&checked.lost, told) {
             skipped.push(place);
         }
         !unread && clean && part.connections.contains_key(connection)
@@ -519,11 +513,11 @@ async fn bootstrap_faults(
         let wired = wire::offline_faults(part).await;
         let wired: Vec<String> = wired
             .into_iter()
-            .filter(|fault| !repeats(fault, &faults, &checked.lost, part))
+            .filter(|fault| !repeats(fault, &faults, &checked.lost))
             .filter(|fault| !on_unread_connection(fault, part, &checked.lost))
             .flat_map(|fault| {
                 let report = checked.written(&RunError::from(fault).report());
-                lines_told(text, &part.told(&report))
+                lines_told(text, &report)
             })
             .collect();
         for line in wired {
@@ -540,19 +534,21 @@ fn on_unread_connection(fault: &wire::WireError, part: &Bootstrap, lost: &[Strin
     let wire::WireError::Exporter(name, _) = fault else {
         return false;
     };
-    let exporter = part.exporters.get(name.as_str());
+    // the fault names the exporter as it may be told
+    let exporter = part
+        .exporters
+        .iter()
+        .find(|(raw, _)| part.exporter_name(raw).to_string() == *name)
+        .map(|(_, exporter)| exporter);
     let connection = exporter.and_then(|one| one.connection.as_deref());
-    connection.is_some_and(|connection| unread_connection(lost, connection))
+    connection.is_some_and(|connection| unread_connection(lost, part.connection_name(connection)))
 }
 
 /// Is a refusal of the wiring already told by a rule of the file, or of a value that does not decode? Only the field it
-/// is about counts: another fault of the same connection is no reason to leave it out. The lines of `told` show a
-/// refused name as `part` hides it, and `lost` holds it as written.
-fn repeats(fault: &wire::WireError, told: &[String], lost: &[String], part: &Bootstrap) -> bool {
-    let named = |place: String| {
-        let place = part.told(&place);
-        told.iter().any(|line| line.contains(&place))
-    };
+/// is about counts: another fault of the same connection is no reason to leave it out. A refused name stands in
+/// `fault`, `told` and `lost` alike as it may be told.
+fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
+    let named = |place: String| told.iter().any(|line| line.contains(&place));
     let of = |name: &str, field: &str| {
         let path = format!("connections.{name}.{field}");
         lost.iter().any(|at| at.starts_with(&path)) || named(path)
@@ -626,7 +622,7 @@ fn folders(
             several => {
                 let names = several
                     .iter()
-                    .map(|name| name.as_str())
+                    .map(|name| bootstrap.connection_name(name).to_string())
                     .collect::<Vec<_>>()
                     .join(", ");
                 Err((
@@ -642,7 +638,7 @@ fn folders(
     let mut given: BTreeMap<String, PathBuf> =
         arguments.connection_folders.iter().cloned().collect();
     // a folder of a connection that is declared and not read is told with the connection
-    given.retain(|name, _| !unread_connection(lost, name));
+    given.retain(|name, _| !unread_connection(lost, bootstrap.connection_name(name)));
     // flag sources and not one folder for any of them: nothing of the flag files is looked at, which a check says
     if arguments.connection_folders.is_empty() && !flag_connections.is_empty() {
         return Err((
@@ -661,10 +657,10 @@ fn folders(
             "--connection-folder names no flag connection of the file".to_owned(),
         ));
     }
-    let missing: Vec<&str> = flag_connections
+    let missing: Vec<String> = flag_connections
         .iter()
         .filter(|name| !given.contains_key(**name))
-        .map(|name| name.as_str())
+        .map(|name| bootstrap.connection_name(name).to_string())
         .collect();
     if !missing.is_empty() {
         return Err((
@@ -685,7 +681,8 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
     const FILE: &str = "the file is read on the relay's host";
     let mut found = Vec::new();
     let mut tell = |place: String, why: &str| found.push(format!("not checked: {place}: {why}"));
-    for (name, connection) in &bootstrap.connections {
+    for (raw, connection) in &bootstrap.connections {
+        let name = bootstrap.connection_name(raw);
         let place = |key: &str| format!("connections.{name}.{key}");
         match connection {
             Connection::S3(s3) => {
@@ -750,12 +747,12 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
         }
     }
     // the roots are looked at here; on another machine than the relay's they may well be missing
-    for (name, connection) in &bootstrap.connections {
+    for (raw, connection) in &bootstrap.connections {
         if let Connection::File(file) = connection
             && let Some(path) = &file.path
             && FileSource::new(path).check_root().await.is_err()
         {
-            let refusal = wire::WireError::NoRoot(name.clone());
+            let refusal = wire::WireError::NoRoot(bootstrap.connection_name(raw).to_string());
             found.push(format!(
                 "{refusal} (on this machine; the start refuses it if that is so on the relay's host)"
             ));
@@ -800,7 +797,7 @@ async fn folder_findings(
             unrooted.push(finding(Severity::Problem, &shown, error.to_string()));
             continue;
         }
-        skipped.push(name);
+        skipped.push(bootstrap.connection_name(name));
         let source: Arc<dyn Source> = Arc::new(source);
         sources.insert(name.clone(), source);
     }

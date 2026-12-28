@@ -13,7 +13,7 @@ use super::{
 };
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
-use crate::{UNWRITTEN, schema, shown_chosen, shown_key};
+use crate::{Told, UNWRITTEN, schema};
 
 /// The keys that say which kind a mapping of a document without a schema is: nothing else of it can be judged without
 /// them. A file with a schema names the one of each mapping there.
@@ -45,13 +45,6 @@ impl At {
             Self::Known(_) | Self::Cut => &[],
         }
     }
-}
-
-/// The path of an entry: as written, which is what is matched and listed as not read, and as a fault may show it.
-#[derive(Clone, Default)]
-struct Path {
-    written: String,
-    shown: String,
 }
 
 fn below_key(path: &str, key: &str) -> String {
@@ -319,12 +312,7 @@ impl<'t> Reading<'t> {
         if whole.refused.is_some() {
             let at = self.tree.places.get(original).copied().unwrap_or_default();
             self.root = self.tree.add(empty, at);
-            self.fill_from::<T>(
-                self.tree.target(original),
-                self.root,
-                (&Path::default(), self.at),
-                0,
-            );
+            self.fill_from::<T>(self.tree.target(original), self.root, ("", self.at), 0);
         }
         let last: Probe<T> = self.probe(true);
         let mut absent = Vec::new();
@@ -336,7 +324,9 @@ impl<'t> Reading<'t> {
                 .map_or_default(|(field, _)| field.to_owned());
             // the reader places the list of a `sentinel` block at its connection, whose own list is written
             if self.tree.bootstrap && !missing.path.is_empty() && field != "addresses" {
-                let above = written_places(&path_text(&missing.path), &self.places);
+                let mut told = missing.path.clone();
+                self.tree.show_keys(&mut told);
+                let above = written_places(&path_text(&told), &self.places);
                 absent.push(format!("{above}.{field}"));
             }
             let fault = self.line_of(missing);
@@ -390,7 +380,7 @@ impl<'t> Reading<'t> {
 
     /// A fault of the field at `path`. The reader of a block that says its own kind names no path below it, so the
     /// field is named.
-    fn tell_field(&mut self, marked: Option<Marked>, (path, here): (&Path, At), at: Id) {
+    fn tell_field(&mut self, marked: Option<Marked>, (path, here): (&str, At), at: Id) {
         let Some(marked) = marked else {
             return;
         };
@@ -402,7 +392,6 @@ impl<'t> Reading<'t> {
         let mut fault = self.line_of(marked);
         let told = fault.strip_prefix("yaml: ").unwrap_or(&fault);
         let named = told.split_once(": ").map_or("", |(path, _)| path);
-        let path = path.shown.as_str();
         let buffered = !named.is_empty()
             && !named.contains(' ')
             && (path.len() > named.len() || matches!(here, At::Cut) && !cut)
@@ -422,7 +411,7 @@ impl<'t> Reading<'t> {
     /// The path of `item` of `into`, below `path`, as it may be told, and where that is in the schema: the path stops
     /// above a key that is not told. A merge key, and a place in its list, are no part of it: what they hold is of the
     /// mapping they are merged into.
-    fn here_of(&self, (path, at): (&Path, At), into: Id, item: &Item) -> (Path, At) {
+    fn here_of(&self, (path, at): (&str, At), into: Id, item: &Item) -> (String, At) {
         let below = at.below(
             item.key
                 .as_ref()
@@ -432,27 +421,25 @@ impl<'t> Reading<'t> {
             || is_merge(item)
             || (item.key.is_none() && self.merged.contains(&into))
         {
-            return (path.clone(), below);
+            return (path.to_owned(), below);
         }
         let here = match &item.key {
             Some((key, id)) => {
-                // names of the bootstrap file can hold a secret
-                let shown = if !self.tree.bootstrap {
-                    key.clone()
-                } else if is_named(&path.written) {
-                    shown_chosen(key, self.tree.position_of(*id))
+                // names of the bootstrap file can hold a secret: the path is built of what may be told, and that is
+                // also what is matched against the rules, which are built the same way
+                if self.tree.bootstrap {
+                    let place = self.tree.position_of(*id).into();
+                    let told = if is_named(path) {
+                        Told::chosen(key, place)
+                    } else {
+                        Told::written(key, place)
+                    };
+                    below_key(path, &told.to_string())
                 } else {
-                    shown_key(key, self.tree.position_of(*id))
-                };
-                Path {
-                    written: below_key(&path.written, key),
-                    shown: below_key(&path.shown, &shown),
+                    below_key(path, key)
                 }
             }
-            None => Path {
-                written: format!("{}[{}]", path.written, item.at),
-                shown: format!("{}[{}]", path.shown, item.at),
-            },
+            None => format!("{path}[{}]", item.at),
         };
         (here, below)
     }
@@ -554,7 +541,7 @@ impl<'t> Reading<'t> {
         &mut self,
         original: Id,
         into: Id,
-        (path, at): (&Path, At),
+        (path, at): (&str, At),
         depth: usize,
     ) {
         let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
@@ -577,12 +564,12 @@ impl<'t> Reading<'t> {
         for item in &items {
             if depth > MAX_DEPTH || self.spent() {
                 self.cut = true;
-                self.lost.push(path.written.clone());
+                self.lost.push(path.to_owned());
                 break;
             }
             // the only element of the probe stands for the one of this place in the file
             if list && placed {
-                self.places.insert(path.written.clone(), vec![item.at]);
+                self.places.insert(path.to_owned(), vec![item.at]);
             }
             if let Some(value) = self.fill_one::<T>(into, item, (path, at), depth) {
                 // what says the kind of the mapping stays for the entries after it
@@ -593,7 +580,7 @@ impl<'t> Reading<'t> {
             }
         }
         if list && placed {
-            self.places.remove(&path.written);
+            self.places.remove(path);
         }
         let rest: Vec<(&Item, Id)> = good
             .iter()
@@ -611,7 +598,7 @@ impl<'t> Reading<'t> {
             for (added, (item, value)) in rest.iter().enumerate() {
                 if added >= MAX_JOINT {
                     self.cut = true;
-                    self.lost.push(path.written.clone());
+                    self.lost.push(path.to_owned());
                     break;
                 }
                 self.put(into, item, *value);
@@ -621,14 +608,14 @@ impl<'t> Reading<'t> {
                     let (here, below) = self.here_of((path, at), into, item);
                     let node = item.key.as_ref().map_or(item.value, |(_, key)| *key);
                     self.tell_field(Some(fault), (&here, below), node);
-                    self.lost.push(here.written);
+                    self.lost.push(here);
                 }
             }
         }
         if list && placed && good.len() < items.len() {
             let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
             kept.sort_unstable();
-            self.places.insert(path.written.clone(), kept);
+            self.places.insert(path.to_owned(), kept);
         }
     }
 
@@ -637,7 +624,7 @@ impl<'t> Reading<'t> {
         &mut self,
         into: Id,
         item: &Item,
-        (path, at): (&Path, At),
+        (path, at): (&str, At),
         depth: usize,
     ) -> Option<Id> {
         let (here, below) = self.here_of((path, at), into, item);
@@ -672,7 +659,7 @@ impl<'t> Reading<'t> {
         }
         let node = item.key.as_ref().map_or(item.value, |(_, key)| *key);
         self.tell_field(probe.refused, (&here, below), node);
-        self.lost.push(here.written);
+        self.lost.push(here);
         if self.stand_in && !says_kind(item, at.kinds()) {
             return self.stand_in_for::<T>(into, item);
         }

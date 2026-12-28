@@ -6,9 +6,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::*;
 use rstest::rstest;
-use semaffore_config::{
-    Bootstrap, Overrides, looks_like_secret, schema, shown_header_name, valid_name,
-};
+use semaffore_config::{Bootstrap, Overrides, Place, Told, looks_like_secret, schema, valid_name};
 
 // Secret-looking names are kept encoded.
 const UUID: &str = "M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm";
@@ -36,7 +34,7 @@ fn decoded(encoded: &str) -> String {
 #[case::a_short_number("1")]
 fn a_plain_name_is_told(#[case] name: &str) {
     assert!(!looks_like_secret(name), "{name}");
-    assert_eq!(shown_header_name(name, Some(1)), name);
+    assert_eq!(Told::header(name, Place::At(1)).to_string(), name);
 }
 
 #[rstest]
@@ -52,7 +50,7 @@ fn a_secret_looking_name_is_not_told(#[case] encoded: &str) {
     let name = decoded(encoded);
     assert!(looks_like_secret(&name));
     assert_eq!(
-        shown_header_name(&name, Some(2)),
+        Told::header(&name, Place::At(2)).to_string(),
         format!("header 2 ({} characters)", name.chars().count())
     );
 }
@@ -101,17 +99,18 @@ fn places_are_those_of_the_file_when_a_key_is_written_twice() {
     }
 }
 
-/// What is not read is listed under the names as written, so it is matched; only what is shown hides a name.
+/// What is not read is listed under the name as it is told, which the rules are built with too.
 #[test]
-fn what_is_not_read_is_listed_under_the_name_as_written() {
+fn what_is_not_read_is_listed_under_the_name_as_told() {
     let name = decoded(SPACED);
     let yaml = format!(
         "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
     );
     let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
+    let told_name = Told::written(&name, Place::At(1));
     let lost = [
-        format!("connections.{name}.database"),
-        format!("connections.{name}.masterName"),
+        format!("connections.{told_name}.database"),
+        format!("connections.{told_name}.masterName"),
     ];
     for path in &lost {
         assert!(checked.lost.contains(path), "{path} in {:?}", checked.lost);
@@ -120,6 +119,7 @@ fn what_is_not_read_is_listed_under_the_name_as_written() {
     assert!(part.connections.contains_key(&name));
     let told = format!("{:?} {:?}", checked.faults, checked.rules);
     assert!(!told.contains(&name), "{told}");
+    assert!(!format!("{:?}", checked.lost).contains(&name));
 }
 
 proptest! {

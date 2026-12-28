@@ -1,6 +1,6 @@
 //! Errors of the document model.
 
-use crate::shown_key;
+use crate::{Place, Told};
 
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
@@ -176,13 +176,13 @@ impl YamlError {
 
     /// [`YamlError::without_value`] for the value at `path`: the blocks of streams, in-process evaluation and the
     /// collector are held to semaphore's words for a value of another kind.
-    pub(crate) fn told(path: &str, message: &str) -> String {
+    pub(crate) fn told(path: &str, message: &str, at: Place) -> String {
         const BLOCKS: [&str; 3] = [
             "server.streams",
             "server.inProcessEvaluation",
             "server.collector",
         ];
-        let told = Self::without_value(message);
+        let told = Self::without_value(message, at);
         if !BLOCKS.iter().any(|block| path.starts_with(block)) {
             return told;
         }
@@ -196,9 +196,9 @@ impl YamlError {
         }
     }
 
-    /// The part of a decode message that holds no value: a field name ([`shown_key`](crate::shown_key)) or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a field name ([`Told`], at its `at` place) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
-    pub(crate) fn without_value(message: &str) -> String {
+    pub(crate) fn without_value(message: &str, at: Place) -> String {
         let quoted = [
             "invalid type",
             "invalid value",
@@ -235,7 +235,7 @@ impl YamlError {
             let name = field
                 .split_once('`')
                 .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name, None));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", Told::written(name, at));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),

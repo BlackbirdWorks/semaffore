@@ -1,5 +1,6 @@
 //! The `valkey` connection: its settings and every rule of the bootstrap file about them.
 
+use crate::Told;
 use std::time;
 
 use serde::Deserialize;
@@ -160,7 +161,7 @@ impl ValkeyConnection {
     /// The checks made with the name of the connection, before the sections are looked at.
     pub(super) fn check_declared(
         &self,
-        name: &str,
+        name: Told<'_>,
         errs: &mut Vec<ConfigError>,
         refused: &mut Vec<ConfigError>,
     ) {
@@ -171,7 +172,8 @@ impl ValkeyConnection {
         }
         for key in self.client.keys().filter(|key| topology_key(key)) {
             refused.push(ConfigError::not_supported(format!(
-                "connections.{name}.client.{key} (the GLIDE client finds and follows the topology itself)"
+                "connections.{name}.client.{} (the GLIDE client finds and follows the topology itself)",
+                Told::written(key, self.client.position(key).into())
             )));
         }
         for key in self.client.keys() {
@@ -180,7 +182,10 @@ impl ValkeyConnection {
                 .find(|(option, _)| option.eq_ignore_ascii_case(key))
             {
                 errs.push(ConfigError::invalid(
-                    format!("connections.{name}.client.{key}"),
+                    format!(
+                        "connections.{name}.client.{}",
+                        Told::written(key, self.client.position(key).into())
+                    ),
                     *reason,
                 ));
             }
@@ -222,7 +227,7 @@ impl ValkeyConnection {
         }
     }
 
-    pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(super) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         let conn = self;
         let base = format!("connections.{name}");
         for (index, address) in conn.addresses.iter().enumerate() {

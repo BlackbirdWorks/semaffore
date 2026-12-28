@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
-use crate::{Names, UNWRITTEN, replace_name, shown_chosen};
+use crate::{Names, Place, Told, UNWRITTEN, connection_place};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -198,7 +198,6 @@ impl Bootstrap {
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
-        let rules = rules.into_iter().map(|line| parsed.told(&line)).collect();
         Checked {
             faults,
             rules,
@@ -235,47 +234,16 @@ impl Bootstrap {
         errs.extend(found.into_iter().filter(|e| !told.contains(&e.to_string())));
     }
 
-    /// `text`, made of a reading of this file, as it may be shown: every name of a connection or an exporter that the
-    /// schema refuses and that looks like a secret, and every such reference to one, is replaced by its place and length.
-    /// For what is shown only: the file that was read keeps every name as written, so nothing is matched against the
-    /// answer but another shown text.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::{Bootstrap, Overrides};
-    ///
-    /// let text = "version: 2\nconnections:\n  My Files: {type: file, path: .}\n";
-    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
-    /// let part = checked.part.expect("a mapping");
-    /// assert_eq!(part.told("connections.My Files: x"), "connections.key 1 of the block (8 characters): x");
-    /// ```
+    /// The name of a connection of this file, as a text tells it.
     #[must_use]
-    pub fn told(&self, text: &str) -> String {
-        let connections = self
-            .connections
-            .keys()
-            .chain(self.unusable_connections.keys())
-            .map(String::as_str)
-            .chain(self.connection_refs().map(|(_, name)| name))
-            .map(|name| (name, self.names.connection(name)));
-        let exporters = self
-            .exporters
-            .keys()
-            .map(|name| (name.as_str(), self.names.exporter(name)));
-        let mut hidden: Vec<(&str, String)> = connections
-            .chain(exporters)
-            .filter(|(name, shown)| !name.is_empty() && name != shown)
-            .collect();
-        // the longest first: a name can hold another one
-        hidden.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-        hidden
-            .into_iter()
-            .fold(text.to_owned(), |text, (name, shown)| {
-                // a text that quotes a name escapes it
-                let quoted = name.escape_debug().to_string();
-                replace_name(&replace_name(&text, name, &shown), &quoted, &shown)
-            })
+    pub fn connection_name<'a>(&self, name: &'a str) -> Told<'a> {
+        self.names.connection(name)
+    }
+
+    /// The name of an exporter of this file, as a text tells it.
+    #[must_use]
+    pub fn exporter_name<'a>(&self, name: &'a str) -> Told<'a> {
+        self.names.exporter(name)
     }
 
     /// The broken rules of what is written together, of a reading where every refused value has a stand-in: the other
@@ -374,11 +342,12 @@ impl Bootstrap {
                 )
             })
         });
-        let exporters = self.exporters.iter().flat_map(|(name, exporter)| {
+        let exporters = self.exporters.iter().flat_map(move |(name, exporter)| {
             let own = exporter.connection.iter().map(|c| ("connection", c));
             let read = exporter.read_connection.iter().filter(|c| !c.is_empty());
             own.chain(read.map(|c| ("readConnection", c)))
                 .map(move |(key, connection)| {
+                    let name = self.exporter_name(name);
                     (format!("exporters.{name}.{key}"), connection.as_str())
                 })
         });
@@ -400,15 +369,15 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
-            connection.check_declared(name, &mut errs, &mut refused);
+            connection.check_declared(self.connection_name(name), &mut errs, &mut refused);
         }
         for (_, connection) in self.connection_refs() {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
                     "connection",
                     format!(
-                        "{:?} is not a connection of the file",
-                        self.names.connection(connection)
+                        "\"{}\" is not a connection of the file",
+                        self.connection_name(connection)
                     ),
                 ));
             }
@@ -494,7 +463,7 @@ impl Bootstrap {
             if let Some(connection) = self.connections.get(&source.connection) {
                 let entry = SourceEntry {
                     base: &base,
-                    connection: &source.connection,
+                    connection: self.connection_name(&source.connection),
                     key,
                     prefix,
                 };
@@ -662,7 +631,7 @@ fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
 }
 
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
-/// A refused name is told as [`shown_key`](crate::shown_key) allows: a secret can be written where a name belongs.
+/// A refused name is told as [`Told`] allows: a secret can be written where a name belongs.
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
     ConfigError::collect(bad_names(root))
 }
@@ -687,7 +656,7 @@ fn bad_names(root: &Value) -> Vec<ConfigError> {
                 continue;
             };
             errs.push(ConfigError::invalid(
-                format!("{block}.{}", shown_chosen(name, Some(at))),
+                format!("{block}.{}", Told::chosen(name, Place::At(at))),
                 why,
             ));
         }
@@ -713,7 +682,10 @@ fn unusable_used(root: &Value) -> Vec<ConfigError> {
     Connection::unusable(root)
         .into_iter()
         .filter(|(name, _)| used.contains(&name.as_str()))
-        .map(|(name, kind)| ConfigError::not_supported(format!("connections.{name}.type: {kind}")))
+        .map(|(name, kind)| {
+            let name = Told::chosen(&name, connection_place(root, &name));
+            ConfigError::not_supported(format!("connections.{name}.type: {kind}"))
+        })
         .collect()
 }
 

@@ -1,5 +1,6 @@
 //! The `s3` connection: its settings and every rule of the bootstrap file about them.
 
+use crate::Told;
 use serde::Deserialize;
 
 use super::{ClientBlock, Serves};
@@ -59,7 +60,7 @@ impl S3Connection {
         }
     }
 
-    pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(super) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         let conn = self;
         let base = format!("connections.{name}");
         if let Some(cred) = &conn.credentials {
@@ -93,7 +94,7 @@ impl S3Connection {
             } = *entry;
             errs.push(ConfigError::invalid(
                 format!("{base}.connection"),
-                format!("connection {connection:?} sets no bucket"),
+                format!("connection \"{connection}\" sets no bucket"),
             ));
         }
         entry.refuse_key(errs);

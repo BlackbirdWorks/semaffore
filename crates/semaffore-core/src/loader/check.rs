@@ -1,6 +1,7 @@
 //! What is wrong with the files a loader reads, told in full: the pass of the relay, then every fault of each file it
 //! refused. Nothing here decides whether a file is good; the pass does.
 
+use semaffore_config::{Place, Told};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::AtomicBool;
@@ -343,7 +344,7 @@ impl Loader {
     /// The name of a flag or segments file in a finding: with several connections, one key is a file of each.
     fn file_of(&self, (connection, key): &ObjectId) -> String {
         if self.sources.len() > 1 {
-            format!("{connection}/{key}")
+            format!("{}/{key}", Told::chosen(connection, Place::Unknown))
         } else {
             key.clone()
         }

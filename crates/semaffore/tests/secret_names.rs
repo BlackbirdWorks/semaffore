@@ -12,6 +12,7 @@ use rstest::rstest;
 const UUID: &str = "M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm";
 const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
 const BASE64: &str = "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==";
+const PASSWORD_AT_HOST: &str = "YXBwOmh1bnRlcjJ6b25lQHF6a3Z4LWNhY2hl";
 
 const FILES: &str = "connections:\n  files: {type: file, path: .}\n";
 const SOURCES: &str = "flagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";
@@ -174,6 +175,34 @@ fn the_files_of_an_accepted_connection_name_are_checked(#[case] name: String) {
     told.push_str(&String::from_utf8_lossy(&output.stderr));
     assert!(!told.contains("names no flag connection"), "{told}");
     assert!(told.contains("brokenflag"), "{told}");
+}
+
+/// An entry under `connections` that does not read and that nothing uses.
+fn as_unread_connection(name: &str) -> String {
+    format!("version: 2\n{FILES}  \"{name}\": x\n{SOURCES}")
+}
+
+/// An exporter of a kind with no adapter.
+fn as_unserved_exporter(name: &str) -> String {
+    format!("version: 2\n{FILES}exporters:\n  \"{name}\": {{kind: file}}\n{SOURCES}")
+}
+
+/// The lines of a check that list what is left out or refused name these too.
+#[rstest]
+#[case::a_connection_that_does_not_read(as_unread_connection, "not checked: connections.", "key 2")]
+#[case::an_exporter_with_no_adapter(as_unserved_exporter, "bootstrap file: exporters.", "key 1")]
+fn a_name_no_other_part_of_the_file_uses_is_told_by_its_place(
+    #[case] file: fn(&str) -> String,
+    #[case] line: &str,
+    #[case] place: &str,
+) {
+    let name = decoded(PASSWORD_AT_HOST);
+    let [check, _] = told(&file(&name), None);
+    assert_hidden(&check, &name, place);
+    assert!(
+        check.contains(&format!("{line}{place} of the block")),
+        "{check}"
+    );
 }
 
 const SET: &str = "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n";
