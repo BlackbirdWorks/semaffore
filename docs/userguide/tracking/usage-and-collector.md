@@ -1,6 +1,6 @@
 # Flag usage & collector
 
-Usage export counts how often the relay evaluates each flag and writes the counts to Valkey. Use it to find flags that are still used and flags you can delete. It is off until you add an exporter with `kind: valkey`.
+Usage export counts how often the relay evaluates each flag and writes the counts to Valkey. Use it to find flags that are still used and, if no application evaluates in-process, flags you can delete. It is off until you add an exporter with `kind: valkey`.
 
 Separately, the data collector accepts the usage events that GO Feature Flag providers send. It checks them and then discards them. It is off by default; `server.inProcessEvaluation: true` turns it on.
 

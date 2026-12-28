@@ -167,6 +167,6 @@ The `NetworkPolicy` requires a cluster CNI that enforces network policies. It al
 
 If your pods run with tight memory limits and moderate flag counts, consider setting `MIMALLOC_ALLOW_THP=0` on the container environment to lower memory use when idle. See [Run, reload and stop](run-reload-stop.md#memory-allocator-tuning).
 
-If you use `POST /v1/data/collector`, size pod memory with `server.collector.maxBodySize` in mind (while it is being read, a request can briefly use up to about 45 times `maxBodySize` of memory, `16MiB` by default; lower it if pods are small).
+If you use `POST /v1/data/collector`, size pod memory with `server.collector.maxBodySize` in mind (all collector requests together can briefly use up to about 45 times `maxBodySize` of memory: 720 MiB at the default `maxBodySize` of `16MiB`; lower it if pods are small).
 
 Next: [Troubleshooting](troubleshooting.md).

@@ -2,7 +2,7 @@
 
 This page covers starting the relay, applying setting changes without a restart, and stopping it cleanly.
 
-Start it with `SEMAPHORE_CONFIG` pointing at your bootstrap file. Flag files are picked up on their own. Send `SIGHUP` after you edit the bootstrap file. An optional disk copy of the flags (`cacheDir`, off by default) helps the relay start when the store is unreachable.
+Start it with `SEMAPHORE_CONFIG` pointing at your bootstrap file. Flag files are picked up on their own. Send `SIGHUP` after you change `flags`, `flagSets.sources` or `auth.adminKeys` in the bootstrap file; other settings need a restart. An optional disk copy of the flags (`cacheDir`, off by default) helps the relay start when the store is unreachable.
 
 ## Starting the relay
 
