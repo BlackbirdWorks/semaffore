@@ -1,35 +1,46 @@
 //! The `breaker` block of a segment definition.
 
-use semaffore_config::{SegmentsDocument, gojson};
+use semaffore_config::{ConfigError, SegmentsDocument, gojson};
 
-fn read(segment: &str) -> Option<String> {
+fn read(segment: &str) -> Option<ConfigError> {
     let text = format!(
         "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, {segment}}}\n"
     );
-    SegmentsDocument::from_yaml_noting(&text)
-        .err()
-        .map(|error| error.to_string())
+    SegmentsDocument::from_yaml_noting(&text).err()
+}
+
+/// The variant of a refusal and where it says the fault is: the field path, or the line of a value that does not
+/// decode, whose text is never told.
+fn refusal(error: ConfigError) -> (&'static str, String) {
+    match error {
+        ConfigError::Invalid { path, .. } => ("invalid", path),
+        ConfigError::Read(fault) => ("read", fault.to_string()),
+        other => ("other", other.to_string()),
+    }
 }
 
 #[test]
 fn a_segment_breaker_block_is_read_strictly() {
     let lookup = "connection: c, mode: lookup";
+    let decode = Some(("read", "decode error at line 4"));
+    let at = |path| Some(("invalid", path));
     let rows = [
-        (lookup, "{enabled: false, failures: 3, cooldown: 2s}", true),
-        (lookup, "{}", true),
-        (lookup, "null", true),
-        (lookup, "{failure: 3}", false),
-        (lookup, "{failures: 0}", false),
+        (lookup, "{enabled: false, failures: 3, cooldown: 2s}", None),
+        (lookup, "{}", None),
+        (lookup, "null", None),
+        (lookup, "{failure: 3}", decode),
+        (lookup, "{failures: 0}", at("segments[0].breaker.failures")),
         // zero is refused, as in `segments.resolver.default.breaker`: it does not stand for the default
-        (lookup, "{cooldown: 0s}", false),
-        (lookup, "{cooldown: soon}", false),
-        (lookup, "false", false),
-        ("connection: c", "{failures: 3}", false),
-        ("members: [u]", "{failures: 3}", false),
+        (lookup, "{cooldown: 0s}", decode),
+        (lookup, "{cooldown: soon}", decode),
+        (lookup, "false", decode),
+        ("connection: c", "{failures: 3}", at("segments[0].breaker")),
+        ("members: [u]", "{failures: 3}", at("segments[0].breaker")),
     ];
-    for (head, block, accepted) in rows {
-        let error = read(&format!("{head}, breaker: {block}"));
-        assert_eq!(error.is_none(), accepted, "{head} {block}: {error:?}");
+    for (head, block, want) in rows {
+        let got = read(&format!("{head}, breaker: {block}")).map(refusal);
+        let got = got.as_ref().map(|(variant, at)| (*variant, at.as_str()));
+        assert_eq!(got, want, "{head} {block}");
     }
 }
 

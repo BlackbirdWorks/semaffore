@@ -49,7 +49,7 @@ pub struct SnapshotState {
     /// The writer settings that differ from the relay's.
     pub mismatches: Vec<SettingMismatch>,
     /// The format of its metadata when it is not read, and whether the last read failed.
-    pub unsupported: Option<(String, bool)>,
+    pub unsupported: Option<(String, bool, bool)>,
 }
 
 /// The served dynamic segments of one flag set by state (semaphore `View.Health` and `SnapshotStatus`).

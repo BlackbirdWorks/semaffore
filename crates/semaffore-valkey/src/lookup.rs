@@ -1,6 +1,6 @@
 //! The lookups and the snapshot reads: the port [`Store`] and the sends below it.
 
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, Route, SlotType, ValkeyValue, pipe};
 use semaffore_core::{
     Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, MetaRead, Reply,
@@ -294,6 +294,10 @@ impl ValkeyStore {
         commands: &[Vec<&str>],
         inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
+        // until the first dial is over the client may stand in for the cluster it turns out to be
+        if !self.reads_primary() {
+            self.phases.ready().await?;
+        }
         let routed =
             !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
         if !routed {
@@ -301,12 +305,18 @@ impl ValkeyStore {
                 .run_mode(&of_words(commands), inline, Via::Cluster)
                 .await;
         }
-        let each = commands.iter().map(|words| {
+        let mut each = Vec::with_capacity(commands.len());
+        for words in commands {
             let slot = words.get(1).map_or(0, |key| slot_of(key));
             let pipeline = of_words(std::slice::from_ref(words));
-            async move { self.run_mode(&pipeline, inline, Via::Primary(slot)).await }
-        });
-        let replies = futures::future::try_join_all(each).await?;
+            let one = async move { self.run_mode(&pipeline, inline, Via::Primary(slot)).await };
+            each.push(one.boxed());
+        }
+        // no more at once than the lookups of a call send; the replies keep the order of the commands
+        let replies: Vec<_> = futures::stream::iter(each)
+            .buffered(MAX_CLUSTER_CONCURRENCY)
+            .try_collect()
+            .await?;
         Ok(replies.into_iter().flatten().collect())
     }
 
@@ -783,7 +793,7 @@ impl ValkeyStore {
 
     /// One scan on one server. In a cluster it runs on the client of the node that owns the slot, which follows no
     /// redirect (the cluster client would send the cursor to the next node). With replica reads there is no such
-    /// client, and the scan is left to the client's routing.
+    /// client: the cluster client sends each page to the primary of the slot.
     ///
     /// With no client for the owner (a node with no host in `CLUSTER SLOTS`, a client that could not be made, no slot
     /// table) the cluster client scans. It follows redirects, so: each page goes in one transaction with `INFO

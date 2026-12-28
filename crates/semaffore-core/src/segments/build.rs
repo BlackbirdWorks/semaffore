@@ -270,7 +270,8 @@ impl Segments {
             if let (Some(own), Some(shared)) =
                 (self.snapshots.get_mut(name), unit.snapshots.get(name))
             {
-                if Arc::strong_count(shared) == 1 {
+                // a set kept from the earlier content stands for the first flag set that takes it
+                if Arc::strong_count(shared) == 1 && !shared.carried.swap(false, Ordering::AcqRel) {
                     unit.forget(name);
                 }
                 used.insert((id, shared.spec.connection.clone()));
@@ -419,8 +420,9 @@ impl SegmentSetup {
                     Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
                     _ => SnapshotVersion::Always,
                 };
-                segments.add_snapshot(
+                segments.add_defined_snapshot(
                     &def.name,
+                    snapshot_identity(def, missing, layout),
                     SnapshotSpec {
                         connection: connection.clone(),
                         key,
@@ -503,6 +505,36 @@ fn identity(def: &SegmentDefinition, missing: MissingKey, layout: Layout) -> Seg
     same.missing_key = Some(missing);
     same.layout = Some(layout);
     same.breaker = None;
+    same
+}
+
+impl Segments {
+    /// A snapshot segment that a definition wrote, with what a reload compares to keep its set.
+    fn add_defined_snapshot(
+        &mut self,
+        name: &str,
+        definition: SegmentDefinition,
+        spec: SnapshotSpec,
+    ) {
+        self.add_snapshot(name, spec);
+        if let Some(snap) = self.snapshots.get_mut(name).and_then(Arc::get_mut) {
+            snap.definition = Some(definition);
+        }
+    }
+}
+
+/// As [`identity`], for a snapshot segment: an omitted mode is the one written out, and the interval of the version
+/// does not count (semaphore `defIdentity`).
+fn snapshot_identity(
+    def: &SegmentDefinition,
+    missing: MissingKey,
+    layout: Layout,
+) -> SegmentDefinition {
+    let mut same = identity(def, missing, layout);
+    same.mode = Some(Mode::Snapshot);
+    if let Some(version) = &mut same.version {
+        version.interval = None;
+    }
     same
 }
 

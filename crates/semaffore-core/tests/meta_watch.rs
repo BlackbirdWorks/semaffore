@@ -675,7 +675,7 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
     for case in [
         Case {
             name: "unsupported format",
-            meta: MetaRead::Unsupported(Some(2)),
+            meta: MetaRead::Unsupported(Some(2), false),
             after_watch: SegmentState::Unknown,
             read_before: false,
             pulls_at_build: 0,
@@ -691,7 +691,7 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
         },
         Case {
             name: "unsupported format, read before",
-            meta: MetaRead::Unsupported(Some(2)),
+            meta: MetaRead::Unsupported(Some(2), false),
             after_watch: SegmentState::Unknown,
             read_before: true,
             pulls_at_build: 0,
@@ -811,7 +811,7 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot() {
         }
         store
             .inner
-            .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+            .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2), false));
         let (_, handles) = registry(&setup, &[SB]);
         let busy = Arc::clone(&handles.first().unwrap().0);
         let read =
@@ -864,7 +864,7 @@ async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
     store.entered.notified().await;
     store
         .inner
-        .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+        .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2), false));
     store.release.add_permits(1);
     let lookup = listing(&setup, &[("lookup.yaml", LOOKUP)]);
     lookup.follow_meta().await;
@@ -935,7 +935,7 @@ async fn released(segments: &Arc<Segments>) {
 #[tokio::test]
 async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh() {
     let store = Arc::new(MemoryStore::new());
-    store.put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+    store.put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2), false));
     store.put_set("semaphore:segment:{sc}", &["dora"]);
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
