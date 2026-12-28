@@ -100,7 +100,7 @@ flags:
   - key: flags/banner.yaml
 ```
 
-See [Public flag sets](public-flag-sets.md) for upgrade notes if moving from `<= v0.2.0`.
+See [Public flag sets](public-flag-sets.md).
 
 ## Credential modes and S3-compatible endpoints
 
