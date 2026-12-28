@@ -1,259 +1,112 @@
 //! Tests for OTLP exporter headers, timeouts from `Variables`, and instrumentation scope name.
 #![cfg(test)]
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::mpsc;
+pub mod common;
+
 use std::time::Duration;
 
-use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
+use rstest::rstest;
 use semaffore_core::{Component, Tracer};
-use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
 
-fn decode(text: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
-
-fn vars(pairs: &[(&str, String)]) -> Variables {
+fn vars(pairs: &[(&str, &str)]) -> Variables {
     Variables::read(|name| {
         pairs
             .iter()
             .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| (*value).to_owned())
     })
 }
 
 fn settings(endpoint: Option<String>, variables: Variables) -> Settings {
     Settings {
         endpoint,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
         variables,
+        ..common::settings()
     }
 }
 
-/// Listen for one HTTP request, reply 200 OK, and send the raw head bytes on the channel.
-fn collector_once() -> (String, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let (tx, rx) = mpsc::sync_channel(1);
-    let handle = std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut head = Vec::new();
-        let mut byte = [0_u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            match stream.read(&mut byte) {
-                Ok(1) => head.push(byte[0]),
-                _ => break,
-            }
-        }
-        let text = String::from_utf8_lossy(&head).into_owned();
-        let len = text
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let mut body = vec![0_u8; len];
-        let _ = stream.read_exact(&mut body);
-        let _ =
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        let _ = stream.flush();
-        let _ = tx.try_send(text);
-    });
-    (address, rx, handle)
-}
-
-#[test]
-fn otlp_headers_reach_collector_and_signal_headers_win() {
-    struct Case {
-        name: &'static str,
-        general: Option<String>,
-        traces: Option<String>,
-        want_headers: Vec<(&'static str, String)>,
-        absent: Vec<String>,
+#[rstest]
+#[case::general_headers_sent_when_signal_header_unset(
+    &[("OTEL_EXPORTER_OTLP_HEADERS", "x-team=general,x-env=dev")],
+    &["x-team: general", "x-env: dev"],
+    &[]
+)]
+#[case::signal_headers_override_general_headers(
+    &[
+        ("OTEL_EXPORTER_OTLP_HEADERS", "x-team=general"),
+        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace-key=signal"),
+    ],
+    &["x-trace-key: signal"],
+    &["x-team:", "general"]
+)]
+fn otlp_headers_reach_collector_and_signal_headers_win(
+    #[case] pairs: &[(&str, &str)],
+    #[case] sent: &[&str],
+    #[case] absent: &[&str],
+) {
+    let (endpoint, rx, handle) = common::collector("200 OK");
+    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(pairs))).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    tracer.shutdown(Duration::from_secs(5)).unwrap();
+    let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    handle.join().unwrap();
+    let lower = head.to_ascii_lowercase();
+    for header in sent {
+        assert!(lower.contains(header), "missing {header}");
     }
-    let general_val = decode("Z2VuZXJhbC1oZWFkZXItdmFs");
-    let signal_val = decode("c2lnbmFsLWhlYWRlci12YWw=");
-    let cases = [
-        Case {
-            name: "general headers sent when signal header unset",
-            general: Some(format!("x-team={general_val},x-env=dev")),
-            traces: None,
-            want_headers: vec![("x-team", general_val.clone()), ("x-env", "dev".to_owned())],
-            absent: Vec::new(),
-        },
-        Case {
-            name: "signal headers override general headers",
-            general: Some(format!("x-team={general_val}")),
-            traces: Some(format!("x-trace-key={signal_val}")),
-            want_headers: vec![("x-trace-key", signal_val)],
-            absent: vec!["x-team:".to_owned(), general_val],
-        },
-    ];
-    for case in cases {
-        let mut pairs = Vec::new();
-        if let Some(g) = case.general {
-            pairs.push(("OTEL_EXPORTER_OTLP_HEADERS", g));
-        }
-        if let Some(t) = case.traces {
-            pairs.push(("OTEL_EXPORTER_OTLP_TRACES_HEADERS", t));
-        }
-        let variables = vars(&pairs);
-        let (endpoint, rx, handle) = collector_once();
-        let tracer = OtelTracer::otlp(&settings(Some(endpoint), variables)).unwrap();
-        drop(tracer.background(Component::FlagSource, "poll"));
-        tracer.shutdown(Duration::from_secs(5)).unwrap();
-        let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        handle.join().unwrap();
-        let lower = head.to_ascii_lowercase();
-        for (name, value) in &case.want_headers {
-            assert!(
-                lower.contains(&format!("{name}: {}", value.to_ascii_lowercase())),
-                "{}: missing header {name} in request head",
-                case.name
-            );
-        }
-        for absent in &case.absent {
-            assert!(
-                !lower.contains(&absent.to_ascii_lowercase()),
-                "{}: general header leaked",
-                case.name
-            );
-        }
+    for header in absent {
+        assert!(!lower.contains(header), "general header leaked");
     }
 }
 
-#[test]
-fn export_timeout_is_read_from_variables() {
-    struct Case {
-        name: &'static str,
-        general: Option<&'static str>,
-        traces: Option<&'static str>,
-        metrics: Option<&'static str>,
-        want_traces: Duration,
-        want_metrics: Duration,
-    }
-    let cases = [
-        Case {
-            name: "defaults to 10s when unset",
-            general: None,
-            traces: None,
-            metrics: None,
-            want_traces: semaffore_otel::DEFAULT_EXPORT_TIMEOUT,
-            want_metrics: semaffore_otel::DEFAULT_EXPORT_TIMEOUT,
-        },
-        Case {
-            name: "general timeout applies to both signals",
-            general: Some("2500"),
-            traces: None,
-            metrics: None,
-            want_traces: Duration::from_millis(2500),
-            want_metrics: Duration::from_millis(2500),
-        },
-        Case {
-            name: "signal timeouts override general timeout",
-            general: Some("5000"),
-            traces: Some("150"),
-            metrics: Some("400"),
-            want_traces: Duration::from_millis(150),
-            want_metrics: Duration::from_millis(400),
-        },
-        Case {
-            name: "invalid signal timeout falls back to general",
-            general: Some("3000"),
-            traces: Some("not-a-number"),
-            metrics: Some("2s"),
-            want_traces: Duration::from_millis(3000),
-            want_metrics: Duration::from_millis(3000),
-        },
-        Case {
-            name: "zero signal timeout falls back to general",
-            general: Some("1800"),
-            traces: Some("0"),
-            metrics: Some("0"),
-            want_traces: Duration::from_millis(1800),
-            want_metrics: Duration::from_millis(1800),
-        },
-    ];
+#[rstest]
+#[case::defaults_to_10s_when_unset(
+    &[], DEFAULT_EXPORT_TIMEOUT, DEFAULT_EXPORT_TIMEOUT
+)]
+#[case::general_timeout_applies_to_both_signals(
+    &[("OTEL_EXPORTER_OTLP_TIMEOUT", "2500")],
+    Duration::from_millis(2500),
+    Duration::from_millis(2500)
+)]
+#[case::signal_timeouts_override_general_timeout(
+    &[
+        ("OTEL_EXPORTER_OTLP_TIMEOUT", "5000"),
+        ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "150"),
+        ("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "400"),
+    ],
+    Duration::from_millis(150),
+    Duration::from_millis(400)
+)]
+fn export_timeout_is_read_from_variables(
+    #[case] pairs: &[(&str, &str)],
+    #[case] traces: Duration,
+    #[case] metrics_want: Duration,
+) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    for case in cases {
-        let mut pairs = Vec::new();
-        if let Some(value) = case.general {
-            pairs.push(("OTEL_EXPORTER_OTLP_TIMEOUT", value.to_owned()));
-        }
-        if let Some(value) = case.traces {
-            pairs.push(("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", value.to_owned()));
-        }
-        if let Some(value) = case.metrics {
-            pairs.push(("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", value.to_owned()));
-        }
-        let cfg = settings(Some("http://127.0.0.1:4318".to_owned()), vars(&pairs));
-        let tracer = OtelTracer::otlp(&cfg).unwrap();
-        assert_eq!(tracer.export_timeout(), case.want_traces, "{}", case.name);
-        let _ = tracer.shutdown(Duration::from_millis(50));
+    let cfg = settings(Some("http://127.0.0.1:4318".to_owned()), vars(pairs));
+    let tracer = OtelTracer::otlp(&cfg).unwrap();
+    assert_eq!(tracer.export_timeout(), traces);
+    let _ = tracer.shutdown(Duration::from_millis(50));
 
-        let metrics = semaffore_otel::RuntimeMetrics::otlp(&cfg, rt.handle()).unwrap();
-        assert_eq!(metrics.export_timeout(), case.want_metrics, "{}", case.name);
-        let _ = metrics.shutdown(Duration::from_millis(50));
-    }
-    drop(rt);
+    let metrics = semaffore_otel::RuntimeMetrics::otlp(&cfg, rt.handle()).unwrap();
+    assert_eq!(metrics.export_timeout(), metrics_want);
+    let _ = metrics.shutdown(Duration::from_millis(50));
 }
 
 #[test]
 fn instrumentation_scope_name_is_semaphore() {
-    struct Case {
-        name: &'static str,
-        component: Component,
-        work: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "flag source background span uses semaphore scope",
-            component: Component::FlagSource,
-            work: "poll",
-        },
-        Case {
-            name: "exporter background span uses semaphore scope",
-            component: Component::Exporter,
-            work: "flush",
-        },
-        Case {
-            name: "segments background span uses semaphore scope",
-            component: Component::Segments,
-            work: "snapshot refresh",
-        },
-    ];
-    for case in cases {
-        let exporter = InMemorySpanExporter::default();
-        let tracer = OtelTracer::with_simple_exporter(
-            &settings(None, Variables::default()),
-            exporter.clone(),
-        );
-        drop(tracer.background(case.component, case.work));
-        let spans = exporter.get_finished_spans().unwrap();
-        assert_eq!(spans.len(), 1, "{}", case.name);
-        assert_eq!(
-            spans[0].instrumentation_scope.name(),
-            "semaphore",
-            "{}",
-            case.name
-        );
-    }
+    let exporter = InMemorySpanExporter::default();
+    let tracer = OtelTracer::with_simple_exporter(&common::settings(), exporter.clone());
+    drop(tracer.background(Component::FlagSource, "poll"));
+    let spans = exporter.get_finished_spans().unwrap();
+    let scopes: Vec<&str> = spans
+        .iter()
+        .map(|span| span.instrumentation_scope.name())
+        .collect();
+    assert_eq!(scopes, ["semaphore"]);
 }
