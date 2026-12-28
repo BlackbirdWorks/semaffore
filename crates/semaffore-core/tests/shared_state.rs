@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     Bindings, CallBound, ConnStates, Due, FileId, MetaRead, MetaWatch, Normalize, PassLines,
     Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, Trace,
@@ -68,8 +69,13 @@ async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
     got.state(name, Some(&serde_json::Value::String(id.to_owned())))
 }
 
+#[rstest]
+#[case::one_flag_set(1)]
+#[case::three_flag_sets(3)]
 #[tokio::test]
-async fn the_first_load_reads_the_store_once_however_many_flag_sets_list_the_file() {
+async fn the_first_load_reads_the_store_once_however_many_flag_sets_list_the_file(
+    #[case] flag_sets: usize,
+) {
     #[derive(Debug, PartialEq)]
     struct Read {
         sets: u64,
@@ -77,62 +83,37 @@ async fn the_first_load_reads_the_store_once_however_many_flag_sets_list_the_fil
         members_held: usize,
         generations: usize,
     }
-    struct Case {
-        name: &'static str,
-        flag_sets: usize,
+    let rig = rig();
+    let mut sets = Vec::new();
+    for _ in 0..flag_sets {
+        let set = flag_set(&rig.setup, FILE).await;
+        refresh_held(&set, None).await;
+        sets.push(set);
     }
-    for case in [
-        Case {
-            name: "one flag set",
-            flag_sets: 1,
-        },
-        Case {
-            name: "three flag sets",
-            flag_sets: 3,
-        },
-    ] {
-        let rig = rig();
-        let mut sets = Vec::new();
-        for _ in 0..case.flag_sets {
-            let set = flag_set(&rig.setup, FILE).await;
-            refresh_held(&set, None).await;
-            sets.push(set);
-        }
-        let mut bindings = Bindings::default();
-        for set in &sets {
-            bindings.add(set);
-            assert_eq!(
-                ask(set, "held", "alice").await,
-                SegmentState::Member,
-                "{}",
-                case.name
-            );
-            assert_eq!(
-                ask(set, "snap", "carol").await,
-                SegmentState::Member,
-                "{}",
-                case.name
-            );
-        }
-        let got = Read {
-            sets: rig.store.set_reads(),
-            meta: rig.store.meta_calls(),
-            members_held: bindings.held_members(),
-            generations: sets
-                .iter()
-                .map(|set| set.member_generations())
-                .max()
-                .unwrap(),
-        };
-        // one read of the held set and one pull of the snapshot
-        let want = Read {
-            sets: 2,
-            meta: 1,
-            members_held: 3,
-            generations: 1,
-        };
-        assert_eq!(got, want, "{}", case.name);
+    let mut bindings = Bindings::default();
+    for set in &sets {
+        bindings.add(set);
+        assert_eq!(ask(set, "held", "alice").await, SegmentState::Member);
+        assert_eq!(ask(set, "snap", "carol").await, SegmentState::Member);
     }
+    let got = Read {
+        sets: rig.store.set_reads(),
+        meta: rig.store.meta_calls(),
+        members_held: bindings.held_members(),
+        generations: sets
+            .iter()
+            .map(|set| set.member_generations())
+            .max()
+            .unwrap(),
+    };
+    // one read of the held set and one pull of the snapshot
+    let want = Read {
+        sets: 2,
+        meta: 1,
+        members_held: 3,
+        generations: 1,
+    };
+    assert_eq!(got, want);
 }
 
 #[tokio::test]
@@ -385,28 +366,38 @@ async fn work_of(flag_sets: &[&[(&str, &str)]], down: bool) -> Work {
     work(&rig, &sets)
 }
 
+const SKIPS: &[(&str, &str)] = &[("a.yaml", STATIC), ("b.yaml", FILE)];
+const SKIPS_HELD: &[(&str, &str)] = &[("a.yaml", STATIC_HELD), ("b.yaml", FILE)];
+const KEEPS: &[(&str, &str)] = &[("b.yaml", FILE)];
+
+#[rstest]
+#[case::store_up(false)]
+#[case::store_down(true)]
 #[tokio::test]
-async fn a_skipped_definition_is_no_work_of_the_store() {
-    let skips: &[(&str, &str)] = &[("a.yaml", STATIC), ("b.yaml", FILE)];
-    let skips_held: &[(&str, &str)] = &[("a.yaml", STATIC_HELD), ("b.yaml", FILE)];
-    let keeps: &[(&str, &str)] = &[("b.yaml", FILE)];
-    for down in [false, true] {
-        assert_eq!(
-            work_of(&[skips], down).await,
-            Work::default(),
-            "down {down}"
-        );
-    }
-    let alone = work_of(&[keeps], false).await;
+async fn a_skipped_definition_is_no_work_of_the_store(#[case] down: bool) {
+    assert_eq!(
+        work_of(&[SKIPS], down).await,
+        Work::default(),
+        "down {down}"
+    );
+}
+
+#[rstest]
+#[case::the_keeper_is_built_last([SKIPS, KEEPS])]
+#[case::the_keeper_is_built_first([KEEPS, SKIPS])]
+#[tokio::test]
+async fn a_skipped_definition_beside_a_kept_one_adds_no_work(
+    #[case] flag_sets: [&[(&str, &str)]; 2],
+) {
+    let alone = work_of(&[KEEPS], false).await;
     assert_eq!(alone.members_held, 3);
-    for (name, flag_sets) in [
-        ("the keeper is built last", [skips, keeps]),
-        ("the keeper is built first", [keeps, skips]),
-    ] {
-        assert_eq!(work_of(&flag_sets, false).await, alone, "{name}");
-    }
-    // one name of the two is kept: nothing of the other
-    let one = work_of(&[skips_held], false).await;
+    assert_eq!(work_of(&flag_sets, false).await, alone);
+}
+
+// one name of the two is kept: nothing of the other
+#[tokio::test]
+async fn of_a_file_with_one_name_skipped_only_the_kept_name_is_worked() {
+    let one = work_of(&[SKIPS_HELD], false).await;
     assert_eq!(
         (one.checked, one.members_held),
         ((false, true), 1),
@@ -550,102 +541,63 @@ fn holders_that_go_at_the_same_time_leave_nothing_behind() {
     }
 }
 
+#[rstest]
+#[case::the_store_answers(false, 0)]
+#[case::the_store_fails_and_both_are_told(true, 1)]
 #[tokio::test]
-async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once() {
-    struct Case {
-        name: &'static str,
-        down: bool,
-        failed: usize,
-    }
-    for case in [
-        Case {
-            name: "the store answers",
-            down: false,
-            failed: 0,
-        },
-        Case {
-            name: "the store fails, and both are told",
-            down: true,
-            failed: 1,
-        },
-    ] {
-        let rig = rig();
-        let body = semaffore_testhelpers::segments_file(
-            "segments:\n  - {name: snap, connection: v, mode: snapshot}\n",
-        );
-        let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
-        let files = [(FileId::new("files", "beta.yaml", body.as_bytes()), doc)];
-        let build = || {
-            rig.setup
-                .build(&files[0].1.segments)
-                .checked_by_object(&rig.setup, &files)
-        };
-        let (first, second) = (build(), build());
-        // as a build does: the metadata is read first; the store fails for the sets only
-        first.follow_meta().await;
-        second.follow_meta().await;
-        rig.store.set_down(case.down);
-        let failed = tokio::join!(first.refresh(), second.refresh());
-        assert_eq!(rig.store.set_reads(), 1, "{}", case.name);
-        assert_eq!(failed, (case.failed, case.failed), "{}", case.name);
-        // the failure of the first load is not kept: a later pass reads again
-        rig.store.set_down(false);
-        assert_eq!(second.refresh().await, 0, "{}", case.name);
-        assert_eq!(
-            rig.store.set_reads(),
-            u64::from(case.down).saturating_add(1),
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            ask(&first, "snap", "carol").await,
-            SegmentState::Member,
-            "{}",
-            case.name
-        );
-    }
+async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once(
+    #[case] down: bool,
+    #[case] failed_sets: usize,
+) {
+    let rig = rig();
+    let body = semaffore_testhelpers::segments_file(
+        "segments:\n  - {name: snap, connection: v, mode: snapshot}\n",
+    );
+    let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+    let files = [(FileId::new("files", "beta.yaml", body.as_bytes()), doc)];
+    let build = || {
+        rig.setup
+            .build(&files[0].1.segments)
+            .checked_by_object(&rig.setup, &files)
+    };
+    let (first, second) = (build(), build());
+    // as a build does: the metadata is read first; the store fails for the sets only
+    first.follow_meta().await;
+    second.follow_meta().await;
+    rig.store.set_down(down);
+    let failed = tokio::join!(first.refresh(), second.refresh());
+    assert_eq!(rig.store.set_reads(), 1);
+    assert_eq!(failed, (failed_sets, failed_sets));
+    // the failure of the first load is not kept: a later pass reads again
+    rig.store.set_down(false);
+    assert_eq!(second.refresh().await, 0);
+    assert_eq!(rig.store.set_reads(), u64::from(down).saturating_add(1));
+    assert_eq!(ask(&first, "snap", "carol").await, SegmentState::Member);
 }
 
+#[rstest]
+#[case::the_same_members_are_read(&["carol"], SegmentState::NotMember)]
+#[case::other_members_are_read(&["carol", "dave"], SegmentState::Member)]
 #[tokio::test]
-async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice() {
-    struct Case {
-        name: &'static str,
-        then: &'static [&'static str],
-        dave: SegmentState,
-    }
-    for case in [
-        Case {
-            name: "the same members are read",
-            then: &["carol"],
-            dave: SegmentState::NotMember,
-        },
-        Case {
-            name: "other members are read",
-            then: &["carol", "dave"],
-            dave: SegmentState::Member,
-        },
-    ] {
-        let rig = rig();
-        let first = flag_set(&rig.setup, FILE).await;
-        let second = flag_set(&rig.setup, FILE).await;
-        refresh_held(&first, None).await;
-        let mut bindings = Bindings::default();
-        bindings.add(&first);
-        rig.store.put_set("semaphore:segment:{snap}", case.then);
-        let mut lines = PassLines::default();
-        first
-            .watch_pass_lines("v", Due::ALL, None, &mut lines)
-            .await;
-        refresh_held(&first, None).await;
-        assert_eq!(
-            ask(&second, "snap", "dave").await,
-            case.dave,
-            "{}",
-            case.name
-        );
-        bindings.add(&second);
-        assert_eq!(bindings.held_members(), 3, "{}", case.name);
-    }
+async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice(
+    #[case] then: &[&str],
+    #[case] dave: SegmentState,
+) {
+    let rig = rig();
+    let first = flag_set(&rig.setup, FILE).await;
+    let second = flag_set(&rig.setup, FILE).await;
+    refresh_held(&first, None).await;
+    let mut bindings = Bindings::default();
+    bindings.add(&first);
+    rig.store.put_set("semaphore:segment:{snap}", then);
+    let mut lines = PassLines::default();
+    first
+        .watch_pass_lines("v", Due::ALL, None, &mut lines)
+        .await;
+    refresh_held(&first, None).await;
+    assert_eq!(ask(&second, "snap", "dave").await, dave);
+    bindings.add(&second);
+    assert_eq!(bindings.held_members(), 3);
 }
 
 /// A segments file that changed hands the unchanged set on to its new content: flag sets that hold the old and the
@@ -924,14 +876,9 @@ async fn a_failed_first_metadata_read_is_counted_besides_a_skipped_one() {
     assert_eq!(unread, 1);
 }
 
-#[tokio::test]
-async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again() {
-    struct Case {
-        name: &'static str,
-        meta: MetaRead,
-        line: &'static str,
-    }
-    let other_mode = MetaRead::Found(SdkMeta {
+/// Metadata whose writer says `snapshot`.
+fn snapshot_writer() -> MetaRead {
+    MetaRead::Found(SdkMeta {
         version: Some(1),
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
@@ -940,134 +887,126 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again()
             mode: Some("snapshot".to_owned()),
             ..WriterHints::default()
         },
+    })
+}
+
+#[rstest]
+#[case::an_unsupported_format(
+    MetaRead::Unsupported(Some(2), false),
+    "a segment uses an unsupported metadata format"
+)]
+#[case::a_writer_setting_that_differs(
+    snapshot_writer(),
+    "a segment writer setting differs from the relay configuration"
+)]
+#[tokio::test]
+async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again(
+    #[case] meta: MetaRead,
+    #[case] line: &str,
+) {
+    let rig = rig();
+    rig.store.put_meta("semaphore:segment:{held}:meta", meta);
+    let logs = semaffore_testhelpers::capture_logs();
+    let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
+    let registry = Arc::new(Registry::new());
+    let waiter = Arc::new(ManualWaiter::default());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let watched = MetaWatch {
+        connection: "v".to_owned(),
+        registry: Arc::clone(&registry),
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move {
+            run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
+        }
     });
-    for case in [
-        Case {
-            name: "an unsupported format",
-            meta: MetaRead::Unsupported(Some(2), false),
-            line: "a segment uses an unsupported metadata format",
-        },
-        Case {
-            name: "a writer setting that differs",
-            meta: other_mode,
-            line: "a segment writer setting differs from the relay configuration",
-        },
-    ] {
-        let rig = rig();
-        rig.store
-            .put_meta("semaphore:segment:{held}:meta", case.meta);
-        let logs = semaffore_testhelpers::capture_logs();
-        let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
-        let registry = Arc::new(Registry::new());
-        let waiter = Arc::new(ManualWaiter::default());
-        let passes = Arc::new(Passes::default());
-        let (stop, stopped) = watch::channel(false);
-        let watched = MetaWatch {
-            connection: "v".to_owned(),
-            registry: Arc::clone(&registry),
-            on_pass: passes.hook(),
-            tracer: None,
-        };
-        let task = tokio::spawn({
-            let waiter = Arc::clone(&waiter);
-            async move {
-                run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
-            }
-        });
-        while waiter.waits() < 1 {
-            tokio::task::yield_now().await;
-        }
-        for (holding, told) in [("first holder", 1), ("after the release", 2)] {
-            let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
-            for served in [serving(&[&kept, &holder]), serving(&[&kept])] {
-                registry.store(served);
-                for _ in 0..120 {
-                    let next = waiter.waits().saturating_add(1);
-                    waiter.tick();
-                    while waiter.waits() < next {
-                        tokio::task::yield_now().await;
-                    }
-                    passes.idle().await;
-                }
-            }
-            assert_eq!(
-                logs.lines_with(case.line),
-                told,
-                "{}, {holding}: {}",
-                case.name,
-                logs.text()
-            );
-            drop(holder);
-        }
-        stop.send(true).unwrap();
-        task.await.unwrap();
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
     }
+    for (holding, told) in [("first holder", 1), ("after the release", 2)] {
+        let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+        for served in [serving(&[&kept, &holder]), serving(&[&kept])] {
+            registry.store(served);
+            for _ in 0..120 {
+                let next = waiter.waits().saturating_add(1);
+                waiter.tick();
+                while waiter.waits() < next {
+                    tokio::task::yield_now().await;
+                }
+                passes.idle().await;
+            }
+        }
+        assert_eq!(logs.lines_with(line), told, "{holding}: {}", logs.text());
+        drop(holder);
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap();
 }
 
 const NEXT: &str = "segments:\n  - {name: held, connection: v, mode: lookup}\n  - {name: snap, connection: v, mode: snapshot}\n# next\n";
 
 // a new content of a segments file whose definition of a name no flag set takes any more (an earlier file defines it)
 // kept the state of the one before: it is released as soon as no flag set holds a segment that shares it
+#[rstest]
+#[case::released_unwatched(false)]
+#[case::watched_while_held(true)]
 #[tokio::test]
-async fn what_a_new_content_kept_and_no_flag_set_takes_is_released() {
-    for watched_while_held in [false, true] {
-        let rig = rig();
-        rig.store.script_init([]);
-        let first = listing(&rig.setup, &[("b.yaml", FILE)]).await;
-        refresh_held(&first, None).await;
-        let next = listing(&rig.setup, &[("a.yaml", STATIC_HELD), ("b.yaml", NEXT)]).await;
-        let kept = [next];
-        if watched_while_held {
-            served(&[Arc::clone(&kept[0]), Arc::clone(&first)]).await;
-            assert_eq!(
-                work(&rig, &[Arc::clone(&first)]).members_held,
-                3,
-                "while held"
-            );
-        }
-        drop(first);
-        served(&kept).await;
+async fn what_a_new_content_kept_and_no_flag_set_takes_is_released(
+    #[case] watched_while_held: bool,
+) {
+    let rig = rig();
+    rig.store.script_init([]);
+    let first = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+    refresh_held(&first, None).await;
+    let next = listing(&rig.setup, &[("a.yaml", STATIC_HELD), ("b.yaml", NEXT)]).await;
+    let kept = [next];
+    if watched_while_held {
+        served(&[Arc::clone(&kept[0]), Arc::clone(&first)]).await;
         assert_eq!(
-            work(&rig, &kept).members_held,
-            1,
-            "the snapshot alone, watched while held: {watched_while_held}"
+            work(&rig, &[Arc::clone(&first)]).members_held,
+            3,
+            "while held"
         );
     }
+    drop(first);
+    served(&kept).await;
+    assert_eq!(
+        work(&rig, &kept).members_held,
+        1,
+        "the snapshot alone, watched while held: {watched_while_held}"
+    );
 }
+
+const SLOW_VERSION: &str = "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 45s}}\n";
+const SLOWER_VERSION: &str = "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 50s}}\n";
 
 // semaphore `carryOf`: a new content of a segments file keeps the set of a snapshot definition that is unchanged, the
 // interval of its version aside
+#[rstest]
+#[case::another_segment_changed(FILE, SMALL, 0)]
+#[case::only_the_version_interval_changed(SLOW_VERSION, SLOWER_VERSION, 0)]
+#[case::the_definition_changed(
+    FILE,
+    "segments:\n  - {name: snap, connection: v, mode: snapshot, missingKey: unknown}\n",
+    1
+)]
 #[tokio::test]
-async fn a_new_content_of_a_segments_file_loads_only_the_snapshots_that_changed() {
-    const SLOW: &str = "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 45s}}\n";
-    let cases = [
-        ("another segment changed", FILE, SMALL, 0),
-        (
-            "only the version interval changed",
-            SLOW,
-            "segments:\n  - {name: snap, connection: v, mode: snapshot, version: {key: ver, interval: 50s}}\n",
-            0,
-        ),
-        (
-            "the definition changed",
-            FILE,
-            "segments:\n  - {name: snap, connection: v, mode: snapshot, missingKey: unknown}\n",
-            1,
-        ),
-    ];
-    for (name, earlier, next, loads) in cases {
-        let rig = rig();
-        let first = listing(&rig.setup, &[("b.yaml", earlier)]).await;
-        let before = rig.store.set_reads();
-        let second = listing(&rig.setup, &[("b.yaml", next)]).await;
-        assert_eq!(rig.store.set_reads() - before, loads, "{name}");
-        drop(first);
-        assert_eq!(
-            ask(&second, "snap", "carol").await,
-            SegmentState::Member,
-            "{name}"
-        );
-    }
+async fn a_new_content_of_a_segments_file_loads_only_the_snapshots_that_changed(
+    #[case] earlier: &str,
+    #[case] next: &str,
+    #[case] loads: u64,
+) {
+    let rig = rig();
+    let first = listing(&rig.setup, &[("b.yaml", earlier)]).await;
+    let before = rig.store.set_reads();
+    let second = listing(&rig.setup, &[("b.yaml", next)]).await;
+    assert_eq!(rig.store.set_reads().saturating_sub(before), loads);
+    drop(first);
+    assert_eq!(ask(&second, "snap", "carol").await, SegmentState::Member);
 }
 
 // the set that a new content kept for a definition which no flag set takes is released as any other
