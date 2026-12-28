@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use glide::ValkeyValue;
+use rstest::rstest;
 use semaffore_core::Class;
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_valkey::{GlideError, Node, Sent, Shard};
@@ -114,99 +115,81 @@ async fn send_within(shard: &Shard<Double>, bound: Duration) -> (Got, Duration) 
     (got, asked.elapsed())
 }
 
+#[rstest]
+#[case::answers(
+    Behaviour::Answers,
+    ms(0),
+    BOUND,
+    [(Got::Answered, ms(0)), (Got::Answered, ms(0))],
+    (false, 2)
+)]
+#[case::never_answers(
+    Behaviour::NeverAnswers,
+    ms(0),
+    BOUND,
+    [(Got::Held, BOUND), (Got::Held, BOUND)],
+    (false, 2)
+)]
+#[case::refuses(
+    Behaviour::Refuses,
+    ms(0),
+    BOUND,
+    [(Got::Failed, ms(100)), (Got::Failed, ms(0))],
+    (true, 1)
+)]
+#[case::moved(
+    Behaviour::Moved,
+    ms(0),
+    BOUND,
+    [(Got::Redirected, ms(0)), (Got::Redirected, ms(0))],
+    (false, 2)
+)]
+#[case::refuses_after_the_first_request_has_ended(
+    Behaviour::Refuses,
+    ms(3000),
+    BOUND,
+    [(Got::Held, BOUND), (Got::Failed, ms(1100))],
+    (true, 2)
+)]
+#[case::refuses_a_caller_bound_under_the_wait_for_a_dial(
+    Behaviour::Refuses,
+    ms(0),
+    ms(50),
+    [(Got::Held, ms(50)), (Got::Failed, ms(0))],
+    (true, 1)
+)]
+#[case::answers_slowly_on_its_connection_while_its_name_does_not_resolve(
+    Behaviour::AnswersSlowlyUnresolved,
+    ms(0),
+    BOUND,
+    [(Got::Answered, ms(150)), (Got::Answered, ms(150))],
+    (false, 2)
+)]
 #[tokio::test(start_paused = true)]
-async fn a_shard_costs_only_what_its_node_does() {
-    struct Case {
-        name: &'static str,
-        behaviour: Behaviour,
-        dial_takes: Duration,
-        /// The bound the caller puts on each request.
-        bound: Duration,
-        want: [(Got, Duration); 2],
-        down: bool,
-        sends: u64,
-    }
-    let at = Duration::from_millis;
-    let cases = [
-        Case {
-            name: "answers",
-            behaviour: Behaviour::Answers,
-            dial_takes: at(0),
-            bound: BOUND,
-            want: [(Got::Answered, at(0)), (Got::Answered, at(0))],
-            down: false,
-            sends: 2,
-        },
-        Case {
-            name: "never answers",
-            behaviour: Behaviour::NeverAnswers,
-            dial_takes: at(0),
-            bound: BOUND,
-            want: [(Got::Held, BOUND), (Got::Held, BOUND)],
-            down: false,
-            sends: 2,
-        },
-        Case {
-            name: "refuses",
-            behaviour: Behaviour::Refuses,
-            dial_takes: at(0),
-            bound: BOUND,
-            want: [(Got::Failed, at(100)), (Got::Failed, at(0))],
-            down: true,
-            sends: 1,
-        },
-        Case {
-            name: "moved",
-            behaviour: Behaviour::Moved,
-            dial_takes: at(0),
-            bound: BOUND,
-            want: [(Got::Redirected, at(0)), (Got::Redirected, at(0))],
-            down: false,
-            sends: 2,
-        },
-        Case {
-            name: "refuses, after the first request has ended",
-            behaviour: Behaviour::Refuses,
-            dial_takes: at(3000),
-            bound: BOUND,
-            want: [(Got::Held, BOUND), (Got::Failed, at(1100))],
-            down: true,
-            sends: 2,
-        },
-        Case {
-            name: "refuses, a caller bound under the wait for a dial",
-            behaviour: Behaviour::Refuses,
-            dial_takes: at(0),
-            bound: at(50),
-            want: [(Got::Held, at(50)), (Got::Failed, at(0))],
-            down: true,
-            sends: 1,
-        },
-        Case {
-            name: "answers slowly on its connection while its name does not resolve",
-            behaviour: Behaviour::AnswersSlowlyUnresolved,
-            dial_takes: at(0),
-            bound: BOUND,
-            want: [(Got::Answered, at(150)), (Got::Answered, at(150))],
-            down: false,
-            sends: 2,
-        },
-    ];
-    for case in cases {
-        let node = Double::slow(case.behaviour, case.dial_takes);
-        let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-        let first = send_within(&shard, case.bound).await;
-        // what the first request left to the shard's task runs before the next one
-        tokio::task::yield_now().await;
-        let got = [first, send_within(&shard, case.bound).await];
-        assert_eq!(got, case.want, "{}", case.name);
-        assert_eq!(
-            (shard.is_down(), node.0.sends.load(Ordering::SeqCst)),
-            (case.down, case.sends),
-            "{}",
-            case.name
-        );
-    }
+async fn a_shard_costs_only_what_its_node_does(
+    #[case] behaviour: Behaviour,
+    #[case] dial_takes: Duration,
+    // the bound the caller puts on each request
+    #[case] bound: Duration,
+    #[case] want: [(Got, Duration); 2],
+    #[case] down_and_sends: (bool, u64),
+) {
+    let node = Double::slow(behaviour, dial_takes);
+    let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
+    let first = send_within(&shard, bound).await;
+    // what the first request left to the shard's task runs before the next one
+    tokio::task::yield_now().await;
+    let got = [first, send_within(&shard, bound).await];
+    assert_eq!(got, want);
+    assert_eq!(
+        (shard.is_down(), node.0.sends.load(Ordering::SeqCst)),
+        down_and_sends
+    );
+}
+
+/// The wait or the bound of a row.
+const fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
 }
 
 /// A node that is down is dialled by the pace of the waiter, never by a request, and serves again once a dial passes.
@@ -234,41 +217,21 @@ async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
 }
 
 /// The requests that wait for one node share its dial.
+#[rstest]
+#[case::a_node_that_never_answers_one_dial_a_second(Behaviour::NeverAnswers, (Got::Held, BOUND), 2)]
+#[case::a_node_that_refuses(Behaviour::Refuses, (Got::Failed, ms(100)), 1)]
 #[tokio::test(start_paused = true)]
-async fn the_requests_that_wait_for_a_node_share_one_dial() {
-    struct Case {
-        name: &'static str,
-        behaviour: Behaviour,
-        want: (Got, Duration),
-        dials: u64,
+async fn the_requests_that_wait_for_a_node_share_one_dial(
+    #[case] behaviour: Behaviour,
+    #[case] want: (Got, Duration),
+    #[case] dials: u64,
+) {
+    let node = Double::new(behaviour);
+    let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
+    for got in futures::future::join_all((0..50).map(|_| send(&shard))).await {
+        assert_eq!(got, want);
     }
-    let cases = [
-        Case {
-            name: "a node that never answers: one dial a second",
-            behaviour: Behaviour::NeverAnswers,
-            want: (Got::Held, BOUND),
-            dials: 2,
-        },
-        Case {
-            name: "a node that refuses",
-            behaviour: Behaviour::Refuses,
-            want: (Got::Failed, Duration::from_millis(100)),
-            dials: 1,
-        },
-    ];
-    for case in cases {
-        let node = Double::new(case.behaviour);
-        let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-        for got in futures::future::join_all((0..50).map(|_| send(&shard))).await {
-            assert_eq!(got, case.want, "{}", case.name);
-        }
-        assert_eq!(
-            node.0.dials.load(Ordering::SeqCst),
-            case.dials,
-            "{}",
-            case.name
-        );
-    }
+    assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
 }
 
 /// Refuses the first dial, panics in the second, then takes requests again.
