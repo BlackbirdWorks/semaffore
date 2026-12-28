@@ -116,7 +116,9 @@ fn what_is_not_read_is_listed_under_the_name_as_told() {
         assert!(checked.lost.contains(path), "{path} in {:?}", checked.lost);
     }
     let part = checked.part.expect("a mapping");
-    assert!(part.connections.contains_key(&name));
+    assert!(part.connections.contains_key(&told_name.to_string()));
+    let held = format!("{part:?}");
+    assert!(!held.contains(&name), "{held}");
     let told = format!("{:?} {:?}", checked.faults, checked.rules);
     assert!(!told.contains(&name), "{told}");
     assert!(!format!("{:?}", checked.lost).contains(&name));

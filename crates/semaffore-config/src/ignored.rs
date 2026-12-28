@@ -83,6 +83,24 @@ impl IgnoredKey {
     }
 }
 
+impl IgnoredKey {
+    /// Keep its names only as they are told.
+    pub(crate) fn drop_written(&mut self) {
+        let told = |name: &mut Name| {
+            let text = name.to_string();
+            *name = Name::of(Told::accepted(&text));
+        };
+        match self {
+            Self::Connection { name, .. } | Self::Exporter { name, .. } => told(name),
+            Self::Client { name, key } => {
+                told(name);
+                told(key);
+            }
+            Self::Setting(_) | Self::CollectorOff | Self::StreamsOff => {}
+        }
+    }
+}
+
 impl fmt::Display for IgnoredKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

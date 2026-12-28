@@ -344,21 +344,23 @@ fn a_key_of_the_flags_block_that_is_also_an_admin_key_is_told_once() {
     }
 }
 
-/// An argument is repeated in a refusal of the arguments, so what does not print in it is escaped.
+/// An argument without its folder is repeated as a name is told: one that could forge a line, as one that looks like a
+/// secret, is told by its length.
 #[test]
 fn a_refused_argument_cannot_forge_a_line() {
-    let ran = run(&[
-        "boot.yaml",
-        "--connection-folder",
-        "a\nerror: forged\u{1b}[2J",
-    ]);
-    assert_eq!(ran.code, Some(2), "{}", ran.err);
-    assert!(
-        ran.err.contains("a\\nerror: forged\\u{1b}[2J"),
-        "{}",
+    let refused = |argument: &str| {
+        let ran = run(&["boot.yaml", "--connection-folder", argument]);
+        assert_eq!(ran.code, Some(2), "{}", ran.err);
         ran.err
+    };
+    let told = refused("a\nerror: forged\u{1b}[2J");
+    assert!(told.contains("a key (19 characters)"), "{told}");
+    assert!(
+        !told.contains("forged") && !told.contains('\u{1b}'),
+        "{told}"
     );
-    assert!(!ran.err.contains('\u{1b}'), "{}", ran.err);
+    let told = refused("control");
+    assert!(told.contains("invalid value 'control'"), "{told}");
 }
 
 /// A set file that cannot be used was still found: it is not told as missing.

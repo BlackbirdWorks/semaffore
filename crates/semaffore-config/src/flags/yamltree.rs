@@ -717,6 +717,33 @@ impl Tree {
         }
     }
 
+    /// Every key of the mapping at `path`, a repeated one too, in the order of the file. The one record of places: read
+    /// it before the repeated keys are dropped.
+    fn written_keys(&self, path: &[&str]) -> Vec<String> {
+        let text = |key: Id| match self.nodes.get(self.target(key)) {
+            Some(Node::Scalar(key)) => key.text.clone(),
+            _ => String::new(),
+        };
+        let below = path.iter().try_fold(self.root, |id, wanted| {
+            match self.nodes.get(self.target(id?)) {
+                Some(Node::Map(pairs, _)) => Some(
+                    pairs
+                        .iter()
+                        .find(|(key, _)| text(*key) == *wanted)
+                        .map(|(_, value)| *value),
+                ),
+                _ => None,
+            }
+        });
+        match below
+            .flatten()
+            .and_then(|id| self.nodes.get(self.target(id)))
+        {
+            Some(Node::Map(pairs, _)) => pairs.iter().map(|(key, _)| text(*key)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The place of the key node `key` in the mapping that holds it, from 1.
     fn position_of(&self, key: Id) -> Option<usize> {
         if let Some(at) = self.written_at.get(&key) {

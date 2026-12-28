@@ -12,6 +12,7 @@ use rstest::rstest;
 const UUID: &str = "M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm";
 const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
 const BASE64: &str = "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==";
+const PASSWORD_AND_VALUE: &str = "cGFzc3dvcmQ6cVo4dkxtM1J0OUt3MlhiNw==";
 const PASSWORD_AT_HOST: &str = "YXBwOmh1bnRlcjJ6b25lQHF6a3Z4LWNhY2hl";
 
 const FILES: &str = "connections:\n  files: {type: file, path: .}\n";
@@ -235,4 +236,81 @@ fn a_repeated_secret_looking_key_is_told_by_its_place(
     let yaml = format!("version: 2\n{FILES}{SOURCES}");
     let [check, _] = told_with(&yaml, Some(SET), &[(file, &text), other]);
     assert_hidden(&check, &name, place);
+}
+
+/// Two flag set files of a refused connection claim one name, so it is the winner and the loser; its name is in the
+/// labels of both, and the line of the loser is still found.
+#[rstest]
+#[case::a_password_and_value(PASSWORD_AND_VALUE)]
+#[case::base64_with_equal_signs(BASE64)]
+fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_place(#[case] encoded: &str) {
+    let name = decoded(encoded);
+    let dir = tempfile::tempdir().expect("a folder");
+    let yaml = format!(
+        "version: 2\nconnections:\n  \"{name}\": {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: \"{name}\", prefix: sets/}}\n"
+    );
+    std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
+    std::fs::create_dir(dir.path().join("sets")).expect("created");
+    let set = "name: same\npublic: true\nflags:\n  - key: flags/a.yaml\n";
+    for file in ["sets/a.yaml", "sets/b.yaml"] {
+        std::fs::write(dir.path().join(file), set).expect("written");
+    }
+    let folder = dir.path().display();
+    for option in [
+        vec![folder.to_string()],
+        vec!["--connection-folder".to_owned(), format!("{name}={folder}")],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .args(["check", "bootstrap.yaml"])
+            .args(option)
+            .env_clear()
+            .current_dir(dir.path())
+            .output()
+            .expect("run");
+        let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
+        told.push_str(&String::from_utf8_lossy(&output.stderr));
+        assert_hidden(&told, &name, "key 1");
+        let held = format!("key 1 of the block ({} characters)", name.chars().count());
+        let lost = format!("{held}/sets/b.yaml: line 1: name: ");
+        assert!(told.contains(&lost), "{lost} in {told}");
+        let winner = format!("claimed by {held}/sets/a.yaml");
+        assert!(told.contains(&winner), "{winner} in {told}");
+    }
+}
+
+/// The key numbers count the keys as written, a repeated one too, and the connection that is not read is still said.
+#[test]
+fn places_after_a_repeated_key_count_the_keys_as_written() {
+    let name = decoded(BASE64);
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = "{type: file, path: .}";
+    let yaml = format!(
+        "version: 2\nconnections:\n  files: {file}\n  files: {file}\n  \"{name}\": {{type: nope}}\n{SOURCES}"
+    );
+    std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
+    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .args(["check", "bootstrap.yaml"])
+        .env_clear()
+        .current_dir(dir.path())
+        .output()
+        .expect("run");
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_hidden(&told, &name, "key 3");
+    assert!(!told.contains("key 2 of the block"), "{told}");
+    let unread = format!(
+        "not checked: connections.key 3 of the block ({} characters): it is not read",
+        name.chars().count()
+    );
+    assert!(told.contains(&unread), "{unread} in {told}");
+}
+
+#[test]
+fn a_place_in_a_client_block_counts_a_repeated_key() {
+    let name = decoded(BASE64);
+    let yaml = format!(
+        "version: 2\nconnections:\n  files: {{type: file, path: .}}\n  v:\n    type: valkey\n    addresses: [\"127.0.0.1:1\"]\n    client:\n      clientName: a\n      clientName: a\n      \"{name}\": x\n{SOURCES}"
+    );
+    let [check, _] = told(&yaml, Some("public: true\n"));
+    assert_hidden(&check, &name, "key 3");
+    assert!(!check.contains("key 2 of the block"), "{check}");
 }

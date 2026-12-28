@@ -1,6 +1,5 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
-use super::place_label;
 use super::set_file::Refused;
 use super::{
     Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
@@ -15,7 +14,6 @@ use crate::{
 use semaffore_config::ConfigError;
 use semaffore_config::ReadFault;
 use semaffore_config::SetFile;
-use semaffore_config::{Place, Told as Name};
 use semaffore_eval::FindingKind;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -695,7 +693,7 @@ impl Loader {
             | SourceError::TooLarge => "unavailable",
         };
         let place = IncompleteSource {
-            source: place_label(connection, part),
+            source: format!("{connection}/{part}"),
             code,
         };
         if entry {
@@ -859,7 +857,7 @@ impl Loader {
             .set_sources
             .iter()
             .zip(&self.spec_read)
-            .any(|(spec, read)| !read && source == place_label(&spec.connection, &spec.prefix))
+            .any(|(spec, read)| !read && source == format!("{}/{}", spec.connection, spec.prefix))
     }
 
     /// semaphore `unreadOf`: a never-read place that was listed and of whose flag set files none could be read.
@@ -872,7 +870,7 @@ impl Loader {
             .filter(|(_, read)| !**read)
             .filter_map(|(spec, _)| {
                 let files = self.pass.unread_files.as_ref()?;
-                let source = place_label(&spec.connection, &spec.prefix);
+                let source = format!("{}/{}", spec.connection, spec.prefix);
                 Some((source, files.code, files.reason.clone()))
             })
             .collect();
@@ -1205,12 +1203,7 @@ impl Loader {
     /// The first listing that failed, in the words of its log line.
     pub(super) fn listing_failure(&self) -> Option<String> {
         let first = self.pass.listing_failures.first();
-        first.map(|(connection, text)| {
-            format!(
-                "cannot list {}: {text}",
-                Name::chosen(connection, Place::Unknown)
-            )
-        })
+        first.map(|(connection, text)| format!("cannot list {connection}: {text}"))
     }
 
     /// The states of the files that have a problem, each file once however many flag sets name it.

@@ -344,7 +344,7 @@ impl Loader {
     /// The name of a flag or segments file in a finding: with several connections, one key is a file of each.
     fn file_of(&self, (connection, key): &ObjectId) -> String {
         if self.sources.len() > 1 {
-            format!("{}/{key}", Told::chosen(connection, Place::Unknown))
+            format!("{connection}/{key}")
         } else {
             key.clone()
         }
@@ -691,7 +691,9 @@ impl Loader {
                 .and_then(|fields| fields.name)
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| crate::loader::stem(&set.1));
-            found.extend(defined_twice(&name, &definitions, &kept_in));
+            // the file may name its flag set as it likes, one that is refused too
+            let told = Told::written(&name, Place::Unknown).to_string();
+            found.extend(defined_twice(&told, &definitions, &kept_in));
         }
         found
     }

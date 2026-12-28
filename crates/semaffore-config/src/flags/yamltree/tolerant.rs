@@ -11,6 +11,7 @@ use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, PathStep, Reader, Scalar, ScalarStyle,
     Tree, Values, is_named, path_text, told_fault, whole_fault,
 };
+use crate::Names;
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
 use crate::{Told, UNWRITTEN, schema};
@@ -116,6 +117,8 @@ impl ConfigError {
             lost: Vec::new(),
             places: BTreeMap::new(),
             cut: false,
+            written: Names::default(),
+            clients: BTreeMap::new(),
         };
         let mut tree = match Tree::parse_as(text, false) {
             Ok(tree) => tree,
@@ -126,6 +129,20 @@ impl ConfigError {
         };
         tree.bootstrap = true;
         tree.schema = Some(schema::BOOTSTRAP);
+        // before a repeated key is dropped: every place that is shown counts the keys as written
+        answer.written = Names {
+            connections: tree.written_keys(&["connections"]),
+            exporters: tree.written_keys(&["exporters"]),
+        };
+        answer.clients = answer
+            .written
+            .connections
+            .iter()
+            .map(|name| {
+                let keys = tree.written_keys(&["connections", name, "client"]);
+                (name.clone(), keys)
+            })
+            .collect();
         answer.faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(root) = tree.root else {
             return (answer, None);

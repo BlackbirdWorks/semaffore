@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use crate::Told;
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
+use crate::{Names, Told};
 
 mod file;
 mod s3;
@@ -75,6 +75,11 @@ impl ClientBlock {
     pub(crate) fn position(&self, key: &str) -> Option<usize> {
         let at = self.written.iter().position(|one| one == key)?;
         Some(at.saturating_add(1))
+    }
+
+    /// Count places by `keys`, every key of the block as the file writes it: the reading drops a repeated one.
+    pub(crate) fn as_written(&mut self, keys: &[String]) {
+        self.written = keys.to_vec();
     }
 }
 
@@ -171,8 +176,8 @@ impl Connection {
     }
 
     /// The refused `startup` keys of the connections of [`Self::unusable`].
-    pub(crate) fn unusable_startup(root: &Value) -> Vec<ConfigError> {
-        unsupported::startup_faults(root)
+    pub(crate) fn unusable_startup(root: &Value, names: &Names) -> Vec<ConfigError> {
+        unsupported::startup_faults(root, names)
     }
 
     /// What its adapter can be used for; none for a type with no adapter.
@@ -229,6 +234,15 @@ impl Connection {
     }
 
     /// The `client` block, and the keys of it that are applied.
+    /// The `client` block, for the reader of a refused file to count its places.
+    pub(crate) const fn client_block_mut(&mut self) -> Option<&mut ClientBlock> {
+        match self {
+            Self::S3(s3) => Some(&mut s3.client),
+            Self::Valkey(valkey) => Some(&mut valkey.client),
+            Self::File(_) | Self::Unsupported => None,
+        }
+    }
+
     pub(crate) const fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),

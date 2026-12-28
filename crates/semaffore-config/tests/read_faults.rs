@@ -188,8 +188,8 @@ fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
     );
 }
 
-/// What is read keeps every refused name as written, so two that are alike for 64 characters stay two definitions; no
-/// line shows one.
+/// What is read holds every refused name as it is told, by its own place, so two that are alike for 64 characters stay
+/// two definitions; neither a line nor the part holds one as written.
 #[test]
 fn refused_names_keep_their_definitions_and_are_not_shown() {
     let long = "n".repeat(64);
@@ -203,7 +203,12 @@ fn refused_names_keep_their_definitions_and_are_not_shown() {
     let part = checked.part.expect("a readable file");
     assert_eq!(part.connections.len(), 4, "{:?}", part.connections.keys());
     assert_eq!(part.exporters.len(), 2, "{:?}", part.exporters.keys());
-    assert!(part.connections.contains_key("a:other"));
+    let told_name = "key 2 of the block (7 characters)";
+    assert!(part.connections.contains_key(told_name));
+    let held = format!("{part:?}");
+    assert!(!held.contains("other") && !held.contains(&long), "{held}");
+    let sources = &part.flags.as_ref().expect("flags").sources;
+    assert_eq!(sources[1].connection, told_name);
     let told = format!("{:?} {:?}", checked.faults, checked.rules);
     assert!(!told.contains("other") && !told.contains(&long), "{told}");
     let shown = format!(

@@ -1,7 +1,6 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
 use super::history::ReadEnd;
-use super::place_label;
 use super::set_file::CachedSetFile;
 use super::{
     Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
@@ -189,7 +188,7 @@ impl Loader {
         let prefix = self.cfg.set_sources.get(index).map(|spec| {
             (
                 spec.connection.clone(),
-                place_label(&spec.connection, &spec.prefix),
+                format!("{}/{}", spec.connection, spec.prefix),
             )
         });
         let max_keys = self.max_keys();

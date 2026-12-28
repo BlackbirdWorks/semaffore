@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
-use crate::{Names, Place, Told, UNWRITTEN, connection_place};
+use crate::{Names, Place, Told, UNWRITTEN};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -49,14 +49,15 @@ impl Bootstrap {
         let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
         if let Ok(Some(AnyKeys(tree))) = &tree {
             // first: every text told after this holds only names that passed
-            refuse_bad_names(tree)?;
-            refuse_unusable(tree)?;
+            let names = Names::of(tree);
+            refuse_bad_names(tree, &names)?;
+            refuse_unusable(tree, &names)?;
         }
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         parsed.names = Names::of(&tree);
         let (mut errs, sources) = overrides.apply(&mut parsed);
-        errs.extend(Connection::unusable_startup(&tree));
+        errs.extend(Connection::unusable_startup(&tree, &parsed.names));
         // a load takes the first of what the relay cannot run without
         let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
         match refused.into_iter().next() {
@@ -114,6 +115,8 @@ impl Bootstrap {
             lost,
             places,
             cut,
+            written: names,
+            clients,
         } = read;
         // the rules are judged on a reading where what is refused still counts as written
         let standing = ConfigError::read_tolerant::<Self, AnyKeys>(text, true).0;
@@ -121,11 +124,12 @@ impl Bootstrap {
         let tree = raw.map(|AnyKeys(tree)| tree);
         let mut errs: Vec<ConfigError> = Vec::new();
         if let Some(tree) = &tree {
-            errs.extend(bad_names(tree));
-            errs.extend(unusable_faults(tree));
+            errs.extend(bad_names(tree, &names));
+            errs.extend(unusable_faults(tree, &names));
         }
         let Some(mut parsed) = value else {
             return Checked {
+                renamed: Renamed::default(),
                 faults,
                 rules: errs.iter().map(ToString::to_string).collect(),
                 part: None,
@@ -134,9 +138,11 @@ impl Bootstrap {
             };
         };
         let declared = declared_connections(tree.as_ref());
-        parsed.names = tree.as_ref().map_or_default(Names::of);
+        parsed.names = names;
+        client_places(&mut parsed, &clients);
         let mut written = standing.unwrap_or_else(|| parsed.clone());
         written.names = parsed.names.clone();
+        client_places(&mut written, &clients);
         let together = written.together(overrides, &declared, &rule_places);
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
@@ -198,7 +204,10 @@ impl Bootstrap {
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
+        // last: every text above is built with `Told`, and nothing after this holds a refused name
+        let renamed = hide_refused(&mut parsed);
         Checked {
+            renamed,
             faults,
             rules,
             part: Some(parsed),
@@ -632,22 +641,25 @@ fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
 
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
 /// A refused name is told as [`Told`] allows: a secret can be written where a name belongs.
-fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
-    ConfigError::collect(bad_names(root))
+fn refuse_bad_names(root: &Value, names: &Names) -> Result<(), ConfigError> {
+    ConfigError::collect(bad_names(root, names))
 }
 
-fn bad_names(root: &Value) -> Vec<ConfigError> {
+fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
     let mut errs = Vec::new();
-    for block in ["connections", "exporters"] {
-        let mut names: Vec<(&str, usize)> = IgnoredKey::get(root, block)
-            .and_then(Value::as_mapping)
+    for (block, written) in [
+        ("connections", &names.connections),
+        ("exporters", &names.exporters),
+    ] {
+        let entries = IgnoredKey::get(root, block).and_then(Value::as_mapping);
+        let mut found: Vec<(&str, usize)> = entries
             .into_iter()
             .flatten()
             .filter_map(|(name, _)| name.as_str())
-            .zip(1..)
+            .filter_map(|name| Some((name, crate::place(written, name)?)))
             .collect();
-        names.sort_unstable();
-        for (name, at) in names {
+        found.sort_unstable();
+        for (name, at) in found {
             let why = if name == "default" {
                 "name \"default\" is reserved"
             } else if !valid_name(name) {
@@ -664,26 +676,100 @@ fn bad_names(root: &Value) -> Vec<ConfigError> {
     errs
 }
 
+/// Count the places in each `client` block by its keys as written.
+fn client_places(bootstrap: &mut Bootstrap, clients: &BTreeMap<String, Vec<String>>) {
+    for (name, connection) in &mut bootstrap.connections {
+        if let (Some(keys), Some(client)) = (clients.get(name), connection.client_block_mut()) {
+            client.as_written(keys);
+        }
+    }
+}
+
+/// The one boundary for names: a connection or exporter name that the schema refuses leaves the reader of a refused
+/// file as it is told, never as written. Every map, reference and kept report is renamed alike, so that what is
+/// compared holds one form. A name the schema accepts stays as written.
+///
+/// Returns what was renamed among the declared connections, written name to told form.
+fn hide_refused(bootstrap: &mut Bootstrap) -> Renamed {
+    let names = bootstrap.names.clone();
+    let connection = |name: &str| {
+        if name.is_empty() || name == UNWRITTEN {
+            name.to_owned()
+        } else {
+            names.connection(name).to_string()
+        }
+    };
+    let exporter = |name: &str| names.exporter(name).to_string();
+    let renamed = names
+        .connections
+        .iter()
+        .map(|name| (name.clone(), connection(name)))
+        .filter(|(written, told)| written != told)
+        .collect();
+    for map in [
+        &mut bootstrap.connections,
+        &mut bootstrap.written.connections,
+    ] {
+        *map = std::mem::take(map)
+            .into_iter()
+            .map(|(name, one)| (connection(&name), one))
+            .collect();
+    }
+    bootstrap.unusable_connections = std::mem::take(&mut bootstrap.unusable_connections)
+        .into_iter()
+        .map(|(name, kind)| (connection(&name), kind))
+        .collect();
+    bootstrap.exporters = std::mem::take(&mut bootstrap.exporters)
+        .into_iter()
+        .map(|(name, mut one)| {
+            for reference in [&mut one.connection, &mut one.read_connection]
+                .into_iter()
+                .flatten()
+            {
+                *reference = connection(reference);
+            }
+            (exporter(&name), one)
+        })
+        .collect();
+    let flags = bootstrap.flags.iter_mut();
+    let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
+    let sets = bootstrap.flag_sets.iter_mut();
+    let sources = sets.flat_map(|sets| sets.sources.iter_mut());
+    for reference in entries
+        .map(|entry| &mut entry.connection)
+        .chain(sources.map(|source| &mut source.connection))
+    {
+        *reference = connection(reference);
+    }
+    for key in &mut bootstrap.ignored {
+        key.drop_written();
+    }
+    Renamed(renamed)
+}
+
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
 // without those flags, or lose the counts, while it reports ready.
-fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
-    unusable_used(root).into_iter().next().map_or(Ok(()), Err)
+fn refuse_unusable(root: &Value, names: &Names) -> Result<(), ConfigError> {
+    unusable_used(root, names)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), Err)
 }
 
 // Every fault of the connections of a type with no adapter.
-fn unusable_faults(root: &Value) -> Vec<ConfigError> {
-    let mut faults = unusable_used(root);
-    faults.extend(Connection::unusable_startup(root));
+fn unusable_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
+    let mut faults = unusable_used(root, names);
+    faults.extend(Connection::unusable_startup(root, names));
     faults
 }
 
-fn unusable_used(root: &Value) -> Vec<ConfigError> {
+fn unusable_used(root: &Value, names: &Names) -> Vec<ConfigError> {
     let used = used_connections(root);
     Connection::unusable(root)
         .into_iter()
         .filter(|(name, _)| used.contains(&name.as_str()))
         .map(|(name, kind)| {
-            let name = Told::chosen(&name, connection_place(root, &name));
+            let name = names.connection(&name);
             ConfigError::not_supported(format!("connections.{name}.type: {kind}"))
         })
         .collect()
@@ -702,9 +788,36 @@ pub struct Checked {
     pub lost: Vec<String>,
     /// For each list an element was taken out of, the place in the file of each element that is left.
     places: BTreeMap<String, Vec<usize>>,
+    renamed: Renamed,
+}
+
+/// The refused names of [`Checked::part`], as written to as told. It shows none as written.
+#[derive(Default)]
+struct Renamed(BTreeMap<String, String>);
+
+impl std::fmt::Debug for Renamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.values()).finish()
+    }
 }
 
 impl Checked {
+    /// The name under which [`Checked::part`] holds the connection that the file writes as `written`, when the schema
+    /// refuses that name; none for a name that is held as written, and for one the file does not declare.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nconnections:\n  a b: {type: file, path: .}\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert_eq!(checked.folder_name("a b"), Some("key 1 of the block (3 characters)"));
+    /// assert_eq!(checked.folder_name("files"), None);
+    /// ```
+    #[must_use]
+    pub fn folder_name(&self, written: &str) -> Option<&str> {
+        self.renamed.0.get(written).map(String::as_str)
+    }
+
     /// A key path of [`Checked::part`] as the file has it: a list there may lack elements that are not read.
     ///
     /// # Examples

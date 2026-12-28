@@ -142,10 +142,17 @@ const HEX_RUN: usize = 16;
 
 /// The names of the connections and exporters in the order the file writes them: one that is not told is named by its
 /// place. No part of what a bootstrap file says: two files that differ only in the order are equal.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct Names {
     connections: Vec<String>,
     exporters: Vec<String>,
+}
+
+/// It holds names as written, so it shows none.
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Names")
+    }
 }
 
 impl PartialEq for Names {
@@ -182,17 +189,6 @@ impl Names {
 fn place(names: &[String], name: &str) -> Option<usize> {
     let at = names.iter().position(|one| one == name)?;
     Some(at.saturating_add(1))
-}
-
-/// Where the connection `name` stands in its block.
-fn connection_place(root: &Value, name: &str) -> Place {
-    IgnoredKey::get(root, "connections")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flat_map(|block| block.keys())
-        .position(|key| key.as_str() == Some(name))
-        .map(|at| at.saturating_add(1))
-        .into()
 }
 
 fn is_fixed(name: &str) -> bool {

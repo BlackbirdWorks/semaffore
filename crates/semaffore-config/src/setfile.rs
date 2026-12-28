@@ -6,12 +6,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::MEMBER;
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
+use crate::{Place, Told, valid_name};
 
 /// One line of the flags or segments list of a flag set file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Entry {
-    /// Connection of the bootstrap file; empty means the one of the flag set file.
+    /// Connection of the bootstrap file; empty means the one of the flag set file. One that no bootstrap file may
+    /// declare is held as it is told ([`Told::written`]): a secret can be written where a name belongs.
+    #[serde(default, deserialize_with = "connection_name")]
     pub connection: Option<String>,
     /// One object.
     #[serde(default, deserialize_with = "set_text")]
@@ -33,6 +36,16 @@ pub fn as_folder(prefix: &mut String) {
     if !prefix.is_empty() && !prefix.ends_with('/') {
         prefix.push('/');
     }
+}
+
+fn connection_name<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.map(|name| {
+        if name.is_empty() || valid_name(&name) {
+            name
+        } else {
+            Told::written(&name, Place::Unknown).to_string()
+        }
+    }))
 }
 
 // semaphore tells a key or prefix that is not set by the empty string

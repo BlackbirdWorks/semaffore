@@ -22,6 +22,9 @@ const NAMES: [&str; 3] = [
     "cVI3J3ZLOSJtVDJ4QHBMNHdaOHNC",
 ];
 
+/// The lines after which a start has nothing more to say of the files.
+const END: [&str; 1] = ["\"runtime reload\""];
+
 const FILES: &str = "connections:\n  files: {type: file, path: .}\n";
 const SOURCES: &str = "flagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";
 const SET: &str = "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n";
@@ -49,11 +52,16 @@ const UNSERVED: [&str; 17] = [
     "dynamodb",
 ];
 
+/// Paths and texts of more files of a folder.
+type Files = &'static [(&'static str, &'static str)];
+
 /// Where the name stands: a document and its text, `NAME` standing for the name.
 struct Place {
     what: String,
     file: &'static str,
     text: String,
+    /// The other files of the folder that the place needs, `NAME` standing for the name in none of them.
+    extra: Files,
 }
 
 /// Places of the bootstrap file in blocks beside one sound connection and source.
@@ -136,6 +144,7 @@ fn bootstrap(what: impl Into<String>, text: String) -> Place {
         what: what.into(),
         file: "bootstrap.yaml",
         text,
+        extra: &[],
     }
 }
 
@@ -188,9 +197,59 @@ fn places() -> Vec<Place> {
         "a source of a set with a name no connection has",
         format!("version: 2\n{FILES}flagSets:\n  sources:\n    - {{connection: \"NAME\", prefix: sets/}}\n"),
     ));
+    claims(&mut all);
+    all.push(Place {
+        what: "set file name of a segment defined twice".into(),
+        file: "sets/one.yaml",
+        text: "name: \"NAME\"\npublic: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n  - key: more.yaml\n".into(),
+        extra: &[("more.yaml", SEGMENTS)],
+    });
     exporters(&mut all);
     documents(&mut all);
     all
+}
+
+/// A flag set file that names its flag set `same`.
+const SAME: &str = "name: same\npublic: true\nflags:\n  - key: flags/a.yaml\n";
+/// One whose flag set reads two segments files.
+const TWO_SEGMENTS: &str = "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n  - key: more.yaml\n";
+
+/// The connection as the winner and as the loser of a claim, and as that of a segment defined twice.
+fn claims(all: &mut Vec<Place>) {
+    const NAMED: &str = "    - {connection: \"NAME\", prefix: x/}\n";
+    const OTHER: &str = "    - {connection: files, prefix: y/}\n";
+    let rows: [(&str, String, Files); 4] = [
+        (
+            "winner and loser",
+            NAMED.to_owned(),
+            &[("x/a.yaml", SAME), ("x/b.yaml", SAME)],
+        ),
+        (
+            "winner",
+            format!("{NAMED}{OTHER}"),
+            &[("x/a.yaml", SAME), ("y/b.yaml", SAME)],
+        ),
+        (
+            "loser",
+            format!("{OTHER}{NAMED}"),
+            &[("x/b.yaml", SAME), ("y/a.yaml", SAME)],
+        ),
+        (
+            "segment defined twice",
+            NAMED.to_owned(),
+            &[("x/a.yaml", TWO_SEGMENTS), ("more.yaml", SEGMENTS)],
+        ),
+    ];
+    for (what, sources, extra) in rows {
+        all.push(Place {
+            what: format!("connection name file as {what}"),
+            file: "bootstrap.yaml",
+            text: format!(
+                "version: 2\n{FILES}  \"NAME\": {{type: file, path: .}}\nflagSets:\n  sources:\n{sources}"
+            ),
+            extra,
+        });
+    }
 }
 
 fn exporters(all: &mut Vec<Place>) {
@@ -270,6 +329,7 @@ fn documents(all: &mut Vec<Place>) {
             what: format!("set file {text}"),
             file: "sets/one.yaml",
             text: format!("{rest}{text}"),
+            extra: &[],
         });
     }
     let flags = [
@@ -285,6 +345,7 @@ fn documents(all: &mut Vec<Place>) {
             what: format!("flag file {text}"),
             file: "flags/a.yaml",
             text: text.to_owned(),
+            extra: &[],
         });
     }
     let segments = [
@@ -301,6 +362,7 @@ fn documents(all: &mut Vec<Place>) {
             what: format!("segments file {text}"),
             file: "segs.yaml",
             text: format!("apiVersion: semaphore/v1\nkind: Segments\n{text}"),
+            extra: &[],
         });
     }
 }
@@ -344,6 +406,9 @@ fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
     write(folder, "flags/a.yaml", FLAG);
     write(folder, "segs.yaml", SEGMENTS);
     write(folder, "a.yaml", FLAG);
+    for (path, text) in place.extra {
+        write(folder, path, text);
+    }
     let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
     let mut text = place
         .text
@@ -362,7 +427,10 @@ fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
     (dir, text)
 }
 
-/// What the start logs until it has read the files or has ended.
+/// The most a start is waited for. A start that says neither is a failure of the test, not a pass.
+const CEILING: Duration = Duration::from_secs(120);
+
+/// What the start logs, on standard error, until it has read the files, serves without reading them, or has ended.
 fn started(folder: &Path, what: &str) -> String {
     let mut child = command(folder, &[])
         .stdout(Stdio::piped())
@@ -370,7 +438,7 @@ fn started(folder: &Path, what: &str) -> String {
         .spawn()
         .expect("started");
     let (lines, read) = mpsc::channel();
-    let output = BufReader::new(child.stdout.take().expect("piped"));
+    let output = BufReader::new(child.stderr.take().expect("piped"));
     let reader = std::thread::spawn(move || {
         for line in output.lines().map_while(Result::ok) {
             if lines.send(line).is_err() {
@@ -380,26 +448,25 @@ fn started(folder: &Path, what: &str) -> String {
     });
     let mut told = String::new();
     loop {
-        match read.recv_timeout(Duration::from_secs(5)) {
+        match read.recv_timeout(CEILING) {
             Ok(line) => {
-                let loaded = line.contains("\"runtime reload\"");
+                let ended = END.iter().any(|end| line.contains(end));
                 told.push_str(&line);
                 told.push('\n');
-                if loaded {
+                if ended {
                     break;
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            // a start that says nothing more has said all it will
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("SLOW {what}");
-                break;
+                let _ = child.kill();
+                panic!("the start of {what} said no end line: {told}");
             }
         }
     }
     let _ = child.kill();
-    let mut errors = child.stderr.take().expect("piped");
-    errors.read_to_string(&mut told).expect("text");
+    let mut rest = child.stdout.take().expect("piped");
+    rest.read_to_string(&mut told).expect("text");
     child.wait().expect("ended");
     drop(read);
     reader.join().expect("read");
@@ -414,7 +481,9 @@ fn told(place: &Place, name: &str, start: bool) -> String {
     let check = OsStr::new("check");
     let mut told = output_of(folder, &[check, bootstrap.as_os_str(), folder.as_os_str()]);
     // a connection the file names as it likes may be given its folder, and the files are then read through it
-    if place.what.starts_with("connection name file") {
+    if place.what.starts_with("connection name file")
+        || place.what.starts_with("connection name s3")
+    {
         let named = format!("{name}={}", folder.display());
         let files = format!("files={}", folder.display());
         let option = OsStr::new("--connection-folder");

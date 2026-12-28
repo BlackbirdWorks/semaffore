@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile};
+use semaffore_config::{
+    ApiKey, ConfigError, Entry, FlagSetDocument, Place, SetFile, Told, valid_name,
+};
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -156,7 +158,19 @@ proptest! {
 
     #[test]
     fn a_set_file_reads_to_what_it_says(file in set_file()) {
-        prop_assert_eq!(SetFile::from_yaml(&written(&file)).ok(), Some(file));
+        let text = written(&file);
+        // a connection name that no bootstrap file may declare is held as it is told
+        let mut held = file;
+        for entry in held.flags.iter_mut().chain(&mut held.segments) {
+            entry.connection = entry.connection.take().map(|name| {
+                if name.is_empty() || valid_name(&name) {
+                    name
+                } else {
+                    Told::written(&name, Place::Unknown).to_string()
+                }
+            });
+        }
+        prop_assert_eq!(SetFile::from_yaml(&text).ok(), Some(held));
     }
 
     #[test]
