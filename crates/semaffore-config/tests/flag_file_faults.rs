@@ -3,6 +3,7 @@
 //! line of the node (and for a date the path and the reason), or `invalid-value:<flag>` where Go names the flag of
 //! a value its flag check refuses. The rows are generated from Go (a relay run over the file as a keyed set).
 
+use rstest::rstest;
 use semaffore_config::{ConfigError, ReadFault};
 
 const ROWS: &str = include_str!("fixtures/flag_file_faults.jsonl");
@@ -74,31 +75,20 @@ fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     assert!(read.is_ok(), "{read:?}");
 }
 
+const FLAG: &str = "  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+
 /// `yaml.v3` follows an alias to the node it names and tells a type error at that node (`decoder.alias`).
-#[test]
-fn a_type_error_through_an_alias_names_the_line_of_the_anchored_node() {
-    const FLAG: &str = "  variations: {a: 1}\n  defaultRule: {variation: a}\n";
-    for (name, input, line) in [
-        (
-            "a value",
-            format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  disable: *s\n"),
-            2,
-        ),
-        (
-            "a list entry",
-            format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  targeting:\n    - *s\n"),
-            2,
-        ),
-    ] {
-        match semaffore_testhelpers::flags(&input) {
-            Err(ConfigError::Read(fault)) => {
-                assert_eq!(
-                    told(&fault),
-                    format!("decode error at line {line}"),
-                    "{name}"
-                );
-            }
-            other => panic!("{name}: {other:?}"),
+#[rstest]
+#[case::a_value(format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  disable: *s\n"), 2)]
+#[case::a_list_entry(format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  targeting:\n    - *s\n"), 2)]
+fn a_type_error_through_an_alias_names_the_line_of_the_anchored_node(
+    #[case] input: String,
+    #[case] line: usize,
+) {
+    match semaffore_testhelpers::flags(&input) {
+        Err(ConfigError::Read(fault)) => {
+            assert_eq!(told(&fault), format!("decode error at line {line}"));
         }
+        other => panic!("{other:?}"),
     }
 }
