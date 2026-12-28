@@ -529,7 +529,11 @@ impl Loader {
             return Vec::new();
         };
         let file = label(set);
-        let (entries, unread_entries) = listed(&text);
+        let (mut entries, unread_entries) = listed(&text);
+        let each = entries
+            .iter_mut()
+            .map(|((list, at), entry)| (*list, *at, entry));
+        SetFile::tell_undeclared(&text, each, |name| self.declares(name));
         // each rule that is broken: its key path and what it says; the lines are found once, at the end
         let mut ruled: Vec<(String, String)> = Vec::new();
         let mut found = Vec::new();
@@ -556,7 +560,8 @@ impl Loader {
                 (SetFile::partial(&text), unread, flags)
             }
         };
-        if let Some(fields) = fields {
+        if let Some(mut fields) = fields {
+            self.tell_undeclared(text.as_bytes(), &mut fields);
             // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
             if fields.flags.is_empty() && !unread_flags {
                 ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));

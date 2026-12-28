@@ -891,7 +891,8 @@ async fn folder_findings(
         loader,
         wire::max_objects(bootstrap),
         &wire::span_entries(bootstrap).refused_headers,
-    );
+    )
+    .with_declared_connections(bootstrap.connections.keys().cloned());
     let mut found = loader.check().await;
     found.extend(
         status

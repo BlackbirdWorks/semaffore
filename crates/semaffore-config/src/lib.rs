@@ -134,18 +134,20 @@ pub fn shown_name(name: &str) -> String {
         .collect()
 }
 
+use std::sync::Arc;
+
 /// Where the file writes its names: one that is not told is named by its line. No part of what a bootstrap file
 /// says: two files that differ only in where a name stands are equal.
 #[derive(Clone, Default)]
 struct Names {
     /// The keys of the `connections` block, in the order of the file.
-    connections: Vec<(String, Place)>,
+    connections: Vec<(Arc<str>, Place)>,
     /// The keys of the `exporters` block, in the order of the file.
-    exporters: Vec<(String, Place)>,
+    exporters: Vec<(Arc<str>, Place)>,
     /// The values that name a connection, and the `name` of a flag set file, with their places: by key path.
-    references: std::collections::BTreeMap<String, (String, Place)>,
+    references: std::collections::BTreeMap<String, (Arc<str>, Place)>,
     /// The keys of each `client` block, by connection.
-    clients: std::collections::BTreeMap<String, Vec<(String, Place)>>,
+    clients: std::collections::BTreeMap<Arc<str>, Vec<(String, Place)>>,
 }
 
 /// It holds names as written, so it shows none.
@@ -162,26 +164,31 @@ impl PartialEq for Names {
 }
 
 impl Names {
-    fn place_in(block: &[(String, Place)], name: &str) -> Place {
-        let declared = block.iter().find(|(one, _)| one == name);
+    fn place_in(block: &[(Arc<str>, Place)], name: &str) -> Place {
+        let declared = block.iter().find(|(one, _)| **one == *name);
         declared.map_or_default(|(_, place)| *place)
     }
 
     /// Where the value `name` at the key path `path`, its indexes those of the file, stands. No other value that
     /// writes the name stands in for it: that could be another line than the one meant.
     fn value_place(&self, path: &str, name: &str) -> Place {
-        let written = self.references.get(path).filter(|(text, _)| text == name);
+        let written = self
+            .references
+            .get(path)
+            .filter(|(text, _)| **text == *name);
         written.map_or_default(|(_, place)| *place)
     }
 
     /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its
-    /// block are told alike, else by where this value stands.
+    /// block are told alike. A name that no connection declares is unknown, whatever its shape: it is told by where
+    /// this value stands.
     fn reference<'a>(&self, path: &str, name: &'a str) -> Told<'a> {
-        let declared = self.connections.iter().any(|(one, _)| one == name);
-        if declared {
+        let declared = self.connections.iter().any(|(one, _)| **one == *name);
+        // the empty name and the one that stands in for a value that is not written are no user's text
+        if declared || name.is_empty() || name == UNWRITTEN {
             self.connection(name)
         } else {
-            Told::chosen(name, self.value_place(path, name))
+            Told::at(self.value_place(path, name))
         }
     }
 

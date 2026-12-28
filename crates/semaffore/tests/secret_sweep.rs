@@ -14,10 +14,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use semaffore_testhelpers::{free_port, test_timeout};
 
 // Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
-const NAMES: [&str; 3] = [
+const NAMES: [&str; 4] = [
     "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5xemt2eA==",
     "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==",
     "cVI3J3ZLOSJtVDJ4QHBMNHdaOHNC",
+    // of the shape of a valid name: a hex key that starts with a letter
+    "YTNmOWMxZDA3YjJlNDg1NmFhMTljZTA0ZjdiM2Q4MjE=",
 ];
 
 /// A plain typo, which is no more told than a secret.
@@ -594,6 +596,16 @@ fn silent(place: &Place) -> bool {
         || what == "exporter meta key"
 }
 
+/// Places where a name of the valid shape is one the file gives: that of a connection or an exporter it declares, or
+/// of a flag set. It is accepted there, and told.
+fn declares(place: &Place) -> bool {
+    let what = place.what.as_str();
+    what.starts_with("connection name ")
+        || what.starts_with("exporter name")
+        || what.starts_with("set file name")
+        || what.starts_with("server:\n  listeners:\n    - {name: \"NAME\"")
+}
+
 /// What is wrong with what `check`, and with `start` the start, say of `name` in `place`.
 fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
     let (outputs, document) = match told(place, name, start) {
@@ -684,7 +696,10 @@ fn no_place_tells_an_unknown_or_refused_name() {
                     names
                         .iter()
                         .enumerate()
-                        .find_map(|(at, name)| wrong(place, name, at == 0 || name == TYPO))
+                        .filter(|(at, _)| !(*at == 3 && declares(place)))
+                        .find_map(|(at, name)| {
+                            wrong(place, name, at == 0 || at == 3 || name == TYPO)
+                        })
                 }));
             }
             leaks.extend(runs.into_iter().filter_map(|run| run.join().expect("ran")));

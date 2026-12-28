@@ -178,15 +178,17 @@ pub(super) fn check_flags(flags: &Flags) -> Result<(), Refusal> {
 /// path: a load refuses the file for the first ([`check_set_file`]), a check tells all.
 pub(super) fn set_file_rules(file: &SetFile, key: &str) -> Vec<(String, SetFault)> {
     let mut faults = Vec::new();
-    let name = file
-        .name
-        .clone()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| stem(key));
+    let written = file.name.clone().filter(|n| !n.is_empty());
+    let from_stem = written.is_none();
+    let name = written.unwrap_or_else(|| stem(key));
     if !valid_name(&name) {
-        // the reader holds a refused name as it is told
-        let reason =
-            format!("the flag set name \"{name}\" does not match ^[a-z][a-z0-9-]{{0,62}}$");
+        // the reader holds a refused written name as it is told; one from the file name is escaped here
+        let shown = if from_stem {
+            format!("{name:?}")
+        } else {
+            format!("\"{name}\"")
+        };
+        let reason = format!("the flag set name {shown} does not match ^[a-z][a-z0-9-]{{0,62}}$");
         faults.push(("name".to_owned(), SetFault::Name(reason)));
     } else if name == "default" {
         let reason =
@@ -262,6 +264,21 @@ fn set_file_problem(error: &ConfigError) -> String {
         || format!("not a flag set file: {kind}"),
         |at| format!("not a flag set file: line {}: {kind}", at.line()),
     )
+}
+
+impl super::Loader {
+    /// [`SetFile::tell_undeclared`] for every entry of `file`, read from `body`.
+    pub(super) fn tell_undeclared(&self, body: &[u8], file: &mut SetFile) {
+        let Some(text) = crate::text::document(body) else {
+            return;
+        };
+        let flags = file.flags.iter_mut().enumerate();
+        let segments = file.segments.iter_mut().enumerate();
+        let entries = flags
+            .map(|(at, entry)| ("flags", at, entry))
+            .chain(segments.map(|(at, entry)| ("segments", at, entry)));
+        SetFile::tell_undeclared(&text, entries, |name| self.declares(name));
+    }
 }
 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

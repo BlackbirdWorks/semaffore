@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use serde::Deserialize;
@@ -40,7 +41,12 @@ const ALIAS_MIN_COUNT: usize = 100;
 const ALIAS_MIN_DECODES: usize = 1_000;
 /// The bytes of the keys of all `client` blocks that are kept with their places, and how many mappings below a block
 /// are walked for them.
-const MAX_CLIENT_KEY_BYTES: usize = 1 << 20;
+/// The bytes of scalars that may be read through aliases. Each such read copies its text, and the alias ratio counts
+/// decodes, not bytes: a long text named by many aliases would be copied once for each.
+const MAX_ALIASED_BYTES: usize = 64 << 20;
+/// What [`NameReading`] may spend on one document: the nodes it steps over, and the bytes it copies.
+const MAX_NAME_VISITS: usize = ALIAS_RATIO_HIGH;
+const MAX_NAME_BYTES: usize = 1 << 20;
 const MAX_CLIENT_DEPTH: usize = 3;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
@@ -358,6 +364,8 @@ pub(super) struct Tree {
     cyclic: BTreeSet<Id>,
     decodes: Cell<usize>,
     aliased: Cell<usize>,
+    /// The bytes of the scalars read through aliases ([`MAX_ALIASED_BYTES`]).
+    copied: Cell<usize>,
     /// The nodes are walked, not decoded: nothing counts.
     walking: Cell<bool>,
     /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
@@ -396,11 +404,42 @@ struct Notes {
     count: usize,
 }
 
-/// The keys of the `client` blocks. Aliases can name one mapping any number of times over, so `left` bounds the bytes
-/// of all the keys that are kept: a key past it has no place, and is told as one whose place is not known.
-struct KeyWalk {
-    keys: Vec<(String, Place)>,
-    left: usize,
+/// The one budget of all that reads names and their places from a document. Aliases can name one node any number of
+/// times over, so a text is copied once for each node that writes it ([`NameReading::text`]), and every step over a
+/// node and every copied byte is paid from here. Past it a walk stops, and the names that are left have no place.
+struct NameReading {
+    visits: usize,
+    bytes: usize,
+    texts: BTreeMap<Id, Arc<str>>,
+}
+
+impl NameReading {
+    const fn new() -> Self {
+        Self {
+            visits: MAX_NAME_VISITS,
+            bytes: MAX_NAME_BYTES,
+            texts: BTreeMap::new(),
+        }
+    }
+
+    /// Pay one step and `bytes`; `false` once the budget is spent, and from then on.
+    const fn pay(&mut self, bytes: usize) -> bool {
+        if let (Some(visits), Some(bytes)) =
+            (self.visits.checked_sub(1), self.bytes.checked_sub(bytes))
+        {
+            (self.visits, self.bytes) = (visits, bytes);
+            return true;
+        }
+        (self.visits, self.bytes) = (0, 0);
+        false
+    }
+
+    /// The text of the node `id`, empty for one that is no scalar. All that name one node share one copy, so the
+    /// copies of one document are never more than it writes.
+    fn text(&mut self, tree: &Tree, id: Id) -> Arc<str> {
+        let node = self.texts.entry(tree.target(id));
+        Arc::clone(node.or_insert_with(|| tree.scalar_text(id).unwrap_or_default().into()))
+    }
 }
 
 /// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
@@ -665,6 +704,7 @@ impl Tree {
             cyclic: BTreeSet::new(),
             decodes: Cell::new(0),
             aliased: Cell::new(0),
+            copied: Cell::new(0),
             walking: Cell::new(false),
             any_keys: Cell::new(false),
             notes: RefCell::default(),
@@ -729,33 +769,58 @@ impl Tree {
         }
     }
 
-    /// Every key of the mapping at `path`, a repeated one too, in the order of the file, with where it stands.
-    fn written_keys(&self, path: &[&str]) -> Vec<(String, Place)> {
-        let text = |key: Id| match self.nodes.get(self.target(key)) {
-            Some(Node::Scalar(key)) => key.text.clone(),
-            _ => String::new(),
-        };
-        let below = path.iter().try_fold(self.root, |id, wanted| {
-            match self.nodes.get(self.target(id?)) {
-                Some(Node::Map(pairs, _)) => Some(
-                    pairs
-                        .iter()
-                        .find(|(key, _)| text(*key) == *wanted)
-                        .map(|(_, value)| *value),
-                ),
-                _ => None,
-            }
-        });
-        match below
-            .flatten()
-            .and_then(|id| self.nodes.get(self.target(id)))
-        {
-            Some(Node::Map(pairs, _)) => pairs
-                .iter()
-                .map(|(key, _)| (text(*key), self.key_place(*key)))
-                .collect(),
-            _ => Vec::new(),
+    /// The pairs of the mapping `id`, none for a node that is no mapping.
+    fn mapping(&self, id: Option<Id>) -> &[(Id, Id)] {
+        match id.and_then(|id| self.nodes.get(self.target(id))) {
+            Some(Node::Map(pairs, _)) => pairs,
+            _ => &[],
         }
+    }
+
+    /// The value of the first key `name` of the mapping `id`.
+    fn field_in(&self, id: Id, name: &str, reading: &mut NameReading) -> Option<Id> {
+        let pairs = self.mapping(Some(id));
+        let found = pairs
+            .iter()
+            .take_while(|_| reading.pay(0))
+            .find(|(key, _)| self.scalar_text(*key) == Some(name));
+        found.map(|(_, value)| *value)
+    }
+
+    /// Every key of the mapping `block` of the root, a repeated one too, in the order of the file, with where it
+    /// stands. All are kept, as they are no more than the file writes; past the budget a key has no place.
+    fn written_keys(&self, block: &str, reading: &mut NameReading) -> Vec<(Arc<str>, Place)> {
+        let pairs = self.mapping(self.node_at(&[block]));
+        pairs
+            .iter()
+            .map(|(key, _)| {
+                let place = if reading.pay(0) {
+                    self.key_place(*key)
+                } else {
+                    Place::Unknown
+                };
+                (reading.text(self, *key), place)
+            })
+            .collect()
+    }
+
+    /// Of each mapping `block` of the root, the values of its entries by their names, the first of a name only.
+    fn entries_of(&self, block: &str, reading: &mut NameReading) -> Vec<(Arc<str>, Id, Place)> {
+        let (mut nodes, mut names) = (BTreeSet::new(), BTreeSet::new());
+        let mut found = Vec::new();
+        for (key, value) in self.mapping(self.node_at(&[block])) {
+            // by node first: a long name that many aliases name is then not compared once for each
+            if !reading.pay(0) {
+                break;
+            }
+            if nodes.insert(self.target(*key)) {
+                let name = reading.text(self, *key);
+                if names.insert(Arc::clone(&name)) {
+                    found.push((name, *value, self.key_place(*key)));
+                }
+            }
+        }
+        found
     }
 
     /// Of each list of the root that was read without some elements ([`judge`]), where in the file those that are
@@ -796,39 +861,44 @@ impl Tree {
 
     /// The keys of the mapping `id` and of the mappings below it, `\0` between the steps of a nested one. No setting
     /// is deeper than three steps.
-    fn keys_below(&self, id: Id, depth: usize, prefix: &str, walk: &mut KeyWalk) {
-        let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
-            return;
-        };
-        for (key, value) in pairs {
+    fn keys_below(
+        &self,
+        id: Id,
+        (depth, prefix): (usize, &str),
+        keys: &mut Vec<(String, Place)>,
+        reading: &mut NameReading,
+    ) {
+        for (key, value) in self.mapping(Some(id)) {
             let text = self.scalar_text(*key).unwrap_or_default();
-            let cost = prefix.len().saturating_add(text.len()).saturating_add(1);
-            let Some(left) = walk.left.checked_sub(cost) else {
-                walk.left = 0;
+            if !reading.pay(prefix.len().saturating_add(text.len())) {
                 return;
-            };
-            walk.left = left;
+            }
             let joined = format!("{prefix}{text}");
             // an alias that names its own anchor ends here too
             if depth < MAX_CLIENT_DEPTH {
                 let below = format!("{joined}\0");
-                self.keys_below(*value, depth.saturating_add(1), &below, walk);
+                self.keys_below(*value, (depth.saturating_add(1), &below), keys, reading);
             }
-            walk.keys.push((joined, self.key_place(*key)));
+            keys.push((joined, self.key_place(*key)));
         }
     }
 
-    /// The values that name a connection, and the `name` of a flag set file: by key path, as written.
-    fn references(&self) -> BTreeMap<String, (String, Place)> {
+    /// The values that name a connection, and the `name` of a flag set file: by key path, as written. `exporters` are
+    /// the entries of that block.
+    fn references(
+        &self,
+        exporters: &[(Arc<str>, Id, Place)],
+        reading: &mut NameReading,
+    ) -> BTreeMap<String, (Arc<str>, Place)> {
         let mut found = BTreeMap::new();
-        let mut add = |path: &[&str], told: String| {
-            if let Some(id) = self.node_at(path)
-                && let Some(text) = self.scalar_text(id)
+        let mut add = |value: Option<Id>, told: String, reading: &mut NameReading| {
+            if let Some(id) = value
+                && self.scalar_text(id).is_some()
             {
-                found.insert(told, (text.to_owned(), self.key_place(id)));
+                found.insert(told, (reading.text(self, id), self.key_place(id)));
             }
         };
-        add(&["name"], "name".to_owned());
+        add(self.node_at(&["name"]), "name".to_owned(), reading);
         let lists: [&[&str]; 5] = [
             &["flags"],
             &["segments"],
@@ -836,50 +906,76 @@ impl Tree {
             &["flags", "segments"],
             &["flagSets", "sources"],
         ];
+        // each entry is looked through once, however many aliases name it
+        let mut connections: BTreeMap<Id, Option<Id>> = BTreeMap::new();
         for list in lists {
             let id = self.node_at(list).map(|id| self.target(id));
             let Some(Node::Seq(items, _)) = id.and_then(|id| self.nodes.get(id)) else {
                 continue;
             };
-            for index in 0..items.len() {
-                let at = index.to_string();
-                let path: Vec<&str> = list.iter().copied().chain([&*at, "connection"]).collect();
-                add(&path, format!("{}[{at}].connection", list.join(".")));
+            let name = list.join(".");
+            for (at, item) in items.iter().enumerate() {
+                if !reading.pay(0) {
+                    break;
+                }
+                let value = *connections
+                    .entry(self.target(*item))
+                    .or_insert_with(|| self.field_in(*item, "connection", reading));
+                add(value, format!("{name}[{at}].connection"), reading);
             }
         }
-        for (exporter, place) in self.written_keys(&["exporters"]) {
+        for (exporter, entry, place) in exporters {
             // the path as a text tells it
-            let name = Told::chosen(&exporter, place);
+            let name = Told::chosen(exporter, *place);
             for key in ["connection", "readConnection"] {
-                let told = format!("exporters.{name}.{key}");
-                add(&["exporters", &exporter, key], told);
+                let value = self.field_in(*entry, key, reading);
+                add(value, format!("exporters.{name}.{key}"), reading);
             }
         }
         found
     }
 
-    /// Where the file writes its names; read it before the repeated keys are dropped.
+    /// Where the file writes its names; read it before the repeated keys are dropped. Nothing is read of a document
+    /// that a typed read refuses for its aliases.
     fn names(&self) -> Names {
-        let connections = self.written_keys(&["connections"]);
-        let mut walk = KeyWalk {
-            keys: Vec::new(),
-            left: MAX_CLIENT_KEY_BYTES,
-        };
-        let clients = connections
-            .iter()
-            .map(|(name, _)| {
-                if let Some(block) = self.node_at(&["connections", name, "client"]) {
-                    self.keys_below(block, 0, "", &mut walk);
-                }
-                (name.clone(), std::mem::take(&mut walk.keys))
-            })
-            .collect();
+        if self.refuses_aliases() {
+            return Names::default();
+        }
+        let mut reading = NameReading::new();
+        let connections = self.written_keys("connections", &mut reading);
+        let mut clients = BTreeMap::new();
+        for (name, connection, _) in self.entries_of("connections", &mut reading) {
+            let mut keys = Vec::new();
+            if let Some(block) = self.field_in(connection, "client", &mut reading) {
+                self.keys_below(block, (0, ""), &mut keys, &mut reading);
+            }
+            clients.insert(name, keys);
+        }
+        let exporters = self.entries_of("exporters", &mut reading);
         Names {
             connections,
-            exporters: self.written_keys(&["exporters"]),
-            references: self.references(),
+            references: self.references(&exporters, &mut reading),
+            exporters: self.written_keys("exporters", &mut reading),
             clients,
         }
+    }
+
+    /// Would a read of the whole document be refused for what its aliases expand to? Nothing is kept of the walk.
+    fn refuses_aliases(&self) -> bool {
+        if !self.nodes.iter().any(|node| matches!(node, Node::Alias(_))) {
+            return false;
+        }
+        let Some(reader) = self.deserializer() else {
+            return false;
+        };
+        let spent = (self.decodes.get(), self.aliased.get(), self.copied.get());
+        let any_keys = self.any_keys.replace(true);
+        let read = Walked::deserialize(reader);
+        self.any_keys.set(any_keys);
+        self.decodes.set(spent.0);
+        self.aliased.set(spent.1);
+        self.copied.set(spent.2);
+        matches!(read, Err(ReadError::Reason(TOO_BIG)))
     }
 
     /// Where the node `id` stands.
@@ -1022,6 +1118,19 @@ impl Tree {
         Ok(())
     }
 
+    /// The text of a scalar that is read through an alias, held to [`MAX_ALIASED_BYTES`].
+    fn copy(&self, bytes: usize) -> Result<(), ReadError> {
+        if self.walking.get() {
+            return Ok(());
+        }
+        let copied = self.copied.get().saturating_add(bytes);
+        self.copied.set(copied);
+        if copied > MAX_ALIASED_BYTES {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        Ok(())
+    }
+
     /// The entries of the map `id`, merge keys expanded as the walker of semaphore does it (`walker.entries`). Each
     /// entry says whether it is read through an alias, so that its descendants count against the alias ratio.
     fn entries(
@@ -1057,6 +1166,9 @@ impl Tree {
             let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
             };
+            if aliased || matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
+                self.copy(key.text.len())?;
+            }
             if !written.insert(key.text.as_str()) {
                 return Err(ReadError::Reason("a key is repeated").at(key_at));
             }
@@ -1184,6 +1296,57 @@ fn is_merge_key(key: &Scalar, tag: &str) -> bool {
     key.text == "<<" && tag == "!!merge"
 }
 
+/// A value that is read through, as a typed read would, and dropped.
+struct Walked;
+
+impl<'de> Deserialize<'de> for Walked {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Walked {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        while items.next_element::<Self>()?.is_some() {}
+        Ok(Self)
+    }
+
+    fn visit_map<A: de::MapAccess<'de>>(self, mut pairs: A) -> Result<Self, A::Error> {
+        while pairs.next_entry::<Self, Self>()?.is_some() {}
+        Ok(Self)
+    }
+}
+
 /// The deserializer of one node of the tree.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Reader<'a> {
@@ -1231,6 +1394,11 @@ impl<'a> Reader<'a> {
         }
         let id = self.tree.target(self.id);
         let node = self.tree.nodes.get(id).ok_or(ReadError::Reason(NOT_YAML))?;
+        if let Node::Scalar(scalar) = node
+            && (self.aliased || alias)
+        {
+            self.tree.copy(scalar.text.len())?;
+        }
         Ok((id, node))
     }
 }

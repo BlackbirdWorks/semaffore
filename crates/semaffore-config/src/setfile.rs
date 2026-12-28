@@ -316,6 +316,42 @@ impl SetFile {
         }
     }
 
+    /// Tell by where it stands the `connection` of each entry that names no connection of the bootstrap file, which
+    /// `declared` knows: a secret can be written there, also in the shape of a valid name. Each entry comes with its
+    /// list (`flags`, `segments`) and its place in it, and `text` is the file they were read from. A name that the
+    /// reader refused is told that way already.
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let text = "flags:\n  - {connection: q1, key: a.yaml}\n";
+    /// let mut set = SetFile::from_yaml(text)?;
+    /// let entries = set.flags.iter_mut().enumerate().map(|(at, entry)| ("flags", at, entry));
+    /// SetFile::tell_undeclared(text, entries, |name| name == "files");
+    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<name on line 2 column 18>"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn tell_undeclared<'a>(
+        text: &str,
+        entries: impl Iterator<Item = (&'static str, usize, &'a mut Entry)>,
+        declared: impl Fn(&str) -> bool,
+    ) {
+        let mut names = None;
+        for (list, at, entry) in entries {
+            let Some(connection) = &mut entry.connection else {
+                continue;
+            };
+            // the empty name is that of the set file's own connection
+            if connection.is_empty() || !valid_name(connection) || declared(connection) {
+                continue;
+            }
+            // the file is read for its places only when one is wanted
+            let names = names.get_or_insert_with(|| ConfigError::read_names(text));
+            let path = format!("{list}[{at}].connection");
+            *connection = Told::at(names.value_place(&path, connection)).to_string();
+        }
+    }
+
     /// The line of the deepest part of each path (`flags[1].connection`) that the text writes.
     ///
     /// ```

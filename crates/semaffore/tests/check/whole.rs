@@ -376,7 +376,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  jitter: 7\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: unwritten-field, prefix: sets/}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connection: \"unwritten-field\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
+            "error: bootstrap.yaml: bootstrap file: connection: \"<name on line 8 column 20>\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
             "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
@@ -649,7 +649,7 @@ const WHOLE_CASES: &[Whole] = &[
             "error: control/flagsets/a.yaml: line 4: flags[1]: a key or prefix must not hold a . or .. element",
             "error: control/flagsets/a.yaml: line 4: flags[1]: a key or prefix must not start with a slash",
             "error: control/flagsets/a.yaml: line 4: flags[1]: each entry sets exactly one of key and prefix",
-            "error: control/flagsets/a.yaml: line 5: flags[2].connection: connection \"nowhere\" is not one that holds files",
+            "error: control/flagsets/a.yaml: line 5: flags[2].connection: connection \"<name on line 5 column 45>\" is not one that holds files",
             "error: control/flagsets/a.yaml: yaml: flags[0].connection: invalid value, expected a string at line 3 column 18",
             "error: control/flagsets/a.yaml: yaml: flags[1].connection: invalid value, expected a string at line 4 column 18",
             "error: control/flagsets/a.yaml: yaml: flags[2].prefix: invalid value, expected a string at line 5 column 14",
@@ -819,7 +819,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  jitter: 7\n  nope: 1\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: nowhere, prefix: a/}\nobservability:\n  tracing: {bogus: 1, otlpEndpoint: 'ftp://x', skipPaths: [x]}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 9)",
+            "error: bootstrap.yaml: bootstrap file: connection: \"<name on line 9 column 20>\" is not a connection of the file (flagSets.sources[1].connection, line 9)",
             "error: bootstrap.yaml: bootstrap file: yaml: flagSets: unknown field `<name on line 6 column 3>`, expected one of `pollInterval`, `jitter`, `maxObjects`, `eventAccelerator`, `sources` at line 6 column 3",
             "error: bootstrap.yaml: bootstrap file: yaml: observability.tracing: unknown field `<name on line 11 column 13>`, expected one of `otlpEndpoint`, `serviceName`, `sampler`, `skipPaths`, `spanAttributes`, `trustedCaller` at line 11 column 13",
             "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
@@ -893,7 +893,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  seg: {type: valkey, addresses: ['a:1'], db: MARKER}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: nowhere, prefix: a/}\n",
         )],
         want: &[
-            "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
+            "error: bootstrap.yaml: bootstrap file: connection: \"<name on line 8 column 20>\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.seg: invalid value, expected i64 at line 4 column 8 (connections.seg.db, line 4)",
             "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
@@ -983,7 +983,7 @@ const WHOLE_CASES: &[Whole] = &[
         )],
         want: &[
             "error: a.yaml: the object does not exist",
-            "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 7)",
+            "error: bootstrap.yaml: bootstrap file: connection: \"<name on line 7 column 20>\" is not a connection of the file (flagSets.sources[1].connection, line 7)",
             "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[0]: invalid value, expected struct FlagSetSource at line 6 column 7",
             "error: bootstrap.yaml: bootstrap file: yaml: flags.apiKeys[0]: invalid value, expected a string at line 14 column 13",
             "error: bootstrap.yaml: flagSets.sources[2].prefix: expected a key prefix without a leading slash and without .. (line 8)",

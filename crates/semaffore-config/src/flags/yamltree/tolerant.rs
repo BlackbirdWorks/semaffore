@@ -196,6 +196,7 @@ impl Tree {
     fn reset(&mut self) {
         self.decodes.set(0);
         self.aliased.set(0);
+        self.copied.set(0);
         self.skipped.clear();
         *self.notes.borrow_mut() = Notes::default();
     }

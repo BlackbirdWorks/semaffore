@@ -317,10 +317,16 @@ impl Loader {
         let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
-        let (object, (parsed, claims_only)) = self
+        let (object, (mut parsed, mut claims_only)) = self
             .set_parsing
             .run(parse_of, move || parse_set(object, &key))
             .await;
+        if let Ok(file) = &mut parsed {
+            self.tell_undeclared(&object.body, file);
+        }
+        if let Some(file) = &mut claims_only {
+            self.tell_undeclared(&object.body, Arc::make_mut(file));
+        }
         // only now: a pass dropped while the parse runs keeps the reason
         self.objects.accept_set(&id);
         match parsed {

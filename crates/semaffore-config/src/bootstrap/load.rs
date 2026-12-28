@@ -677,9 +677,10 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
             all.any(|(one, _)| one.as_str() == Some(name))
         };
         let mut seen = BTreeSet::new();
+        let mut copies = BTreeSet::new();
         for (name, place) in written {
-            let name = name.as_str();
-            if !entry(name) || !seen.insert(name) {
+            let name = &**name;
+            if !copies.insert(name.as_ptr()) || !entry(name) || !seen.insert(name) {
                 continue;
             }
             let why = if name == "default" {
@@ -701,7 +702,7 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
 /// Take the places of the keys of each `client` block.
 fn client_places(bootstrap: &mut Bootstrap) {
     for (name, connection) in &mut bootstrap.connections {
-        let keys = bootstrap.names.clients.get(name);
+        let keys = bootstrap.names.clients.get(name.as_str());
         if let (Some(keys), Some(client)) = (keys, connection.client_block_mut()) {
             client.as_written(keys);
         }
@@ -731,10 +732,13 @@ fn hide_refused(bootstrap: &mut Bootstrap, places: &BTreeMap<String, Vec<usize>>
         })
     };
     let exporter = |name: &str| names.exporter(name).to_string();
+    // each written name once, told apart by its copy: aliases name one long text any number of times
+    let mut seen = BTreeSet::new();
     let renamed = names
         .connections
         .iter()
-        .map(|(name, _)| (name.clone(), connection(name)))
+        .filter(|(name, _)| seen.insert(name.as_ptr()))
+        .map(|(name, _)| (name.to_string(), connection(name)))
         .filter(|(written, told)| written != told)
         .collect();
     for map in [

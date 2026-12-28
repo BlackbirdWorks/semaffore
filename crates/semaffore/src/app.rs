@@ -371,6 +371,7 @@ async fn run_logged(
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
     let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers)
+        .with_declared_connections(parts.declared_connections)
         .with_in_process(parts.settings.in_process.clone());
     let (listeners, telemetry) = bind_or_stop(
         Wanted {

@@ -30,7 +30,11 @@ fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
             format!(
                 "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: 7\n  sources:\n{sources}    - {{connection: nowhere, prefix: flagsets/}}\n"
             ),
-            vec!["980 more faults are not told", "flagSets.jitter", "nowhere"],
+            vec![
+                "980 more faults are not told",
+                "flagSets.jitter",
+                "\"<name on line 1007 column 20>\" is not a connection",
+            ],
         ),
         (
             "connections with an unknown key",
@@ -538,4 +542,20 @@ fn check_names_a_repeated_key_the_schema_knows(#[case] more: &str, #[case] want:
     write_file(dir.path(), "bootstrap.yaml", &format!("{BOOTSTRAP}{more}"));
     let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
     assert!(ran.err.contains(want), "{}", ran.err);
+}
+
+/// A flag set without a `name` takes it from the file name, which no reader has refused: it is told escaped.
+#[rstest]
+#[case::quote("a\"b", r#""a\"b""#)]
+#[case::backslash("a\\b", r#""a\\b""#)]
+fn a_set_name_from_the_file_name_is_escaped(#[case] stem: &str, #[case] told: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let set = set(PUBLIC, "flags/a.yaml");
+    write_file(dir.path(), &format!("flagsets/{stem}.yaml"), &set);
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let bootstrap = dir.path().join("bootstrap.yaml");
+    let ran = run(&[bootstrap.to_str().unwrap(), dir.path().to_str().unwrap()]);
+    let wanted = format!("the flag set name {told} does not match");
+    assert!(ran.err.contains(&wanted), "{}", ran.err);
 }

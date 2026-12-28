@@ -9,6 +9,8 @@ pub mod refused_exporters;
 pub mod refused_s3;
 
 #[cfg(test)]
+mod aliases;
+#[cfg(test)]
 pub mod bootstrap;
 #[cfg(test)]
 mod faults;

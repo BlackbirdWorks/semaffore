@@ -792,6 +792,8 @@ pub struct Loader {
     // the most flag set files a pass takes from one place
     max_objects: usize,
     refused_span_headers: Arc<[String]>,
+    /// Every connection the bootstrap file declares, those that hold no files too.
+    connections_declared: Arc<BTreeSet<String>>,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -958,6 +960,7 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
+            connections_declared: Arc::default(),
             cache: None,
             recording: false,
             restored: HashMap::new(),
@@ -1065,6 +1068,7 @@ impl Loader {
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
+        lane.connections_declared = Arc::clone(&self.connections_declared);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.publishing.follow(LaneLink::new(key, place));
@@ -1287,6 +1291,21 @@ impl Loader {
     pub fn with_refused_span_headers(mut self, names: &[String]) -> Self {
         self.refused_span_headers = names.into();
         self
+    }
+
+    /// The connections the bootstrap file declares. A flag set file that names another one is told by where it names
+    /// it, never by the name; the connections the loader reads from are declared in any case.
+    #[must_use]
+    pub fn with_declared_connections(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.connections_declared = Arc::new(names.into_iter().collect());
+        self
+    }
+
+    /// Is `name` a connection of the bootstrap file?
+    fn declares(&self, name: &str) -> bool {
+        self.connections_declared.contains(name)
+            || self.sources.contains_key(name)
+            || self.cfg.unusable.contains_key(name)
     }
 
     /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.
