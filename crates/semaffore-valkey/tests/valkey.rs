@@ -2241,7 +2241,8 @@ fn refusals(server: &Server, command: &str) -> u64 {
 }
 
 /// A user with `SMISMEMBER` and without `SCARD` and `SSCAN` on a held lookup set: the check of the watcher passes and
-/// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered.
+/// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered,
+/// also after a round of the holder, whose refused `SCARD` is counted and ends it before any `SSCAN`.
 #[tokio::test]
 async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_intervals() {
     let server = Server::start("probe-acl-log").await;
@@ -2309,6 +2310,13 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
     assert_eq!(refusals(&server, "scard"), 1);
     assert_eq!(refusals(&server, "sscan"), 1);
     assert_eq!(log.lines_with("holding a lookup set in memory needs"), 1);
+    // one round of the holder: its count is refused, so no scan follows and no set is held
+    assert_eq!(
+        semaffore_testhelpers::refresh_held(&segments, None).await,
+        1
+    );
+    assert_eq!(refusals(&server, "scard"), 2);
+    assert_eq!(refusals(&server, "sscan"), 1);
     assert_eq!(
         state(&segments, "big", "alice").await.0,
         SegmentState::Member
