@@ -1,14 +1,14 @@
 //! The metrics of the change streams.
 
+pub mod common;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_core::Monotonic;
-use semaffore_otel::{
-    RuntimeMetrics, Settings, StreamCounts, TransportCounts, Variables, WebSocketCounts,
-};
+use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
 use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
 
 fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
@@ -19,16 +19,7 @@ fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_counts_of_the_streams_are_exported() {
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,

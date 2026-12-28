@@ -1,46 +1,61 @@
 //! A refused endpoint is never quoted in the error: it can carry a user name, a password or a token.
 #![cfg(test)]
 
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings};
+pub mod common;
+
+use rstest::rstest;
+use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Settings};
 
 fn settings(endpoint: &str) -> Settings {
     Settings {
         endpoint: Some(endpoint.to_owned()),
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: semaffore_otel::Variables::default(),
+        ..common::settings()
     }
 }
 
-#[test]
-fn an_unusable_endpoint_is_not_quoted() {
-    let decode = |encoded: &str| {
-        let bytes =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
-        String::from_utf8(bytes).unwrap()
+/// The user, the password and the token of the endpoints, base64.
+const USER: &str = "cHJvYmUtdXNlcg==";
+const PASS: &str = "cHJvYmUtcGFzcw==";
+const TOKEN: &str = "cHJvYmUtdG9rZW4=";
+
+fn decoded(encoded: &str) -> String {
+    let bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+fn with_user_information() -> String {
+    let (user, pass, token) = (decoded(USER), decoded(PASS), decoded(TOKEN));
+    format!("http://{user}:{pass}@bad host/x?token={token}")
+}
+
+fn with_an_open_bracket() -> String {
+    format!("http://[bad/x?token={}", decoded(TOKEN))
+}
+
+#[rstest]
+#[case::a_bad_host_with_user_information(with_user_information())]
+#[case::an_open_bracket(with_an_open_bracket())]
+fn an_unusable_endpoint_is_not_quoted(#[case] endpoint: String) {
+    let traces = OtelTracer::otlp(&settings(&endpoint)).err();
+    let handle = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let metrics = RuntimeMetrics::otlp(&settings(&endpoint), handle.handle()).err();
+    let refused = || {
+        Some(OtelError::Exporter(
+            "the endpoint is not usable (check the endpoint and its variables; the value is not shown)"
+                .to_owned(),
+        ))
     };
-    let rows = [
-        decode("aHR0cDovL3Byb2JlLXVzZXI6cHJvYmUtcGFzc0BiYWQgaG9zdC94P3Rva2VuPXByb2JlLXRva2Vu"),
-        decode("aHR0cDovL1tiYWQveD90b2tlbj1wcm9iZS10b2tlbg=="),
-    ];
-    for endpoint in &rows {
-        let traces = OtelTracer::otlp(&settings(endpoint)).err();
-        let handle = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let metrics = RuntimeMetrics::otlp(&settings(endpoint), handle.handle()).err();
-        for text in [traces, metrics]
-            .into_iter()
-            .flatten()
-            .map(|e| e.to_string())
-        {
-            for word in ["probe-user", "probe-pass", "probe-token", "bad host"] {
-                assert!(!text.contains(word), "{endpoint}: {text}");
-            }
+    assert_eq!((&traces, &metrics), (&refused(), &refused()));
+    for text in [traces, metrics]
+        .into_iter()
+        .flatten()
+        .map(|e| e.to_string())
+    {
+        for word in ["probe-user", "probe-pass", "probe-token", "bad host"] {
+            assert!(!text.contains(word), "{text}");
         }
     }
 }

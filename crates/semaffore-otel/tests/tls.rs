@@ -1,6 +1,8 @@
 //! `https` collectors: an export reaches a TLS listener whose CA is trusted, an untrusted certificate is refused and
 //! told once in the log (a class and a fixed cause, never the address), and a recovery is told too.
 
+pub mod common;
+
 use semaffore_testhelpers::LogBuffer;
 use std::time::Duration;
 
@@ -101,13 +103,8 @@ fn collector(authority: Authority) -> (SocketAddr, mpsc::Receiver<String>) {
 fn settings(endpoint: String, ca_pem: Option<Vec<u8>>) -> Settings {
     Settings {
         endpoint: Some(endpoint),
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
         ca_pem,
-        variables: semaffore_otel::Variables::default(),
+        ..common::settings()
     }
 }
 
