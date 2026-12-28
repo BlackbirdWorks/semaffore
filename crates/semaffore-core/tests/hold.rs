@@ -303,7 +303,7 @@ fn announced(version: i64) -> MetaRead {
 
 #[tokio::test]
 async fn a_set_that_turns_unsupported_while_another_is_read_is_not_read() {
-    let got = overtaken(TWO, MetaRead::Unsupported(Some(2)), false).await;
+    let got = overtaken(TWO, MetaRead::Unsupported(Some(2), false), false).await;
     assert_eq!(got, (0, 1), "failed sets, sets read");
 }
 

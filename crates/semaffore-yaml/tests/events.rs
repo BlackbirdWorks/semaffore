@@ -88,7 +88,7 @@ fn short(event: &Event) -> String {
 #[case::a_tag_before_an_anchor("!!seq &q [x]", "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")]
 #[case::two_documents("--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S")]
 #[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n", "+S +D =<tag:e,1:x>:é -D -S")]
-fn event_sequences(#[case] text: &str, #[case] want: &str) {
+fn next_event_reads(#[case] text: &str, #[case] want: &str) {
     assert_eq!(events(text.as_bytes()), (want.to_owned(), None));
 }
 
@@ -115,10 +115,10 @@ fn marks() {
 #[case::a_leading_tab(b"\ta: 1", "found character that cannot start any token", true)]
 #[case::a_second_colon(b"a: b: c", "mapping values are not allowed in this context", true)]
 #[case::a_byte_that_is_not_utf8(b"a: \xff", "invalid leading UTF-8 octet", false)]
-// the last two made `libyaml-safer` panic
+// made `libyaml-safer` panic
 #[case::an_escape_at_the_end(b"\"\\", "found unknown escape character", true)]
 #[case::an_escape_at_the_end_of_a_value(b"f: \"\\", "found unknown escape character", true)]
-fn error_cases(#[case] text: &[u8], #[case] problem: &str, #[case] marked: bool) {
+fn next_event_fails(#[case] text: &[u8], #[case] problem: &str, #[case] marked: bool) {
     let (_, error) = events(text);
     let got = match &error {
         Some(Error::Syntax { problem, mark }) => Some((*problem, mark.is_some())),
@@ -166,7 +166,11 @@ fn dropped_in_the_middle() {
     "Some(Some(3))"
 )]
 #[case::a_fault_of_the_reader_has_no_place("a\u{1}", &[], "Some(None)")]
-fn tokens(#[case] input: &str, #[case] kinds_want: &[TokenKind], #[case] fault_want: &str) {
+fn next_token_reads(
+    #[case] input: &str,
+    #[case] kinds_want: &[TokenKind],
+    #[case] fault_want: &str,
+) {
     let mut tokens = Tokens::new(input.as_bytes()).unwrap();
     let mut kinds = Vec::new();
     let fault = loop {

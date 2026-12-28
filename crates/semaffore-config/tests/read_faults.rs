@@ -19,14 +19,6 @@ fn bad_steps() -> String {
     )
 }
 
-#[rstest]
-#[case::broken_rules_of_a_definition(SegmentsDocument::read_faults(&duplicates()), "segments[0]: 9 more broken rules are not told")]
-#[case::faults_of_a_flag(Flags::read_faults(&bad_steps()), "f: 10 more faults are not told")]
-fn read_faults_of_one_entry_are_bounded_and_say_so(#[case] told: Vec<String>, #[case] last: &str) {
-    assert_eq!(told.len(), 21);
-    assert_eq!(told.last().map(String::as_str), Some(last));
-}
-
 #[test]
 fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
     let text = "version: 2\n".repeat(31);
@@ -247,9 +239,11 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
     assert_eq!(lost, ["f.defaultRule", "g.defaultRule", "h.defaultRule"]);
 }
 
-/// A repeat below a key that no reader has refuses nothing: it takes no place of the twenty, and the repeats that are
-/// past them are counted.
+/// Twenty lines and the count of the rest, for one entry and for a file. A repeat below a key that no reader has
+/// refuses nothing: it takes no place of the twenty.
 #[rstest]
+#[case::broken_rules_of_a_definition(SegmentsDocument::read_faults(&duplicates()), "segments[0]: 9 more broken rules are not told")]
+#[case::faults_of_a_flag(Flags::read_faults(&bad_steps()), "f: 10 more faults are not told")]
 #[case::a_flag_file(
     Flags::read_each(&format!(
         "a:\n  extra:\n{}  defaultRule: {{variation: on1}}\nc:\n{}",
@@ -275,10 +269,7 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
     )),
     "2 more faults are not told"
 )]
-fn repeated_keys_below_an_ignored_key_are_not_counted(
-    #[case] told: Vec<String>,
-    #[case] last: &str,
-) {
+fn read_faults_are_bounded_and_say_so(#[case] told: Vec<String>, #[case] last: &str) {
     assert_eq!(told.len(), 21, "{told:?}");
     assert_eq!(told.last().map(String::as_str), Some(last));
 }

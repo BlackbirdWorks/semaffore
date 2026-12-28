@@ -308,6 +308,44 @@ async fn let_run() {
     }
 }
 
+/// A stop that is ready at the same time as an early flush wins: only the last flush, the one the drain window bounds,
+/// is made. Many rounds, for a choice left to chance to show.
+#[tokio::test]
+async fn a_stop_is_taken_before_an_early_flush() {
+    let mut flushes = Vec::new();
+    for _ in 0..64 {
+        let ledger = Arc::new(UsageLedger::new());
+        let counters = ledger.retain("set", std::iter::once("x"));
+        let fast = Flusher::new(
+            "fast",
+            Arc::clone(&ledger),
+            Arc::new(Store::default()),
+            settings(None),
+        );
+        let slow = Arc::new(fast.another(
+            "slow",
+            Arc::new(Store::default()),
+            FlushSettings {
+                max_in_memory: 1,
+                ..settings(None)
+            },
+        ));
+        let (stop, stopped) = watch::channel(false);
+        let running = tokio::spawn({
+            let slow = Arc::clone(&slow);
+            async move { slow.run(&ManualWaiter::new(), stopped).await }
+        });
+        let_run().await;
+        counters.count("x", 1);
+        // both are ready before the flusher runs again: nothing here yields to it
+        fast.flush(&NoWait).await;
+        stop.send(true).unwrap();
+        running.await.unwrap();
+        flushes.push(slow.stats().flushes());
+    }
+    assert_eq!(flushes, [1; 64]);
+}
+
 /// A store that fails is not asked again by every drain: the early flush pauses one second, then two.
 #[tokio::test(start_paused = true)]
 async fn a_failed_early_flush_pauses_the_next_one() {

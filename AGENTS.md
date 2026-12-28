@@ -59,12 +59,12 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
      (`connection.rs`), and out of `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler
      does not name these.
    - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
-     `usage_exporter` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
+     `exporter_target` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
    - The root `Cargo.toml` (`members`, step 1) and `crates/semaffore/Cargo.toml`.
    - An exporter also changes: `semaffore-config/src/bootstrap/exporters.rs` (an `ExporterKind` variant and any new key of
      `Exporter`), `rules.rs` (`exporters` and `exporter_bounds` hold the rules and texts of the valkey kind only),
      `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`) and `wire.rs` (`build_foo_usage_sink` and its arm in
-     `usage_exporter`).
+     `usage_exporters`).
 5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
    `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
 
@@ -215,10 +215,13 @@ meet the rule yet and new and changed code must.
   condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
   to the code. A review finding a sleep replaces it; it is never made longer. A delay that
   is the input of the test (a slow server) is not a wait; assert only a lower bound on the time.
-- **Table tests.** One table for each public function, method or route, named after it: `#[rstest]` with one
-  `#[case::name(...)]` for each row, so every row is its own test and runs in parallel. No loop over rows inside one
-  test. Tests that drive the same path with different data are cases of one table; a test stays alone only when its
-  steps differ. Async rows use `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture. Long
+- **Table tests.** From now on (other crates are converted in following pull requests). One table for each public
+  function, method or route, named after it: `#[rstest]` with one `#[case::name(...)]` for each row, so every row is its
+  own test and runs in parallel. No loop over rows inside one test. A small literal cross
+  product may be `#[values]` cases; only a large or generated sweep, a replay of a recorded golden file, a corpus run and
+  a property test stay one test that walks its input. Tests that drive
+  the same path with different data are cases of one table; a test stays alone only when its steps differ. Async rows use
+  `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture. Long
   inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `#[files(...)]`), short
   literals stay inline. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error

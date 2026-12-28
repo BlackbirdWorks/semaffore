@@ -834,12 +834,15 @@ impl Flusher {
         let mut tick = waiter.wait(self.settings.interval);
         while !*stop.borrow() {
             tokio::select! {
+                // a stop first: an early flush taken beside it has the whole flush timeout, and the drain window
+                // could cut the task before its last flush
+                biased;
+                _ = stop.changed() => break,
                 () = &mut tick => {
                     self.flush(waiter).await;
                     tick = waiter.wait(self.settings.interval);
                 }
                 () = self.queue.early.notified() => self.flush_early(waiter).await,
-                _ = stop.changed() => break,
             }
         }
         // the drain window bounds the last flush and so the shares of it (Go `flushLast`: the context of Stop)

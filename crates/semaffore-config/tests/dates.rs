@@ -4,7 +4,7 @@
 //! since the epoch, or `None` when the text is refused.
 
 use rstest::rstest;
-use semaffore_config::{UtcTime, parse_current_date_time};
+use semaffore_config::{ScalarError, UtcTime, parse_current_date_time};
 
 fn show(nanos: i128) -> String {
     format!(
@@ -204,9 +204,9 @@ fn utc_time_reads_what_semaphore_reads(
 ) {
     // semaffore sees the text, not its quoting: it takes the forms of either reader. A form that only the YAML
     // library of semaphore reads (`2026-1-1`) is read here as well, so that an unquoted date is never refused.
-    let want = quoted.or(plain);
-    let got = text.parse::<UtcTime>().ok().map(|t| show(t.unix_nanos()));
-    assert_eq!(got.as_deref(), want, "{text:?}");
+    let want = quoted.or(plain).map(str::to_owned).ok_or(ScalarError::Date);
+    let got = text.parse::<UtcTime>().map(|t| show(t.unix_nanos()));
+    assert_eq!(got, want, "{text:?}");
 }
 
 /// `want` is the answer for the `currentDateTime` of a request.

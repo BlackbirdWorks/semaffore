@@ -74,13 +74,6 @@ fn a_set_file_behind_a_comment_is_read_with_every_line_break(#[case] input: &str
     );
 }
 
-/// `yaml.v3` finds no token in a tab: it is not YAML, not an empty file.
-#[test]
-fn a_set_file_of_a_tab_is_not_yaml() {
-    let got = SetFile::from_yaml("\t\n");
-    assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}");
-}
-
 /// A flag file without a document has no flags, unless `yaml.v3` refuses a tab in it.
 #[rstest]
 #[case::a_tab("\t\n", false)]
