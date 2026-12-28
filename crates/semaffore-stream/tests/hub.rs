@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_core::{ChangeFeed, FlagSetState, Registry, Snapshot, Transport};
 use semaffore_stream::hub::{
     Config, Hub, Message, Subscription, config_of, config_of_change, publish_changes,
@@ -28,65 +29,50 @@ async fn waiting(hub: &Hub, client: &mut Subscription) -> Vec<String> {
     ids
 }
 
-/// The name, the events published as tag and number, the ids the client gets and the events counted as stale.
-type Case<'a> = (&'a str, &'a [(&'a str, u64)], &'a [&'a str], u64);
-
+#[rstest]
+#[case::the_newest_of_several(&[("a", 2), ("b", 3), ("c", 4)], &["c"], 2)]
+#[case::an_older_one_after_a_newer_is_dropped(&[("b", 3), ("a", 2)], &["b"], 1)]
+#[case::one_older_than_the_state_connected_at(&[("a", 0)], &[], 1)]
+#[case::the_event_of_the_state_connected_at(&[("a", 1)], &["a"], 0)]
 #[tokio::test]
-async fn a_client_gets_the_newest_event_and_never_an_older_one() {
-    let cases: [Case; 4] = [
-        (
-            "the newest of several",
-            &[("a", 2), ("b", 3), ("c", 4)],
-            &["c"],
-            2,
-        ),
-        (
-            "an older one after a newer is dropped",
-            &[("b", 3), ("a", 2)],
-            &["b"],
-            1,
-        ),
-        ("one older than the state connected at", &[("a", 0)], &[], 1),
-        (
-            "the event of the state connected at",
-            &[("a", 1)],
-            &["a"],
-            0,
-        ),
-    ];
-    for (name, published, want, stale) in cases {
-        let hub = Arc::new(Hub::default());
-        let mut client = hub.subscribe("set", false);
-        assert!(client.begin(&config("now", 1), None).is_none(), "{name}");
-        for (etag, snapshot) in published {
-            hub.publish("set", &config(etag, *snapshot));
-        }
-        assert_eq!(waiting(&hub, &mut client).await, want, "{name}");
-        assert_eq!(hub.stale(), stale, "{name}");
+async fn a_client_gets_the_newest_event_and_never_an_older_one(
+    #[case] published: &[(&str, u64)],
+    #[case] want: &[&str],
+    #[case] stale: u64,
+) {
+    let hub = Arc::new(Hub::default());
+    let mut client = hub.subscribe("set", false);
+    assert!(client.begin(&config("now", 1), None).is_none());
+    for (etag, snapshot) in published {
+        hub.publish("set", &config(etag, *snapshot));
     }
+    assert_eq!(waiting(&hub, &mut client).await, want);
+    assert_eq!(hub.stale(), stale);
 }
 
 /// An event that a newer one replaced is counted even when the client leaves without reading.
+#[rstest]
+#[case::nothing_published(false, 0, 0)]
+#[case::one_waiting(false, 1, 0)]
+#[case::two_replaced(false, 3, 2)]
+#[case::replaced_after_a_read(true, 3, 2)]
 #[tokio::test]
-async fn a_client_that_leaves_counts_the_events_it_never_got() {
-    for (name, read_first, published, stale) in [
-        ("nothing published", false, 0, 0),
-        ("one waiting", false, 1, 0),
-        ("two replaced", false, 3, 2),
-        ("replaced after a read", true, 3, 2),
-    ] {
-        let hub = Arc::new(Hub::default());
-        let mut client = hub.subscribe("set", false);
-        if read_first {
-            hub.publish("set", &config("first", 1));
-            assert_eq!(waiting(&hub, &mut client).await, ["first"], "{name}");
-        }
-        for number in 0..published {
-            hub.publish("set", &config("a", 2 + number));
-        }
-        drop(client);
-        assert_eq!(hub.stale(), stale, "{name}");
+async fn a_client_that_leaves_counts_the_events_it_never_got(
+    #[case] read_first: bool,
+    #[case] published: u64,
+    #[case] stale: u64,
+) {
+    let hub = Arc::new(Hub::default());
+    let mut client = hub.subscribe("set", false);
+    if read_first {
+        hub.publish("set", &config("first", 1));
+        assert_eq!(waiting(&hub, &mut client).await, ["first"]);
     }
+    for number in 0..published {
+        hub.publish("set", &config("a", 2_u64.saturating_add(number)));
+    }
+    drop(client);
+    assert_eq!(hub.stale(), stale);
 }
 
 #[tokio::test]
@@ -157,10 +143,27 @@ async fn the_id_of_a_change_is_of_one_configuration() {
     assert_eq!(config_of_change(&change, now), want);
 }
 
+/// The id that a client holds when it connects again.
+#[derive(Clone, Copy)]
+enum Held {
+    Behind,
+    AtTheState,
+    Nothing,
+}
+
 /// A date changes no publication number: the event of an earlier date that still waits is not sent after the state of a
 /// later one was told.
+#[rstest]
+#[case::resumed_behind(Held::Behind, true, Queued::None)]
+#[case::resumed_at_the_state(Held::AtTheState, false, Queued::None)]
+// nothing was told: the event is the only one the client may get
+#[case::not_resumed(Held::Nothing, false, Queued::TheEarlier)]
 #[tokio::test]
-async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at() {
+async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
+    #[case] held: Held,
+    #[case] caught_up: bool,
+    #[case] queued: Queued,
+) {
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -176,28 +179,37 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at() {
     let old = config_of_change(&change, earlier);
     let new = config_of(&registry.load(), "a", later).expect("served");
     assert_eq!(old.snapshot, new.snapshot);
-    for (name, last, caught_up, queued) in [
-        ("resumed behind", Some("x".to_owned()), true, Vec::new()),
-        ("resumed at the state", Some(new.id()), false, Vec::new()),
-        // nothing was told: the event is the only one the client may get
-        ("not resumed", None, false, vec![old.id()]),
-    ] {
-        let hub = Arc::new(Hub::default());
-        let mut client = hub.subscribe("a", false);
-        hub.publish("a", &old);
-        let catch_up = client.begin(&new, last.as_deref());
-        assert_eq!(catch_up.is_some(), caught_up, "{name}");
-        assert_eq!(waiting(&hub, &mut client).await, queued, "{name}");
-        assert_eq!(hub.stale(), u64::from(last.is_some()), "{name}");
-        // the date after it is told all the same
-        hub.publish("a", &new);
-        let want = if last.is_some() {
-            Vec::new()
-        } else {
-            vec![new.id()]
-        };
-        assert_eq!(waiting(&hub, &mut client).await, want, "{name}");
-    }
+    let last = match held {
+        Held::Behind => Some("x".to_owned()),
+        Held::AtTheState => Some(new.id()),
+        Held::Nothing => None,
+    };
+    let queued = match queued {
+        Queued::None => Vec::new(),
+        Queued::TheEarlier => vec![old.id()],
+    };
+    let hub = Arc::new(Hub::default());
+    let mut client = hub.subscribe("a", false);
+    hub.publish("a", &old);
+    let catch_up = client.begin(&new, last.as_deref());
+    assert_eq!(catch_up.is_some(), caught_up);
+    assert_eq!(waiting(&hub, &mut client).await, queued);
+    assert_eq!(hub.stale(), u64::from(last.is_some()));
+    // the date after it is told all the same
+    hub.publish("a", &new);
+    let want = if last.is_some() {
+        Vec::new()
+    } else {
+        vec![new.id()]
+    };
+    assert_eq!(waiting(&hub, &mut client).await, want);
+}
+
+/// What still waits after the client began.
+#[derive(Clone, Copy)]
+enum Queued {
+    None,
+    TheEarlier,
 }
 
 /// A flag set `a` with two scheduled steps, in 2000 and 2030.
@@ -263,18 +275,19 @@ async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
 /// semaphore `sse_window_test.go` and `sse_newest_test.go`: what is published after the client subscribed and before it
 /// read the state it connects at is kept when it is of that state or newer, and dropped when it is older; an event with
 /// no order is older than any state.
+#[rstest]
+#[case::no_order(0, &[])]
+#[case::older_than_the_state(1, &[])]
+#[case::the_swap_of_the_state_with_no_id_held(2, &["waiting"])]
+#[case::newer_than_the_state(3, &["waiting"])]
 #[tokio::test]
-async fn an_event_that_waits_for_the_state_is_told_unless_the_state_is_newer() {
-    for (name, snapshot, want) in [
-        ("no order", 0, &[][..]),
-        ("older than the state", 1, &[]),
-        ("the swap of the state, with no id held", 2, &["waiting"]),
-        ("newer than the state", 3, &["waiting"]),
-    ] {
-        let hub = Arc::new(Hub::default());
-        let mut client = hub.subscribe("set", false);
-        hub.publish("set", &config("waiting", snapshot));
-        assert!(client.begin(&config("now", 2), None).is_none(), "{name}");
-        assert_eq!(waiting(&hub, &mut client).await, want, "{name}");
-    }
+async fn an_event_that_waits_for_the_state_is_told_unless_the_state_is_newer(
+    #[case] snapshot: u64,
+    #[case] want: &[&str],
+) {
+    let hub = Arc::new(Hub::default());
+    let mut client = hub.subscribe("set", false);
+    hub.publish("set", &config("waiting", snapshot));
+    assert!(client.begin(&config("now", 2), None).is_none());
+    assert_eq!(waiting(&hub, &mut client).await, want);
 }
