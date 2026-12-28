@@ -215,9 +215,12 @@ meet the rule yet and new and changed code must.
   condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
   to the code. A review finding a sleep replaces it; it is never made longer. A delay that
   is the input of the test (a slow server) is not a wait; assert only a lower bound on the time.
-- **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
-  local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
-  `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
+- **Table tests.** One table for each public function, method or route, named after it: `#[rstest]` with one
+  `#[case::name(...)]` for each row, so every row is its own test and runs in parallel. No loop over rows inside one
+  test. Tests that drive the same path with different data are cases of one table; a test stays alone only when its
+  steps differ. Async rows use `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture. Long
+  inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `#[files(...)]`), short
+  literals stay inline. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
   type), not by `is_err()`. The `is_err()` left in the tests is where there is one way to fail (a time bound that
   passed, a closed socket, a refused stream).
