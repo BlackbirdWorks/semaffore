@@ -15,6 +15,7 @@ mod rows {
     use axum::Router;
     use axum::routing::{get, post};
     use futures_util::StreamExt;
+    use rstest::rstest;
     use semaffore_http::{
         DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT, READ_TIMEOUT,
         WRITE_TIMEOUT, serve_any, speaks_http,
@@ -69,6 +70,25 @@ mod rows {
         task: tokio::task::JoinHandle<()>,
     }
 
+    impl Running {
+        /// Stops the listener and waits for its end.
+        async fn end(self) {
+            drop(self.stop);
+            self.task.await.expect("ends");
+        }
+    }
+
+    async fn send(client: &mut TcpStream, bytes: &[u8]) {
+        client.write_all(bytes).await.expect("write");
+    }
+
+    /// A connection to `address` that has sent `bytes`.
+    async fn sent(address: SocketAddr, bytes: &[u8]) -> TcpStream {
+        let mut client = connect(address).await;
+        send(&mut client, bytes).await;
+        client
+    }
+
     async fn start(limits: ListenLimits) -> Running {
         start_with(routes(), limits).await
     }
@@ -113,10 +133,7 @@ mod rows {
     async fn a_client_that_stops_inside_the_headers_is_cut_with_no_status() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /ok HTTP/1.1\r\nHost: x\r\n").await;
         let seen = tokio::time::timeout(
             READ_HEADER_TIMEOUT + Duration::from_secs(1),
             until_closed(&mut client),
@@ -124,18 +141,18 @@ mod rows {
         .await
         .expect("closed at the header limit");
         assert!(seen.is_empty(), "no status: {seen:?}");
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_body_that_is_not_finished_in_the_read_time_is_answered_400_and_closed() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
-            .await
-            .expect("write");
+        send(
+            &mut client,
+            b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+        )
+        .await;
         assert!(
             still_open(
                 &mut client,
@@ -147,8 +164,7 @@ mod rows {
             .await
             .expect("closed at the read limit");
         answered_400_and_closed(&seen);
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -156,10 +172,7 @@ mod rows {
     {
         let api = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(api.address).await;
-        client
-            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(
             still_open(
                 &mut client,
@@ -171,21 +184,16 @@ mod rows {
             .await
             .expect("closed at the write limit");
         assert!(seen.is_empty(), "no status, no 408: {seen:?}");
-        drop(api.stop);
-        api.task.await.expect("ends");
+        api.end().await;
 
         let ops = start(ListenLimits::ops(false, DEFAULT_DRAIN)).await;
         let mut client = connect(ops.address).await;
-        client
-            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(
             still_open(&mut client, WRITE_TIMEOUT * 5).await,
             "the ops listener has no write limit"
         );
-        drop(ops.stop);
-        ops.task.await.expect("ends");
+        ops.end().await;
     }
 
     /// Reads to the end of the connection, whatever way it ends; the bytes read.
@@ -233,13 +241,14 @@ mod rows {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         let slow = Duration::from_secs(9);
-        client
-            .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n")
-            .await
-            .expect("write");
+        send(
+            &mut client,
+            b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n",
+        )
+        .await;
         // the paused clock: the sleep moves the time of the server, it waits for nothing
         tokio::time::sleep(slow).await;
-        client.write_all(b"\r\nabc").await.expect("write");
+        send(&mut client, b"\r\nabc").await;
         // the 30 seconds count from the first byte of the request: 21 seconds are left, not 30
         let left = READ_TIMEOUT.saturating_sub(slow);
         assert!(
@@ -250,8 +259,7 @@ mod rows {
             .await
             .expect("closed at the whole-request limit, not 30 seconds after the headers");
         answered_400_and_closed(&seen);
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// Over HTTP/2 the stream gets the 400 and the connection serves on, as the Go `http2` server.
@@ -285,8 +293,7 @@ mod rows {
             .expect("send");
         assert_eq!(response.await.expect("still served").status(), 200);
         connection.abort();
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     fn answered_400_and_closed(seen: &[u8]) {
@@ -299,36 +306,28 @@ mod rows {
     async fn a_response_body_that_the_client_does_not_read_is_cut_at_the_write_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n").await;
         // the paused clock: this moves past the write limit, it waits for nothing
         tokio::time::sleep(WRITE_TIMEOUT + Duration::from_secs(1)).await;
         let got = tokio::time::timeout(Duration::from_secs(5), drain(&mut client))
             .await
             .expect("the connection is closed");
         assert!(got < BIG, "the body was cut, got {got} of {BIG} bytes");
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_reader_that_is_slow_but_finishes_inside_the_write_time_gets_the_whole_body() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n").await;
         // the paused clock: the reader starts inside the write limit, nothing is waited for
         tokio::time::sleep(WRITE_TIMEOUT.saturating_sub(Duration::from_secs(10))).await;
         let got = tokio::time::timeout(Duration::from_secs(5), body_len(&mut client))
             .await
             .expect("read");
         assert_eq!(got, BIG, "the body is whole");
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// Real time with a short limit: the paused clock jumps over socket reads, so it cannot say when a reset arrived.
@@ -364,8 +363,7 @@ mod rows {
             "not before the limit: {:?}",
             began.elapsed()
         );
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// Whether the connection is still open after `wait`: a read that ends with no bytes or an error is a close.
@@ -387,29 +385,23 @@ mod rows {
     async fn an_idle_h2c_connection_whose_preface_came_in_pieces_is_not_cut_at_the_header_time() {
         let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client.write_all(b"PR").await.expect("write");
+        send(&mut client, b"PR").await;
         assert!(open_after(&mut client, Duration::from_secs(1)).await);
-        client
-            .write_all(b"I * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"I * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
         // an empty SETTINGS frame, then silence
-        client
-            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
-            .await
-            .expect("write");
+        send(&mut client, &[0, 0, 0, 4, 0, 0, 0, 0, 0]).await;
         assert!(
             open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await,
             "open past the header time"
         );
         // a PING keeps the connection in use and is answered
-        client
-            .write_all(&[0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
-            .await
-            .expect("write");
+        send(
+            &mut client,
+            &[0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .await;
         assert!(open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await);
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// `net/http` waits 2 seconds for the whole first SETTINGS frame: its header alone does not end the wait.
@@ -417,25 +409,18 @@ mod rows {
     async fn an_h2c_first_settings_frame_without_its_payload_is_closed() {
         let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
         // a SETTINGS frame of 6 bytes, of which none comes
-        client
-            .write_all(&[0, 0, 6, 4, 0, 0, 0, 0, 0])
-            .await
-            .expect("write");
+        send(&mut client, &[0, 0, 6, 4, 0, 0, 0, 0, 0]).await;
         assert!(!open_after(&mut client, Duration::from_secs(5)).await);
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
-        client.write_all(HEADERS.as_bytes()).await.expect("write");
+        send(&mut client, HEADERS.as_bytes()).await;
         let mut answer = [0_u8; 256];
         let count = client.read(&mut answer).await.expect("read");
         assert!(
@@ -454,13 +439,12 @@ mod rows {
             .await
             .expect("closed at the idle limit");
         assert_eq!(seen, Vec::<u8>::new());
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// One finished keep-alive request on `client`.
     async fn one_request(client: &mut TcpStream) {
-        client.write_all(HEADERS.as_bytes()).await.expect("write");
+        send(client, HEADERS.as_bytes()).await;
         let mut answer = [0_u8; 256];
         let count = client.read(&mut answer).await.expect("read");
         assert!(
@@ -477,8 +461,7 @@ mod rows {
         one_request(&mut client).await;
         assert!(still_open(&mut client, Duration::from_secs(100)).await);
         one_request(&mut client).await;
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -487,10 +470,7 @@ mod rows {
         let mut client = connect(server.address).await;
         one_request(&mut client).await;
         assert!(still_open(&mut client, Duration::from_secs(100)).await);
-        client
-            .write_all(b"GET /ok HTTP/1.1\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /ok HTTP/1.1\r\n").await;
         assert!(
             still_open(
                 &mut client,
@@ -502,8 +482,7 @@ mod rows {
             .await
             .expect("closed at the header limit");
         assert!(seen.is_empty(), "no status: {seen:?}");
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -511,10 +490,7 @@ mod rows {
         let bound = Duration::from_secs(7);
         let server = start(ListenLimits::api(false, bound)).await;
         let mut client = connect(server.address).await;
-        client
-            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .expect("write");
+        send(&mut client, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(still_open(&mut client, Duration::from_secs(1)).await);
         let _ = server.stop.send(());
         tokio::time::timeout(bound + Duration::from_secs(1), server.task)
@@ -577,10 +553,11 @@ mod rows {
         let server = start(ListenLimits::api(true, bound)).await;
         let mut client = connect(server.address).await;
         // the preface and an empty SETTINGS frame; the peer never answers a ping and never closes
-        client
-            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-            .await
-            .expect("write");
+        send(
+            &mut client,
+            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00",
+        )
+        .await;
         // the settings of the server: it has taken the connection
         let mut first = [0_u8; 64];
         assert!(client.read(&mut first).await.expect("read") > 0);
@@ -592,41 +569,18 @@ mod rows {
     }
 
     /// `:method`, `:scheme`, `:authority`, `:path` and the `accept` of the client count too.
+    #[rstest]
+    #[case::values_500(495, 0, 200)]
+    #[case::values_501(496, 0, 431)]
+    #[case::announced_trailers_500(0, 500, 200)]
+    #[case::announced_trailers_501(0, 501, 431)]
     #[tokio::test]
-    async fn an_h2_request_with_more_than_500_header_values_is_answered_431_before_the_handler() {
-        struct Case {
-            name: &'static str,
-            fields: usize,
-            announced: usize,
-            want: (u16, &'static str),
-        }
+    async fn an_h2_request_with_more_than_500_header_values_is_answered_431_before_the_handler(
+        #[case] fields: usize,
+        #[case] announced: usize,
+        #[case] status: u16,
+    ) {
         const REFUSED: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
-        let cases = [
-            Case {
-                name: "500 values",
-                fields: 495,
-                announced: 0,
-                want: (200, "ok"),
-            },
-            Case {
-                name: "501 values",
-                fields: 496,
-                announced: 0,
-                want: (431, REFUSED),
-            },
-            Case {
-                name: "500 announced trailers",
-                fields: 0,
-                announced: 500,
-                want: (200, "ok"),
-            },
-            Case {
-                name: "501 announced trailers",
-                fields: 0,
-                announced: 501,
-                want: (431, REFUSED),
-            },
-        ];
         let reached = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&reached);
         let router = Router::new().route(
@@ -637,29 +591,26 @@ mod rows {
             }),
         );
         let server = start_with(router, ListenLimits::api(true, DEFAULT_DRAIN)).await;
-        let client = http_client(true);
-        for case in cases {
-            let mut headers = reqwest::header::HeaderMap::new();
-            for _ in 0..case.fields {
-                headers.append("x-a", reqwest::header::HeaderValue::from_static("1"));
-            }
-            if case.announced > 0 {
-                let names = vec!["x-t"; case.announced].join(",");
-                headers.insert(reqwest::header::TRAILER, names.parse().expect("value"));
-            }
-            let answer = client
-                .get(format!("http://{}/ok", server.address))
-                .headers(headers)
-                .send()
-                .await
-                .expect("answer");
-            let status = answer.status().as_u16();
-            let body = answer.text().await.expect("body");
-            assert_eq!((status, body.as_str()), case.want, "{}", case.name);
+        let mut headers = reqwest::header::HeaderMap::new();
+        for _ in 0..fields {
+            headers.append("x-a", reqwest::header::HeaderValue::from_static("1"));
         }
-        assert_eq!(reached.load(Ordering::Relaxed), 2);
-        let _ = server.stop.send(());
-        server.task.await.expect("ends");
+        if announced > 0 {
+            let names = vec!["x-t"; announced].join(",");
+            headers.insert(reqwest::header::TRAILER, names.parse().expect("value"));
+        }
+        let answer = http_client(true)
+            .get(format!("http://{}/ok", server.address))
+            .headers(headers)
+            .send()
+            .await
+            .expect("answer");
+        let got = (answer.status().as_u16(), answer.text().await.expect("body"));
+        let served = status == 200;
+        let body = if served { "ok" } else { REFUSED };
+        assert_eq!(got, (status, body.to_owned()));
+        assert_eq!(reached.load(Ordering::Relaxed), usize::from(served));
+        server.end().await;
     }
 
     /// The answer of `/words`.
@@ -700,60 +651,35 @@ mod rows {
         (body, connection)
     }
 
+    #[rstest]
+    #[case::no_window_at_all(0)]
+    #[case::a_window_smaller_than_the_answer(5)]
     #[tokio::test(start_paused = true)]
-    async fn an_h2_answer_that_gets_no_window_is_reset_at_the_write_time_and_frees_the_connection()
-    {
-        struct Case {
-            name: &'static str,
-            window: u32,
-        }
-        let cases = [
-            Case {
-                name: "no window at all",
-                window: 0,
-            },
-            Case {
-                name: "a window smaller than the answer",
-                window: 5,
-            },
-        ];
-        for case in cases {
-            let server = start_with(words(), ListenLimits::api(true, DEFAULT_DRAIN)).await;
-            let began = tokio::time::Instant::now();
-            let (mut body, connection) = h2_get(server.address, case.window).await;
-            let mut got = 0;
-            let error = loop {
-                match body.data().await {
-                    Some(Ok(data)) => got += data.len(),
-                    Some(Err(error)) => break error,
-                    None => panic!("{}: the answer ended whole", case.name),
-                }
-            };
-            assert_eq!(
-                (error.is_reset(), error.reason()),
-                (true, Some(h2::Reason::CANCEL)),
-                "{}: the stream alone is reset",
-                case.name
-            );
-            assert!(
-                got <= usize::try_from(case.window).expect("small"),
-                "{}",
-                case.name
-            );
-            assert!(began.elapsed() >= WRITE_TIMEOUT, "{}", case.name);
-            // no request is open any more, so the idle limit closes the connection
-            connection
-                .await
-                .expect("task")
-                .unwrap_or_else(|error| panic!("{}: {error}", case.name));
-            assert!(
-                began.elapsed() >= WRITE_TIMEOUT + IDLE_TIMEOUT,
-                "{}",
-                case.name
-            );
-            drop(server.stop);
-            server.task.await.expect("ends");
-        }
+    async fn an_h2_answer_that_gets_no_window_is_reset_at_the_write_time_and_frees_the_connection(
+        #[case] window: u32,
+    ) {
+        let server = start_with(words(), ListenLimits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (mut body, connection) = h2_get(server.address, window).await;
+        let mut got = 0_usize;
+        let error = loop {
+            match body.data().await {
+                Some(Ok(data)) => got = got.saturating_add(data.len()),
+                Some(Err(error)) => break error,
+                None => panic!("the answer ended whole"),
+            }
+        };
+        assert_eq!(
+            (error.is_reset(), error.reason()),
+            (true, Some(h2::Reason::CANCEL)),
+            "the stream alone is reset"
+        );
+        assert!(got <= usize::try_from(window).expect("small"));
+        assert!(began.elapsed() >= WRITE_TIMEOUT);
+        // no request is open any more, so the idle limit closes the connection
+        connection.await.expect("task").expect("closed");
+        assert!(began.elapsed() >= WRITE_TIMEOUT.saturating_add(IDLE_TIMEOUT));
+        server.end().await;
     }
 
     /// The handler moves the paused clock on before it waits, so the limit inside the stream cannot take its deadline
@@ -790,8 +716,7 @@ mod rows {
         );
         assert!(began.elapsed() >= WRITE_TIMEOUT, "not before the limit");
         connection.abort();
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -812,8 +737,7 @@ mod rows {
         assert_eq!(got, WORDS.as_bytes());
         assert!(began.elapsed() >= Duration::from_secs(28), "it was slow");
         connection.abort();
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -827,10 +751,11 @@ mod rows {
         let began = tokio::time::Instant::now();
         let mut client = connect(server.address).await;
         // the preface and an empty SETTINGS frame; the peer answers no ping and never closes
-        client
-            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-            .await
-            .expect("write");
+        send(
+            &mut client,
+            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00",
+        )
+        .await;
         let seen = until_closed(&mut client).await;
         let closed = began.elapsed();
         let mut rest = seen.as_slice();
@@ -844,8 +769,7 @@ mod rows {
         assert!(closed >= idle + Duration::from_secs(1), "{closed:?}");
         // virtual time: without the forced close only the ping timeout, far later, would end it
         assert!(closed < idle + Duration::from_secs(10), "{closed:?}");
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     const GOAWAY: u8 = 7;
@@ -920,42 +844,30 @@ mod rows {
 
     /// Real time with a short limit, as the stalled h2 body above: the paused clock jumps over bytes that are still in
     /// a socket. Only lower bounds on the times.
+    #[rstest]
+    #[case::nothing_is_asked(None)]
+    #[case::a_request_restarts_the_limit(Some(Duration::from_secs(1)))]
     #[tokio::test]
-    async fn an_idle_h2_connection_gets_a_goaway_and_is_closed_at_the_idle_limit_despite_pings() {
-        struct Case {
-            name: &'static str,
-            ask_after: Option<Duration>,
-        }
-        let cases = [
-            Case {
-                name: "nothing is asked",
-                ask_after: None,
-            },
-            Case {
-                name: "a request restarts the limit",
-                ask_after: Some(Duration::from_secs(1)),
-            },
-        ];
+    async fn an_idle_h2_connection_gets_a_goaway_and_is_closed_at_the_idle_limit_despite_pings(
+        #[case] ask_after: Option<Duration>,
+    ) {
         let idle = Duration::from_secs(3);
-        for case in cases {
-            let server = start(ListenLimits {
-                idle,
-                ..ListenLimits::api(true, DEFAULT_DRAIN)
-            })
-            .await;
-            let (asked, goaway) = tokio::time::timeout(
-                Duration::from_secs(60),
-                idle_h2(server.address, case.ask_after),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("{}: the connection stays open", case.name));
-            assert_eq!(asked.is_some(), case.ask_after.is_some(), "{}", case.name);
-            let goaway = goaway.unwrap_or_else(|| panic!("{}: no GOAWAY", case.name));
-            let from = asked.unwrap_or_default();
-            assert!(goaway >= from + idle, "{}: {goaway:?}", case.name);
-            drop(server.stop);
-            server.task.await.expect("ends");
-        }
+        let server = start(ListenLimits {
+            idle,
+            ..ListenLimits::api(true, DEFAULT_DRAIN)
+        })
+        .await;
+        let (asked, goaway) =
+            tokio::time::timeout(Duration::from_secs(60), idle_h2(server.address, ask_after))
+                .await
+                .expect("the connection is closed");
+        assert_eq!(asked.is_some(), ask_after.is_some());
+        let goaway = goaway.expect("a GOAWAY");
+        assert!(
+            goaway >= asked.unwrap_or_default().saturating_add(idle),
+            "{goaway:?}"
+        );
+        server.end().await;
     }
 
     fn http_client(prior_knowledge: bool) -> reqwest::Client {
@@ -967,34 +879,26 @@ mod rows {
         }
     }
 
+    /// HTTP/1.1 is answered either way; HTTP/2 with prior knowledge only when the listener lists h2c.
+    #[rstest]
+    #[case::h2c_prior_knowledge_and_http1_are_both_answered_when_the_listener_lists_h2c(true)]
+    #[case::h2c_prior_knowledge_is_not_served_when_the_listener_does_not_list_h2c(false)]
     #[tokio::test]
-    async fn h2c_prior_knowledge_and_http1_are_both_answered_when_the_listener_lists_h2c() {
-        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
+    async fn h2c_prior_knowledge_is_served_as_the_listener_lists_it(#[case] h2c: bool) {
+        let server = start(ListenLimits::api(h2c, DEFAULT_DRAIN)).await;
         let url = format!("http://{}/ok", server.address);
-        let h2 = http_client(true).get(&url).send().await.expect("h2c");
-        assert_eq!(h2.version(), reqwest::Version::HTTP_2);
-        assert_eq!(h2.text().await.expect("body"), "ok");
+        match http_client(true).get(&url).send().await {
+            Ok(h2) => {
+                assert!(h2c, "HTTP/2 answered: {:?}", h2.version());
+                assert_eq!(h2.version(), reqwest::Version::HTTP_2);
+                assert_eq!(h2.text().await.expect("body"), "ok");
+            }
+            Err(error) => assert!(!h2c, "{error:?}"),
+        }
         let h1 = http_client(false).get(&url).send().await.expect("h1");
         assert_eq!(h1.version(), reqwest::Version::HTTP_11);
         assert_eq!(h1.text().await.expect("body"), "ok");
-        let _ = server.stop.send(());
-        server.task.await.expect("ends");
-    }
-
-    #[tokio::test]
-    async fn h2c_prior_knowledge_is_not_served_when_the_listener_does_not_list_h2c() {
-        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
-        let url = format!("http://{}/ok", server.address);
-        let h2 = http_client(true).get(&url).send().await;
-        assert!(
-            h2.is_err(),
-            "no HTTP/2 without h2c in the protocols: {:?}",
-            h2.map(|r| r.version())
-        );
-        let h1 = http_client(false).get(&url).send().await.expect("h1");
-        assert_eq!(h1.text().await.expect("body"), "ok");
-        let _ = server.stop.send(());
-        server.task.await.expect("ends");
+        server.end().await;
     }
 
     /// A stream that counts the polls of its reads.
@@ -1062,48 +966,27 @@ mod rows {
         format!("{start}{}", "a".repeat(bytes.saturating_sub(start.len())))
     }
 
+    const OK: &str = "HTTP/1.1 200 OK";
+    const TOO_MANY: &str = "HTTP/1.1 431 Request Header Fields Too Large";
+
     /// The statuses are those semaphore answers to the same shapes (Go 1.27 `net/http`, its default limits).
+    #[rstest]
+    #[case::lines_50(head_of_lines(50), OK)]
+    #[case::lines_101(head_of_lines(101), OK)]
+    #[case::lines_500(head_of_lines(500), OK)]
+    #[case::lines_501(head_of_lines(501), TOO_MANY)]
+    #[case::lines_2000(head_of_lines(2000), TOO_MANY)]
+    #[case::head_of_64_kib(head_of_bytes(64 << 10), OK)]
+    #[case::head_at_the_limit(head_of_bytes(HEAD_LIMIT), OK)]
+    #[case::unfinished_head_at_the_limit(unfinished_head(HEAD_LIMIT), TOO_MANY)]
     #[tokio::test]
-    async fn the_header_limits_are_those_of_semaphore() {
-        struct Case {
-            name: &'static str,
-            request: String,
-            want: &'static str,
-        }
-        let ok = "HTTP/1.1 200 OK";
-        let refused = "HTTP/1.1 431 Request Header Fields Too Large";
-        let case = |name, request, want| Case {
-            name,
-            request,
-            want,
-        };
-        let cases = [
-            case("50 lines", head_of_lines(50), ok),
-            case("101 lines", head_of_lines(101), ok),
-            case("500 lines", head_of_lines(500), ok),
-            case("501 lines", head_of_lines(501), refused),
-            case("2000 lines", head_of_lines(2000), refused),
-            case("64 KiB head", head_of_bytes(64 << 10), ok),
-            case("head at the limit", head_of_bytes(HEAD_LIMIT), ok),
-            case(
-                "unfinished head at the limit",
-                unfinished_head(HEAD_LIMIT),
-                refused,
-            ),
-        ];
+    async fn the_header_limits_are_those_of_semaphore(#[case] request: String, #[case] want: &str) {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
-        for case in cases {
-            let mut client = connect(server.address).await;
-            client
-                .write_all(case.request.as_bytes())
-                .await
-                .expect("write");
-            let seen = until_closed(&mut client).await;
-            let status = seen.split(|byte| *byte == b'\r').next().unwrap_or_default();
-            assert_eq!(String::from_utf8_lossy(status), case.want, "{}", case.name);
-        }
-        drop(server.stop);
-        server.task.await.expect("ends");
+        let mut client = sent(server.address, request.as_bytes()).await;
+        let seen = until_closed(&mut client).await;
+        let status = seen.split(|byte| *byte == b'\r').next().unwrap_or_default();
+        assert_eq!(String::from_utf8_lossy(status), want);
+        server.end().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1119,19 +1002,15 @@ mod rows {
         );
         let server = start_with(router, ListenLimits::ops(false, Duration::from_secs(1))).await;
         let mut done = connect(server.address).await;
-        done.write_all(HEADERS.as_bytes()).await.expect("write");
+        send(&mut done, HEADERS.as_bytes()).await;
         let mut held = Vec::new();
         for _ in 0..3 {
             let mut client = connect(server.address).await;
-            client
-                .write_all(b"GET /held HTTP/1.1\r\nHost: x\r\n\r\n")
-                .await
-                .expect("write");
+            send(&mut client, b"GET /held HTTP/1.1\r\nHost: x\r\n\r\n").await;
             handlers.recv().await.expect("the handler runs");
             held.push(client);
         }
-        drop(server.stop);
-        server.task.await.expect("ends");
+        server.end().await;
         drop(held);
         assert_eq!(
             logs.lines_with("in_flight_requests=3"),
@@ -1163,129 +1042,108 @@ mod rows {
     /// `net/http` leaves no client writing into a closed socket: it takes a small unread body before it closes, and
     /// waits (`closeWriteAndWait`) after a large one or one refused for its size. The answer and its end come first,
     /// and what the client sends after them is still taken for a while.
+    #[rstest]
+    #[case::unauthorized_small("/401", "Content-Length: 200", "401")]
+    #[case::unauthorized_large("/401", "Content-Length: 20000000", "401")]
+    #[case::unauthorized_chunked("/401", "Transfer-Encoding: chunked", "401")]
+    #[case::no_route("/404", "Content-Length: 20000000", "404")]
+    #[case::too_large("/413", "Content-Length: 20000000", "413")]
+    // a success that left a small body unread closes too, here
+    #[case::success_unread("/200", "Content-Length: 200", "200")]
+    #[case::success_unread_close_asked("/200", "Connection: close\r\nContent-Length: 200", "200")]
     #[tokio::test(start_paused = true)]
-    async fn a_client_still_writing_a_refused_body_gets_the_answer_before_the_close() {
+    async fn a_client_still_writing_a_refused_body_gets_the_answer_before_the_close(
+        #[case] path: &str,
+        #[case] framing: &str,
+        #[case] status: &str,
+    ) {
         let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
-        let rows = [
-            ("/401", "Content-Length: 200", "401"),
-            ("/401", "Content-Length: 20000000", "401"),
-            ("/401", "Transfer-Encoding: chunked", "401"),
-            ("/404", "Content-Length: 20000000", "404"),
-            ("/413", "Content-Length: 20000000", "413"),
-            // a success that left a small body unread closes too, here
-            ("/200", "Content-Length: 200", "200"),
-            ("/200", "Connection: close\r\nContent-Length: 200", "200"),
-        ];
-        for (path, framing, status) in rows {
-            let mut client = TcpStream::connect(server.address).await.expect("connect");
-            let head = format!("POST {path} HTTP/1.1\r\nHost: x\r\n{framing}\r\n\r\n");
-            client.write_all(head.as_bytes()).await.expect("write");
-            let mut answer = Vec::new();
-            client.read_to_end(&mut answer).await.expect("no reset");
-            let line = format!("HTTP/1.1 {status} ");
-            assert!(
-                answer.starts_with(line.as_bytes()),
-                "{path} {framing}: {answer:?}"
-            );
-            for part in ["4\r\nmore\r\n", "4\r\nmore\r\n", "4\r\nmore\r\n"] {
-                let sent = client.write_all(part.as_bytes()).await;
-                assert!(sent.is_ok(), "{path} {framing}: {sent:?}");
-                tokio::task::yield_now().await;
-            }
+        let head = format!("POST {path} HTTP/1.1\r\nHost: x\r\n{framing}\r\n\r\n");
+        let mut client = sent(server.address, head.as_bytes()).await;
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.expect("no reset");
+        let line = format!("HTTP/1.1 {status} ");
+        assert!(answer.starts_with(line.as_bytes()), "{answer:?}");
+        for _ in 0..3 {
+            send(&mut client, b"4\r\nmore\r\n").await;
+            tokio::task::yield_now().await;
         }
     }
 
+    /// Most of the body is still to come, and the handler does not read it.
+    const UNREAD: &str = "POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n";
+    /// A refusal given after the whole body was read leaves nothing to take.
+    const READ: &str =
+        "POST /read HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab";
+    const WAIT: Duration = Duration::from_millis(500);
+
     /// How long a connection stays after its answer, told by when the drain of the listener ends: the clock is paused, so
-    /// it moves only when every task waits, and an end that an event causes takes no time of it.
+    /// it moves only when every task waits, and an end that an event causes takes no time of it. `sends`: bytes of the
+    /// body the client sends after the answer, before it closes; `None`: it sends and closes nothing.
+    #[rstest]
+    #[case::closes_at_once(UNREAD, Some(0), Duration::ZERO)]
+    #[case::sends_less_than_is_taken(UNREAD, Some(200 << 10), Duration::ZERO)]
+    // the end of this client is behind more bytes than the relay takes, so only the timer ends the connection
+    #[case::sends_more_than_is_taken(UNREAD, Some(1 << 20), WAIT)]
+    #[case::neither_sends_nor_closes(UNREAD, None, WAIT)]
+    #[case::the_body_was_read(READ, None, Duration::ZERO)]
     #[tokio::test(start_paused = true)]
-    async fn a_refused_connection_ends_with_its_client_at_the_cap_or_after_the_wait() {
-        const WAIT: Duration = Duration::from_millis(500);
-        struct Case {
-            name: &'static str,
-            request: &'static str,
-            /// Bytes of the body the client sends after the answer, before it closes; `None`: it sends and closes
-            /// nothing.
-            sends: Option<usize>,
-            ends_after: Duration,
-        }
-        // most of the body is still to come, and the handler does not read it
-        let unread = "POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n";
-        let case = |name, sends, ends_after| Case {
-            name,
-            request: unread,
-            sends,
-            ends_after,
+    async fn a_refused_connection_ends_with_its_client_at_the_cap_or_after_the_wait(
+        #[case] request: &str,
+        #[case] sends: Option<usize>,
+        #[case] ends_after: Duration,
+    ) {
+        let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        let began = tokio::time::Instant::now();
+        send(&mut client, request.as_bytes()).await;
+        let answer = until_closed(&mut client).await;
+        assert!(answer.ends_with(b"refused"), "{answer:?}");
+        let (held, sender) = match sends {
+            Some(length) => (
+                None,
+                Some(tokio::spawn(async move {
+                    // past the cap the relay may close before all of it is written
+                    let _ = client.write_all(&vec![b'a'; length]).await;
+                })),
+            ),
+            None => (Some(client), None),
         };
-        let cases = [
-            case("closes at once", Some(0), Duration::ZERO),
-            case("sends less than is taken", Some(200 << 10), Duration::ZERO),
-            // the end of this client is behind more bytes than the relay takes, so only the timer ends the connection
-            case("sends more than is taken", Some(1 << 20), WAIT),
-            case("neither sends nor closes", None, WAIT),
-            // a refusal given after the whole body was read leaves nothing to take
-            Case {
-                name: "the body was read",
-                request: "POST /read HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
-                          Content-Length: 2\r\n\r\nab",
-                sends: None,
-                ends_after: Duration::ZERO,
-            },
-        ];
-        for case in cases {
-            let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
-            let mut client = connect(server.address).await;
-            let began = tokio::time::Instant::now();
-            client
-                .write_all(case.request.as_bytes())
-                .await
-                .expect("write");
-            let answer = until_closed(&mut client).await;
-            assert!(answer.ends_with(b"refused"), "{}: {answer:?}", case.name);
-            let (held, sender) = match case.sends {
-                Some(length) => (
-                    None,
-                    Some(tokio::spawn(async move {
-                        // past the cap the relay may close before all of it is written
-                        let _ = client.write_all(&vec![b'a'; length]).await;
-                    })),
-                ),
-                None => (Some(client), None),
-            };
-            drop(server.stop);
-            server.task.await.expect("ends");
-            let after = began.elapsed();
-            // the timer of the runtime counts whole milliseconds, rounded up
-            assert!(
-                after >= case.ends_after && after <= case.ends_after + Duration::from_millis(1),
-                "{}: {after:?}",
-                case.name
-            );
-            if let Some(sender) = sender {
-                sender.await.expect("the client ends");
-            }
-            drop(held);
+        server.end().await;
+        let after = began.elapsed();
+        // the timer of the runtime counts whole milliseconds, rounded up
+        assert!(
+            after >= ends_after && after <= ends_after.saturating_add(Duration::from_millis(1)),
+            "{after:?}"
+        );
+        if let Some(sender) = sender {
+            sender.await.expect("the client ends");
         }
+        drop(held);
     }
 
     /// The whole answer reaches a client that writes all of a large body before it reads.
+    #[rstest]
+    #[case::unauthorized("/401", "401")]
+    #[case::too_large("/413", "413")]
     #[tokio::test]
-    async fn a_client_that_writes_a_large_body_first_gets_the_whole_refusal() {
+    async fn a_client_that_writes_a_large_body_first_gets_the_whole_refusal(
+        #[case] path: &str,
+        #[case] status: &str,
+    ) {
         let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
-        for (path, status) in [("/401", "401"), ("/413", "413")] {
-            let mut client = TcpStream::connect(server.address).await.expect("connect");
-            let body = vec![b'a'; 20_000_000];
-            let head = format!(
-                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
-            client.write_all(head.as_bytes()).await.expect("write");
-            // semaphore too closes while such a client writes: only the answer is owed to it
-            let _ = client.write_all(&body).await;
-            let mut answer = Vec::new();
-            let _ = client.read_to_end(&mut answer).await;
-            let line = format!("HTTP/1.1 {status} ");
-            assert!(answer.starts_with(line.as_bytes()), "{path}: {answer:?}");
-            assert!(answer.ends_with(b"refused"), "{path}: {answer:?}");
-        }
+        let body = vec![b'a'; 20_000_000];
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut client = sent(server.address, head.as_bytes()).await;
+        // semaphore too closes while such a client writes: only the answer is owed to it
+        let _ = client.write_all(&body).await;
+        let mut answer = Vec::new();
+        let _ = client.read_to_end(&mut answer).await;
+        let line = format!("HTTP/1.1 {status} ");
+        assert!(answer.starts_with(line.as_bytes()), "{answer:?}");
+        assert!(answer.ends_with(b"refused"), "{answer:?}");
     }
 }

@@ -13,6 +13,7 @@ use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     Builds, CallBound, ChangeFeed, ChangeLane, ConnStates, Due, FlagSetState, InProcess,
@@ -386,70 +387,72 @@ async fn held<F: Future + Unpin>(
 
 /// A request that finds a build of older members under way is not answered with it: the client may hold the change hash
 /// of the newer ones, and would never ask again. It waits for one more build at most, whatever changes meanwhile.
+#[rstest]
+#[case::configuration("configuration", false, false)]
+#[case::configuration_changed_again("configuration", false, true)]
+#[case::change("change", true, false)]
+#[case::change_changed_again("change", true, true)]
 #[tokio::test]
-async fn a_request_that_joins_a_build_of_older_members_gets_the_newer_ones() {
-    for (name, change, again) in [
-        ("configuration", false, false),
-        ("configuration, changed again", false, true),
-        ("change", true, false),
-        ("change, changed again", true, true),
-    ] {
-        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
-        relay.put("s", &["alice"]);
-        relay.store.put_version("ver", "1");
-        relay.load().await;
-        let set = relay.state.registry.load().sets().next().cloned();
-        let set = set.expect("a flag set");
-        let (started, mut has_started) = tokio::sync::mpsc::unbounded_channel();
-        let (release, gate) = mpsc::channel();
-        let mut first = Box::pin(held_build(
-            relay.state.settings.builds.clone(),
-            Arc::clone(&set),
-            change,
-            started.clone(),
-            gate,
-        ));
-        held(&mut first, &mut has_started, &format!("{name}, first")).await;
+async fn a_request_that_joins_a_build_of_older_members_gets_the_newer_ones(
+    #[case] name: &str,
+    #[case] change: bool,
+    #[case] again: bool,
+) {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    let set = relay.state.registry.load().sets().next().cloned();
+    let set = set.expect("a flag set");
+    let (started, mut has_started) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = mpsc::channel();
+    let mut first = Box::pin(held_build(
+        relay.state.settings.builds.clone(),
+        Arc::clone(&set),
+        change,
+        started.clone(),
+        gate,
+    ));
+    held(&mut first, &mut has_started, &format!("{name}, first")).await;
 
-        relay.put("s", &["bob"]);
-        relay.store.put_version("ver", "2");
+    relay.put("s", &["bob"]);
+    relay.store.put_version("ver", "2");
+    assert_eq!(relay.poll().await, 0, "{name}");
+    let (release_next, gate) = mpsc::channel();
+    let mut second = Box::pin(held_build(
+        relay.state.settings.builds.clone(),
+        Arc::clone(&set),
+        change,
+        started.clone(),
+        gate,
+    ));
+    waits(&mut second, name).await;
+    release.send(()).expect("the first build listens");
+    let old = first.await;
+
+    // the second request starts the build of the newer members
+    held(&mut second, &mut has_started, &format!("{name}, second")).await;
+    let shown = InProcess::default();
+    let current = if change {
+        let made = set.flag_change(Some(&shown)).expect("a change");
+        (made.tag.clone(), made.body.to_vec())
+    } else {
+        let made = set.flag_configuration(&shown).expect("a configuration");
+        (made.tag(&[]), made.body(&[]).0.to_vec())
+    };
+    if again {
+        relay.put("s", &["carol"]);
+        relay.store.put_version("ver", "3");
         assert_eq!(relay.poll().await, 0, "{name}");
-        let (release_next, gate) = mpsc::channel();
-        let mut second = Box::pin(held_build(
-            relay.state.settings.builds.clone(),
-            Arc::clone(&set),
-            change,
-            started.clone(),
-            gate,
-        ));
-        waits(&mut second, name).await;
-        release.send(()).expect("the first build listens");
-        let old = first.await;
-
-        // the second request starts the build of the newer members
-        held(&mut second, &mut has_started, &format!("{name}, second")).await;
-        let shown = InProcess::default();
-        let current = if change {
-            let made = set.flag_change(Some(&shown)).expect("a change");
-            (made.tag.clone(), made.body.to_vec())
-        } else {
-            let made = set.flag_configuration(&shown).expect("a configuration");
-            (made.tag(&[]), made.body(&[]).0.to_vec())
-        };
-        if again {
-            relay.put("s", &["carol"]);
-            relay.store.put_version("ver", "3");
-            assert_eq!(relay.poll().await, 0, "{name}");
-        }
-        release_next.send(()).expect("the second build listens");
-        let answer = second.await;
-        assert_ne!(answer, old, "{name}: not the answer of the older members");
-        assert_eq!(answer, current, "{name}: the members of its time");
-
-        let [configuration, change_now] = relay.answers(false).await;
-        let (tag, body) = if change { change_now } else { configuration };
-        assert_eq!(answer == (tag, body.into_bytes()), !again, "{name}: now");
     }
+    release_next.send(()).expect("the second build listens");
+    let answer = second.await;
+    assert_ne!(answer, old, "{name}: not the answer of the older members");
+    assert_eq!(answer, current, "{name}: the members of its time");
+
+    let [configuration, change_now] = relay.answers(false).await;
+    let (tag, body) = if change { change_now } else { configuration };
+    assert_eq!(answer == (tag, body.into_bytes()), !again, "{name}: now");
 }
 
 /// A flag whose only rule has the query given as a YAML scalar: the text after `query:`, with its lines.
@@ -729,37 +732,39 @@ async fn a_written_flag_answers_as_the_relay_does_for_every_subject() {
 }
 
 /// The readiness answers from what the publish computed: it writes no member list, which only a client asks for.
+#[rstest]
+#[case::static_members(STATIC)]
+#[case::snapshot(SNAPSHOT)]
 #[tokio::test]
-async fn the_readiness_probe_builds_nothing() {
-    for (name, segments) in [("static", STATIC), ("snapshot", SNAPSHOT)] {
-        let relay = Relay::new(&Case::of(segments), Some(InProcess::default()));
-        relay.put("s", &["alice"]);
-        relay.load().await;
-        let both = tokio::join!(relay.unready(), relay.unready());
-        assert_eq!(both, (None, None), "{name}: two probes at once");
-        assert_eq!(relay.segments.member_lists(), 0, "{name}: after the probes");
-        let _ = relay.answers(false).await;
-        assert_eq!(relay.segments.member_lists(), 1, "{name}: after a client");
-    }
+async fn the_readiness_probe_builds_nothing(#[case] segments: &str) {
+    let relay = Relay::new(&Case::of(segments), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    let both = tokio::join!(relay.unready(), relay.unready());
+    assert_eq!(both, (None, None), "two probes at once");
+    assert_eq!(relay.segments.member_lists(), 0, "after the probes");
+    let _ = relay.answers(false).await;
+    assert_eq!(relay.segments.member_lists(), 1, "after a client");
 }
 
 /// What was made for an earlier answer does not keep the set that a newer one replaced.
+#[rstest]
+#[case::probed_only(false)]
+#[case::asked_by_a_client(true)]
 #[tokio::test]
-async fn a_replaced_set_of_members_is_not_kept() {
-    for (name, asked) in [("probed only", false), ("asked by a client", true)] {
-        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
-        relay.put("s", &["alice"]);
-        relay.store.put_version("ver", "1");
-        relay.load().await;
-        assert_eq!(relay.unready().await, None, "{name}");
-        if asked {
-            let _ = relay.answers(false).await;
-        }
-        relay.put("s", &["alice", "bob"]);
-        relay.store.put_version("ver", "2");
-        assert_eq!(relay.poll().await, 0, "{name}");
-        assert_eq!(relay.segments.member_generations(), 1, "{name}");
+async fn a_replaced_set_of_members_is_not_kept(#[case] asked: bool) {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    assert_eq!(relay.unready().await, None);
+    if asked {
+        let _ = relay.answers(false).await;
     }
+    relay.put("s", &["alice", "bob"]);
+    relay.store.put_version("ver", "2");
+    assert_eq!(relay.poll().await, 0);
+    assert_eq!(relay.segments.member_generations(), 1);
 }
 
 /// Changing snapshot segments with clients reading the lists: each answer holds the members of now, none of the set
@@ -789,34 +794,28 @@ async fn many_changes_of_a_snapshot_leave_one_set_of_members_alive() {
     }
 }
 
+#[rstest]
+#[case::static_off(STATIC, false, 0)]
+#[case::snapshot_off(SNAPSHOT, false, 0)]
+#[case::static_on(STATIC, true, 1)]
+#[case::snapshot_on(SNAPSHOT, true, 1)]
 #[tokio::test]
-async fn nothing_is_written_while_in_process_evaluation_is_off() {
-    for (name, segments, on, lists) in [
-        ("static, off", STATIC, false, 0),
-        ("snapshot, off", SNAPSHOT, false, 0),
-        ("static, on", STATIC, true, 1),
-        ("snapshot, on", SNAPSHOT, true, 1),
-    ] {
-        let relay = Relay::new(&Case::of(segments), on.then(InProcess::default));
-        relay.put("s", &["alice"]);
-        assert_eq!(
-            relay.unready().await.is_some(),
-            on && segments == SNAPSHOT,
-            "{name}"
-        );
-        relay.load().await;
-        let _ = relay.answers(false).await;
-        let request = Request::post("/ofrep/v1/evaluate/flags/f")
-            .header("x-api-key", key())
-            .header(header::CONTENT_TYPE, "application/json");
-        let (status, _, _) = relay.send(request).await;
-        assert_ne!(
-            status,
-            StatusCode::NOT_FOUND,
-            "{name}: the evaluation route"
-        );
-        assert_eq!(relay.segments.member_lists(), lists, "{name}");
-    }
+async fn nothing_is_written_while_in_process_evaluation_is_off(
+    #[case] segments: &str,
+    #[case] on: bool,
+    #[case] lists: u64,
+) {
+    let relay = Relay::new(&Case::of(segments), on.then(InProcess::default));
+    relay.put("s", &["alice"]);
+    assert_eq!(relay.unready().await.is_some(), on && segments == SNAPSHOT);
+    relay.load().await;
+    let _ = relay.answers(false).await;
+    let request = Request::post("/ofrep/v1/evaluate/flags/f")
+        .header("x-api-key", key())
+        .header(header::CONTENT_TYPE, "application/json");
+    let (status, _, _) = relay.send(request).await;
+    assert_ne!(status, StatusCode::NOT_FOUND, "the evaluation route");
+    assert_eq!(relay.segments.member_lists(), lists);
 }
 
 #[tokio::test]

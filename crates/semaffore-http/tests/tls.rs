@@ -14,6 +14,7 @@ mod rows {
     use axum::extract::ConnectInfo;
     use axum::routing::get;
     use jiff::Timestamp;
+    use rstest::rstest;
     use rustls::crypto::aws_lc_rs::{self, cipher_suite as suite, kx_group as group};
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::pem::PemObject;
@@ -100,6 +101,23 @@ mod rows {
                 key_file: self.key(),
             }
         }
+    }
+
+    /// An authority, a leaf of it and the files that hold the leaf.
+    struct Pki {
+        authority: Authority,
+        files: Files,
+    }
+
+    fn pki() -> Pki {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        Pki { authority, files }
+    }
+
+    fn url(address: SocketAddr, path: &str) -> String {
+        format!("https://localhost:{}{path}", address.port())
     }
 
     struct FixedAt(AtomicI64);
@@ -229,27 +247,30 @@ mod rows {
         }
     }
 
+    /// [`start`] of a listener on `source`, with nothing held back.
+    async fn started(source: CertSource, http2: bool) -> Running {
+        start(
+            settings(source, http2, false),
+            test_timeout(),
+            clock(),
+            None,
+        )
+        .await
+    }
+
     fn client(ca_pem: &str, address: SocketAddr, h1_only: bool) -> reqwest::Client {
-        let mut builder = reqwest::Client::builder()
-            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
-            .resolve("localhost", address);
+        let mut builder = trusting(ca_pem, address);
         if h1_only {
             builder = builder.http1_only();
         }
         builder.build().expect("client")
     }
 
-    fn client_with_max(
-        ca_pem: &str,
-        address: SocketAddr,
-        max: reqwest::tls::Version,
-    ) -> reqwest::Client {
+    /// A client of `localhost` at `address` that trusts `ca_pem`.
+    fn trusting(ca_pem: &str, address: SocketAddr) -> reqwest::ClientBuilder {
         reqwest::Client::builder()
             .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
             .resolve("localhost", address)
-            .max_tls_version(max)
-            .build()
-            .expect("client")
     }
 
     fn connector(ca_pem: &str) -> tokio_rustls::TlsConnector {
@@ -305,147 +326,107 @@ mod rows {
     }
 
     /// The socket under TLS is shared on a listener that serves streams: a stream goes through it part by part.
+    #[rstest]
+    #[case::http_1(true)]
+    #[case::http_2(false)]
     #[tokio::test]
-    async fn a_stream_goes_over_tls_on_a_listener_that_serves_streams() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        for h1_only in [true, false] {
-            let (events, received) = tokio::sync::mpsc::channel::<&'static str>(1);
-            let received = Arc::new(std::sync::Mutex::new(Some(received)));
-            let route = get(move || async move {
-                let events = received.lock().expect("lock").take().expect("one request");
-                let parts = futures_util::stream::unfold(events, |mut events| async move {
-                    let event = events.recv().await?;
-                    Some((Ok::<_, std::convert::Infallible>(event), events))
-                });
-                let mut answer =
-                    axum::response::Response::new(axum::body::Body::from_stream(parts));
-                answer.extensions_mut().insert(Streamed);
-                answer
+    async fn a_stream_goes_over_tls_on_a_listener_that_serves_streams(#[case] h1_only: bool) {
+        let pki = pki();
+        let (events, received) = tokio::sync::mpsc::channel::<&'static str>(1);
+        let received = Arc::new(std::sync::Mutex::new(Some(received)));
+        let route = get(move || async move {
+            let events = received.lock().expect("lock").take().expect("one request");
+            let parts = futures_util::stream::unfold(events, |mut events| async move {
+                let event = events.recv().await?;
+                Some((Ok::<_, std::convert::Infallible>(event), events))
             });
-            let registry = Arc::new(CertRegistry::default());
-            let identity = Identity::load(settings(files.source(), true, false), registry, clock())
-                .await
-                .expect("identity");
-            let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let address = listener.local_addr().expect("address");
-            let (stop, stopped) = oneshot::channel::<()>();
-            let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
-            let routes = Router::new().route("/events", route);
-            let task = tokio::spawn(serve_tls(listener, routes, tls, limits, async {
-                let _ = stopped.await;
-            }));
-            let url = format!("https://localhost:{}/events", address.port());
-            let asked = client(&authority.pem, address, h1_only).get(url);
-            let mut answer = asked.send().await.expect("answered");
-            for event in ["one", "two"] {
-                events.send(event).await.expect("open");
-                let mut part = Vec::new();
-                // over HTTP/2 the last byte of a part is a frame of its own
-                while part.len() < event.len() {
-                    part.extend_from_slice(&answer.chunk().await.expect("read").expect("open"));
-                }
-                assert_eq!(part, event.as_bytes(), "h1 only {h1_only}");
+            let mut answer = axum::response::Response::new(axum::body::Body::from_stream(parts));
+            answer.extensions_mut().insert(Streamed);
+            answer
+        });
+        let registry = Arc::new(CertRegistry::default());
+        let identity = Identity::load(settings(pki.files.source(), true, false), registry, clock())
+            .await
+            .expect("identity");
+        let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
+        let routes = Router::new().route("/events", route);
+        let task = tokio::spawn(serve_tls(listener, routes, tls, limits, async {
+            let _ = stopped.await;
+        }));
+        let asked = client(&pki.authority.pem, address, h1_only).get(url(address, "/events"));
+        let mut answer = asked.send().await.expect("answered");
+        for event in ["one", "two"] {
+            events.send(event).await.expect("open");
+            let mut part = Vec::new();
+            // over HTTP/2 the last byte of a part is a frame of its own
+            while part.len() < event.len() {
+                part.extend_from_slice(&answer.chunk().await.expect("read").expect("open"));
             }
-            drop(events);
-            while let Some(rest) = answer.chunk().await.expect("read") {
-                assert!(rest.is_empty(), "h1 only {h1_only}");
-            }
-            drop(answer);
-            stop.send(()).expect("runs");
-            task.await.expect("task").expect("serves");
+            assert_eq!(part, event.as_bytes());
         }
+        drop(events);
+        while let Some(rest) = answer.chunk().await.expect("read") {
+            assert_eq!(rest, "");
+        }
+        drop(answer);
+        stop.send(()).expect("runs");
+        task.await.expect("task").expect("serves");
     }
 
+    #[rstest]
+    #[case::h2_listener_h2_client(true, false, Offer::Default, Some(reqwest::Version::HTTP_2))]
+    #[case::h2_listener_http_1_client(
+        true,
+        false,
+        Offer::Http1Only,
+        Some(reqwest::Version::HTTP_11)
+    )]
+    #[case::listener_without_h2_client_offers_h2(
+        false,
+        false,
+        Offer::Default,
+        Some(reqwest::Version::HTTP_11)
+    )]
+    #[case::minimum_version_1_3_refuses_a_tls_1_2_client(true, true, Offer::MaxTls12, None)]
+    #[case::default_minimum_accepts_a_tls_1_2_client(
+        true,
+        false,
+        Offer::MaxTls12,
+        Some(reqwest::Version::HTTP_2)
+    )]
     #[tokio::test]
-    async fn https_answers_over_the_protocol_that_alpn_picks() {
-        struct Case {
-            name: &'static str,
-            http2: bool,
-            client: Offer,
-            min_tls13: bool,
-            want: Option<reqwest::Version>,
-        }
-        let cases = [
-            Case {
-                name: "h2 listener, h2 client",
-                http2: true,
-                client: Offer::Default,
-                min_tls13: false,
-                want: Some(reqwest::Version::HTTP_2),
-            },
-            Case {
-                name: "h2 listener, HTTP/1.1 client",
-                http2: true,
-                client: Offer::Http1Only,
-                min_tls13: false,
-                want: Some(reqwest::Version::HTTP_11),
-            },
-            Case {
-                name: "listener without h2, client offers h2",
-                http2: false,
-                client: Offer::Default,
-                min_tls13: false,
-                want: Some(reqwest::Version::HTTP_11),
-            },
-            Case {
-                name: "minimum version 1.3 refuses a TLS 1.2 client",
-                http2: true,
-                client: Offer::MaxTls12,
-                min_tls13: true,
-                want: None,
-            },
-            Case {
-                name: "default minimum accepts a TLS 1.2 client",
-                http2: true,
-                client: Offer::MaxTls12,
-                min_tls13: false,
-                want: Some(reqwest::Version::HTTP_2),
-            },
-        ];
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        for case in cases {
-            let files = Files::new(&cert, &key);
-            let running = start(
-                settings(files.source(), case.http2, case.min_tls13),
-                test_timeout(),
-                clock(),
-                None,
-            )
-            .await;
-            let client = match case.client {
-                Offer::MaxTls12 => client_with_max(
-                    &authority.pem,
-                    running.address,
-                    reqwest::tls::Version::TLS_1_2,
-                ),
-                Offer::Http1Only => client(&authority.pem, running.address, true),
-                Offer::Default => client(&authority.pem, running.address, false),
-            };
-            let got = client
-                .get(format!("https://localhost:{}/ping", running.address.port()))
-                .send()
-                .await;
-            match (got, case.want) {
-                (Ok(response), Some(version)) => {
-                    assert_eq!(response.version(), version, "{}", case.name);
-                    assert_eq!(response.status(), 200, "{}", case.name);
-                    assert_eq!(
-                        response.text().await.expect("body"),
-                        "pong",
-                        "{}",
-                        case.name
-                    );
-                }
-                (Err(_), None) => {}
-                (Ok(response), None) => panic!("{}: answered {}", case.name, response.status()),
-                (Err(error), Some(_)) => panic!("{}: {error:?}", case.name),
+    async fn https_answers_over_the_protocol_that_alpn_picks(
+        #[case] http2: bool,
+        #[case] min_tls13: bool,
+        #[case] offer: Offer,
+        #[case] want: Option<reqwest::Version>,
+    ) {
+        let pki = pki();
+        let settings = settings(pki.files.source(), http2, min_tls13);
+        let running = start(settings, test_timeout(), clock(), None).await;
+        let (ca, address) = (&pki.authority.pem, running.address);
+        let client = match offer {
+            Offer::MaxTls12 => trusting(ca, address)
+                .max_tls_version(reqwest::tls::Version::TLS_1_2)
+                .build()
+                .expect("client"),
+            Offer::Http1Only => client(ca, address, true),
+            Offer::Default => client(ca, address, false),
+        };
+        match (client.get(url(address, "/ping")).send().await, want) {
+            (Ok(response), Some(version)) => {
+                let got = (response.version(), response.status().as_u16());
+                assert_eq!(got, (version, 200));
+                assert_eq!(response.text().await.expect("body"), "pong");
             }
-            running.stop().await;
+            (Err(_), None) => {}
+            (got, want) => panic!("{got:?}, want {want:?}"),
         }
+        running.stop().await;
     }
 
     /// The peer port of the connection.
@@ -453,107 +434,66 @@ mod rows {
         peer.port().to_string()
     }
 
+    #[rstest]
+    #[case::tls_http_1(true, false)]
+    #[case::tls_http_2(true, true)]
+    #[case::cleartext_http_1(false, false)]
+    #[case::cleartext_http_2(false, true)]
     #[tokio::test]
-    async fn every_accepted_socket_sends_without_delay() {
-        struct Case {
-            name: &'static str,
-            tls: bool,
-            h2: bool,
+    async fn every_accepted_socket_sends_without_delay(#[case] tls: bool, #[case] h2: bool) {
+        let pki = pki();
+        let identity = Identity::load(
+            settings(pki.files.source(), true, false),
+            Arc::new(CertRegistry::default()),
+            clock(),
+        )
+        .await
+        .expect("identity");
+        let listens_tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let connections = Arc::new(Connections::default());
+        let task = tokio::spawn(serve_any(
+            Counted::new(listener, Arc::clone(&connections)),
+            Router::new().route("/socket", get(socket)),
+            listens_tls,
+            ListenLimits::api(true, DEFAULT_DRAIN),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let builder = trusting(&pki.authority.pem, address);
+        let client = match (tls, h2) {
+            (_, false) => builder.http1_only(),
+            (true, true) => builder,
+            (false, true) => builder.http2_prior_knowledge(),
         }
-        let cases = [
-            Case {
-                name: "TLS, HTTP/1.1",
-                tls: true,
-                h2: false,
-            },
-            Case {
-                name: "TLS, HTTP/2",
-                tls: true,
-                h2: true,
-            },
-            Case {
-                name: "cleartext, HTTP/1.1",
-                tls: false,
-                h2: false,
-            },
-            Case {
-                name: "cleartext, HTTP/2",
-                tls: false,
-                h2: true,
-            },
-        ];
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        for case in cases {
-            let files = Files::new(&cert, &key);
-            let identity = Identity::load(
-                settings(files.source(), true, false),
-                Arc::new(CertRegistry::default()),
-                clock(),
-            )
+        .build()
+        .expect("client");
+        let scheme = if tls { "https" } else { "http" };
+        let url = format!("{scheme}://localhost:{}/socket", address.port());
+        let mut answers = Vec::new();
+        for _ in 0..3 {
+            let response = client.get(&url).send().await.expect("answer");
+            assert_eq!(response.version() == reqwest::Version::HTTP_2, h2);
+            answers.push(response.text().await.expect("body"));
+        }
+        let first = answers.first().cloned().unwrap_or_default();
+        assert_eq!(connections.accepted_without_delay(), 1);
+        assert_eq!(answers, vec![first; 3], "one connection");
+        drop(client);
+        let _ = stop.send(());
+        within_test_timeout("the listener ends", task)
             .await
-            .expect("identity");
-            let tls = case
-                .tls
-                .then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let address = listener.local_addr().expect("address");
-            let (stop, stopped) = oneshot::channel::<()>();
-            let connections = Arc::new(Connections::default());
-            let task = tokio::spawn(serve_any(
-                Counted::new(listener, Arc::clone(&connections)),
-                Router::new().route("/socket", get(socket)),
-                tls,
-                ListenLimits::api(true, DEFAULT_DRAIN),
-                async {
-                    let _ = stopped.await;
-                },
-            ));
-            let builder = reqwest::Client::builder()
-                .add_root_certificate(
-                    reqwest::Certificate::from_pem(authority.pem.as_bytes()).expect("ca"),
-                )
-                .resolve("localhost", address);
-            let client = match (case.tls, case.h2) {
-                (_, false) => builder.http1_only(),
-                (true, true) => builder,
-                (false, true) => builder.http2_prior_knowledge(),
-            }
-            .build()
-            .expect("client");
-            let scheme = if case.tls { "https" } else { "http" };
-            let url = format!("{scheme}://localhost:{}/socket", address.port());
-            let mut answers = Vec::new();
-            for _ in 0..3 {
-                let response = client.get(&url).send().await.expect("answer");
-                let h2 = response.version() == reqwest::Version::HTTP_2;
-                assert_eq!(h2, case.h2, "{}", case.name);
-                answers.push(response.text().await.expect("body"));
-            }
-            let first = answers.first().cloned().unwrap_or_default();
-            assert_eq!(connections.accepted_without_delay(), 1, "{}", case.name);
-            assert_eq!(answers, vec![first; 3], "{}: one connection", case.name);
-            drop(client);
-            let _ = stop.send(());
-            within_test_timeout("the listener ends", task)
-                .await
-                .expect("task")
-                .expect("served");
-        }
+            .expect("task")
+            .expect("served");
     }
 
     #[tokio::test]
     async fn plain_http_on_a_tls_listener_gets_the_answer_of_net_http() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        let running = start(
-            settings(files.source(), false, false),
-            test_timeout(),
-            clock(),
-            None,
-        )
-        .await;
+        let Pki { files, .. } = pki();
+        let running = started(files.source(), false).await;
         let mut stream = TcpStream::connect(running.address).await.expect("connect");
         stream
             .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -576,9 +516,9 @@ mod rows {
 
     #[tokio::test]
     async fn a_client_that_never_finishes_the_handshake_is_cut_and_counted() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let running = start(
             settings(files.source(), true, false),
             Duration::from_secs(1),
@@ -606,7 +546,7 @@ mod rows {
         // the accept loop is still up
         let client = client(&authority.pem, running.address, false);
         let answer = client
-            .get(format!("https://localhost:{}/ping", running.address.port()))
+            .get(url(running.address, "/ping"))
             .send()
             .await
             .expect("answer");
@@ -643,9 +583,9 @@ mod rows {
     // the clock does not move, so no handshake gets older than the grace age however slow the machine is
     #[tokio::test]
     async fn a_full_set_of_young_handshakes_closes_none_for_the_clients_that_wait() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let running = start_bounded(
             settings(files.source(), false, false),
             (test_timeout(), 2),
@@ -675,9 +615,9 @@ mod rows {
     // the connection limit is reached before the bound on handshakes: the client is never accepted to ask for a place
     #[tokio::test]
     async fn a_listener_at_its_connection_limit_closes_its_oldest_silent_handshake() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let connections = Arc::new(Connections::new(NonZeroUsize::new(2)));
         let running = start_counted(
             settings(files.source(), true, false),
@@ -692,8 +632,7 @@ mod rows {
         let mut newer = TcpStream::connect(running.address).await.expect("connect");
         until("both are accepted", || connections.open() == 2).await;
         let client = client(&authority.pem, running.address, false);
-        let url = format!("https://localhost:{}/ping", running.address.port());
-        let request = tokio::spawn(client.get(url).send());
+        let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
         // far less than the handshake timeout: only the limit ends the silent ones
         for _ in 0..60 {
             if running.failures.load(Ordering::Relaxed) > 0 {
@@ -718,9 +657,9 @@ mod rows {
     // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
     #[tokio::test]
     async fn a_full_set_of_old_silent_handshakes_loses_its_oldest_to_a_new_client() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let running = start_bounded(
             settings(files.source(), true, false),
             (Duration::from_hours(24), 2),
@@ -732,8 +671,7 @@ mod rows {
         let mut oldest = TcpStream::connect(running.address).await.expect("connect");
         let newer = TcpStream::connect(running.address).await.expect("connect");
         let client = client(&authority.pem, running.address, false);
-        let url = format!("https://localhost:{}/ping", running.address.port());
-        let request = tokio::spawn(client.get(url).send());
+        let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
         // time passes until one is old enough to give way; nothing else is moved by it
         while running.failures.load(Ordering::Relaxed) == 0 {
             tokio::time::advance(Duration::from_secs(1)).await;
@@ -751,108 +689,53 @@ mod rows {
         running.stop().await;
     }
 
+    const NOT_PEM: &str = "not pem";
+
+    /// What a file of the pair holds: nothing, other text, the own half of the pair or the key of another certificate.
+    #[derive(Clone, Copy)]
+    enum Held {
+        Missing,
+        NotPem,
+        Own,
+        OfAnother,
+    }
+
+    #[rstest]
+    #[case::no_certificate_file(Held::Missing, Held::Own, |e: &TlsError| matches!(e, TlsError::Read { what: "certificate", .. }))]
+    #[case::no_key_file(Held::Own, Held::Missing, |e: &TlsError| matches!(e, TlsError::Read { what: "key", .. }))]
+    #[case::certificate_file_without_pem(Held::NotPem, Held::Own, |e: &TlsError| matches!(e, TlsError::Pair { fault: PairFault::NoCertificate, .. }))]
+    #[case::key_file_without_pem(Held::Own, Held::NotPem, |e: &TlsError| matches!(e, TlsError::Pair { fault: PairFault::NoKey, .. }))]
+    #[case::key_of_another_certificate(Held::Own, Held::OfAnother, |e: &TlsError| matches!(e, TlsError::Pair { fault: PairFault::Mismatch, .. }))]
     #[tokio::test]
-    async fn files_that_do_not_load_fail_the_start_with_their_class() {
-        struct Case {
-            name: &'static str,
-            cert: Option<String>,
-            key: Option<String>,
-            want: fn(&TlsError) -> bool,
-        }
+    async fn files_that_do_not_load_fail_the_start_with_their_class(
+        #[case] cert: Held,
+        #[case] key: Held,
+        #[case] want: fn(&TlsError) -> bool,
+    ) {
         let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let (_, other_key) = leaf(&authority);
-        let cases = [
-            Case {
-                name: "no certificate file",
-                cert: None,
-                key: Some(key.clone()),
-                want: |e| {
-                    matches!(
-                        e,
-                        TlsError::Read {
-                            what: "certificate",
-                            ..
-                        }
-                    )
-                },
-            },
-            Case {
-                name: "no key file",
-                cert: Some(cert.clone()),
-                key: None,
-                want: |e| matches!(e, TlsError::Read { what: "key", .. }),
-            },
-            Case {
-                name: "certificate file without PEM",
-                cert: Some("not pem".to_owned()),
-                key: Some(key.clone()),
-                want: |e| {
-                    matches!(
-                        e,
-                        TlsError::Pair {
-                            fault: PairFault::NoCertificate,
-                            ..
-                        }
-                    )
-                },
-            },
-            Case {
-                name: "key file without PEM",
-                cert: Some(cert.clone()),
-                key: Some("not pem".to_owned()),
-                want: |e| {
-                    matches!(
-                        e,
-                        TlsError::Pair {
-                            fault: PairFault::NoKey,
-                            ..
-                        }
-                    )
-                },
-            },
-            Case {
-                name: "key of another certificate",
-                cert: Some(cert.clone()),
-                key: Some(other_key),
-                want: |e| {
-                    matches!(
-                        e,
-                        TlsError::Pair {
-                            fault: PairFault::Mismatch,
-                            ..
-                        }
-                    )
-                },
-            },
-        ];
-        for case in cases {
-            let dir = tempfile::tempdir().expect("dir");
-            let cert_file = dir.path().join("c.pem");
-            let key_file = dir.path().join("k.pem");
-            if let Some(text) = &case.cert {
-                std::fs::write(&cert_file, text).expect("cert");
-            }
-            if let Some(text) = &case.key {
-                std::fs::write(&key_file, text).expect("key");
-            }
-            let loaded = Identity::load(
-                settings(
-                    CertSource::Files {
-                        cert_file,
-                        key_file,
-                    },
-                    false,
-                    false,
-                ),
-                Arc::new(CertRegistry::default()),
-                clock(),
-            )
-            .await;
-            let error = loaded.expect_err(case.name);
-            assert!((case.want)(&error), "{}: {error}", case.name);
-            assert!(!error.to_string().contains(MARKER), "{}", case.name);
+        let own = leaf(&authority);
+        let other = leaf(&authority);
+        let dir = tempfile::tempdir().expect("dir");
+        let cert_file = dir.path().join("c.pem");
+        let key_file = dir.path().join("k.pem");
+        for (file, held, text) in [(&cert_file, cert, &own.0), (&key_file, key, &own.1)] {
+            let text = match held {
+                Held::Missing => continue,
+                Held::NotPem => NOT_PEM,
+                Held::Own => text,
+                Held::OfAnother => &other.1,
+            };
+            std::fs::write(file, text).expect("file");
         }
+        let source = CertSource::Files {
+            cert_file,
+            key_file,
+        };
+        let registry = Arc::new(CertRegistry::default());
+        let loaded = Identity::load(settings(source, false, false), registry, clock()).await;
+        let error = loaded.expect_err("no identity");
+        assert!(want(&error), "{error}");
+        assert!(!error.to_string().contains(MARKER), "{error}");
     }
 
     #[tokio::test]
@@ -959,18 +842,8 @@ mod rows {
             None,
         )
         .await;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_slice_iter(authority.pem.as_bytes()) {
-            roots.add(cert.expect("ca")).expect("root");
-        }
-        let config =
-            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-                .with_safe_default_protocol_versions()
-                .expect("versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth();
         let tcp = TcpStream::connect(running.address).await.expect("connect");
-        let mut open = tokio_rustls::TlsConnector::from(Arc::new(config))
+        let mut open = connector(&authority.pem)
             .connect(ServerName::try_from("localhost").expect("name"), tcp)
             .await
             .expect("handshake");
@@ -1059,7 +932,7 @@ mod rows {
         // a client that pins the certificate of /info reaches the listener
         let pinned = client(&info.certificate, running.address, false);
         let answer = pinned
-            .get(format!("https://localhost:{}/ping", running.address.port()))
+            .get(url(running.address, "/ping"))
             .send()
             .await
             .expect("answer");
@@ -1082,9 +955,9 @@ mod rows {
 
     #[tokio::test]
     async fn shutdown_lets_a_request_in_flight_finish_over_tls() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let gate = Arc::new(Gate {
             entered: Notify::new(),
             release: Notify::new(),
@@ -1097,8 +970,8 @@ mod rows {
         )
         .await;
         let client = client(&authority.pem, running.address, false);
-        let url = format!("https://localhost:{}/slow", running.address.port());
-        let request = tokio::spawn(async move { client.get(url).send().await?.text().await });
+        let slow = url(running.address, "/slow");
+        let request = tokio::spawn(async move { client.get(slow).send().await?.text().await });
         within_test_timeout("the handler is entered", gate.entered.notified()).await;
         let Running {
             stop,
@@ -1134,105 +1007,97 @@ mod rows {
 
     /// A stop does not wait out its bound for a connection that has sent no request: semaphore's `net/http` closes one
     /// that is 5 seconds old (`closeIdleConns`, Go issue 22682), and lets a younger one finish its handshake and ask.
+    #[derive(Clone, Copy)]
+    enum Client {
+        /// Sends nothing.
+        Silent,
+        /// Finishes its handshake and sends nothing.
+        SilentAfterHandshake,
+        /// Makes its handshake and asks once the stop has begun.
+        Late,
+    }
+
+    #[rstest]
+    #[case::silent(Client::Silent)]
+    #[case::silent_after_the_handshake(Client::SilentAfterHandshake)]
+    #[case::late(Client::Late)]
     #[tokio::test]
-    async fn shutdown_and_a_connection_that_has_not_asked_yet() {
-        #[derive(Clone, Copy, Debug)]
-        enum Client {
-            /// Sends nothing.
-            Silent,
-            /// Finishes its handshake and sends nothing.
-            SilentAfterHandshake,
-            /// Makes its handshake and asks once the stop has begun.
-            Late,
-        }
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        for row in [Client::Silent, Client::SilentAfterHandshake, Client::Late] {
-            let identity = Identity::load(
-                settings(files.source(), false, false),
-                Arc::default(),
-                clock(),
-            )
-            .await
-            .expect("identity");
-            // neither the handshake bound nor the drain bound ends within the test
-            let never = Duration::from_secs(3600);
-            let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()))
-                .with_handshake_timeout(never);
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let address = listener.local_addr().expect("address");
-            let connections: Arc<Connections> = Arc::default();
-            let (stop, stopped) = oneshot::channel::<()>();
-            let task = tokio::spawn(serve_tls(
-                Counted::new(listener, Arc::clone(&connections)),
-                routes(None),
-                tls,
-                ListenLimits::api(false, never),
-                async {
-                    let _ = stopped.await;
-                },
-            ));
-            let tcp = TcpStream::connect(address).await.expect("connect");
-            let accepted =
-                wait_until(Duration::from_millis(5), async || connections.open() == 1).await;
-            assert!(accepted, "{row:?}");
-            let connector = connector(&authority.pem);
-            let name = ServerName::try_from("localhost").expect("name");
-            let held = match row {
-                Client::Silent => Some(tcp),
-                Client::SilentAfterHandshake => {
-                    let mut client = connector.connect(name, tcp).await.expect("handshake");
-                    stop.send(()).expect("stop");
-                    let ended = within_test_timeout("the listener ends", task).await;
-                    ended.expect("task").expect("served");
-                    let mut rest = Vec::new();
-                    let _ = client.read_to_end(&mut rest).await;
-                    continue;
-                }
-                Client::Late => {
-                    stop.send(()).expect("stop");
-                    // a refused connect tells that the listener has seen the stop
-                    let refused = wait_until(Duration::from_millis(5), async || {
-                        TcpStream::connect(address).await.is_err()
-                    })
-                    .await;
-                    assert!(refused, "{row:?}");
-                    let mut client = connector.connect(name, tcp).await.expect("handshake");
-                    client
-                        .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                        .await
-                        .expect("request");
-                    let mut answer = Vec::new();
-                    within_test_timeout("the connection ends", client.read_to_end(&mut answer))
-                        .await
-                        .expect("answer");
-                    let answer = String::from_utf8_lossy(&answer);
-                    assert!(answer.ends_with("pong"), "{row:?}: {answer}");
-                    let ended = within_test_timeout("the listener ends", task).await;
-                    ended.expect("task").expect("served");
-                    continue;
-                }
-            };
-            stop.send(()).expect("stop");
-            let ended = within_test_timeout("the listener ends", task).await;
-            ended.expect("task").expect("served");
-            drop(held);
-        }
+    async fn shutdown_and_a_connection_that_has_not_asked_yet(#[case] row: Client) {
+        let pki = pki();
+        let identity = Identity::load(
+            settings(pki.files.source(), false, false),
+            Arc::default(),
+            clock(),
+        )
+        .await
+        .expect("identity");
+        // neither the handshake bound nor the drain bound ends within the test
+        let never = Duration::from_secs(3600);
+        let tls =
+            TlsListener::new(identity, Arc::new(ManualWaiter::new())).with_handshake_timeout(never);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let connections: Arc<Connections> = Arc::default();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(serve_tls(
+            Counted::new(listener, Arc::clone(&connections)),
+            routes(None),
+            tls,
+            ListenLimits::api(false, never),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let tcp = TcpStream::connect(address).await.expect("connect");
+        let accepted = wait_until(Duration::from_millis(5), async || connections.open() == 1).await;
+        assert!(accepted);
+        let connector = connector(&pki.authority.pem);
+        let name = ServerName::try_from("localhost").expect("name");
+        let held = match row {
+            Client::Silent => Some(tcp),
+            Client::SilentAfterHandshake => {
+                let mut client = connector.connect(name, tcp).await.expect("handshake");
+                stop.send(()).expect("stop");
+                let ended = within_test_timeout("the listener ends", task).await;
+                ended.expect("task").expect("served");
+                let mut rest = Vec::new();
+                let _ = client.read_to_end(&mut rest).await;
+                return;
+            }
+            Client::Late => {
+                stop.send(()).expect("stop");
+                // a refused connect tells that the listener has seen the stop
+                let refused = wait_until(Duration::from_millis(5), async || {
+                    TcpStream::connect(address).await.is_err()
+                })
+                .await;
+                assert!(refused);
+                let mut client = connector.connect(name, tcp).await.expect("handshake");
+                client
+                    .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .await
+                    .expect("request");
+                let mut answer = Vec::new();
+                within_test_timeout("the connection ends", client.read_to_end(&mut answer))
+                    .await
+                    .expect("answer");
+                let answer = String::from_utf8_lossy(&answer);
+                assert!(answer.ends_with("pong"), "{answer}");
+                let ended = within_test_timeout("the listener ends", task).await;
+                ended.expect("task").expect("served");
+                return;
+            }
+        };
+        stop.send(()).expect("stop");
+        let ended = within_test_timeout("the listener ends", task).await;
+        ended.expect("task").expect("served");
+        drop(held);
     }
 
     #[tokio::test]
     async fn the_registry_of_a_listener_is_what_info_says() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        let running = start(
-            settings(files.source(), false, false),
-            test_timeout(),
-            clock(),
-            None,
-        )
-        .await;
+        let Pki { files, .. } = pki();
+        let running = started(files.source(), false).await;
         let json = serde_json::to_value(running.registry.snapshot()).expect("json");
         let entry = &json[0];
         let mut keys: Vec<&str> = entry
@@ -1272,9 +1137,9 @@ mod rows {
     }
 
     async fn unread_stream() -> Unread {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let (parts, received) = tokio::sync::mpsc::channel::<axum::body::Bytes>(64);
         let (dropped, cut) = oneshot::channel::<()>();
         let ends = Arc::new(std::sync::Mutex::new(Some((received, dropped))));
@@ -1481,9 +1346,9 @@ mod rows {
     async fn a_waiting_tls_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
         use std::sync::atomic::AtomicBool;
 
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
+        let Pki {
+            authority, files, ..
+        } = pki();
         let revoked = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(Notify::new());
         let route = {
@@ -1605,170 +1470,92 @@ mod rows {
         }
     }
 
+    const AES_FIRST_13: &[SupportedCipherSuite] = &[
+        suite::TLS13_AES_256_GCM_SHA384,
+        suite::TLS13_CHACHA20_POLY1305_SHA256,
+        suite::TLS13_AES_128_GCM_SHA256,
+    ];
+    const CHACHA_FIRST_13: &[SupportedCipherSuite] = &[
+        suite::TLS13_CHACHA20_POLY1305_SHA256,
+        suite::TLS13_AES_128_GCM_SHA256,
+    ];
+    const AES_FIRST_12: &[SupportedCipherSuite] = &[
+        suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ];
+    const CHACHA_FIRST_12: &[SupportedCipherSuite] = &[
+        suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ];
+    const AES_13: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
+    const CHACHA_13: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
+    const AES_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+    const CHACHA_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
+
     /// One offer of a client, and what Go's `crypto/tls` (1.27) picks for it on an x86-64 or arm64 machine with AES
-    /// instructions.
-    struct Hello {
-        name: &'static str,
-        suites: Vec<SupportedCipherSuite>,
-        groups: Vec<&'static dyn SupportedKxGroup>,
-        want: (CipherSuite, NamedGroup),
-    }
-
-    async fn check(version: &'static SupportedProtocolVersion, cases: Vec<Hello>) {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        let running = start(
-            settings(files.source(), false, false),
-            test_timeout(),
-            clock(),
-            None,
-        )
-        .await;
-        let mut wrong = Vec::new();
-        for case in cases {
-            let client = offering(&authority.pem, version, case.suites, case.groups);
-            let got = negotiated(running.address, client).await;
-            let (suite, group) = case.want;
-            // no case needs a second hello
-            let want = Negotiated {
-                suite,
-                group,
-                kind: HandshakeKind::Full,
-            };
-            if got != want {
-                wrong.push(format!("{}: {got:?}, want {want:?}", case.name));
-            }
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
+    /// instructions. No offer needs a second hello.
+    #[rstest]
+    #[case::a_tls13_handshake_negotiates_what_go_would_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1, group::SECP384R1], (AES_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_chacha20_first(&TLS13, CHACHA_FIRST_13, &[group::X25519], (CHACHA_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[group::SECP384R1, group::X25519], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p256_first(&TLS13, AES_FIRST_13, &[group::SECP256R1, group::X25519, group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p384_alone(&TLS13, AES_FIRST_13, &[group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_x25519mlkem768(&TLS13, AES_FIRST_13, &[group::X25519MLKEM768, group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_aes_256_first(&TLS12, AES_FIRST_12, &[group::X25519, group::SECP384R1], (AES_12, NamedGroup::X25519))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_chacha20_first(&TLS12, CHACHA_FIRST_12, &[group::SECP256R1, group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_p384_alone(&TLS12, AES_FIRST_12, &[group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
+    #[tokio::test]
+    async fn a_handshake_negotiates_what_go_would(
+        #[case] version: &'static SupportedProtocolVersion,
+        #[case] suites: &[SupportedCipherSuite],
+        #[case] groups: &[&'static dyn SupportedKxGroup],
+        #[case] want: (CipherSuite, NamedGroup),
+    ) {
+        let pki = pki();
+        let running = started(pki.files.source(), false).await;
+        let client = offering(
+            &pki.authority.pem,
+            version,
+            suites.to_vec(),
+            groups.to_vec(),
+        );
+        let got = negotiated(running.address, client).await;
+        let (suite, group) = want;
+        let want = Negotiated {
+            suite,
+            group,
+            kind: HandshakeKind::Full,
+        };
+        assert_eq!(got, want);
         running.stop().await;
     }
 
+    #[rstest]
+    #[case::tls13(&TLS13)]
+    #[case::tls12(&TLS12)]
     #[tokio::test]
-    async fn a_tls13_handshake_negotiates_what_go_would() {
-        const AES128: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
-        const CHACHA: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
-        let aes_first = vec![
-            suite::TLS13_AES_256_GCM_SHA384,
-            suite::TLS13_CHACHA20_POLY1305_SHA256,
-            suite::TLS13_AES_128_GCM_SHA256,
-        ];
-        let chacha_first = vec![
-            suite::TLS13_CHACHA20_POLY1305_SHA256,
-            suite::TLS13_AES_128_GCM_SHA256,
-        ];
-        let cases = vec![
-            Hello {
-                name: "AES-256 first, X25519 first",
-                suites: aes_first.clone(),
-                groups: vec![group::X25519, group::SECP256R1, group::SECP384R1],
-                want: (AES128, NamedGroup::X25519),
-            },
-            Hello {
-                name: "ChaCha20 first",
-                suites: chacha_first,
-                groups: vec![group::X25519],
-                want: (CHACHA, NamedGroup::X25519),
-            },
-            Hello {
-                name: "the share is for P-384: no retry",
-                suites: aes_first.clone(),
-                groups: vec![group::SECP384R1, group::X25519],
-                want: (AES128, NamedGroup::secp384r1),
-            },
-            Hello {
-                name: "P-256 first",
-                suites: aes_first.clone(),
-                groups: vec![group::SECP256R1, group::X25519, group::SECP384R1],
-                want: (AES128, NamedGroup::secp256r1),
-            },
-            Hello {
-                name: "P-384 alone",
-                suites: aes_first.clone(),
-                groups: vec![group::SECP384R1],
-                want: (AES128, NamedGroup::secp384r1),
-            },
-            Hello {
-                name: "a hybrid comes first, whatever the order of the client",
-                suites: aes_first.clone(),
-                groups: vec![group::X25519, group::SECP256R1MLKEM768],
-                want: (AES128, NamedGroup::secp256r1MLKEM768),
-            },
-            Hello {
-                name: "X25519MLKEM768",
-                suites: aes_first,
-                groups: vec![group::X25519MLKEM768, group::X25519],
-                want: (AES128, NamedGroup::X25519MLKEM768),
-            },
-        ];
-        check(&TLS13, cases).await;
-    }
-
-    #[tokio::test]
-    async fn a_tls12_handshake_negotiates_what_go_would() {
-        const AES128: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
-        const CHACHA: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
-        let aes_first = vec![
-            suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-            suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-            suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        ];
-        let chacha_first = vec![
-            suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-            suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        ];
-        let cases = vec![
-            Hello {
-                name: "AES-256 first",
-                suites: aes_first.clone(),
-                groups: vec![group::X25519, group::SECP384R1],
-                want: (AES128, NamedGroup::X25519),
-            },
-            Hello {
-                name: "ChaCha20 first",
-                suites: chacha_first,
-                groups: vec![group::SECP256R1, group::SECP384R1],
-                want: (CHACHA, NamedGroup::secp256r1),
-            },
-            Hello {
-                name: "P-384 alone",
-                suites: aes_first,
-                groups: vec![group::SECP384R1],
-                want: (AES128, NamedGroup::secp384r1),
-            },
-        ];
-        check(&TLS12, cases).await;
-    }
-
-    #[tokio::test]
-    async fn a_client_that_comes_back_resumes_its_session() {
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        let running = start(
-            settings(files.source(), false, false),
-            test_timeout(),
-            clock(),
-            None,
-        )
-        .await;
-        for version in [&TLS13, &TLS12] {
-            let client = offering(
-                &authority.pem,
-                version,
-                aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-                vec![group::X25519, group::SECP384R1],
-            );
-            let first = negotiated(running.address, client.clone()).await;
-            let second = negotiated(running.address, client).await;
-            assert_eq!(
-                (first.kind, second.kind),
-                (HandshakeKind::Full, HandshakeKind::Resumed),
-                "{version:?}"
-            );
-        }
+    async fn a_client_that_comes_back_resumes_its_session(
+        #[case] version: &'static SupportedProtocolVersion,
+    ) {
+        let pki = pki();
+        let running = started(pki.files.source(), false).await;
+        let client = offering(
+            &pki.authority.pem,
+            version,
+            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+            vec![group::X25519, group::SECP384R1],
+        );
+        let first = negotiated(running.address, client.clone()).await;
+        let second = negotiated(running.address, client).await;
+        assert_eq!(
+            (first.kind, second.kind),
+            (HandshakeKind::Full, HandshakeKind::Resumed)
+        );
         running.stop().await;
     }
+
     /// The answer of one request: how the handshake went, and the TLS 1.3 tickets the client was sent.
     async fn came(address: SocketAddr, config: &Arc<rustls::ClientConfig>) -> (HandshakeKind, u32) {
         let connector = tokio_rustls::TlsConnector::from(Arc::clone(config));
@@ -1790,73 +1577,71 @@ mod rows {
 
     /// Far more clients than any per-session store of the server would hold: each keeps only its own ticket, comes
     /// back in another order and resumes, also after the certificate files were reloaded. One ticket a handshake.
+    #[rstest]
+    #[case::tls13(&TLS13, 1)]
+    #[case::tls12(&TLS12, 0)]
     #[tokio::test]
-    async fn every_one_of_a_thousand_clients_resumes_in_any_order() {
+    async fn every_one_of_a_thousand_clients_resumes_in_any_order(
+        #[case] version: &'static SupportedProtocolVersion,
+        #[case] tickets: u32,
+    ) {
         const CLIENTS: usize = 1000;
         // coprime to CLIENTS: visits every client once, far from the order of the first round
         const STRIDE: usize = 617;
         // handshakes in flight at once
         const AT_ONCE: usize = 16;
 
-        let authority = authority();
-        let (cert, key) = leaf(&authority);
-        let files = Files::new(&cert, &key);
-        let running = start(
-            settings(files.source(), false, false),
-            test_timeout(),
-            clock(),
-            None,
-        )
-        .await;
-        for (version, tickets) in [(&TLS13, 1), (&TLS12, 0)] {
-            let offer = offering(
-                &authority.pem,
-                version,
-                aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-                vec![group::X25519],
-            );
-            let clients: Vec<_> = (0..CLIENTS)
-                .map(|_| {
-                    let mut own = offer.clone();
-                    own.resumption = rustls::client::Resumption::in_memory_sessions(8);
-                    Arc::new(own)
-                })
-                .collect();
-            for some in clients.chunks(AT_ONCE) {
-                let got = some.iter().map(|client| came(running.address, client));
-                for got in futures_util::future::join_all(got).await {
-                    assert_eq!(got, (HandshakeKind::Full, tickets), "{version:?}: first");
-                }
-            }
-
-            // a new certificate is picked up between the two visits
-            let before = peer_certificate(running.address, &authority.pem).await;
-            let (cert, key) = leaf(&authority);
-            files.write(&cert, &key);
-            until("the loop waits", || running.waiter.waits() > 0).await;
-            running.waiter.tick();
-            let renewed = der_of(&cert);
-            assert_ne!(before, renewed);
-            within_test_timeout("the new certificate is served", async {
-                while peer_certificate(running.address, &authority.pem).await != renewed {
-                    tokio::task::yield_now().await;
-                }
+        let Pki {
+            authority, files, ..
+        } = pki();
+        let running = started(files.source(), false).await;
+        let offer = offering(
+            &authority.pem,
+            version,
+            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+            vec![group::X25519],
+        );
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                let mut own = offer.clone();
+                own.resumption = rustls::client::Resumption::in_memory_sessions(8);
+                Arc::new(own)
             })
-            .await;
-
-            let order: Vec<_> = (0..CLIENTS)
-                .map(|turn| &clients[turn * STRIDE % CLIENTS])
-                .collect();
-            let mut full = 0;
-            for some in order.chunks(AT_ONCE) {
-                let got = some.iter().map(|client| came(running.address, client));
-                for (kind, got) in futures_util::future::join_all(got).await {
-                    full += usize::from(kind != HandshakeKind::Resumed);
-                    assert_eq!(got, tickets, "{version:?}: tickets of a return");
-                }
+            .collect();
+        for some in clients.chunks(AT_ONCE) {
+            let got = some.iter().map(|client| came(running.address, client));
+            for got in futures_util::future::join_all(got).await {
+                assert_eq!(got, (HandshakeKind::Full, tickets), "first");
             }
-            assert_eq!(full, 0, "{version:?}: full handshakes of {CLIENTS} returns");
         }
+
+        // a new certificate is picked up between the two visits
+        let before = peer_certificate(running.address, &authority.pem).await;
+        let (cert, key) = leaf(&authority);
+        files.write(&cert, &key);
+        until("the loop waits", || running.waiter.waits() > 0).await;
+        running.waiter.tick();
+        let renewed = der_of(&cert);
+        assert_ne!(before, renewed);
+        within_test_timeout("the new certificate is served", async {
+            while peer_certificate(running.address, &authority.pem).await != renewed {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        let order: Vec<_> = (0..CLIENTS)
+            .map(|turn| &clients[turn.saturating_mul(STRIDE) % CLIENTS])
+            .collect();
+        let mut full = 0_usize;
+        for some in order.chunks(AT_ONCE) {
+            let got = some.iter().map(|client| came(running.address, client));
+            for (kind, got) in futures_util::future::join_all(got).await {
+                full = full.saturating_add(usize::from(kind != HandshakeKind::Resumed));
+                assert_eq!(got, tickets, "tickets of a return");
+            }
+        }
+        assert_eq!(full, 0, "full handshakes of {CLIENTS} returns");
         running.stop().await;
     }
 }

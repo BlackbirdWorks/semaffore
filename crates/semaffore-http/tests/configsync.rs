@@ -4,166 +4,115 @@
 //! the date 1000 (unix seconds); each row is the query, whether it names a configuration, and whether it is behind.
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_http::Target;
 
-const ROWS: &[(&str, bool, bool)] = &[
-    ("", false, false),
-    ("a=1&b=2", false, false),
-    ("flagConfigEtag=abc", true, false),
-    ("flagConfigEtag=def", true, true),
-    (
-        "flagConfigEtag=abc&flagConfigLastModified=2000",
-        true,
-        false,
-    ),
-    ("flagConfigLastModified=1001", true, true),
-    ("flagConfigLastModified=1000", true, false),
-    ("flagConfigLastModified=5", true, false),
-    ("flagConfigLastModified=1970-01-01T00:20:01Z", true, true),
-    ("flagConfigLastModified=1970-01-01T00:00:01Z", true, false),
-    ("flagConfigLastModified=-5", false, false),
-    ("flagConfigLastModified=yesterday", false, false),
-    ("flagConfigEtag=", false, false),
-    ("flagConfigEtag=%ff", true, true),
-    ("flagConfigEtag=%e2%82", true, true),
-    ("flagConfigEtag=a%20b", true, true),
-    ("flagConfigEtag=a+b", true, true),
-    ("flagConfigEtag=%zz", false, false),
-    ("flagConfigEtag=%4", false, false),
-    ("flagConfigEtag", false, false),
-    ("flagConfigEtag=abc&flagConfigEtag=def", true, false),
-    ("flagConfigEtag=&flagConfigEtag=def", false, false),
-    ("flagConfigEtag=def;x=1", false, false),
-    ("%66lagConfigEtag=def", true, true),
-    ("%66lagConfigEtag=abc", true, false),
-    ("flagConfigLastModified=1970-01-01T0:20:01Z", true, true),
-    ("flagConfigLastModified=1970-01-01T0:00:01Z", true, false),
-    ("flagConfigEtag=def&x=1;y", true, true),
-    ("flagConfigLastModified=1970-01-01T00:20:60Z", false, false),
-    ("flagConfigLastModified=1970-01-01T00:20:01z", false, false),
-    ("flagConfigLastModified=1970-01-01t00:20:01Z", false, false),
-    (
-        "flagConfigLastModified=1970-01-01%2000:20:01Z",
-        false,
-        false,
-    ),
-    ("flagConfigLastModified=1970-01-01T00:20:01", false, false),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01+01",
-        false,
-        false,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B0100",
-        false,
-        false,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B01:00",
-        true,
-        false,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T01:20:01%2B01:00",
-        true,
-        true,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01-00:00",
-        true,
-        true,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B24:00",
-        true,
-        false,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B25:00",
-        false,
-        false,
-    ),
-    ("flagConfigLastModified=1970-01-01T00:20:01.5Z", true, true),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:00.999Z",
-        true,
-        true,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:16:40.000Z",
-        true,
-        false,
-    ),
-    ("flagConfigLastModified=1970-01-01T00:20:01,5Z", true, true),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01.1234567890123Z",
-        true,
-        true,
-    ),
-    ("flagConfigLastModified=1970-01-01T00:20:01.Z", false, false),
-    ("flagConfigLastModified=19700101T002001Z", false, false),
-    ("flagConfigLastModified=2999-01-01T00:00:00Z", true, true),
-    ("flagConfigLastModified=0001-01-01T00:00:00Z", true, false),
-    ("flagConfigLastModified=999-01-01T00:00:00Z", false, false),
-    ("flagConfigLastModified=1970-02-30T00:00:00Z", false, false),
-    ("flagConfigLastModified=2024-02-29T00:00:00Z", true, true),
-    ("flagConfigLastModified=2023-02-29T00:00:00Z", false, false),
-    ("flagConfigLastModified=1970-13-01T00:00:00Z", false, false),
-    ("flagConfigLastModified=1970-01-01T24:00:00Z", false, false),
-    ("flagConfigLastModified=1970-01-01T00:60:00Z", false, false),
-    ("flagConfigLastModified=1970-01-01T00:20:01Zx", false, false),
-    (
-        "flagConfigLastModified=%201970-01-01T00:20:01Z",
-        false,
-        false,
-    ),
-    ("flagConfigLastModified=99999999999", true, true),
-    ("flagConfigLastModified=99999999999999999999", false, false),
-    ("flagConfigLastModified=+1001", false, false),
-    ("flagConfigLastModified=0x3e9", false, false),
-    ("flagConfigLastModified=1_001", false, false),
-    ("flagConfigLastModified=%201001", false, false),
-    ("flagConfigLastModified=1001%20", false, false),
-    ("flagConfigLastModified=1001.5", false, false),
-    ("flagConfigLastModified=", false, false),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B01:60",
-        true,
-        false,
-    ),
-    (
-        "flagConfigLastModified=1970-01-01T00:20:01%2B01:61",
-        false,
-        false,
-    ),
-    ("flagConfigetag=def", false, false),
-    ("FlagConfigEtag=def", false, false),
-    ("flagConfig%45tag=def", true, true),
-    ("flagConfigEtag=def&flagConfigLastModified=bad", true, true),
-    ("flagConfigLastModified=1001&flagConfigEtag=", true, true),
-    (
-        "flagConfigLastModified=1001&flagConfigLastModified=5",
-        true,
-        true,
-    ),
-    (
-        "flagConfigLastModified=5&flagConfigLastModified=1001",
-        true,
-        false,
-    ),
-    ("flagConfigLastModified=1969-12-31T23:59:59Z", true, false),
-    ("flagConfigLastModified=2262-04-12T00:00:00Z", true, true),
-    ("flagConfigLastModified=9999-12-31T23:59:59Z", true, true),
-];
+/// Each row is a case of its own; `ROWS` lists their names, so that the table cannot shrink unseen.
+macro_rules! rows {
+    ($($name:ident: ($query:expr, $row_named:expr, $row_behind:expr),)*) => {
+        const ROWS: &[&str] = &[$(stringify!($name)),*];
+
+        #[rstest]
+        $(#[case::$name($query, $row_named, $row_behind)])*
+        fn queries_name_and_are_behind_as_the_go_relay_reads_them(
+            #[case] query: &str,
+            #[case] named: bool,
+            #[case] behind: bool,
+        ) {
+            let served = Timestamp::from_second(1000).unwrap();
+            let target = Target::from_query(query);
+            assert_eq!(target.is_some(), named);
+            assert_eq!(
+                target.is_some_and(|t| t.behind("abc", Some(served))),
+                behind
+            );
+        }
+    };
+}
+
+rows! {
+    no_query: ("", false, false),
+    a_1_and_b_2: ("a=1&b=2", false, false),
+    etag_abc: ("flagConfigEtag=abc", true, false),
+    etag_def: ("flagConfigEtag=def", true, true),
+    etag_abc_and_date_2000: ("flagConfigEtag=abc&flagConfigLastModified=2000", true, false),
+    date_1001: ("flagConfigLastModified=1001", true, true),
+    date_1000: ("flagConfigLastModified=1000", true, false),
+    date_5: ("flagConfigLastModified=5", true, false),
+    date_t002001z: ("flagConfigLastModified=1970-01-01T00:20:01Z", true, true),
+    date_t000001z: ("flagConfigLastModified=1970-01-01T00:00:01Z", true, false),
+    date_minus_5: ("flagConfigLastModified=-5", false, false),
+    date_yesterday: ("flagConfigLastModified=yesterday", false, false),
+    etag_empty: ("flagConfigEtag=", false, false),
+    etag_pct_ff: ("flagConfigEtag=%ff", true, true),
+    etag_pct_e2_pct_82: ("flagConfigEtag=%e2%82", true, true),
+    etag_a_space_b: ("flagConfigEtag=a%20b", true, true),
+    etag_a_plus_b: ("flagConfigEtag=a+b", true, true),
+    etag_pct_zz: ("flagConfigEtag=%zz", false, false),
+    etag_pct_4: ("flagConfigEtag=%4", false, false),
+    etag: ("flagConfigEtag", false, false),
+    etag_abc_and_etag_def: ("flagConfigEtag=abc&flagConfigEtag=def", true, false),
+    etag_and_etag_def: ("flagConfigEtag=&flagConfigEtag=def", false, false),
+    etag_def_semi_x_1: ("flagConfigEtag=def;x=1", false, false),
+    escaped_f_etag_def: ("%66lagConfigEtag=def", true, true),
+    escaped_f_etag_abc: ("%66lagConfigEtag=abc", true, false),
+    date_t02001z: ("flagConfigLastModified=1970-01-01T0:20:01Z", true, true),
+    date_t00001z: ("flagConfigLastModified=1970-01-01T0:00:01Z", true, false),
+    etag_def_and_x_1_semi_y: ("flagConfigEtag=def&x=1;y", true, true),
+    date_t002060z: ("flagConfigLastModified=1970-01-01T00:20:60Z", false, false),
+    date_t002001_lower_z: ("flagConfigLastModified=1970-01-01T00:20:01z", false, false),
+    date_lower_t002001z: ("flagConfigLastModified=1970-01-01t00:20:01Z", false, false),
+    date_space_002001z: ("flagConfigLastModified=1970-01-01%2000:20:01Z", false, false),
+    date_t002001: ("flagConfigLastModified=1970-01-01T00:20:01", false, false),
+    date_t002001_plus_01: ("flagConfigLastModified=1970-01-01T00:20:01+01", false, false),
+    date_t002001_plus_0100_no_colon: ("flagConfigLastModified=1970-01-01T00:20:01%2B0100", false, false),
+    date_t002001_plus_01_colon_00: ("flagConfigLastModified=1970-01-01T00:20:01%2B01:00", true, false),
+    date_t012001_plus_0100: ("flagConfigLastModified=1970-01-01T01:20:01%2B01:00", true, true),
+    date_t002001_minus_0000: ("flagConfigLastModified=1970-01-01T00:20:01-00:00", true, true),
+    date_t002001_plus_2400: ("flagConfigLastModified=1970-01-01T00:20:01%2B24:00", true, false),
+    date_t002001_plus_2500: ("flagConfigLastModified=1970-01-01T00:20:01%2B25:00", false, false),
+    date_t002001_dot_5z: ("flagConfigLastModified=1970-01-01T00:20:01.5Z", true, true),
+    date_t002000_dot_999z: ("flagConfigLastModified=1970-01-01T00:20:00.999Z", true, true),
+    date_t001640_dot_000z: ("flagConfigLastModified=1970-01-01T00:16:40.000Z", true, false),
+    date_t002001_comma_5z: ("flagConfigLastModified=1970-01-01T00:20:01,5Z", true, true),
+    date_t002001_dot_1234567890123z: ("flagConfigLastModified=1970-01-01T00:20:01.1234567890123Z", true, true),
+    date_t002001_dot_z: ("flagConfigLastModified=1970-01-01T00:20:01.Z", false, false),
+    date_basic_form: ("flagConfigLastModified=19700101T002001Z", false, false),
+    date_2999_minus_01_minus_01t000000z: ("flagConfigLastModified=2999-01-01T00:00:00Z", true, true),
+    date_0001_minus_01_minus_01t000000z: ("flagConfigLastModified=0001-01-01T00:00:00Z", true, false),
+    date_999_minus_01_minus_01t000000z: ("flagConfigLastModified=999-01-01T00:00:00Z", false, false),
+    date_1970_minus_02_minus_30t000000z: ("flagConfigLastModified=1970-02-30T00:00:00Z", false, false),
+    date_2024_minus_02_minus_29t000000z: ("flagConfigLastModified=2024-02-29T00:00:00Z", true, true),
+    date_2023_minus_02_minus_29t000000z: ("flagConfigLastModified=2023-02-29T00:00:00Z", false, false),
+    date_1970_minus_13_minus_01t000000z: ("flagConfigLastModified=1970-13-01T00:00:00Z", false, false),
+    date_t240000z: ("flagConfigLastModified=1970-01-01T24:00:00Z", false, false),
+    date_t006000z: ("flagConfigLastModified=1970-01-01T00:60:00Z", false, false),
+    date_t002001zx: ("flagConfigLastModified=1970-01-01T00:20:01Zx", false, false),
+    date_space_t002001z: ("flagConfigLastModified=%201970-01-01T00:20:01Z", false, false),
+    date_99999999999: ("flagConfigLastModified=99999999999", true, true),
+    date_99999999999999999999: ("flagConfigLastModified=99999999999999999999", false, false),
+    date_plus_1001: ("flagConfigLastModified=+1001", false, false),
+    date_0x3e9: ("flagConfigLastModified=0x3e9", false, false),
+    date_1_001: ("flagConfigLastModified=1_001", false, false),
+    date_space_1001: ("flagConfigLastModified=%201001", false, false),
+    date_1001_space: ("flagConfigLastModified=1001%20", false, false),
+    date_1001_dot_5: ("flagConfigLastModified=1001.5", false, false),
+    date_empty: ("flagConfigLastModified=", false, false),
+    date_t002001_plus_0160: ("flagConfigLastModified=1970-01-01T00:20:01%2B01:60", true, false),
+    date_t002001_plus_0161: ("flagConfigLastModified=1970-01-01T00:20:01%2B01:61", false, false),
+    lower_e_etag_def: ("flagConfigetag=def", false, false),
+    capital_f_etag_def: ("FlagConfigEtag=def", false, false),
+    escaped_e_tag_def: ("flagConfig%45tag=def", true, true),
+    etag_def_and_date_bad: ("flagConfigEtag=def&flagConfigLastModified=bad", true, true),
+    date_1001_and_etag_empty: ("flagConfigLastModified=1001&flagConfigEtag=", true, true),
+    date_1001_and_date_5: ("flagConfigLastModified=1001&flagConfigLastModified=5", true, true),
+    date_5_and_date_1001: ("flagConfigLastModified=5&flagConfigLastModified=1001", true, false),
+    date_1969_minus_12_minus_31t235959z: ("flagConfigLastModified=1969-12-31T23:59:59Z", true, false),
+    date_2262_minus_04_minus_12t000000z: ("flagConfigLastModified=2262-04-12T00:00:00Z", true, true),
+    date_9999_minus_12_minus_31t235959z: ("flagConfigLastModified=9999-12-31T23:59:59Z", true, true),
+}
 
 #[test]
-fn queries_name_and_are_behind_as_the_go_relay_reads_them() {
-    let served = Timestamp::from_second(1000).unwrap();
-    for (query, named, behind) in ROWS {
-        let target = Target::from_query(query);
-        assert_eq!(target.is_some(), *named, "named: {query}");
-        let got = target.is_some_and(|t| t.behind("abc", Some(served)));
-        assert_eq!(got, *behind, "behind: {query}");
-    }
-    assert!(ROWS.len() >= 60);
+fn the_table_keeps_its_rows() {
+    assert_eq!(ROWS.len(), 79);
 }

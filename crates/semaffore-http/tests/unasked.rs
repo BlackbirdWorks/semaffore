@@ -12,6 +12,7 @@ mod rows {
     use axum::Router;
     use axum::routing::get;
     use jiff::Timestamp;
+    use rstest::rstest;
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
     use semaffore_http::{
@@ -153,67 +154,65 @@ mod rows {
         drop(read.await);
     }
 
+    /// The limits are `prefaceTimeout` and `firstSettingsTimeout` of the Go `http2` server.
+    #[rstest]
+    #[case::nothing_sent(b"", semaffore_http::READ_HEADER_TIMEOUT)]
+    #[case::half_a_preface(b"PRI * HTTP", semaffore_http::READ_HEADER_TIMEOUT)]
+    #[case::preface_without_settings(PREFACE, Duration::from_secs(2))]
     #[tokio::test]
-    async fn a_connection_that_does_not_open_h2_is_closed_as_go_closes_it() {
-        let half = PREFACE.get(..10).expect("a half");
-        let header = semaffore_http::READ_HEADER_TIMEOUT;
-        // `prefaceTimeout` and `firstSettingsTimeout` of the Go `http2` server
-        let cases: [(&str, &[u8], Duration); 3] = [
-            ("nothing sent", b"", header),
-            ("half a preface", half, header),
-            ("preface without SETTINGS", PREFACE, Duration::from_secs(2)),
-        ];
+    async fn a_connection_that_does_not_open_h2_is_closed_as_go_closes_it(
+        #[case] sent: &[u8],
+        #[case] limit: Duration,
+        #[values(true, false)] tls: bool,
+    ) {
         tokio::time::pause();
-        for tls in [true, false] {
-            for (name, sent, limit) in cases {
-                // all the client does takes no time: what is seen as held is what a timer of the relay measured
-                let clock = hold_clock();
-                let relay = start(tls).await;
-                let begun = Instant::now();
-                // the sender stays outside, so a guard that falls releases the clock as the test unwinds
-                let mut client = within_test_timeout("the connection is set up", async {
-                    let mut client = relay.connect().await;
-                    client.write_all(sent).await.expect("send");
-                    client.flush().await.expect("flush");
-                    client
-                })
-                .await;
-                drop(clock);
-                closed(&mut client).await;
-                let held = begun.elapsed();
-                assert!(
-                    held >= limit && held < limit + SECOND,
-                    "{name}, tls {tls}: held {held:?}"
-                );
-            }
-        }
+        // all the client does takes no time: what is seen as held is what a timer of the relay measured
+        let clock = hold_clock();
+        let relay = start(tls).await;
+        let begun = Instant::now();
+        // the sender stays outside, so a guard that falls releases the clock as the test unwinds
+        let mut client = within_test_timeout("the connection is set up", async {
+            let mut client = relay.connect().await;
+            client.write_all(sent).await.expect("send");
+            client.flush().await.expect("flush");
+            client
+        })
+        .await;
+        drop(clock);
+        closed(&mut client).await;
+        let held = begun.elapsed();
+        assert!(
+            held >= limit && held < limit.saturating_add(SECOND),
+            "held {held:?}"
+        );
     }
 
+    #[rstest]
     #[tokio::test]
-    async fn a_client_that_opens_h2_is_not_cut_at_the_header_limit() {
-        for tls in [true, false] {
-            let relay = start(tls).await;
-            let io = relay.connect().await;
-            let (mut client, connection) = h2::client::handshake(io).await.expect("h2");
-            let driven = tokio::spawn(connection);
-            // opened and not yet asked, past the header limit
+    async fn a_client_that_opens_h2_is_not_cut_at_the_header_limit(
+        #[values(true, false)] tls: bool,
+    ) {
+        let relay = start(tls).await;
+        let io = relay.connect().await;
+        let (mut client, connection) = h2::client::handshake(io).await.expect("h2");
+        let driven = tokio::spawn(connection);
+        // opened and not yet asked, past the header limit
+        tokio::time::pause();
+        tokio::time::sleep(semaffore_http::READ_HEADER_TIMEOUT.saturating_add(SECOND)).await;
+        tokio::time::resume();
+        for round in 0..2 {
+            let request = axum::http::Request::get("https://localhost/ping")
+                .body(())
+                .expect("request");
+            client = client.ready().await.expect("ready");
+            let (response, _) = client.send_request(request, true).expect("send");
+            let response = response.await.expect("answer");
+            assert_eq!(response.status(), 200, "round {round}");
             tokio::time::pause();
-            tokio::time::sleep(semaffore_http::READ_HEADER_TIMEOUT + SECOND).await;
+            tokio::time::sleep(semaffore_http::READ_HEADER_TIMEOUT.saturating_add(SECOND)).await;
             tokio::time::resume();
-            for round in 0..2 {
-                let request = axum::http::Request::get("https://localhost/ping")
-                    .body(())
-                    .expect("request");
-                client = client.ready().await.expect("ready");
-                let (response, _) = client.send_request(request, true).expect("send");
-                let response = response.await.expect("answer");
-                assert_eq!(response.status(), 200, "round {round}, tls {tls}");
-                tokio::time::pause();
-                tokio::time::sleep(semaffore_http::READ_HEADER_TIMEOUT + SECOND).await;
-                tokio::time::resume();
-            }
-            driven.abort();
         }
+        driven.abort();
     }
 
     #[tokio::test]

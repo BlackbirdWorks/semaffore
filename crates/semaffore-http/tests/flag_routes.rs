@@ -4,6 +4,9 @@
 
 #![cfg(test)]
 
+pub mod common;
+
+use common::app_state;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future as _, poll_fn};
@@ -18,15 +21,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
-    SegmentsHandle, ShownEnrichment, Snapshot, Status, Store, SystemTicker,
+    SegmentsHandle, ShownEnrichment, Snapshot, Store, SystemTicker,
 };
 use semaffore_eval::Queries;
 use semaffore_http::decode_flag_list;
 use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};
-use semaffore_testhelpers::{FixedClock, MemoryStore, segments_file};
+use semaffore_testhelpers::{MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
@@ -98,11 +102,9 @@ impl Relay {
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
         Self {
-            state: AppState {
+            state: app_state(
                 registry,
-                status: Arc::new(Status::new()),
-                clock: Arc::new(FixedClock::epoch()),
-                settings: Arc::new(Settings {
+                Settings {
                     in_process: in_process.map(|enrichment| {
                         Arc::new(InProcess {
                             enrichment,
@@ -110,8 +112,8 @@ impl Relay {
                         })
                     }),
                     ..Settings::default()
-                }),
-            },
+                },
+            ),
         }
     }
 
@@ -189,67 +191,48 @@ impl Answer {
     }
 }
 
+#[rstest]
+#[case::flag_change(FLAG_CHANGE, "", CHANGE, CHANGE_TAG)]
+#[case::every_flag(FLAG_CONFIGURATION, "{}", ALL, ALL_TAG)]
+#[case::the_listed_flags(FLAG_CONFIGURATION, SOME_LIST, SOME, SOME_TAG)]
 #[tokio::test]
-async fn the_answers_are_the_bytes_of_semaphore() {
-    struct Case {
-        name: &'static str,
-        path: &'static str,
-        list: &'static str,
-        want: &'static str,
-        tag: &'static str,
-    }
+async fn the_answers_are_the_bytes_of_semaphore(
+    #[case] path: &str,
+    #[case] list: &str,
+    #[case] body: &str,
+    #[case] tag: &str,
+    #[values(
+        (None, StatusCode::OK),
+        (Some("\"other\""), StatusCode::OK),
+        (Some("TAG"), StatusCode::NOT_MODIFIED),
+        (Some("W/TAG"), StatusCode::NOT_MODIFIED),
+        (Some("*"), StatusCode::NOT_MODIFIED)
+    )]
+    held: (Option<&str>, StatusCode),
+) {
+    let (sent, status) = held;
+    let sent = sent.map(|sent| sent.replace("TAG", tag));
     let relay = Relay::on(FLAGS);
-    let cases = [
-        Case {
-            name: "flag change",
-            path: FLAG_CHANGE,
-            list: "",
-            want: CHANGE,
-            tag: CHANGE_TAG,
-        },
-        Case {
-            name: "every flag",
-            path: FLAG_CONFIGURATION,
-            list: "{}",
-            want: ALL,
-            tag: ALL_TAG,
-        },
-        Case {
-            name: "the listed flags",
-            path: FLAG_CONFIGURATION,
-            list: SOME_LIST,
-            want: SOME,
-            tag: SOME_TAG,
-        },
-    ];
-    for case in &cases {
-        let weak = format!("W/{}", case.tag);
-        for (sent, status) in [
-            (None, StatusCode::OK),
-            (Some("\"other\""), StatusCode::OK),
-            (Some(case.tag), StatusCode::NOT_MODIFIED),
-            (Some(weak.as_str()), StatusCode::NOT_MODIFIED),
-            (Some("*"), StatusCode::NOT_MODIFIED),
-        ] {
-            let name = format!("{} If-None-Match {sent:?}", case.name);
-            let got = if case.path == FLAG_CHANGE {
-                relay.ask(Method::GET, case.path, sent).await
-            } else {
-                relay.configuration(case.list, sent).await
-            };
-            let fresh = status == StatusCode::OK;
-            assert_eq!(got.status, status, "{name}");
-            assert_eq!(got.header(header::ETAG), case.tag, "{name}");
-            assert_eq!(got.body, if fresh { case.want } else { "" }, "{name}");
-            let kind = if fresh { "application/json" } else { "" };
-            assert_eq!(got.header(header::CONTENT_TYPE), kind, "{name}");
-            assert_eq!(
-                got.header(header::CACHE_CONTROL),
-                "private, no-store",
-                "{name}"
-            );
-        }
-    }
+    let got = if path == FLAG_CHANGE {
+        relay.ask(Method::GET, path, sent.as_deref()).await
+    } else {
+        relay.configuration(list, sent.as_deref()).await
+    };
+    let (body, kind) = if status == StatusCode::OK {
+        (body, "application/json")
+    } else {
+        ("", "")
+    };
+    assert_eq!(
+        (
+            got.status,
+            got.header(header::ETAG),
+            got.body.as_str(),
+            got.header(header::CONTENT_TYPE),
+            got.header(header::CACHE_CONTROL),
+        ),
+        (status, tag, body, kind, "private, no-store")
+    );
 }
 
 /// `flagruntime/change.json`: one flag uses a segment of the file, the other one a segment that nothing defines.
@@ -279,56 +262,36 @@ async fn the_hash_of_a_flag_follows_its_segments() {
     assert_ne!(more["hash"], first["hash"]);
 }
 
+const NOT_FOUND: &str = "{\"message\":\"Not Found\"}\n";
+
+/// A keyed relay of `PLAIN` with the in-process routes on or off.
+fn plain(on: bool) -> Relay {
+    Relay::new(set_of(PLAIN, None, true), on.then(ShownEnrichment::default))
+}
+
+#[rstest]
+#[case::configuration(true, Method::POST, FLAG_CONFIGURATION, StatusCode::OK)]
+#[case::configuration_off(false, Method::POST, FLAG_CONFIGURATION, StatusCode::NOT_FOUND)]
+#[case::configuration_get(true, Method::GET, FLAG_CONFIGURATION, StatusCode::NOT_FOUND)]
+#[case::configuration_off_get(false, Method::GET, FLAG_CONFIGURATION, StatusCode::NOT_FOUND)]
+#[case::change(true, Method::GET, FLAG_CHANGE, StatusCode::OK)]
+#[case::change_off(false, Method::GET, FLAG_CHANGE, StatusCode::NOT_FOUND)]
+#[case::change_post(true, Method::POST, FLAG_CHANGE, StatusCode::NOT_FOUND)]
 #[tokio::test]
-async fn the_routes_are_there_for_their_methods_only() {
-    let off = Relay::new(set_of(PLAIN, None, true), None);
-    let on = Relay::on(PLAIN);
-    let not_found = "{\"message\":\"Not Found\"}\n";
-    for (name, relay, method, path, status) in [
-        ("on", &on, Method::POST, FLAG_CONFIGURATION, StatusCode::OK),
-        (
-            "off",
-            &off,
-            Method::POST,
-            FLAG_CONFIGURATION,
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "on, get",
-            &on,
-            Method::GET,
-            FLAG_CONFIGURATION,
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "off, get",
-            &off,
-            Method::GET,
-            FLAG_CONFIGURATION,
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "off, change",
-            &off,
-            Method::GET,
-            FLAG_CHANGE,
-            StatusCode::NOT_FOUND,
-        ),
-        ("on, change", &on, Method::GET, FLAG_CHANGE, StatusCode::OK),
-        (
-            "change, post",
-            &on,
-            Method::POST,
-            FLAG_CHANGE,
-            StatusCode::NOT_FOUND,
-        ),
-    ] {
-        let got = relay.ask(method, path, None).await;
-        assert_eq!(got.status, status, "{name}");
-        if status == StatusCode::NOT_FOUND {
-            assert_eq!(got.body, not_found, "{name}");
-        }
-    }
+async fn the_routes_are_there_for_their_methods_only(
+    #[case] on: bool,
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] status: StatusCode,
+) {
+    let got = plain(on).ask(method, path, None).await;
+    assert_eq!(got.status, status);
+    assert_eq!(got.body == NOT_FOUND, status == StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn head_of_flag_change_answers_as_get_without_a_body() {
+    let on = plain(true);
     let head = on.ask(Method::HEAD, FLAG_CHANGE, None).await;
     let get = on.ask(Method::GET, FLAG_CHANGE, None).await;
     assert_eq!((head.status, head.body.as_str()), (StatusCode::OK, ""));
@@ -338,139 +301,106 @@ async fn the_routes_are_there_for_their_methods_only() {
     assert_eq!(known.status, StatusCode::NOT_MODIFIED);
 }
 
+const UNAUTHORIZED: &str = "{\"message\":\"Unauthorized\"}\n";
+const NO_KEY: &str = "{\"message\":\"missing value in request header\"}\n";
+
+#[rstest]
+#[case::keyed_no_key(true, None, Some(NO_KEY))]
+#[case::keyed_wrong_key(true, Some(WRONG), Some(UNAUTHORIZED))]
+#[case::public_no_key(false, None, None)]
+#[case::public_wrong_key(false, Some(WRONG), Some(UNAUTHORIZED))]
 #[tokio::test]
-async fn both_routes_ask_for_the_key_of_the_flag_set() {
-    let keyed = Relay::on(PLAIN);
-    let public = Relay::new(set_of(PLAIN, None, false), Some(ShownEnrichment::default()));
-    let wrong = decoded(WRONG);
-    for (name, relay, credential, status) in [
-        ("keyed, no key", &keyed, None, StatusCode::UNAUTHORIZED),
-        (
-            "keyed, wrong key",
-            &keyed,
-            Some(&wrong),
-            StatusCode::UNAUTHORIZED,
+async fn both_routes_ask_for_the_key_of_the_flag_set(
+    #[case] keyed: bool,
+    #[case] credential: Option<&str>,
+    #[case] refusal: Option<&str>,
+    #[values((Method::GET, FLAG_CHANGE), (Method::POST, FLAG_CONFIGURATION))] route: (Method, &str),
+) {
+    let relay = Relay::new(set_of(PLAIN, None, keyed), Some(ShownEnrichment::default()));
+    let mut request = Request::builder().method(route.0).uri(route.1);
+    if let Some(key) = credential {
+        request = request.header("x-api-key", decoded(key));
+    }
+    let got = relay
+        .send(request.body(Body::empty()).expect("request"))
+        .await;
+    match refusal {
+        Some(body) => assert_eq!(
+            (got.status, got.body.as_str()),
+            (StatusCode::UNAUTHORIZED, body)
         ),
-        ("public, no key", &public, None, StatusCode::OK),
-        (
-            "public, wrong key",
-            &public,
-            Some(&wrong),
-            StatusCode::UNAUTHORIZED,
-        ),
-    ] {
-        for (method, path) in [
-            (Method::GET, FLAG_CHANGE),
-            (Method::POST, FLAG_CONFIGURATION),
-        ] {
-            let mut request = Request::builder().method(method).uri(path);
-            if let Some(key) = credential {
-                request = request.header("x-api-key", key);
-            }
-            let got = relay
-                .send(request.body(Body::empty()).expect("request"))
-                .await;
-            assert_eq!(got.status, status, "{name} {path}");
-            let want = if credential.is_some() {
-                "{\"message\":\"Unauthorized\"}\n"
-            } else {
-                "{\"message\":\"missing value in request header\"}\n"
-            };
-            if status == StatusCode::UNAUTHORIZED {
-                assert_eq!(got.body, want, "{name} {path}");
-            }
-        }
+        None => assert_eq!(got.status, StatusCode::OK),
     }
 }
 
 /// Every keyed route that the in-process providers call is checked before it is routed: a refused request never reaches
 /// the service behind the check.
+#[rstest]
+#[case::change(true, Method::GET, FLAG_CHANGE, true)]
+#[case::change_head(true, Method::HEAD, FLAG_CHANGE, true)]
+#[case::change_route_off(false, Method::GET, FLAG_CHANGE, false)]
+#[case::configuration(true, Method::POST, FLAG_CONFIGURATION, true)]
+#[case::configuration_off(false, Method::POST, FLAG_CONFIGURATION, false)]
+#[case::no_such_method_of_change(true, Method::POST, FLAG_CHANGE, false)]
+#[case::no_such_method_of_configuration(true, Method::GET, FLAG_CONFIGURATION, false)]
 #[tokio::test]
-async fn a_wrong_key_is_refused_before_routing() {
-    let on = Relay::on(PLAIN);
-    let off = Relay::new(set_of(PLAIN, None, true), None);
-    let wrong = decoded(WRONG);
-    for (name, relay, method, path, ahead) in [
-        ("change", &on, Method::GET, FLAG_CHANGE, true),
-        ("change, head", &on, Method::HEAD, FLAG_CHANGE, true),
-        ("change, route off", &off, Method::GET, FLAG_CHANGE, false),
-        ("configuration", &on, Method::POST, FLAG_CONFIGURATION, true),
-        (
-            "configuration off",
-            &off,
-            Method::POST,
-            FLAG_CONFIGURATION,
-            false,
-        ),
-        (
-            "no such method of change",
-            &on,
-            Method::POST,
-            FLAG_CHANGE,
-            false,
-        ),
-        (
-            "no such method of configuration",
-            &on,
-            Method::GET,
-            FLAG_CONFIGURATION,
-            false,
-        ),
-    ] {
-        let routed = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::clone(&routed);
-        let inner = tower::service_fn(move |_: Request<Body>| {
-            seen.fetch_add(1, Ordering::SeqCst);
-            std::future::ready(Ok::<_, Infallible>(Response::new(Body::empty())))
-        });
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("x-api-key", &wrong)
-            .body(Body::empty())
-            .expect("request");
-        let response = match MainService::keyed(inner, &relay.state)
-            .oneshot(request)
-            .await
-        {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let want = if ahead {
-            (StatusCode::UNAUTHORIZED, 0)
-        } else {
-            (StatusCode::OK, 1)
-        };
-        assert_eq!(
-            (response.status(), routed.load(Ordering::SeqCst)),
-            want,
-            "{name}"
-        );
-    }
+async fn a_wrong_key_is_refused_before_routing(
+    #[case] on: bool,
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] ahead: bool,
+) {
+    let relay = plain(on);
+    let routed = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&routed);
+    let inner = tower::service_fn(move |_: Request<Body>| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok::<_, Infallible>(Response::new(Body::empty())))
+    });
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("x-api-key", decoded(WRONG))
+        .body(Body::empty())
+        .expect("request");
+    let response = match MainService::keyed(inner, &relay.state)
+        .oneshot(request)
+        .await
+    {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let want = if ahead {
+        (StatusCode::UNAUTHORIZED, 0)
+    } else {
+        (StatusCode::OK, 1)
+    };
+    assert_eq!((response.status(), routed.load(Ordering::SeqCst)), want);
 }
 
 /// The key is looked up again after the body (semaphore does so): the body of this request takes the key away while it
 /// is read.
+#[rstest]
+#[case::the_key_stays(true, StatusCode::OK)]
+#[case::the_key_is_gone(false, StatusCode::UNAUTHORIZED)]
 #[tokio::test]
-async fn a_key_removed_while_the_body_arrives_is_refused() {
-    for (name, keyed_after, status) in [
-        ("the key stays", true, StatusCode::OK),
-        ("the key is gone", false, StatusCode::UNAUTHORIZED),
-    ] {
-        let relay = Relay::on(PLAIN);
-        let registry = Arc::clone(&relay.state.registry);
-        let reloaded = Snapshot::new(vec![set_of(PLAIN, None, keyed_after)]);
-        let body = Body::from_stream(futures_util::stream::once(async move {
-            registry.store(reloaded);
-            Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
-        }));
-        let request = Request::post(FLAG_CONFIGURATION)
-            .header("x-api-key", key())
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .expect("request");
-        assert_eq!(relay.send(request).await.status, status, "{name}");
-    }
+async fn a_key_removed_while_the_body_arrives_is_refused(
+    #[case] keyed_after: bool,
+    #[case] status: StatusCode,
+) {
+    let relay = Relay::on(PLAIN);
+    let registry = Arc::clone(&relay.state.registry);
+    let reloaded = Snapshot::new(vec![set_of(PLAIN, None, keyed_after)]);
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        registry.store(reloaded);
+        Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+    }));
+    let request = Request::post(FLAG_CONFIGURATION)
+        .header("x-api-key", key())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .expect("request");
+    assert_eq!(relay.send(request).await.status, status);
 }
 
 /// The key check after the body borrows the snapshot: nothing holds a count of it while the flag set is encoded.
@@ -502,129 +432,89 @@ fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
     });
 }
 
-/// A body: its name, its bytes and the list it holds, none for one that is refused.
-type Row<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
-
-/// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
-#[test]
-fn the_list_is_read_as_semaphore_reads_it() {
-    let deep = format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500));
-    let rows: &[Row<'_>] = &[
-        ("valid", br#"{"flags":["a","b"]}"#, Some(&["a", "b"])),
-        ("first upper", br#"{"Flags":["a","b"]}"#, Some(&["a", "b"])),
-        ("all upper", br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"])),
-        ("snake case", br#"{"fl_ags":["a","b"]}"#, Some(&["a", "b"])),
-        (
-            "duplicate member",
-            br#"{"flags":["a","b"],"flags":["c"]}"#,
-            Some(&["c"]),
-        ),
-        (
-            "duplicate, wrong case",
-            br#"{"flags":["a","b"],"FLAGS":["c"]}"#,
-            Some(&["c"]),
-        ),
-        (
-            "unknown member",
-            br#"{"flags":["a"],"x":{"y":[1]}}"#,
-            Some(&["a"]),
-        ),
-        ("null document", b"null", Some(&[])),
-        ("empty object", b"{}", Some(&[])),
-        ("null list", br#"{"flags":null}"#, Some(&[])),
-        ("empty list", br#"{"flags":[]}"#, Some(&[])),
-        (
-            "lone surrogate elsewhere",
-            br#"{"flags":["a"],"s":"\ud800A"}"#,
-            Some(&["a"]),
-        ),
-        (
-            "invalid UTF-8",
-            b"{\"flags\":[\"a\xff\"]}",
-            Some(&["a\u{fffd}"]),
-        ),
-        ("array document", b"[]", None),
-        ("number document", b"1", None),
-        ("empty input", b"", None),
-        ("trailing value", b"{} {}", None),
-        ("trailing garbage", b"{}x", None),
-        ("trailing comma", br#"{"flags":["a"],}"#, None),
-        ("text for a list", br#"{"flags":"a"}"#, None),
-        ("number for a list", br#"{"flags":3}"#, None),
-        ("object for a list", br#"{"flags":{}}"#, None),
-        ("number in the list", br#"{"flags":[1]}"#, None),
-        ("byte order mark", b"\xef\xbb\xbf{}", None),
-        ("deep nesting", deep.as_bytes(), None),
-    ];
-    for (name, body, want) in rows {
-        let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
-        assert_eq!(decode_flag_list(body).ok(), want, "{name}");
-    }
+fn deep() -> Vec<u8> {
+    format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500)).into_bytes()
 }
 
+/// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
+#[rstest]
+#[case::valid(br#"{"flags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::first_upper(br#"{"Flags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::all_upper(br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::snake_case(br#"{"fl_ags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::duplicate_member(br#"{"flags":["a","b"],"flags":["c"]}"#, Some(&["c"][..]))]
+#[case::duplicate_wrong_case(br#"{"flags":["a","b"],"FLAGS":["c"]}"#, Some(&["c"][..]))]
+#[case::unknown_member(br#"{"flags":["a"],"x":{"y":[1]}}"#, Some(&["a"][..]))]
+#[case::null_document(b"null", Some(&[][..]))]
+#[case::empty_object(b"{}", Some(&[][..]))]
+#[case::null_list(br#"{"flags":null}"#, Some(&[][..]))]
+#[case::empty_list(br#"{"flags":[]}"#, Some(&[][..]))]
+#[case::lone_surrogate_elsewhere(br#"{"flags":["a"],"s":"\ud800A"}"#, Some(&["a"][..]))]
+#[case::invalid_utf8(b"{\"flags\":[\"a\xff\"]}", Some(&["a\u{fffd}"][..]))]
+#[case::array_document(b"[]", None)]
+#[case::number_document(b"1", None)]
+#[case::empty_input(b"", None)]
+#[case::trailing_value(b"{} {}", None)]
+#[case::trailing_garbage(b"{}x", None)]
+#[case::trailing_comma(br#"{"flags":["a"],}"#, None)]
+#[case::text_for_a_list(br#"{"flags":"a"}"#, None)]
+#[case::number_for_a_list(br#"{"flags":3}"#, None)]
+#[case::object_for_a_list(br#"{"flags":{}}"#, None)]
+#[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
+#[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
+#[case::deep_nesting(&deep(), None)]
+fn the_list_is_read_as_semaphore_reads_it(
+    #[case] body: &[u8],
+    // the list the body holds; none for one that is refused
+    #[case] want: Option<&[&str]>,
+) {
+    let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(decode_flag_list(body).ok(), want);
+}
+
+const BAD: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=400, message=Bad Request\"}\n";
+const TYPE: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=415, message=Unsupported Media Type\"}\n";
+const LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
+const JSON: Option<&str> = Some("application/json");
+const BODY_LIMIT: usize = 1 << 20;
+
+/// An empty object of `size` bytes.
+fn padded(size: usize) -> String {
+    format!("{{}}{}", " ".repeat(size.saturating_sub(2)))
+}
+
+/// No wanted body stands for the whole configuration.
+#[rstest]
+#[case::wrong_type(JSON, r#"{"flags":3}"#.to_owned(), StatusCode::BAD_REQUEST, Some(BAD))]
+#[case::not_json(JSON, "{not json".to_owned(), StatusCode::BAD_REQUEST, Some(BAD))]
+#[case::no_content_type(None, "{}".to_owned(), StatusCode::BAD_REQUEST, Some(TYPE))]
+#[case::text(Some("text/plain"), "{}".to_owned(), StatusCode::BAD_REQUEST, Some(TYPE))]
+#[case::charset(Some("application/json; charset=utf-8"), "{}".to_owned(), StatusCode::OK, None)]
+#[case::empty_body(None, String::new(), StatusCode::OK, None)]
+#[case::at_the_limit(JSON, padded(BODY_LIMIT), StatusCode::OK, None)]
+#[case::over_the_limit(JSON, padded(BODY_LIMIT + 1), StatusCode::PAYLOAD_TOO_LARGE, Some(LARGE))]
+#[case::unknown_names_only(JSON, r#"{"flags":["nope"]}"#.to_owned(), StatusCode::OK, Some("{\"flags\":{}}\n"))]
 #[tokio::test]
-async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it() {
-    const BAD: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=400, message=Bad Request\"}\n";
-    const TYPE: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=415, message=Unsupported Media Type\"}\n";
-    const LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
-    const JSON: Option<&str> = Some("application/json");
-    let limit = 1 << 20;
-    let at_limit = format!("{{}}{}", " ".repeat(limit - 2));
-    let over = format!("{at_limit} ");
+async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
+    #[case] content_type: Option<&str>,
+    #[case] body: String,
+    #[case] status: StatusCode,
+    #[case] want: Option<&str>,
+) {
     let relay = Relay::on(PLAIN);
     let whole = relay.configuration("{}", None).await.body;
-    let rows: [(&str, Option<&str>, &str, StatusCode, &str); 9] = [
-        (
-            "wrong type",
-            JSON,
-            r#"{"flags":3}"#,
-            StatusCode::BAD_REQUEST,
-            BAD,
-        ),
-        ("not JSON", JSON, "{not json", StatusCode::BAD_REQUEST, BAD),
-        ("no content type", None, "{}", StatusCode::BAD_REQUEST, TYPE),
-        (
-            "text",
-            Some("text/plain"),
-            "{}",
-            StatusCode::BAD_REQUEST,
-            TYPE,
-        ),
-        (
-            "charset",
-            Some("application/json; charset=utf-8"),
-            "{}",
-            StatusCode::OK,
-            &whole,
-        ),
-        ("empty body", None, "", StatusCode::OK, &whole),
-        ("at the limit", JSON, &at_limit, StatusCode::OK, &whole),
-        (
-            "over the limit",
-            JSON,
-            &over,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            LARGE,
-        ),
-        (
-            "unknown names only",
-            JSON,
-            r#"{"flags":["nope"]}"#,
-            StatusCode::OK,
-            "{\"flags\":{}}\n",
-        ),
-    ];
-    for (name, content_type, body, status, want) in rows {
-        let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", key());
-        if let Some(content_type) = content_type {
-            request = request.header(header::CONTENT_TYPE, content_type);
-        }
-        let request = request.body(Body::from(body.to_owned())).expect("request");
-        let got = relay.send(request).await;
-        assert_eq!((got.status, got.body.as_str()), (status, want), "{name}");
-        let tagged = !got.header(header::ETAG).is_empty();
-        assert_eq!(tagged, status == StatusCode::OK, "{name}");
+    let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", key());
+    if let Some(content_type) = content_type {
+        request = request.header(header::CONTENT_TYPE, content_type);
     }
+    let request = request.body(Body::from(body)).expect("request");
+    let got = relay.send(request).await;
+    assert_eq!(
+        (got.status, got.body.as_str()),
+        (status, want.unwrap_or(&whole))
+    );
+    let tagged = !got.header(header::ETAG).is_empty();
+    assert_eq!(tagged, status == StatusCode::OK);
 }
 
 #[tokio::test]
@@ -654,13 +544,9 @@ async fn every_flag_says_whether_it_tracks_its_events() {
         "default-tracked: {variations: {a: 1}, defaultRule: {variation: a}}\nexplicitly-tracked: {variations: {a: 1}, defaultRule: {variation: a}, trackEvents: true}\nnot-tracked: {variations: {a: 1}, defaultRule: {variation: a}, trackEvents: false}\n",
     );
     let got = relay.configuration("{}", None).await;
-    for (flag, want) in [
-        ("default-tracked", true),
-        ("explicitly-tracked", true),
-        ("not-tracked", false),
-    ] {
-        assert_eq!(got.flag(flag)["trackEvents"], want, "{flag}");
-    }
+    let tracked = ["default-tracked", "explicitly-tracked", "not-tracked"]
+        .map(|flag| got.flag(flag)["trackEvents"].as_bool());
+    assert_eq!(tracked, [Some(true), Some(true), Some(false)]);
 }
 
 fn enrichment(value: &Value) -> ShownEnrichment {
@@ -722,122 +608,105 @@ async fn the_configured_enrichment_is_shown_and_tagged() {
     assert_ne!(Relay::on(PLAIN).tag("{}").await, tag);
 }
 
-/// The tag follows what the answer holds, and nothing else.
+const TWO: &str = "a: {variations: {x: 1, y: 2}, defaultRule: {variation: x}}\nb: {variations: {x: 1, y: 2}, defaultRule: {variation: y}}\n";
+const ONLY_A: &str = r#"{"flags":["a"]}"#;
+
+/// `TWO` with the flag `b` edited.
+fn edited() -> String {
+    TWO.replace("variation: y}", "variation: x}")
+}
+
+/// The tag follows what the answer holds, and nothing else: the tag of `flags` and `list` against the one of `TWO` and
+/// `base`.
+#[rstest]
+#[case::the_same_file(TWO.to_owned(), "{}", "{}", true)]
+#[case::a_comment(format!("# a note\n{TWO}# another\n"), "{}", "{}", true)]
+#[case::another_spacing(TWO.replace(": 1", ":   1"), "{}", "{}", true)]
+#[case::listed_in_order(TWO.to_owned(), r#"{"flags":["a","b"]}"#, "{}", true)]
+#[case::an_unknown_name(TWO.to_owned(), r#"{"flags":["z","a","b"]}"#, "{}", true)]
+#[case::listed_in_another_order(TWO.to_owned(), r#"{"flags":["b","a"]}"#, "{}", false)]
+#[case::one_flag(TWO.to_owned(), ONLY_A, "{}", false)]
+#[case::an_edited_flag(edited(), "{}", "{}", false)]
+#[case::one_more_flag(format!("{TWO}{PLAIN}"), "{}", "{}", false)]
+#[case::an_edit_of_a_flag_that_is_not_listed(edited(), ONLY_A, ONLY_A, true)]
 #[tokio::test]
-async fn the_tag_follows_the_content() {
-    const TWO: &str = "a: {variations: {x: 1, y: 2}, defaultRule: {variation: x}}\nb: {variations: {x: 1, y: 2}, defaultRule: {variation: y}}\n";
-    struct Case {
-        name: &'static str,
-        flags: String,
-        list: &'static str,
-        same: bool,
-    }
-    let case = |name, flags: String, list, same| Case {
-        name,
-        flags,
-        list,
-        same,
-    };
-    let edited = TWO.replace("variation: y}", "variation: x}");
-    let first = Relay::on(TWO).tag("{}").await;
-    for case in [
-        case("the same file", TWO.to_owned(), "{}", true),
-        case(
-            "a comment",
-            format!("# a note\n{TWO}# another\n"),
-            "{}",
-            true,
-        ),
-        case("another spacing", TWO.replace(": 1", ":   1"), "{}", true),
-        case(
-            "listed in order",
-            TWO.to_owned(),
-            r#"{"flags":["a","b"]}"#,
-            true,
-        ),
-        case(
-            "an unknown name",
-            TWO.to_owned(),
-            r#"{"flags":["z","a","b"]}"#,
-            true,
-        ),
-        case(
-            "listed in another order",
-            TWO.to_owned(),
-            r#"{"flags":["b","a"]}"#,
-            false,
-        ),
-        case("one flag", TWO.to_owned(), r#"{"flags":["a"]}"#, false),
-        case("an edited flag", edited.clone(), "{}", false),
-        case("one more flag", format!("{TWO}{PLAIN}"), "{}", false),
-    ] {
-        let tag = Relay::on(&case.flags).tag(case.list).await;
-        assert_eq!(tag == first, case.same, "{}: {tag} {first}", case.name);
-    }
-    let only_a = r#"{"flags":["a"]}"#;
-    let kept = Relay::on(TWO).tag(only_a).await;
-    let other = Relay::on(&edited).tag(only_a).await;
-    assert_eq!(kept, other, "an edit of a flag that is not listed");
+async fn the_tag_follows_the_content(
+    #[case] flags: String,
+    #[case] list: &str,
+    #[case] base: &str,
+    #[case] same: bool,
+) {
+    let first = Relay::on(TWO).tag(base).await;
+    let tag = Relay::on(&flags).tag(list).await;
+    assert_eq!(tag == first, same, "{tag} {first}");
 }
 
 const WIDE: &str = "the flag holds an integer outside the 32-bit range (-2147483648 to 2147483647), which an in-process client built for 32 bits reads wrongly; evaluate it on the relay; the number is in: ";
 
+fn variation(value: &str) -> String {
+    format!("f: {{variations: {{big: {value}, small: 1}}, defaultRule: {{variation: small}}}}\n")
+}
+
+fn rule(query: &str) -> String {
+    format!(
+        "f:\n  variations: {{hit: true, miss: false}}\n  targeting:\n    - {{query: '{query}', variation: hit}}\n  defaultRule: {{variation: miss}}\n"
+    )
+}
+
+fn step(step: &str) -> String {
+    format!("{PLAIN}  scheduledRollout: [{{date: 2099-01-01T00:00:00Z, {step}}}]\n")
+}
+
+const BIG: Option<&str> = Some("variation \"big\"");
+const RULE: Option<&str> = Some("rule 0");
+
 /// The rows of `wide_numbers_test.go` and `inprocess_numbers_test.go`: a flag, and the place the refusal names.
+#[rstest]
+#[case::no_number(PLAIN.to_owned(), None)]
+#[case::max(variation("2147483647"), None)]
+#[case::min(variation("-2147483648"), None)]
+#[case::over_the_max(variation("2147483648"), BIG)]
+#[case::below_the_min(variation("-2147483649"), BIG)]
+#[case::two_to_the_53(variation("9007199254740992"), BIG)]
+#[case::a_fraction(variation("2147483648.5"), None)]
+#[case::no_fraction(variation("1.5e10"), BIG)]
+#[case::a_zero_fraction(variation("15000000000.0"), BIG)]
+#[case::in_a_list("f: {variations: {a: {n: [4294967296]}}, defaultRule: {variation: a}}\n".to_owned(), None)]
+#[case::first_by_name("f: {variations: {b: 4294967296, a: 4294967296}, defaultRule: {variation: a}}\n".to_owned(), Some("variation \"a\""))]
+#[case::a_name_with_a_mark("f: {variations: {\"e\\u0301\": 4294967296}, defaultRule: {variation: \"e\\u0301\"}}\n".to_owned(), Some("variation \"e\u{301}\""))]
+#[case::a_quoted_name("f: {variations: {\"a\\\"\\u00e9\\u0001\\u00a0\": 4294967296}, defaultRule: {variation: \"a\\\"\\u00e9\\u0001\\u00a0\"}}\n".to_owned(), Some("variation \"a\\\"\u{e9}\\x01\\u00a0\""))]
+#[case::literal_at_the_max(rule("n gt 2147483647"), None)]
+#[case::literal_over(rule("n gt 2147483648"), RULE)]
+#[case::literal_below(rule("n lt -2147483649"), RULE)]
+#[case::literal_at_the_min(rule("n lt -2147483648"), None)]
+#[case::in_a_list_of_a_rule(rule("n in [1, 2, 3000000000]"), RULE)]
+#[case::literal_with_a_fraction(rule("n gt 3000000000.5"), None)]
+#[case::literal_with_a_zero_fraction(rule("n gt 3000000000.0"), RULE)]
+#[case::json_logic(rule(r#"{">":[{"var":"n"},3000000000]}"#), RULE)]
+#[case::json_logic_a_text(rule(r#"{"==":[{"var":"n"},"3000000000"]}"#), None)]
+#[case::a_text(rule(r#"id eq "3000000000""#), None)]
+#[case::an_attribute(rule("sku-3000000000 eq 1"), None)]
+#[case::a_version(rule("v gt 1.2.3000000000"), None)]
+#[case::next_to_a_version(rule("v gt 1.2.3 and n gt 3000000000"), RULE)]
+#[case::a_steps_variation(
+    step("variations: {on: true}, targeting: [{query: \"n gt 3000000000\", variation: on}]"),
+    Some("a scheduled step: rule 0")
+)]
 #[tokio::test]
-async fn a_flag_with_an_integer_outside_32_bits_is_refused() {
-    let variation = |value: &str| {
-        format!(
-            "f: {{variations: {{big: {value}, small: 1}}, defaultRule: {{variation: small}}}}\n"
-        )
-    };
-    let rule = |query: &str| {
-        format!(
-            "f:\n  variations: {{hit: true, miss: false}}\n  targeting:\n    - {{query: '{query}', variation: hit}}\n  defaultRule: {{variation: miss}}\n"
-        )
-    };
-    let step = |step: &str| {
-        format!("{PLAIN}  scheduledRollout: [{{date: 2099-01-01T00:00:00Z, {step}}}]\n")
-    };
-    let big = Some("variation \"big\"");
-    let rows = [
-        ("no number", PLAIN.to_owned(), None),
-        ("max", variation("2147483647"), None),
-        ("min", variation("-2147483648"), None),
-        ("over the max", variation("2147483648"), big),
-        ("below the min", variation("-2147483649"), big),
-        ("2^53", variation("9007199254740992"), big),
-        ("a fraction", variation("2147483648.5"), None),
-        ("no fraction", variation("1.5e10"), big),
-        ("a zero fraction", variation("15000000000.0"), big),
-        ("in a list", "f: {variations: {a: {n: [4294967296]}}, defaultRule: {variation: a}}\n".to_owned(), None),
-        ("first by name", "f: {variations: {b: 4294967296, a: 4294967296}, defaultRule: {variation: a}}\n".to_owned(), Some("variation \"a\"")),
-        ("a name with a mark", "f: {variations: {\"e\\u0301\": 4294967296}, defaultRule: {variation: \"e\\u0301\"}}\n".to_owned(), Some("variation \"e\u{301}\"")),
-        ("a quoted name", "f: {variations: {\"a\\\"\\u00e9\\u0001\\u00a0\": 4294967296}, defaultRule: {variation: \"a\\\"\\u00e9\\u0001\\u00a0\"}}\n".to_owned(), Some("variation \"a\\\"\u{e9}\\x01\\u00a0\"")),
-        ("literal at the max", rule("n gt 2147483647"), None),
-        ("literal over", rule("n gt 2147483648"), Some("rule 0")),
-        ("literal below", rule("n lt -2147483649"), Some("rule 0")),
-        ("literal at the min", rule("n lt -2147483648"), None),
-        ("in a list of a rule", rule("n in [1, 2, 3000000000]"), Some("rule 0")),
-        ("literal with a fraction", rule("n gt 3000000000.5"), None),
-        ("literal with a zero fraction", rule("n gt 3000000000.0"), Some("rule 0")),
-        ("JSON Logic", rule(r#"{">":[{"var":"n"},3000000000]}"#), Some("rule 0")),
-        ("JSON Logic, a text", rule(r#"{"==":[{"var":"n"},"3000000000"]}"#), None),
-        ("a text", rule(r#"id eq "3000000000""#), None),
-        ("an attribute", rule("sku-3000000000 eq 1"), None),
-        ("a version", rule("v gt 1.2.3000000000"), None),
-        ("next to a version", rule("v gt 1.2.3 and n gt 3000000000"), Some("rule 0")),
-        ("a step's variation", step("variations: {on: true}, targeting: [{query: \"n gt 3000000000\", variation: on}]"), Some("a scheduled step: rule 0")),
-    ];
-    for (name, flags, place) in rows {
-        let got = Relay::on(&flags).configuration("{}", None).await.flag("f");
-        let reason = got["metadata"]["semaphore_in_process_refused"].as_str();
-        let want = place.map(|place| format!("{WIDE}{place}"));
-        assert_eq!(reason, want.as_deref(), "{name}: {got}");
-        assert_eq!(got.get("disable").is_some(), place.is_some(), "{name}");
-        if place.is_some() {
-            assert_eq!(got.get("targeting"), None, "{name}");
-            assert_eq!(got.get("scheduledRollout"), None, "{name}");
-        }
+async fn a_flag_with_an_integer_outside_32_bits_is_refused(
+    #[case] flags: String,
+    #[case] place: Option<&str>,
+) {
+    let got = Relay::on(&flags).configuration("{}", None).await.flag("f");
+    let reason = got["metadata"]["semaphore_in_process_refused"].as_str();
+    let want = place.map(|place| format!("{WIDE}{place}"));
+    assert_eq!(reason, want.as_deref(), "{got}");
+    assert_eq!(got.get("disable").is_some(), place.is_some());
+    if place.is_some() {
+        assert_eq!(
+            (got.get("targeting"), got.get("scheduledRollout")),
+            (None, None)
+        );
     }
 }
 
@@ -881,110 +750,103 @@ async fn a_reload_to_a_wide_number_and_back_changes_the_tag() {
     assert_eq!(third.body, first.body);
 }
 
-/// The rows of `TestE2E_FlagConfigurationInProcessNumbersAndExperimentation` for what is served: the numbers keep their
-/// digits, and an experimentation window is sent as written, whether it runs, has ended or has not begun.
-#[tokio::test]
-async fn numbers_and_experimentation_windows_are_served_as_written() {
-    let window = |start: &str, end: &str| {
-        (
-            format!(
-                "f:\n  variations: {{on: true, off: false}}\n  defaultRule: {{variation: on}}\n  experimentation: {{start: {start}, end: {end}}}\n"
-            ),
-            "\"experimentation\":",
-            format!("{{\"start\":\"{start}\",\"end\":\"{end}\"}}"),
-        )
-    };
-    let number = |value: &str| {
-        (
-            format!(
-                "f: {{variations: {{big: {value}, small: 1.5}}, defaultRule: {{variation: big}}}}\n"
-            ),
-            "\"big\":",
-            format!("{value},"),
-        )
-    };
-    let query = (
-        "f:\n  variations: {hit: true, miss: false}\n  targeting:\n    - {query: 'n gt 2147483647', variation: hit}\n  defaultRule: {variation: miss}\n".to_owned(),
+/// A flag with an experimentation window, the member that shows it and what follows it.
+fn window(start: &str, end: &str) -> (String, &'static str, String) {
+    (
+        format!(
+            "f:\n  variations: {{on: true, off: false}}\n  defaultRule: {{variation: on}}\n  experimentation: {{start: {start}, end: {end}}}\n"
+        ),
+        "\"experimentation\":",
+        format!("{{\"start\":\"{start}\",\"end\":\"{end}\"}}"),
+    )
+}
+
+/// A flag with a number, the member that shows it and what follows it.
+fn number(value: &str) -> (String, &'static str, String) {
+    (
+        format!(
+            "f: {{variations: {{big: {value}, small: 1.5}}, defaultRule: {{variation: big}}}}\n"
+        ),
+        "\"big\":",
+        format!("{value},"),
+    )
+}
+
+fn literal_at_the_max() -> (String, &'static str, String) {
+    (
+        rule("n gt 2147483647"),
         "\"query\":",
         "\"n gt 2147483647\"".to_owned(),
+    )
+}
+
+/// The rows of `TestE2E_FlagConfigurationInProcessNumbersAndExperimentation` for what is served: the numbers keep their
+/// digits, and an experimentation window is sent as written, whether it runs, has ended or has not begun.
+#[rstest]
+#[case::int_max(number("2147483647"))]
+#[case::int_min(number("-2147483648"))]
+#[case::a_fraction_over_2_pow_31(number("2147483648.5"))]
+#[case::a_fraction_near_2_pow_51(number("2251799813685248.5"))]
+#[case::a_literal_at_the_max(literal_at_the_max())]
+#[case::running(window("2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z"))]
+#[case::ended(window("2000-01-01T00:00:00Z", "2001-01-01T00:00:00Z"))]
+#[case::pending(window("2900-01-01T00:00:00Z", "2999-01-01T00:00:00Z"))]
+#[tokio::test]
+async fn numbers_and_experimentation_windows_are_served_as_written(
+    #[case] case: (String, &str, String),
+) {
+    let (flags, member, want) = case;
+    let answer = Relay::on(&flags).configuration("{}", None).await;
+    assert!(
+        answer.body.contains(&format!("{member}{want}")),
+        "{}",
+        answer.body
     );
-    for (name, (flags, member, want)) in [
-        ("int max", number("2147483647")),
-        ("int min", number("-2147483648")),
-        ("a fraction over 2^31", number("2147483648.5")),
-        ("a fraction near 2^51", number("2251799813685248.5")),
-        ("a literal at the max", query),
-        (
-            "running",
-            window("2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z"),
-        ),
-        (
-            "ended",
-            window("2000-01-01T00:00:00Z", "2001-01-01T00:00:00Z"),
-        ),
-        (
-            "pending",
-            window("2900-01-01T00:00:00Z", "2999-01-01T00:00:00Z"),
-        ),
-    ] {
-        let answer = Relay::on(&flags).configuration("{}", None).await;
-        assert!(
-            answer.body.contains(&format!("{member}{want}")),
-            "{name}: {}",
-            answer.body
-        );
-        assert_eq!(answer.flag("f").get("disable"), None, "{name}");
-    }
+    assert_eq!(answer.flag("f").get("disable"), None);
 }
 
 const SEGMENT_FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"two\") or targetingKey in segment(\"one\")', variation: on}\n  defaultRule: {variation: off}\n";
 
+const GENERIC: &str = "the flag uses segments, which an in-process provider cannot evaluate; evaluate it on the relay";
+const SNAPSHOT: &str = "the flag uses a snapshot segment, which an in-process provider cannot evaluate; evaluate it on the relay";
+const LOOKUP: &str = "the flag uses a lookup segment, which needs remote evaluation (an in-process provider cannot ask the store); evaluate it on the relay";
+const PUBLIC: &str = "the flag uses segments and is in a public flag set (a flag set without an API key): the segment members are never written into its rules; evaluate it on the relay";
+const MISSING: &str = "segments:\n  - {name: one, members: [u]}\n";
+
+/// Two segments, the second one defined by `two`.
+fn definitions(two: &str) -> String {
+    format!("segments:\n  - {{name: one, members: [secret-member]}}\n  - {{name: two, {two}}}\n")
+}
+
+// the segments that are written into the rules are in `inprocess_segments.rs`
+#[rstest]
+#[case::public_snapshot(Some(definitions("connection: live")), false, PUBLIC)]
+#[case::lookup(Some(definitions("connection: live, mode: lookup")), true, LOOKUP)]
+#[case::no_connection(Some(definitions("connection: gone")), true, SNAPSHOT)]
+#[case::not_defined(Some(MISSING.to_owned()), true, GENERIC)]
+#[case::no_segments_file(None, true, GENERIC)]
+#[case::public_static(Some(definitions("members: [u]")), false, PUBLIC)]
+#[case::public_lookup(Some(definitions("connection: live, mode: lookup")), false, LOOKUP)]
+#[case::public_not_defined(Some(MISSING.to_owned()), false, GENERIC)]
 #[tokio::test]
-async fn a_flag_with_a_segment_is_refused() {
-    const GENERIC: &str = "the flag uses segments, which an in-process provider cannot evaluate; evaluate it on the relay";
-    const SNAPSHOT: &str = "the flag uses a snapshot segment, which an in-process provider cannot evaluate; evaluate it on the relay";
-    const LOOKUP: &str = "the flag uses a lookup segment, which needs remote evaluation (an in-process provider cannot ask the store); evaluate it on the relay";
-    const PUBLIC: &str = "the flag uses segments and is in a public flag set (a flag set without an API key): the segment members are never written into its rules; evaluate it on the relay";
-    let definitions = |two: &str| {
-        format!(
-            "segments:\n  - {{name: one, members: [secret-member]}}\n  - {{name: two, {two}}}\n"
-        )
-    };
-    let fixed = definitions("members: [u]");
-    let snapshot = definitions("connection: live");
-    let lookup = definitions("connection: live, mode: lookup");
-    let unserved = definitions("connection: gone");
-    let missing = "segments:\n  - {name: one, members: [u]}\n";
-    // the segments that are written into the rules are in `inprocess_segments.rs`
-    let rows: [(&str, Option<&str>, bool, &str); 8] = [
-        ("public, snapshot", Some(&snapshot), false, PUBLIC),
-        ("lookup", Some(&lookup), true, LOOKUP),
-        ("no connection", Some(&unserved), true, SNAPSHOT),
-        ("not defined", Some(missing), true, GENERIC),
-        ("no segments file", None, true, GENERIC),
-        ("public, static", Some(&fixed), false, PUBLIC),
-        ("public, lookup", Some(&lookup), false, LOOKUP),
-        ("public, not defined", Some(missing), false, GENERIC),
-    ];
-    for (name, segments, keyed, reason) in rows {
-        let relay = Relay::new(
-            set_of(SEGMENT_FLAG, segments, keyed),
-            Some(ShownEnrichment::default()),
-        );
-        let request = Request::post(FLAG_CONFIGURATION);
-        let request = if keyed {
-            request.header("x-api-key", key())
-        } else {
-            request
-        };
-        let got = relay
-            .send(request.body(Body::empty()).expect("request"))
-            .await;
-        let want = format!(
-            "{{\"flags\":{{\"f\":{{\"variations\":{{\"off\":false,\"on\":true}},\"defaultRule\":{{\"variation\":\"off\"}},\"trackEvents\":true,\"disable\":true,\"metadata\":{{\"semaphore_in_process_refused\":\"{reason}\"}},\"segments\":[\"one\",\"two\"],\"requiresServerEvaluation\":true}}}}}}\n"
-        );
-        assert_eq!(got.body, want, "{name}");
+async fn a_flag_with_a_segment_is_refused(
+    #[case] segments: Option<String>,
+    #[case] keyed: bool,
+    #[case] reason: &str,
+) {
+    let set = set_of(SEGMENT_FLAG, segments.as_deref(), keyed);
+    let relay = Relay::new(set, Some(ShownEnrichment::default()));
+    let mut request = Request::post(FLAG_CONFIGURATION);
+    if keyed {
+        request = request.header("x-api-key", key());
     }
+    let got = relay
+        .send(request.body(Body::empty()).expect("request"))
+        .await;
+    let want = format!(
+        "{{\"flags\":{{\"f\":{{\"variations\":{{\"off\":false,\"on\":true}},\"defaultRule\":{{\"variation\":\"off\"}},\"trackEvents\":true,\"disable\":true,\"metadata\":{{\"semaphore_in_process_refused\":\"{reason}\"}},\"segments\":[\"one\",\"two\"],\"requiresServerEvaluation\":true}}}}}}\n"
+    );
+    assert_eq!(got.body, want);
 }
 
 /// A flag set that loses its last key is another one to an in-process provider, with the same content.
@@ -1008,8 +870,14 @@ async fn the_forms_follow_the_flag_set_across_loads() {
 }
 
 /// `anonymous` is read like any other attribute: the one of the enrichment wins over the request's.
+#[rstest]
+#[case::no_enrichment(json!({}), false)]
+#[case::anonymous_in_the_enrichment(json!({"anonymous": true}), true)]
 #[tokio::test]
-async fn an_enrichment_that_says_anonymous_wins_over_the_request() {
+async fn an_enrichment_that_says_anonymous_wins_over_the_request(
+    #[case] enrichment: Value,
+    #[case] want: bool,
+) {
     let flags = r"
 anon:
   variations: {on: true, off: false}
@@ -1017,18 +885,16 @@ anon:
     - {query: 'anonymous eq true', variation: on}
   defaultRule: {variation: off}
 ";
-    for (enrichment, want) in [(json!({}), false), (json!({"anonymous": true}), true)] {
-        let mut relay = Relay::on(flags);
-        let settings = Arc::get_mut(&mut relay.state.settings).expect("not shared yet");
-        settings.context_enrichment = Arc::new(enrichment.as_object().cloned().unwrap_or_default());
-        let request = Request::post("/ofrep/v1/evaluate/flags/anon")
-            .header("x-api-key", key())
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                r#"{"context":{"targetingKey":"u1","anonymous":false}}"#,
-            ))
-            .expect("request");
-        let answer = relay.send(request).await;
-        assert_eq!(answer.json()["value"], json!(want), "{enrichment}");
-    }
+    let mut relay = Relay::on(flags);
+    let settings = Arc::get_mut(&mut relay.state.settings).expect("not shared yet");
+    settings.context_enrichment = Arc::new(enrichment.as_object().cloned().unwrap_or_default());
+    let request = Request::post("/ofrep/v1/evaluate/flags/anon")
+        .header("x-api-key", key())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"context":{"targetingKey":"u1","anonymous":false}}"#,
+        ))
+        .expect("request");
+    let answer = relay.send(request).await;
+    assert_eq!(answer.json()["value"], json!(want));
 }

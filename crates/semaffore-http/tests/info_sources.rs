@@ -12,6 +12,7 @@ use axum::extract::Request;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
@@ -422,77 +423,78 @@ async fn dynamic_states(yaml: &str, metas: &[(&str, MetaRead)]) -> Value {
 
 /// semaphore `snapshotStatus` and `lookupVersions`: a definition that declares a version keeps its source and shows the
 /// writer's metadata all the same; without metadata there is no `sdk`, and a lookup segment is not listed.
+#[rstest]
+#[case::lookup_version_key("lookup", "version: {key: ver}", Some("key"))]
+#[case::lookup_version_value("lookup", "version: {value: '1'}", None)]
+// no cache entry to drop: the key is not read
+#[case::lookup_version_key_without_a_cache(
+    "lookup",
+    "version: {key: ver}, lru: {enabled: false}",
+    None
+)]
+#[case::snapshot_version_key("snapshot", "version: {key: ver}", Some("key"))]
+#[case::snapshot_version_value("snapshot", "version: {value: '1'}", None)]
 #[tokio::test]
-async fn a_declared_version_does_not_hide_the_writer_metadata() {
-    let written = |mode: &str| {
-        MetaRead::Found(SdkMeta {
-            version: Some(3),
-            updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
-            members: Some(7),
-            pending: true,
-            writer: WriterHints {
-                mode: Some(mode.to_owned()),
-                normalize: Some("trimLower".to_owned()),
-                ..WriterHints::default()
-            },
-        })
-    };
+async fn a_declared_version_does_not_hide_the_writer_metadata(
+    #[case] mode: &str,
+    #[case] declared: &str,
+    #[case] source: Option<&str>,
+) {
+    let written = MetaRead::Found(SdkMeta {
+        version: Some(3),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(7),
+        pending: true,
+        writer: WriterHints {
+            mode: Some(mode.to_owned()),
+            normalize: Some("trimLower".to_owned()),
+            ..WriterHints::default()
+        },
+    });
     let sdk = json!({
         "updatedAt": "2026-12-20T10:00:00Z", "members": 7, "format": "1", "version": 3,
         "pending": true, "stale": false, "formatUnsupported": false,
         "mismatches": [{"field": "normalize", "writer": "trimLower", "relay": "none"}],
     });
-    let rows = [
-        ("lookup", "version: {key: ver}", Some("key")),
-        ("lookup", "version: {value: '1'}", None),
-        // no cache entry to drop: the key is not read
-        ("lookup", "version: {key: ver}, lru: {enabled: false}", None),
-        ("snapshot", "version: {key: ver}", Some("key")),
-        ("snapshot", "version: {value: '1'}", None),
-    ];
-    for (mode, declared, source) in rows {
-        let yaml = format!("segments:\n  - {{name: s, connection: c, mode: {mode}, {declared}}}\n");
-        let list = if mode == "lookup" {
-            "lookups"
-        } else {
-            "snapshots"
-        };
-        let mut row = json!({"name": "s"});
-        if let Some(source) = source {
-            row["versionSource"] = json!(source);
-        }
-
-        let absent = dynamic_states(&yaml, &[]).await;
-        let listed = (mode == "snapshot").then(|| json!([row.clone()]));
-        assert_eq!(absent.get(list), listed.as_ref(), "{yaml}{absent}");
-
-        row["sdk"] = sdk.clone();
-        let found = dynamic_states(&yaml, &[("s", written(mode))]).await;
-        assert_eq!(found[list], json!([row]), "{yaml}{found}");
+    let yaml = format!("segments:\n  - {{name: s, connection: c, mode: {mode}, {declared}}}\n");
+    let list = if mode == "lookup" {
+        "lookups"
+    } else {
+        "snapshots"
+    };
+    let mut row = json!({"name": "s"});
+    if let Some(source) = source {
+        row["versionSource"] = json!(source);
     }
+
+    let absent = dynamic_states(&yaml, &[]).await;
+    let listed = (mode == "snapshot").then(|| json!([row.clone()]));
+    assert_eq!(absent.get(list), listed.as_ref(), "{absent}");
+
+    row["sdk"] = sdk;
+    let found = dynamic_states(&yaml, &[("s", written)]).await;
+    assert_eq!(found[list], json!([row]), "{found}");
 }
 
 /// semaphore `followDefMeta`: where a lookup segment's version comes from is told by its definition, not by what the
 /// metadata holds; a segment with no cache has none to follow.
+#[rstest]
+#[case::with_a_cache("", Some("sdk"))]
+#[case::without_a_cache(", lru: {enabled: false}", None)]
 #[tokio::test]
-async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_with_a_cache() {
+async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_with_a_cache(
+    #[case] settings: &str,
+    #[case] source: Option<&str>,
+) {
     // the pending mark of the writer is told beside the format that is not read (semaphore `decodeMeta`)
     let unsupported = json!({"format": "2", "formatUnsupported": true, "version": 0, "pending": true, "stale": false});
-    let rows = [
-        (
-            "",
-            json!({"name": "s", "versionSource": "sdk", "sdk": unsupported}),
-        ),
-        (
-            ", lru: {enabled: false}",
-            json!({"name": "s", "sdk": unsupported}),
-        ),
-    ];
-    for (settings, row) in rows {
-        let yaml = format!("segments:\n  - {{name: s, connection: c, mode: lookup{settings}}}\n");
-        let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2), true))]).await;
-        assert_eq!(states["lookups"], json!([row]), "{yaml}{states}");
+    let mut row = json!({"name": "s", "sdk": unsupported});
+    if let Some(source) = source {
+        row["versionSource"] = json!(source);
     }
+    let yaml = format!("segments:\n  - {{name: s, connection: c, mode: lookup{settings}}}\n");
+    let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2), true))]).await;
+    assert_eq!(states["lookups"], json!([row]), "{states}");
 }
 
 /// The last good pass and the last error of each source, and the file of each flag set.
@@ -520,73 +522,64 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
 }
 
+/// What one pass of a place lacks: a source it cannot list, a connection it cannot read.
+type Pass = (&'static str, bool, Option<&'static str>);
+
 /// semaphore `Source.Stats` and `troubleOf`: the error of the flag sources is that of the place that failed last (of
 /// equal times the later one), with everything that place could not list or read, in order.
+#[rstest]
+#[case::two_places_name_one_connection_the_line_of_the_one_that_failed_last(
+    &[("a/", false, Some("down")), ("b/", false, Some("reset"))],
+    "cannot read the connection \"s\": the store could not be read now (reset)"
+)]
+#[case::the_earlier_place_failed_after_the_later_one(
+    &[("b/", false, Some("reset")), ("a/", true, None)],
+    "cannot list s/a/: unavailable"
+)]
+#[case::one_place_lacks_both(
+    &[("a/", true, Some("down"))],
+    "cannot list s/a/: unavailable; cannot read the connection \"s\": the store could not be read now (down)"
+)]
 #[tokio::test]
-async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_lacks() {
-    /// What one pass of a place lacks: a source it cannot list, a connection it cannot read.
-    type Pass = (&'static str, bool, Option<&'static str>);
-    struct Case {
-        name: &'static str,
-        passes: &'static [Pass],
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "two places name one connection: the line of the one that failed last",
-            passes: &[("a/", false, Some("down")), ("b/", false, Some("reset"))],
-            want: "cannot read the connection \"s\": the store could not be read now (reset)",
-        },
-        Case {
-            name: "the earlier place failed after the later one",
-            passes: &[("b/", false, Some("reset")), ("a/", true, None)],
-            want: "cannot list s/a/: unavailable",
-        },
-        Case {
-            name: "one place lacks both",
-            passes: &[("a/", true, Some("down"))],
-            want: "cannot list s/a/: unavailable; cannot read the connection \"s\": the store could not be read now (down)",
-        },
-    ];
-    for case in cases {
-        let state = state();
-        let clock = Arc::new(SteppingClock(AtomicI64::new(0)));
-        let gather = gather(&state, &["a/", "b/"]).with_clock(Some(clock));
-        for &(prefix, unlisted, unread) in case.passes {
-            let mut failed = answer(Vec::new());
-            if unlisted {
-                failed.incomplete = true;
-                failed.report.incomplete = vec![IncompleteSource {
-                    source: format!("s/{prefix}"),
-                    code: "unavailable",
-                }];
-            }
-            failed.report.unread_connections = unread
-                .map(|detail| {
-                    format!(
-                        "cannot read the connection \"s\": the store could not be read now ({detail})"
-                    )
-                })
-                .into_iter()
-                .collect();
-            gather.publish(&place(prefix), failed);
+async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_lacks(
+    #[case] passes: &[Pass],
+    #[case] want: &str,
+) {
+    let state = state();
+    let clock = Arc::new(SteppingClock(AtomicI64::new(0)));
+    let gather = gather(&state, &["a/", "b/"]).with_clock(Some(clock));
+    for &(prefix, unlisted, unread) in passes {
+        let mut failed = answer(Vec::new());
+        if unlisted {
+            failed.incomplete = true;
+            failed.report.incomplete = vec![IncompleteSource {
+                source: format!("s/{prefix}"),
+                code: "unavailable",
+            }];
         }
-
-        let (_, info) = get(&state, "/info").await;
-        let sources = &info["config"]["flagSources"];
-        assert_eq!(
-            sources["lastError"],
-            json!(format!("polling: pass failed: {}", case.want)),
-            "{}",
-            case.name
-        );
-        let places = sources["sources"].as_array().expect("sources");
-        let latest = places
-            .iter()
-            .filter_map(|at| at["lastErrorAt"].as_str())
-            .max();
-        assert_eq!(sources["lastErrorAt"].as_str(), latest, "{}", case.name);
+        failed.report.unread_connections = unread
+            .map(|detail| {
+                format!(
+                    "cannot read the connection \"s\": the store could not be read now ({detail})"
+                )
+            })
+            .into_iter()
+            .collect();
+        gather.publish(&place(prefix), failed);
     }
+
+    let (_, info) = get(&state, "/info").await;
+    let sources = &info["config"]["flagSources"];
+    assert_eq!(
+        sources["lastError"],
+        json!(format!("polling: pass failed: {want}"))
+    );
+    let places = sources["sources"].as_array().expect("sources");
+    let latest = places
+        .iter()
+        .filter_map(|at| at["lastErrorAt"].as_str())
+        .max();
+    assert_eq!(sources["lastErrorAt"].as_str(), latest);
 }
 
 /// A pass that the start bound cut did not read all of its source: no good pass of it.
