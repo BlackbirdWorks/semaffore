@@ -28,5 +28,8 @@ workspace = true
 [dev-dependencies]
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 proptest.workspace = true
+rstest.workspace = true
+# makes a fifo with no child process: a child holds a copy of every lock until its exec
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

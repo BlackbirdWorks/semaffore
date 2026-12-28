@@ -1,6 +1,9 @@
 //! Tests for bounded telemetry shutdown and splitting the bound across traces and metrics.
 #![cfg(test)]
 
+pub mod common;
+
+use rstest::rstest;
 use semaffore_testhelpers::ManualTicker;
 use std::net::TcpListener;
 use std::sync::{Arc, mpsc};
@@ -32,130 +35,71 @@ fn ceiling() -> Duration {
     test_timeout()
 }
 
-fn settings(endpoint: Option<String>) -> Settings {
-    Settings {
-        endpoint,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    }
+/// What one signal does when it is shut down: the time it takes and what it says.
+type Signal = (Duration, Result<(), &'static str>);
+
+fn told(outcome: Result<(), &'static str>) -> Result<(), ShutdownError> {
+    outcome.map_err(|msg| ShutdownError::Provider(msg.to_owned()))
 }
 
-struct PairCase {
-    name: &'static str,
-    bound: Duration,
-    traces: Option<(Duration, Result<(), &'static str>)>,
-    metrics: Option<Result<(), &'static str>>,
-    want_traces_bound: Option<Duration>,
-    want_metrics_bound: Option<Duration>,
-    want_result: (
-        semaffore_otel::SignalShutdown,
-        semaffore_otel::SignalShutdown,
-    ),
-}
+const BOUND: Duration = Duration::from_millis(1000);
 
-fn pair_cases() -> [PairCase; 7] {
-    [
-        PairCase {
-            name: "traces takes zero ms so metrics gets full bound",
-            bound: Duration::from_millis(1000),
-            traces: Some((Duration::ZERO, Ok(()))),
-            metrics: Some(Ok(())),
-            want_traces_bound: Some(Duration::from_millis(1000)),
-            want_metrics_bound: Some(Duration::from_millis(1000)),
-            want_result: (Some(Ok(())), Some(Ok(()))),
-        },
-        PairCase {
-            name: "traces takes 400 ms so metrics gets 600 ms",
-            bound: Duration::from_millis(1000),
-            traces: Some((Duration::from_millis(400), Ok(()))),
-            metrics: Some(Ok(())),
-            want_traces_bound: Some(Duration::from_millis(1000)),
-            want_metrics_bound: Some(Duration::from_millis(600)),
-            want_result: (Some(Ok(())), Some(Ok(()))),
-        },
-        PairCase {
-            name: "traces exceeds bound so metrics gets zero ms",
-            bound: Duration::from_millis(1000),
-            traces: Some((Duration::from_millis(1200), Ok(()))),
-            metrics: Some(Ok(())),
-            want_traces_bound: Some(Duration::from_millis(1000)),
-            want_metrics_bound: Some(Duration::ZERO),
-            want_result: (Some(Ok(())), Some(Ok(()))),
-        },
-        PairCase {
-            name: "traces fails after 300 ms and metrics still runs with 700 ms",
-            bound: Duration::from_millis(1000),
-            traces: Some((Duration::from_millis(300), Err("trace failed"))),
-            metrics: Some(Ok(())),
-            want_traces_bound: Some(Duration::from_millis(1000)),
-            want_metrics_bound: Some(Duration::from_millis(700)),
-            want_result: (
-                Some(Err(ShutdownError::Provider("trace failed".to_owned()))),
-                Some(Ok(())),
-            ),
-        },
-        PairCase {
-            name: "traces absent so metrics gets full bound",
-            bound: Duration::from_millis(1000),
-            traces: None,
-            metrics: Some(Ok(())),
-            want_traces_bound: None,
-            want_metrics_bound: Some(Duration::from_millis(1000)),
-            want_result: (None, Some(Ok(()))),
-        },
-        PairCase {
-            name: "metrics absent so traces gets full bound",
-            bound: Duration::from_millis(1000),
-            traces: Some((Duration::from_millis(200), Ok(()))),
-            metrics: None,
-            want_traces_bound: Some(Duration::from_millis(1000)),
-            want_metrics_bound: None,
-            want_result: (Some(Ok(())), None),
-        },
-        PairCase {
-            name: "both absent",
-            bound: Duration::from_millis(1000),
-            traces: None,
-            metrics: None,
-            want_traces_bound: None,
-            want_metrics_bound: None,
-            want_result: (None, None),
-        },
-    ]
-}
-
-#[test]
-fn shutdown_pair_splits_bound_with_injected_clock() {
-    for case in pair_cases() {
-        let clock = Arc::new(ManualTicker::default());
-        let mut got_traces_bound = None;
-        let mut got_metrics_bound = None;
-        let traces_fn = case.traces.map(|(spent, outcome)| {
-            let clock = Arc::clone(&clock);
-            let seen = &mut got_traces_bound;
-            move |left| {
-                *seen = Some(left);
-                clock.advance(spent);
-                outcome.map_err(|msg| ShutdownError::Provider(msg.to_owned()))
-            }
-        });
-        let metrics_fn = case.metrics.map(|outcome| {
-            let seen = &mut got_metrics_bound;
-            move |left| {
-                *seen = Some(left);
-                outcome.map_err(|msg| ShutdownError::Provider(msg.to_owned()))
-            }
-        });
-        let result = shutdown_pair(traces_fn, metrics_fn, case.bound, clock.as_ref());
-        assert_eq!(got_traces_bound, case.want_traces_bound, "{}", case.name);
-        assert_eq!(got_metrics_bound, case.want_metrics_bound, "{}", case.name);
-        assert_eq!(result, case.want_result, "{}", case.name);
-    }
+// want: the bound each signal was given, in milliseconds
+#[rstest]
+#[case::traces_takes_zero_ms_so_metrics_gets_full_bound(
+    Some((Duration::ZERO, Ok(()))), true, (Some(1000), Some(1000))
+)]
+#[case::traces_takes_400_ms_so_metrics_gets_600_ms(
+    Some((Duration::from_millis(400), Ok(()))), true, (Some(1000), Some(600))
+)]
+#[case::traces_exceeds_bound_so_metrics_gets_zero_ms(
+    Some((Duration::from_millis(1200), Ok(()))), true, (Some(1000), Some(0))
+)]
+#[case::traces_fails_after_300_ms_and_metrics_still_runs_with_700_ms(
+    Some((Duration::from_millis(300), Err("trace failed"))), true, (Some(1000), Some(700))
+)]
+#[case::traces_absent_so_metrics_gets_full_bound(None, true, (None, Some(1000)))]
+#[case::metrics_absent_so_traces_gets_full_bound(
+    Some((Duration::from_millis(200), Ok(()))), false, (Some(1000), None)
+)]
+#[case::both_absent(None, false, (None, None))]
+fn shutdown_pair_splits_bound_with_injected_clock(
+    #[case] traces: Option<Signal>,
+    #[case] with_metrics: bool,
+    #[case] bounds: (Option<u64>, Option<u64>),
+) {
+    let clock = ManualTicker::default();
+    let (mut traces_bound, mut metrics_bound) = (None, None);
+    let traces_fn = traces.map(|(spent, outcome)| {
+        let (clock, seen) = (&clock, &mut traces_bound);
+        move |left| {
+            *seen = Some(left);
+            clock.advance(spent);
+            told(outcome)
+        }
+    });
+    let metrics_fn = with_metrics.then(|| {
+        let seen = &mut metrics_bound;
+        move |left| {
+            *seen = Some(left);
+            Ok(())
+        }
+    });
+    let result = shutdown_pair(traces_fn, metrics_fn, BOUND, &clock);
+    assert_eq!(
+        (traces_bound, metrics_bound),
+        (
+            bounds.0.map(Duration::from_millis),
+            bounds.1.map(Duration::from_millis)
+        )
+    );
+    assert_eq!(
+        result,
+        (
+            traces.map(|(_, outcome)| told(outcome)),
+            with_metrics.then_some(Ok(()))
+        )
+    );
 }
 
 /// Start a TCP listener that accepts connections and stays silent until `release` is dropped.
@@ -193,7 +137,6 @@ fn silent_collector() -> (
 }
 
 async fn run_silent_case(
-    name: &str,
     with_metrics: bool,
     bound: Duration,
     clock: Arc<dyn Elapsed>,
@@ -205,7 +148,8 @@ async fn run_silent_case(
         variables: Variables::read(|name| {
             (name == "OTEL_EXPORTER_OTLP_TIMEOUT").then(|| NEVER.as_millis().to_string())
         }),
-        ..settings(Some(endpoint))
+        endpoint: Some(endpoint),
+        ..common::settings()
     };
     let rt_handle = tokio::runtime::Handle::current();
     let (tracer, metrics) = tokio::task::spawn_blocking(move || {
@@ -230,7 +174,7 @@ async fn run_silent_case(
     let accepted = tokio::task::spawn_blocking(move || accepted_rx.recv_timeout(ceiling())).await;
     assert!(
         matches!(accepted, Ok(Ok(()))),
-        "{name}: silent collector never received a connection"
+        "silent collector never received a connection"
     );
     tokio::time::timeout(ceiling(), async {
         while waiter.waits() < 1 {
@@ -239,7 +183,7 @@ async fn run_silent_case(
     })
     .await
     .expect("shutdown_bounded never waited on the injected waiter");
-    assert_eq!(waiter.delays(), vec![bound], "{name}");
+    assert_eq!(waiter.delays(), vec![bound]);
     waiter.tick();
     let outcome = tokio::time::timeout(ceiling(), task)
         .await
@@ -253,87 +197,59 @@ async fn run_silent_case(
     outcome
 }
 
+#[rstest]
+#[case::traces_only_against_silent_collector(false)]
+#[case::traces_and_metrics_against_silent_collector(true)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector() {
-    #[derive(Clone, Copy)]
-    enum Mode {
-        SilentTracesOnly,
-        SilentTracesAndMetrics,
-        FastInMemory,
-        WorkerPanics,
-    }
-    struct Case {
-        name: &'static str,
-        mode: Mode,
-        want: ShutdownOutcome,
-    }
-    let cases = [
-        Case {
-            name: "traces only against silent collector",
-            mode: Mode::SilentTracesOnly,
-            want: ShutdownOutcome::TimedOut,
-        },
-        Case {
-            name: "traces and metrics against silent collector",
-            mode: Mode::SilentTracesAndMetrics,
-            want: ShutdownOutcome::TimedOut,
-        },
-        Case {
-            name: "fast in-memory exporter completes before bound",
-            mode: Mode::FastInMemory,
-            want: ShutdownOutcome::Completed {
-                traces: Some(Ok(())),
-                metrics: Some(Ok(())),
-            },
-        },
-        Case {
-            name: "panicking shutdown worker reports WorkerFailed",
-            mode: Mode::WorkerPanics,
-            want: ShutdownOutcome::WorkerFailed,
-        },
-    ];
-    for case in cases {
-        let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
-        let waiter = Arc::new(ManualWaiter::new());
-        let bound = NEVER;
-        match case.mode {
-            Mode::SilentTracesOnly | Mode::SilentTracesAndMetrics => {
-                let with_metrics = matches!(case.mode, Mode::SilentTracesAndMetrics);
-                let outcome = run_silent_case(case.name, with_metrics, bound, clock, waiter).await;
-                assert_eq!(outcome, case.want, "{}", case.name);
-            }
-            Mode::FastInMemory => {
-                let cfg = settings(None);
-                let tracer = Arc::new(OtelTracer::with_simple_exporter(
-                    &cfg,
-                    InMemorySpanExporter::default(),
-                ));
-                let metrics = RuntimeMetrics::with_exporter(
-                    &cfg,
-                    InMemoryMetricExporter::default(),
-                    None,
-                    &tokio::runtime::Handle::current(),
-                )
-                .unwrap();
-                drop(tracer.background(Component::FlagSource, "poll"));
-                let outcome = tokio::time::timeout(
-                    ceiling(),
-                    shutdown_bounded(Some(tracer), Some(metrics), bound, clock, waiter.as_ref()),
-                )
-                .await
-                .expect("in-memory shutdown did not finish");
-                assert_eq!(outcome, case.want, "{}", case.name);
-            }
-            Mode::WorkerPanics => {
-                let panic_clock: Arc<dyn Elapsed> = Arc::new(PanickingClock);
-                let outcome = tokio::time::timeout(
-                    ceiling(),
-                    shutdown_bounded(None, None, bound, panic_clock, waiter.as_ref()),
-                )
-                .await
-                .expect("panicking shutdown worker did not resolve");
-                assert_eq!(outcome, case.want, "{}", case.name);
-            }
+async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector(
+    #[case] with_metrics: bool,
+) {
+    let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
+    let waiter = Arc::new(ManualWaiter::new());
+    let outcome = run_silent_case(with_metrics, NEVER, clock, waiter).await;
+    assert_eq!(outcome, ShutdownOutcome::TimedOut);
+}
+
+#[tokio::test]
+async fn a_fast_in_memory_exporter_completes_before_the_bound() {
+    let cfg = common::settings();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &cfg,
+        InMemorySpanExporter::default(),
+    ));
+    let metrics = RuntimeMetrics::with_exporter(
+        &cfg,
+        InMemoryMetricExporter::default(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    let waiter = ManualWaiter::new();
+    let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
+    let outcome = tokio::time::timeout(
+        ceiling(),
+        shutdown_bounded(Some(tracer), Some(metrics), NEVER, clock, &waiter),
+    )
+    .await
+    .expect("in-memory shutdown did not finish");
+    assert_eq!(
+        outcome,
+        ShutdownOutcome::Completed {
+            traces: Some(Ok(())),
+            metrics: Some(Ok(())),
         }
-    }
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_shutdown_worker_reports_worker_failed() {
+    let waiter = ManualWaiter::new();
+    let outcome = tokio::time::timeout(
+        ceiling(),
+        shutdown_bounded(None, None, NEVER, Arc::new(PanickingClock), &waiter),
+    )
+    .await
+    .expect("panicking shutdown worker did not resolve");
+    assert_eq!(outcome, ShutdownOutcome::WorkerFailed);
 }

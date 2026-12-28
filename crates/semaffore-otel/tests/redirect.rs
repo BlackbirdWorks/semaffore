@@ -1,6 +1,8 @@
 //! The OTLP client follows no redirect: a header of the operator never reaches another address.
 #![cfg(test)]
 
+pub mod common;
+
 use semaffore_testhelpers::LogBuffer;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -8,6 +10,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
@@ -51,62 +54,55 @@ fn redirecting_collector(
     (address, handle)
 }
 
-#[test]
-fn a_redirect_is_refused_and_told() {
-    let cases = [
-        ("301", "301 Moved Permanently"),
-        ("302", "302 Found"),
-        ("303", "303 See Other"),
-        ("307", "307 Temporary Redirect"),
-        ("308", "308 Permanent Redirect"),
-    ];
+// one process for each row: the export runs on a thread of the SDK, so the subscriber is the process-wide one
+#[rstest]
+#[case::status_301("301 Moved Permanently")]
+#[case::status_302("302 Found")]
+#[case::status_303("303 See Other")]
+#[case::status_307("307 Temporary Redirect")]
+#[case::status_308("308 Permanent Redirect")]
+fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
+    if !common::own_process() {
+        return;
+    }
     let token = String::from_utf8(STANDARD.decode(COLLECTOR_TOKEN).unwrap()).unwrap();
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
-    // the export runs on a thread of the SDK
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    for (name, status_line) in cases {
-        log.clear();
-        let second = TcpListener::bind("127.0.0.1:0").unwrap();
-        let location = format!(
-            "http://localhost:{}/elsewhere",
-            second.local_addr().unwrap().port()
-        );
-        let (endpoint, first) = redirecting_collector(status_line, location.clone());
-        let settings = Settings {
-            endpoint: Some(endpoint.clone()),
-            service_name: None,
-            sampler: None,
-            skip_paths: Vec::new(),
-            trusted_caller: false,
-            version: "test".to_owned(),
-            ca_pem: None,
-            variables: Variables::read(|variable| {
-                (variable == "OTEL_EXPORTER_OTLP_HEADERS").then(|| format!("x-token={token}"))
-            }),
-        };
-        let tracer = OtelTracer::otlp(&settings).unwrap();
-        drop(tracer.background(Component::FlagSource, "poll"));
-        let _ = tracer.shutdown(Duration::from_secs(30));
-        // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
-        // ends, so the row fails on the head instead of waiting for ever
-        drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
-        let head = first.join().unwrap();
-        assert!(head.contains(&format!("x-token: {token}")), "{name}");
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!(
+        "http://localhost:{}/elsewhere",
+        second.local_addr().unwrap().port()
+    );
+    let (endpoint, first) = redirecting_collector(status_line, location.clone());
+    let settings = Settings {
+        endpoint: Some(endpoint.clone()),
+        variables: Variables::read(|variable| {
+            (variable == "OTEL_EXPORTER_OTLP_HEADERS").then(|| format!("x-token={token}"))
+        }),
+        ..common::settings()
+    };
+    let tracer = OtelTracer::otlp(&settings).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    let _ = tracer.shutdown(Duration::from_secs(30));
+    // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
+    // ends, so the test fails on the head instead of waiting for ever
+    drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
+    let head = first.join().unwrap();
+    assert!(head.contains(&format!("x-token: {token}")));
 
-        // the export is over: a followed redirect would be waiting in the backlog
-        second.set_nonblocking(true).unwrap();
-        let reached = second.accept().map(|_| ()).map_err(|error| error.kind());
-        assert_eq!(reached, Err(ErrorKind::WouldBlock), "{name}");
+    // the export is over: a followed redirect would be waiting in the backlog
+    second.set_nonblocking(true).unwrap();
+    let reached = second.accept().map(|_| ()).map_err(|error| error.kind());
+    assert_eq!(reached, Err(ErrorKind::WouldBlock));
 
-        let text = log.text();
-        assert!(text.contains("error=\"redirect\""), "{name}: {text}");
-        assert!(text.contains("which is refused"), "{name}: {text}");
-        assert!(!text.contains(&location), "{name}: {text}");
-        assert!(!text.contains(&token), "{name}: {text}");
-    }
+    let text = log.text();
+    assert!(text.contains("error=\"redirect\""), "{text}");
+    assert!(text.contains("which is refused"), "{text}");
+    assert!(!text.contains(&location), "{text}");
+    assert!(!text.contains(&token), "{text}");
 }
