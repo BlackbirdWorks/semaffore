@@ -7,6 +7,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, CallBound, Class, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments,
     Store, StoreError, TimerWaiter, Trace,
@@ -70,63 +71,36 @@ fn told(got: &Prefetched, id: &str) -> (SegmentState, u64, u64, Option<Class>) {
     )
 }
 
+/// State, own store calls, coalesced and failure class of one evaluation.
+type Told = (SegmentState, u64, u64, Option<Class>);
+
+#[rstest]
+#[case::the_same_id_waits_for_the_first_call("alice", false, 1, [(Member, 1, 0, None), (Member, 0, 1, None)])]
+#[case::another_id_is_not_coalesced("bob", false, 2, [(Member, 1, 0, None), (NotMember, 1, 0, None)])]
+#[case::a_failure_reaches_every_waiter(
+    "alice",
+    true,
+    1,
+    [(Member, 1, 0, Some(Class::Other)), (Member, 0, 1, Some(Class::Other))]
+)]
 #[tokio::test]
-async fn concurrent_lookups_of_one_id_share_the_call() {
-    struct Case {
-        name: &'static str,
-        second: &'static str,
-        down: bool,
-        calls: usize,
-        /// State, own store calls, coalesced and failure class of each evaluation.
-        want: [(SegmentState, u64, u64, Option<Class>); 2],
-    }
-    let cases = [
-        Case {
-            name: "the same id waits for the first call",
-            second: "alice",
-            down: false,
-            calls: 1,
-            want: [(Member, 1, 0, None), (Member, 0, 1, None)],
-        },
-        Case {
-            name: "another id is not coalesced",
-            second: "bob",
-            down: false,
-            calls: 2,
-            want: [(Member, 1, 0, None), (NotMember, 1, 0, None)],
-        },
-        Case {
-            name: "a failure reaches every waiter",
-            second: "alice",
-            down: true,
-            calls: 1,
-            want: [
-                (Member, 1, 0, Some(Class::Other)),
-                (Member, 0, 1, Some(Class::Other)),
-            ],
-        },
-    ];
-    for case in cases {
-        let (store, segments) = gated();
-        store.down.store(case.down, Ordering::SeqCst);
-        let first_ids = [("s", "alice")];
-        let second_ids = [("s", case.second)];
-        let mut first = pin!(segments.prefetch_traced(&first_ids, &OFF));
-        let mut second = pin!(segments.prefetch_traced(&second_ids, &OFF));
-        start(first.as_mut()).await;
-        start(second.as_mut()).await;
-        store.gate.add_permits(2);
-        let got = [
-            told(&first.await, "alice"),
-            told(&second.await, case.second),
-        ];
-        assert_eq!(
-            (store.calls.load(Ordering::SeqCst), got),
-            (case.calls, case.want),
-            "{}",
-            case.name
-        );
-    }
+async fn concurrent_lookups_of_one_id_share_the_call(
+    #[case] second_id: &str,
+    #[case] down: bool,
+    #[case] calls: usize,
+    #[case] want: [Told; 2],
+) {
+    let (store, segments) = gated();
+    store.down.store(down, Ordering::SeqCst);
+    let first_ids = [("s", "alice")];
+    let second_ids = [("s", second_id)];
+    let mut first = pin!(segments.prefetch_traced(&first_ids, &OFF));
+    let mut second = pin!(segments.prefetch_traced(&second_ids, &OFF));
+    start(first.as_mut()).await;
+    start(second.as_mut()).await;
+    store.gate.add_permits(2);
+    let got = [told(&first.await, "alice"), told(&second.await, second_id)];
+    assert_eq!((store.calls.load(Ordering::SeqCst), got), (calls, want));
 }
 
 /// What a store tells when one node of its cluster is silent: the commands of segment `t` end at the deadline, the
