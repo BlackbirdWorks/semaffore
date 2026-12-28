@@ -39,6 +39,7 @@ jiff.workspace = true
 base64.workspace = true
 # property tests for OTLP headers, resource attributes and propagators
 proptest.workspace = true
+rstest.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, default-features = true }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }

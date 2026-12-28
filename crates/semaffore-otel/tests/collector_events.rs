@@ -1,27 +1,20 @@
 //! The counts of the events of the data collector, as the metrics pipeline exports them.
 #![cfg(test)]
 
+pub mod common;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_core::EventIntake;
-use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_otel::RuntimeMetrics;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_counts_go_out_by_outcome() {
     let exporter = InMemoryMetricExporter::default();
-    let settings = Settings {
-        endpoint: None,
-        service_name: None,
-        sampler: None,
-        skip_paths: Vec::new(),
-        trusted_caller: false,
-        version: "test".to_owned(),
-        ca_pem: None,
-        variables: Variables::default(),
-    };
+    let settings = common::settings();
     let runtime = tokio::runtime::Handle::current();
     let metrics =
         RuntimeMetrics::with_exporter(&settings, exporter.clone(), None, &runtime).unwrap();
