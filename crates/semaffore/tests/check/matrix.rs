@@ -82,7 +82,7 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
             want: &[
                 "error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)",
                 "error: control/flagsets/b.yaml: line 11: segments[0]: each entry sets exactly one of key and prefix",
-                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"Bad Name\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"a key (8 characters)\" does not match ^[a-z][a-z0-9-]{0,62}$",
                 "error: control/flagsets/b.yaml: line 2: apiKeys[1]: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]",
                 "error: control/flagsets/b.yaml: line 3: public: public: true cannot be combined with apiKeys",
                 "error: control/flagsets/b.yaml: line 7: flags[2]: each entry sets exactly one of key and prefix",

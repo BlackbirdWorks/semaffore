@@ -4,6 +4,8 @@
 
 #![cfg(test)]
 
+use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::path::Path;
@@ -309,8 +311,27 @@ fn write(folder: &Path, path: &str, text: &str) {
     std::fs::write(path, text).expect("written");
 }
 
-/// What `check` says, and what the start logs until it has read the files or has ended.
-fn told(place: &Place, name: &str, start: bool) -> String {
+/// The binary with `arguments`, in the folder of one run.
+fn command(folder: &Path, arguments: &[&OsStr]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
+    command
+        .args(arguments)
+        .env_clear()
+        .env("SEMAPHORE_CONFIG", folder.join("bootstrap.yaml"))
+        .current_dir(folder)
+        .stdin(Stdio::null());
+    command
+}
+
+fn output_of(folder: &Path, arguments: &[&OsStr]) -> String {
+    let output = command(folder, arguments).output().expect("run");
+    let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
+    told.push_str(&String::from_utf8_lossy(&output.stderr));
+    told
+}
+
+/// The folder of a run with the sound files and the one of `place`, and the text of that one.
+fn folder_of(place: &Place, name: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("a folder");
     let folder = dir.path();
     let port = TcpListener::bind("127.0.0.1:0")
@@ -323,67 +344,27 @@ fn told(place: &Place, name: &str, start: bool) -> String {
     write(folder, "flags/a.yaml", FLAG);
     write(folder, "segs.yaml", SEGMENTS);
     write(folder, "a.yaml", FLAG);
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
     let mut text = place
         .text
         .replace("NAME:", "\"NAME\":")
-        .replace("\"\"NAME\":\"", "\"NAME\":");
-    text = text.replace("\"\"NAME\"\"", "\"NAME\"");
-    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
-    let text = text
+        .replace("\"\"NAME\":\"", "\"NAME\":")
+        .replace("\"\"NAME\"\"", "\"NAME\"")
         .replace("NAMED", "unknownSetting")
         .replace("NAME", &quoted);
-    let mut text = text;
     if place.file == "bootstrap.yaml" && !text.contains("\nserver:") {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\", role: api}}\n"
-        ));
+        );
     }
     write(folder, place.file, &text);
-    let command = |arguments: &[&std::ffi::OsStr]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
-        command
-            .args(arguments)
-            .env_clear()
-            .env("SEMAPHORE_CONFIG", folder.join("bootstrap.yaml"))
-            .current_dir(folder)
-            .stdin(Stdio::null());
-        command
-    };
-    let checked = command(&[
-        "check".as_ref(),
-        folder.join("bootstrap.yaml").as_os_str(),
-        folder.as_os_str(),
-    ])
-    .output()
-    .expect("run");
-    let mut told = String::from_utf8_lossy(&checked.stdout).into_owned();
-    told.push_str(&String::from_utf8_lossy(&checked.stderr));
-    // a connection the file names as it likes may be given its folder, and the files are then read through it
-    if place.what.starts_with("connection name file") {
-        let named = format!("{name}={}", folder.display());
-        let files = format!("files={}", folder.display());
-        let given = command(&[
-            "check".as_ref(),
-            folder.join("bootstrap.yaml").as_os_str(),
-            "--connection-folder".as_ref(),
-            named.as_ref(),
-            "--connection-folder".as_ref(),
-            files.as_ref(),
-        ])
-        .output()
-        .expect("run");
-        told.push_str(&String::from_utf8_lossy(&given.stdout));
-        told.push_str(&String::from_utf8_lossy(&given.stderr));
-    }
-    // a bootstrap file that loads and has its own listeners would serve where another test may: check covers it
-    let own_server = place.file == "bootstrap.yaml" && place.text.contains("server:");
-    let loads =
-        semaffore_config::Bootstrap::from_yaml_with(&text, &semaffore_config::Overrides::default())
-            .is_ok();
-    if !start || own_server && loads {
-        return told;
-    }
-    let mut child = command(&[])
+    (dir, text)
+}
+
+/// What the start logs until it has read the files or has ended.
+fn started(folder: &Path, what: &str) -> String {
+    let mut child = command(folder, &[])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -397,6 +378,7 @@ fn told(place: &Place, name: &str, start: bool) -> String {
             }
         }
     });
+    let mut told = String::new();
     loop {
         match read.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => {
@@ -410,23 +392,50 @@ fn told(place: &Place, name: &str, start: bool) -> String {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             // a start that says nothing more has said all it will
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("SLOW {}", place.what);
+                eprintln!("SLOW {what}");
                 break;
             }
         }
     }
-    child.kill().ok();
-    let mut errors = String::new();
-    child
-        .stderr
-        .take()
-        .expect("piped")
-        .read_to_string(&mut errors)
-        .expect("text");
+    let _ = child.kill();
+    let mut errors = child.stderr.take().expect("piped");
+    errors.read_to_string(&mut told).expect("text");
     child.wait().expect("ended");
     drop(read);
     reader.join().expect("read");
-    told + &errors
+    told
+}
+
+/// What `check` says of `place` with `name` in it, and with `start` what the start logs too.
+fn told(place: &Place, name: &str, start: bool) -> String {
+    let (dir, text) = folder_of(place, name);
+    let folder = dir.path();
+    let bootstrap = folder.join("bootstrap.yaml");
+    let check = OsStr::new("check");
+    let mut told = output_of(folder, &[check, bootstrap.as_os_str(), folder.as_os_str()]);
+    // a connection the file names as it likes may be given its folder, and the files are then read through it
+    if place.what.starts_with("connection name file") {
+        let named = format!("{name}={}", folder.display());
+        let files = format!("files={}", folder.display());
+        let option = OsStr::new("--connection-folder");
+        let arguments = [
+            check,
+            bootstrap.as_os_str(),
+            option,
+            OsStr::new(&named),
+            option,
+            OsStr::new(&files),
+        ];
+        told.push_str(&output_of(folder, &arguments));
+    }
+    // a bootstrap file that loads and has its own listeners would serve where another test may: check covers it
+    let own_server = place.file == "bootstrap.yaml" && place.text.contains("server:");
+    let read =
+        semaffore_config::Bootstrap::from_yaml_with(&text, &semaffore_config::Overrides::default());
+    if start && !(own_server && read.is_ok()) {
+        told.push_str(&started(folder, &place.what));
+    }
+    told
 }
 
 fn leak(place: &Place, name: &str, start: bool) -> Option<String> {
@@ -449,17 +458,15 @@ fn no_place_tells_a_secret_looking_name() {
     let mut leaks = Vec::new();
     for chunk in places.chunks(8) {
         std::thread::scope(|scope| {
-            let runs: Vec<_> = chunk
-                .iter()
-                .map(|place| {
-                    scope.spawn(|| {
-                        names
-                            .iter()
-                            .enumerate()
-                            .find_map(|(at, name)| leak(place, name, at == 0))
-                    })
-                })
-                .collect();
+            let mut runs = Vec::with_capacity(chunk.len());
+            for place in chunk {
+                runs.push(scope.spawn(|| {
+                    names
+                        .iter()
+                        .enumerate()
+                        .find_map(|(at, name)| leak(place, name, at == 0))
+                }));
+            }
             leaks.extend(runs.into_iter().filter_map(|run| run.join().expect("ran")));
         });
     }
