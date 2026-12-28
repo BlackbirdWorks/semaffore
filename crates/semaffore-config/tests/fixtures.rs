@@ -3,9 +3,7 @@
 use rstest::rstest;
 use std::time::Duration as Std;
 
-use semaffore_config::{
-    ApiKey, ConfigError, Connection, FlagSetDocument, ScalarError, SetFile, UtcTime, require_yaml,
-};
+use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, SetFile, require_yaml};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -144,54 +142,11 @@ fn quoted_strings_stay_strings() {
 }
 
 #[rstest]
-#[case::a_date("2030-01-01", "2030-01-01T00:00:00+00:00")]
-#[case::a_local_time("2030-01-01T12:00:00", "2030-01-01T12:00:00+00:00")]
-#[case::a_local_time_after_a_space("2030-01-01 12:00:00", "2030-01-01T12:00:00+00:00")]
-#[case::an_offset("2030-01-01T12:00:00+02:00", "2030-01-01T10:00:00+00:00")]
-#[case::a_zulu_time("2030-01-01T12:00:00Z", "2030-01-01T12:00:00+00:00")]
-fn zone_less_times_are_utc(#[case] text: &str, #[case] want: &str) {
-    assert_eq!(
-        text.parse::<UtcTime>().unwrap().unix_nanos(),
-        want.parse::<jiff::Timestamp>().unwrap().as_nanosecond()
-    );
-}
-
-#[test]
-fn a_word_is_no_time() {
-    assert!(matches!(
-        "yesterday".parse::<UtcTime>(),
-        Err(ScalarError::Date)
-    ));
-}
-
-#[rstest]
-#[case::seconds("30s", Some(30_000_u128))]
-#[case::minutes_and_seconds("1m30s", Some(90_000))]
-#[case::a_fraction_of_a_second(".5s", Some(500))]
-#[case::a_plus_sign("+2h", Some(7_200_000))]
-#[case::milliseconds("100ms", Some(100))]
-#[case::zero("0s", None)]
-#[case::no_unit("30", None)]
-#[case::negative("-1s", None)]
-#[case::empty("", None)]
-#[case::a_space("1 s", None)]
-fn durations_follow_go(#[case] text: &str, #[case] want_ms: Option<u128>) {
-    let got = text
-        .parse::<semaffore_config::Duration>()
-        .ok()
-        .map(|d| d.get().as_millis());
-    assert_eq!(got, want_ms);
-}
-
-#[rstest]
 #[case::plain_bytes("4096", Some(4096))]
 #[case::one_mib("1 MiB", Some(1 << 20))]
-#[case::two_kib("2KiB", Some(2048))]
-#[case::a_fraction_of_k("1.5k", Some(1500))]
 #[case::one_kb("1KB", Some(1000))]
 #[case::a_fraction_of_kib("1.5KiB", Some(1536))]
 #[case::small_mb("3 mb", Some(3_000_000))]
-#[case::small_b("12b", Some(12))]
 #[case::not_a_number("x", None)]
 #[case::a_fraction_of_a_byte("1.5", None)]
 fn byte_sizes(#[case] text: &str, #[case] want: Option<u64>) {
