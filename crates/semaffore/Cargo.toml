@@ -42,6 +42,8 @@ emulator = []
 
 [dev-dependencies]
 rstest = { workspace = true }
+# the numbers of the system calls in which `log_exit.rs` looks for a waiting thread; already in the tree through tokio
+libc = "0.2"
 base64.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
