@@ -3660,6 +3660,7 @@ dependencies = [
  "proptest",
  "rcgen",
  "reqwest",
+ "rstest",
  "rustls",
  "semaffore-config",
  "semaffore-core",
