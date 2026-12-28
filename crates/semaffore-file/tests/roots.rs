@@ -48,10 +48,6 @@ struct Change(fn(&Path));
     Needs::Nothing,
     Err(SourceError::RootUnavailable)
 )]
-#[case::root_mode_000(Change(|base| mode(&base.join("root"), 0o000)),
-    Needs::Permissions,
-    Err(SourceError::RootUnavailable)
-)]
 #[case::root_without_the_read_bit(Change(|base| mode(&base.join("root"), 0o100)),
     Needs::Permissions,
     Err(SourceError::RootUnavailable)

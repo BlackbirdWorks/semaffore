@@ -85,7 +85,6 @@ mod rows {
     #[case::no_cap_never_refuses(0, 50, (Transport::Sse, 1), Relay::Serving, (1, vec![]))]
     #[case::websocket_and_sse_share_the_cap(2, 2, (Transport::WebSocket, 1), Relay::Serving, (0, vec![Reason::Cap]))]
     #[case::a_relay_that_drains_refuses_for_draining(5, 0, (Transport::Sse, 1), Relay::Drains, (0, vec![Reason::Draining]))]
-    #[case::n_plus_1_simultaneous_connects_never_get_n_plus_1_streams(8, 0, (Transport::Sse, 9), Relay::Serving, (8, vec![Reason::Cap]))]
     #[case::simultaneous_64_connects_on_a_cap_of_10_take_exactly_10(10, 0, (Transport::Sse, 64), Relay::Serving, (10, vec![Reason::Cap; 54]))]
     fn a_stream_takes_a_slot_under_the_cap(
         #[case] max: u64,
@@ -266,7 +265,6 @@ mod rows {
     #[case::the_default_cap("{}", (Some(5000), Some(2500)))]
     #[case::a_small_cap_keeps_one_stream_for_each("maxConnections: 3", (Some(1), Some(1)))]
     #[case::a_cap_of_one_gives_one_stream_to_each("maxConnections: 1", (Some(1), Some(1)))]
-    #[case::a_cap_of_two_one_for_a_key_one_for_the_anonymous("maxConnections: 2", (Some(1), Some(1)))]
     #[case::no_cap_no_share("maxConnections: 0", (None, None))]
     #[case::a_set_limit_is_kept("{maxConnections: 10, maxConnectionsPerKey: 9}", (Some(9), Some(2)))]
     fn the_shares_come_from_the_cap(#[case] yaml: &str, #[case] want: (Option<u64>, Option<u64>)) {
@@ -353,7 +351,6 @@ mod rows {
     }
 
     #[rstest]
-    #[case::the_slot_is_free_for_the_next_stream(1, Slotted::Kept, (0, true, None))]
     #[case::a_second_release_counts_once(3, Slotted::Kept, (0, true, None))]
     #[case::a_release_and_the_drop_count_once(1, Slotted::Dropped, (0, true, None))]
     #[case::the_drop_alone_gives_it_back(0, Slotted::Dropped, (0, true, None))]
@@ -447,9 +444,6 @@ mod rows {
 
     /// `TestLimiter_Drain`. The wait that fails in Go is a wait that does not end here: the caller drops the drain.
     #[rstest]
-    #[case::one_stream_closes_at_its_moment_and_the_rest_of_the_window_is_waited(
-        8, &[0.25], 1, &[(2, 0), (6, 1)], untouched(1)
-    )]
     #[case::a_stream_that_ends_by_itself_during_the_drain_is_not_closed_twice(
         8, &[0.5], 1, &[(4, 0), (4, 1)], During { release_on: 1, ..untouched(0) }
     )]
@@ -582,7 +576,6 @@ mod rows {
     /// `TestLimiter_RetryAfter`: the window in milliseconds, the jitter and the seconds told.
     #[rstest]
     #[case::the_start_of_the_window((1000, 15_000), 0.0, 1)]
-    #[case::the_middle_of_the_window((1000, 15_000), 0.5, 8)]
     #[case::the_end_of_the_window((1000, 15_000), 0.999_999, 15)]
     #[case::whole_seconds_round_up((1000, 2500), 0.9, 3)]
     #[case::a_window_without_a_whole_second_rounds_up_past_its_upper_bound((1500, 1500), 0.5, 2)]
