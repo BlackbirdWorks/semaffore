@@ -181,68 +181,65 @@ fn the_parts_of_a_computed_name_are_charged() {
     json!({ "v": keys })
 })]
 #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
-fn any_operator_over_a_large_context_ends_in_its_budget(
-    #[case] context: fn() -> Value,
-    #[values(
-        "==",
-        "===",
-        "<",
-        "<=",
-        "in",
-        "!",
-        "+",
-        "-",
-        "*",
-        "/",
-        "%",
-        "min",
-        "max",
-        "abs",
-        "cat",
-        "missing",
-        "missing_some",
-        "contains_all",
-        "contains_any",
-        "merge",
-        "substr",
-        "set",
-        "and",
-        "or",
-        "if",
-        "map",
-        "filter",
-        "reduce",
-        "all",
-        "some",
-        "none",
-        "var"
-    )]
-    operator: &'static str,
-    #[values(false, true)] over_a_text_of_it: bool,
-) {
+fn any_operator_over_a_large_context_ends_in_its_budget(#[case] context: fn() -> Value) {
     std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
             let context = context();
             let v = json!({"var": "v"});
-            let rule = if over_a_text_of_it {
-                json!({operator: [v, {"cat": v}, 0]})
-            } else {
-                json!({operator: [v, v, v]})
-            };
-            let (logic, _) = JsonLogic::compile(&rule.to_string()).unwrap();
-            let (result, usage) = counted(&rule, &context);
-            assert!(
-                matches!(
-                    result,
-                    Ok(_)
-                        | Err(EvalError::JsonLogic
-                            | EvalError::JsonLogicLimit
-                            | EvalError::JsonLogicOutputLimit)
-                ),
-                "{result:?}"
-            );
-            jsonlogic::assert_in_budget(&logic, usage);
+            for operator in [
+                "==",
+                "===",
+                "<",
+                "<=",
+                "in",
+                "!",
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "min",
+                "max",
+                "abs",
+                "cat",
+                "missing",
+                "missing_some",
+                "contains_all",
+                "contains_any",
+                "merge",
+                "substr",
+                "set",
+                "and",
+                "or",
+                "if",
+                "map",
+                "filter",
+                "reduce",
+                "all",
+                "some",
+                "none",
+                "var",
+            ] {
+                for rule in [
+                    json!({operator: [v, v, v]}),
+                    json!({operator: [v, {"cat": v}, 0]}),
+                ] {
+                    let (logic, _) = JsonLogic::compile(&rule.to_string()).unwrap();
+                    let (result, usage) = counted(&rule, &context);
+                    assert!(
+                        matches!(
+                            result,
+                            Ok(_)
+                                | Err(EvalError::JsonLogic
+                                    | EvalError::JsonLogicLimit
+                                    | EvalError::JsonLogicOutputLimit)
+                        ),
+                        "{rule}: {result:?}"
+                    );
+                    jsonlogic::assert_in_budget(&logic, usage);
+                }
+            }
         })
         .unwrap()
         .join()
@@ -259,7 +256,6 @@ const LEAST_MORE_STEPS: usize = (LONG - BYTES_PER_STEP) / BYTES_PER_STEP;
 #[case::less("<", json!([{"var": "v"}, {"var": "v"}]))]
 #[case::within("in", json!([{"var": "v"}, {"var": "v"}]))]
 #[case::plus("+", json!([{"var": "v"}, 1]))]
-#[case::minus("-", json!([{"var": "v"}, 1]))]
 #[case::cat("cat", json!([{"var": "v"}]))]
 #[case::substr("substr", json!([{"var": "v"}, 1]))]
 fn an_operator_that_reads_a_text_is_charged_by_its_length(

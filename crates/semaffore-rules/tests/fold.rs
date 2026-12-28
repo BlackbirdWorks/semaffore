@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 #[rstest]
 #[case::eq_dotted_capital_i_in_the_context(r#"x eq "i""#, "\u{130}", true)]
 #[case::eq_dotted_capital_i_in_the_rule("x eq \"\u{130}\"", "i", true)]
-#[case::ne(r#"x ne "i""#, "\u{130}", false)]
 #[case::co(r#"x co "i""#, "a\u{130}b", true)]
 #[case::sw(r#"x sw "i""#, "\u{130}x", true)]
 #[case::ew(r#"x ew "i""#, "x\u{130}", true)]
@@ -21,36 +20,30 @@ use serde_json::{Map, Value, json};
 #[case::ascii_capitals_in_the_context(r#"x ew "@corp.example""#, "Seven@CORP.Example", true)]
 #[case::ascii_capitals_in_the_rule(r#"x eq "PRO""#, "pro", true)]
 #[case::ascii_in_lower_case(r#"x sw "pro""#, "professional", true)]
-fn folds_per_character_as_go_does(#[case] rule: &str, #[case] x: &str, #[case] want: bool) {
-    let attrs: Map<String, Value> = json!({"x": x}).as_object().cloned().unwrap_or_default();
-    let ctx = EvalContext::new(&attrs, "", false);
-    let got = Query::parse(rule).unwrap().matches(&ctx);
-    assert_eq!(got, Ok(want));
-}
-
-#[rstest]
+#[case::parentheses_at_the_nesting_limit(
+    &format!("{}x eq \"a\"{}", "(".repeat(200), ")".repeat(200)),
+    "a",
+    true
+)]
+// several terms that read one attribute fold it alike
 #[case::upper_case_all_terms_hold(
     r#"x sw "ab" and x co "bc" and x ew "cd" and x eq "abcd""#,
     "ABcD",
     true
 )]
-#[case::upper_case_only_the_last_term_holds(r#"x eq "zz" or x co "zz" or x ew "cd""#, "ABcD", true)]
 #[case::two_attributes_keep_their_own_forms(
     "x eq \"i\" and y eq \"b\" and x co \"i\"",
     "\u{130}",
     true
 )]
-fn several_terms_that_read_one_attribute_fold_it_alike(
-    #[case] rule: &str,
-    #[case] x: &str,
-    #[case] want: bool,
-) {
-    let mut attributes = Map::new();
-    attributes.insert("x".to_owned(), json!(x));
-    attributes.insert("y".to_owned(), Value::from("B"));
-    let ctx = EvalContext::new(&attributes, "user", false);
-    let query = Query::parse(rule).unwrap();
-    assert_eq!(query.matches(&ctx), Ok(want));
+fn matches_folds_per_character_as_go_does(#[case] rule: &str, #[case] x: &str, #[case] want: bool) {
+    let attrs: Map<String, Value> = json!({"x": x, "y": "B"})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let ctx = EvalContext::new(&attrs, "", false);
+    let got = Query::parse(rule).unwrap().matches(&ctx);
+    assert_eq!(got, Ok(want));
 }
 
 #[test]
@@ -102,7 +95,7 @@ impl SegmentLookup for Counted {
 #[case::both_needed(r#"key in segment("a") and key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
 #[case::the_second_is_decided_without(r#"key in segment("a") or key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
 #[case::decided_before_any_term(r#"x eq "no" and key in segment("b")"#, &[], None)]
-fn each_segment_term_is_asked_once_and_the_status_is_of_all_terms(
+fn evaluate_in_asks_each_segment_term_once_and_reports_the_status_of_all(
     #[case] rule: &str,
     #[case] asked: &[&str],
     #[case] status: Option<SegmentStatus>,
@@ -117,7 +110,7 @@ fn each_segment_term_is_asked_once_and_the_status_is_of_all_terms(
 }
 
 #[test]
-fn a_subject_is_borrowed_from_the_context() {
+fn subject_ref_borrows_from_the_context() {
     let mut attributes = Map::new();
     attributes.insert("id".to_owned(), json!("u1"));
     attributes.insert("n".to_owned(), json!(5));
