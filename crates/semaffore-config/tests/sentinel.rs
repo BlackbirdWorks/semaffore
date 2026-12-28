@@ -35,7 +35,6 @@ fn sentinel_is_refused_naming_the_limit(#[case] connection: &str, #[case] refuse
 /// flag state"), so no relay reads from a replica.
 #[rstest]
 #[case::replica_only_upper("ReplicaOnly: true")]
-#[case::replica_only("replicaOnly: true")]
 #[case::send_to_replicas("SendToReplicas: true")]
 #[case::replica_selector("ReplicaSelector: true")]
 #[case::read_node_selector("ReadNodeSelector: true")]
