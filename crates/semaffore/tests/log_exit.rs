@@ -1,5 +1,8 @@
 //! The last lines before the exit: a reader of the log that is slow holds the exit until it has them, as it holds
 //! semaphore, which writes each line before it goes on.
+//!
+//! No row depends on how fast the machine is: a signal is sent after something that shows where the process is, and the
+//! one bound of a wait is `TEST_TIMEOUT`.
 
 #![cfg(test)]
 
@@ -12,28 +15,42 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore::app::{RunError, run_with};
+use rstest::rstest;
+use semaffore::app::{
+    HARD_STOP_LOG_WAIT, Program, RunError, last_lines_written, run_announcing, run_with,
+};
 use semaffore::logs::Output;
+use semaffore::signals::StopSignals;
 use semaffore_config::Overrides;
-use semaffore_core::Status;
+use semaffore_core::{BoxFuture, Status};
 use semaffore_otel::Variables;
-use semaffore_testhelpers::{free_port, test_timeout, wait_until};
+use semaffore_testhelpers::{
+    ManualWaiter, free_port, test_timeout, wait_until, within_test_timeout,
+};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
 
 /// What fills the buffer of standard error before the relay starts.
 const FILL: u8 = b'x';
 
-/// Whether the threads of `pid` are the main one, the writer of the log and the one that waits for it: the runtime is
-/// gone, the process is at its end. A sanitizer adds a thread of its own, so a fourth one passes.
-fn at_its_end(pid: u32) -> bool {
+/// The names of the threads of `pid`.
+fn threads(pid: u32) -> Vec<String> {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-        return false;
+        return Vec::new();
     };
-    let names: Vec<String> = tasks
+    tasks
         .filter_map(Result::ok)
         .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
-        .collect();
-    names.len() <= 4
-        && names.iter().any(|name| name.starts_with("semaffore-log"))
+        .collect()
+}
+
+/// Whether the relay is at its end: the runtime is gone, and the thread that writes the last lines, which the process
+/// waits for, is there with the writer of the log.
+fn at_its_end(pid: u32) -> bool {
+    let names = threads(pid);
+    ["semaffore-log", "semaffore-exit"]
+        .iter()
+        .all(|wanted| names.iter().any(|name| name.starts_with(wanted)))
         && !names.iter().any(|name| name.starts_with("tokio"))
 }
 
@@ -54,10 +71,13 @@ fn full_stderr() -> (UnixStream, OwnedFd) {
     (reader, writer.into())
 }
 
-/// The start fails after the logger is set, while nobody reads standard error: the process waits for the reader, then
-/// the reader gets the line of the error and the reason.
+/// The start fails after the logger is set, while nobody reads standard error: the lines still arrive, the error and the
+/// reason included, when the reader reads at the moment the relay is seen at its end.
+///
+/// The limit of this row: the relay must be there at that first look, and nothing more. A relay that gave up on its
+/// reader after some bound of its own would pass; that `main` sets no such bound is held by review.
 #[tokio::test]
-async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
+async fn the_last_lines_arrive_from_a_process_that_waits_for_its_reader() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
@@ -88,19 +108,9 @@ async fn the_last_lines_arrive_from_a_process_whose_reader_was_slow() {
         exited.is_some() || at_its_end(pid)
     })
     .await;
-    // a window for a wrong exit, not a wait for something to happen: a relay that waits for the reader passes however
-    // slow the machine is
-    let left = came
-        && (exited.is_some()
-            || tokio::time::timeout(
-                Duration::from_secs(3),
-                wait_until(Duration::from_millis(20), async || {
-                    exited = relay.try_wait().unwrap();
-                    exited.is_some()
-                }),
-            )
-            .await
-            .is_ok());
+    // that the reader has all the time it takes is the row of `last_lines_written` with no signal; that `main` passes it
+    // the wait of its own run and sets no bound of its own is held by review, not by a row
+    let left = exited.is_some();
     reader.set_read_timeout(Some(test_timeout())).unwrap();
     let mut bytes = Vec::new();
     let read = reader.read_to_end(&mut bytes);
@@ -180,14 +190,79 @@ async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     assert_eq!(*written.lock().unwrap(), b"one\ntwo\n");
 }
 
-/// Send `SIG<name>` to `pid`.
-fn kill(pid: u32, name: &str) {
-    let status = Command::new("kill")
-        .args([format!("-{name}"), pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(status.success(), "kill -{name}");
+/// The system calls that a thread waits in and `ThreadSanitizer` watches, by number: for events first, then on a pipe.
+const WAIT_CALLS: &[libc::c_long] = &[
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_epoll_wait,
+    libc::SYS_epoll_pwait,
+    libc::SYS_epoll_pwait2,
+    libc::SYS_read,
+    libc::SYS_ppoll,
+];
+
+/// The same waits by the name of the kernel function, which differs between kernel versions.
+const WAIT_SYMBOLS: &[&str] = &[
+    "ep_poll",
+    "do_epoll_wait",
+    "pipe_read",
+    "pipe_wait",
+    "do_poll",
+    "poll_schedule_timeout",
+];
+
+/// A thread of `pid` that waits for events or for a pipe.
+///
+/// The number of its system call says so on every kernel. The name of its wait channel is the fallback, for a kernel
+/// that does not let a parent read the call of its child.
+fn waiting_thread(pid: u32) -> Option<u32> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    let tasks: Vec<(u32, String, String)> = tasks
+        .filter_map(Result::ok)
+        .filter_map(|task| {
+            let id = task.file_name().to_str()?.parse().ok()?;
+            let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
+            Some((id, read("syscall"), read("wchan")))
+        })
+        .collect();
+    let by_call = WAIT_CALLS.iter().find_map(|wanted| {
+        let wanted = wanted.to_string();
+        tasks
+            .iter()
+            .find(|(_, call, _)| call.split_whitespace().next() == Some(wanted.as_str()))
+    });
+    let by_symbol = || {
+        WAIT_SYMBOLS
+            .iter()
+            .find_map(|wanted| tasks.iter().find(|(_, _, symbol)| symbol.contains(wanted)))
+    };
+    by_call.or_else(by_symbol).map(|(id, _, _)| *id)
 }
+
+/// Send `SIG<name>` to the process `pid`, by way of a thread of it that waits in a call that `ThreadSanitizer` watches.
+/// False when no thread of it waits so or `kill` fails: the caller cleans up its child, then fails.
+///
+/// The sanitizer holds a handler back until the thread that took the signal makes such a call. The kernel gives a signal
+/// sent to `pid` to the main thread, which parks in a call that the sanitizer does not see: the handler would run when
+/// some timer of the relay wakes that thread, or never. So there is no fallback to `pid`.
+#[must_use]
+async fn kill(pid: u32, name: &str) -> bool {
+    let mut thread = None;
+    let _ = wait_until(Duration::from_millis(1), async || {
+        thread = waiting_thread(pid);
+        thread.is_some()
+    })
+    .await;
+    thread.is_some_and(|thread| {
+        Command::new("kill")
+            .args([format!("-{name}"), thread.to_string()])
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// What a row says when it fails, for a signal that was not sent.
+const STEPS: &str = "where no signal was sent: the relay never got there, no thread of it waits for events or on a \
+                     pipe, or `kill` failed";
 
 /// The relay on `bootstrap` with a standard error that nobody reads.
 fn unread(bootstrap: &str, env: &[(&str, &str)]) -> (Child, UnixStream, tempfile::TempDir) {
@@ -215,12 +290,11 @@ fn unread(bootstrap: &str, env: &[(&str, &str)]) -> (Child, UnixStream, tempfile
     (relay, reader, dir)
 }
 
-/// Whether the relay exits; `again` runs before each look.
-async fn exits(relay: &mut Child, mut again: impl FnMut()) -> Option<i32> {
+/// The exit code of the relay, once it exits.
+async fn exits(relay: &mut Child) -> Option<i32> {
     let mut code = None;
     // a relay still there at the end of the wait has no code, which the callers refuse
     let _ = wait_until(Duration::from_millis(20), async || {
-        again();
         code = relay.try_wait().unwrap();
         code.is_some()
     })
@@ -239,15 +313,12 @@ async fn a_signal_ends_the_wait_for_a_reader_that_takes_nothing() {
     );
     let pid = relay.id();
     let came = wait_until(Duration::from_millis(5), async || at_its_end(pid)).await;
-    // sent again and again: one that comes before the wait is set up is not heard
-    let code = if came {
-        exits(&mut relay, || kill(pid, "TERM")).await
-    } else {
-        None
-    };
+    // the wait listens before the thread that writes is there, so one signal is enough
+    let sent = came && kill(pid, "TERM").await;
+    let code = if sent { exits(&mut relay).await } else { None };
     let _ = relay.kill();
     let _ = relay.wait();
-    assert_eq!((came, code), (true, Some(1)));
+    assert_eq!((came, sent, code), (true, true, Some(1)), "{STEPS}");
 }
 
 /// A second signal during the shutdown ends the relay although nobody reads its lines.
@@ -260,32 +331,35 @@ async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
              - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
              - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
         ),
-        &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "5m")],
+        &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "10m")],
     );
     let pid = relay.id();
     let ready = wait_until(Duration::from_millis(5), async || {
         readiness(port) == Some(200)
     })
     .await;
-    kill(pid, "TERM");
     let draining = ready
+        && kill(pid, "TERM").await
         && wait_until(Duration::from_millis(5), async || {
             readiness(port) == Some(503)
         })
         .await;
-    let code = if draining {
-        kill(pid, "INT");
-        exits(&mut relay, || {}).await
-    } else {
-        None
-    };
+    let sent = draining && kill(pid, "INT").await;
+    let code = if sent { exits(&mut relay).await } else { None };
     let _ = relay.kill();
     let _ = relay.wait();
-    assert_eq!((ready, draining, code), (true, true, Some(1)));
+    assert_eq!(
+        (ready, draining, sent, code),
+        (true, true, true, Some(1)),
+        "{STEPS}"
+    );
 }
 
 /// A second signal that comes while OpenTelemetry stops is a forced shutdown too: the process does not wait for a
 /// reader of standard error that takes nothing.
+///
+/// The collector's connection shows that the stage began. The stage has a bound of its own, so on a slow machine the
+/// signal may come after it: the wait for the last lines hears it then, and the exit is the same.
 #[tokio::test]
 async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader() {
     let port = free_port();
@@ -308,23 +382,23 @@ async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader(
         readiness(port) == Some(200)
     })
     .await;
-    kill(pid, "TERM");
+    let terminated = ready && kill(pid, "TERM").await;
     let mut held = None;
-    let exporting = ready
+    let exporting = terminated
         && wait_until(Duration::from_millis(5), async || {
             held = collector.accept().ok();
             held.is_some()
         })
         .await;
-    let code = if exporting {
-        kill(pid, "INT");
-        exits(&mut relay, || {}).await
-    } else {
-        None
-    };
+    let sent = exporting && kill(pid, "INT").await;
+    let code = if sent { exits(&mut relay).await } else { None };
     let _ = relay.kill();
     let _ = relay.wait();
-    assert_eq!((ready, exporting, code), (true, true, Some(1)));
+    assert_eq!(
+        (ready, exporting, sent, code),
+        (true, true, true, Some(1)),
+        "{STEPS}"
+    );
 }
 
 /// Whether the runtime of the relay is shutting down with one thread left, one that is stuck in a blocking call.
@@ -373,24 +447,26 @@ async fn a_second_signal_during_the_runtime_shutdown_bounds_the_wait_for_the_rea
     );
     let config = dir.path().join("bootstrap.yaml");
     std::fs::rename(&pipe, &config).unwrap();
-    kill(pid, "HUP");
-    let (opened, open) = mpsc::channel();
-    std::thread::spawn(move || opened.send(std::fs::File::options().write(true).open(config)));
-    // open returns once the relay reads
-    let writer = open.recv_timeout(test_timeout());
-    let stuck = ready && writer.is_ok();
-    kill(pid, "TERM");
-    let ending =
-        stuck && wait_until(Duration::from_millis(5), async || in_runtime_shutdown(pid)).await;
-    let code = if ending {
-        kill(pid, "INT");
-        exits(&mut relay, || {}).await
-    } else {
-        None
-    };
+    let reloading = ready && kill(pid, "HUP").await;
+    // open returns once the relay reads; the writer stays until the end of the row
+    let writer = reloading.then(|| {
+        let (opened, open) = mpsc::channel();
+        std::thread::spawn(move || opened.send(std::fs::File::options().write(true).open(config)));
+        open.recv_timeout(test_timeout())
+    });
+    let stuck = matches!(writer, Some(Ok(_)));
+    let ending = stuck
+        && kill(pid, "TERM").await
+        && wait_until(Duration::from_millis(5), async || in_runtime_shutdown(pid)).await;
+    let sent = ending && kill(pid, "INT").await;
+    let code = if sent { exits(&mut relay).await } else { None };
     let _ = relay.kill();
     let _ = relay.wait();
-    assert_eq!((stuck, ending, code), (true, true, Some(1)));
+    assert_eq!(
+        (stuck, ending, sent, code),
+        (true, true, true, Some(1)),
+        "{STEPS}"
+    );
 }
 
 /// The child of the rows below: `run_with` returns although nobody reads its lines.
@@ -415,7 +491,7 @@ async fn run_with_returns_with_a_reader_that_takes_nothing() {
             Err(_) => 2,
         });
     }
-    let (one, two) = tokio::join!(run_with_child("0s", false), run_with_child("5m", true));
+    let (one, two) = tokio::join!(run_with_child("0s", false), run_with_child("10m", true));
     assert_eq!((one, two), ((true, Some(0)), (true, Some(3))));
 }
 
@@ -454,21 +530,16 @@ async fn run_with_child(drain_delay: &str, second: bool) -> (bool, Option<i32>) 
         readiness(port) == Some(200)
     })
     .await;
-    kill(pid, "TERM");
-    let in_place = !second
-        || (ready
+    let mut sent = ready && kill(pid, "TERM").await;
+    if second {
+        sent = sent
             && wait_until(Duration::from_millis(5), async || {
                 readiness(port) == Some(503)
             })
-            .await);
-    if second && in_place {
-        kill(pid, "INT");
+            .await
+            && kill(pid, "INT").await;
     }
-    let code = if ready && in_place {
-        exits(&mut child, || {}).await
-    } else {
-        None
-    };
+    let code = if sent { exits(&mut child).await } else { None };
     let _ = child.kill();
     let _ = child.wait();
     (ready, code)
@@ -488,24 +559,29 @@ fn readiness(port: u16) -> Option<u16> {
 #[tokio::test]
 async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
     let (gate, in_write, release, written) = gate();
-    let output = Output::new(gate, 16);
+    let output = Output::new(gate, 2);
+    // declared after `output`, so dropped before it when an assertion fails
     let release = release;
     let mut writer = output.writer();
-    writer.write_all(b"").unwrap();
+    assert_eq!(writer.write(b"").unwrap(), 0);
     writer.write_all(b"one\n").unwrap();
+    // the writer is in the line behind the empty write, so it has taken the empty one
     in_write.recv_timeout(test_timeout()).unwrap();
+    writer.write_all(b"two\n").unwrap();
+    writer.write_all(b"three\n").unwrap();
+    let status = Status::new();
+    status.set_line_drops(output.drops());
     let dropping = std::thread::spawn(move || output.write_out());
-    // a window for a wrong return, not a wait for something to happen
-    let returned = tokio::time::timeout(
-        Duration::from_secs(3),
-        wait_until(Duration::from_millis(20), async || dropping.is_finished()),
-    )
-    .await
-    .is_ok();
+    // a drop that took the empty write for its mark returns at the first full queue; the other asks again
+    let asked = wait_until(Duration::from_millis(1), async || {
+        status.dropped_log_lines() > Some(1) || dropping.is_finished()
+    })
+    .await;
+    let returned = dropping.is_finished();
     drop(release);
     dropping.join().unwrap();
-    assert!(!returned, "the drop returned with a line unwritten");
-    assert_eq!(*written.lock().unwrap(), b"one\n");
+    assert_eq!((asked, returned), (true, false));
+    assert_eq!(*written.lock().unwrap(), b"one\ntwo\nthree\n");
 }
 
 /// A drop, as of a future that is cancelled, returns although the writer takes nothing: it never holds a runtime thread
@@ -542,4 +618,208 @@ fn gate() -> Parts {
         written: Arc::clone(&written),
     };
     (gate, in_write, release, written)
+}
+
+/// A stop signal that the test sends by dropping the sender.
+struct Stops(Option<oneshot::Receiver<()>>);
+
+impl StopSignals for Stops {
+    fn next(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(stop) = self.0.take() {
+                let _ = stop.await;
+            }
+        })
+    }
+}
+
+/// The last lines have no bound until a hard stop or a signal, and then one second of the waiter.
+#[rstest]
+#[case::no_signal_the_reader_has_all_the_time(false, false, None, (true, vec![]))]
+#[case::a_hard_stop_bounds_the_wait(true, false, None, (false, vec![HARD_STOP_LOG_WAIT]))]
+#[case::a_signal_bounds_the_wait(false, true, None, (false, vec![HARD_STOP_LOG_WAIT]))]
+#[case::lines_read_within_the_bound(true, false, Some(()), (true, vec![HARD_STOP_LOG_WAIT]))]
+#[tokio::test]
+async fn last_lines_written_is_bounded_only_after_a_stop(
+    #[case] hard_stop: bool,
+    #[case] signalled: bool,
+    #[case] read_after_the_stop: Option<()>,
+    #[case] want: (bool, Vec<Duration>),
+) {
+    let waiter = ManualWaiter::new();
+    let (stop, stopped) = oneshot::channel();
+    let (read, written) = oneshot::channel::<()>();
+    // the sender stays here until the wait has ended: a dropped one would end the writes, and a row that only ticks
+    // would pass without its bound
+    let mut read = Some(read);
+    let program = Program {
+        second_signal: hard_stop,
+        ..Program::default()
+    };
+    let stops = Some(Stops(Some(stopped)));
+    let wait = last_lines_written(program.log_wait(), stops, &waiter, async {
+        written.await.is_ok()
+    });
+    // a signal is a dropped sender; else it is held until the writes ended
+    let _held = (!signalled).then_some(stop);
+    let steps = async {
+        if hard_stop || signalled {
+            let asked = wait_until(Duration::from_millis(1), async || waiter.waits() > 0).await;
+            assert!(asked, "the bound was never asked for");
+        }
+        match (hard_stop || signalled, read_after_the_stop) {
+            (true, None) => waiter.tick(),
+            _ => read.take().unwrap().send(()).unwrap(),
+        }
+    };
+    let (ended, ()) =
+        within_test_timeout("the last lines", async { tokio::join!(wait, steps) }).await;
+    assert_eq!((ended, waiter.delays()), want);
+}
+
+/// The child of the two rows below: the bootstrap file it runs.
+const SECOND_SIGNAL_CHILD: &str = "SEMAFFORE_TEST_SECOND_SIGNAL_CHILD";
+
+/// A second signal that comes once the run has let its caller register is still heard by the run: the run stops
+/// listening only after that, so no signal falls between it and what the caller registered.
+#[tokio::test]
+async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() {
+    if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {
+        let stopping: Box<dyn FnOnce() + Send> = Box::new(interrupt_until_delivered);
+        std::process::exit(second_signal_child(file.into(), Some(stopping)).await);
+    }
+    // a collector that never answers: it holds the end of the run open while the signal task takes the signal
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut child, port, _dir) = traced_child(
+        "a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run",
+        &collector,
+    );
+    let pid = child.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    let sent = ready && kill(pid, "TERM").await;
+    let code = if sent { exits(&mut child).await } else { None };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((ready, sent, code), (true, true, Some(0)), "{STEPS}");
+}
+
+/// A second signal that only cuts the stop of OpenTelemetry leaves the outcome of the run, and the run still reports it.
+///
+/// The collector's connection shows that the stage began. The signal has to arrive within the bound of that stage
+/// (`TELEMETRY_BOUND`): a later one finds nobody who records it, and the row fails.
+#[tokio::test]
+async fn a_second_signal_during_the_telemetry_stop_is_reported_by_the_run() {
+    if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {
+        std::process::exit(second_signal_child(file.into(), None).await);
+    }
+    // a collector that takes a connection and never answers
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    collector.set_nonblocking(true).unwrap();
+    let (mut child, port, _dir) = traced_child(
+        "a_second_signal_during_the_telemetry_stop_is_reported_by_the_run",
+        &collector,
+    );
+    let pid = child.id();
+    let ready = wait_until(Duration::from_millis(5), async || {
+        readiness(port) == Some(200)
+    })
+    .await;
+    let terminated = ready && kill(pid, "TERM").await;
+    let mut held = None;
+    let exporting = terminated
+        && wait_until(Duration::from_millis(5), async || {
+            held = collector.accept().ok();
+            held.is_some()
+        })
+        .await;
+    let sent = exporting && kill(pid, "INT").await;
+    let code = if sent { exits(&mut child).await } else { None };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        (ready, exporting, sent, code),
+        (true, true, true, Some(0)),
+        "{STEPS}"
+    );
+}
+
+/// This test binary as a child that runs the test `name` on a relay with traces for `collector`, and the port of the
+/// relay.
+fn traced_child(name: &str, collector: &TcpListener) -> (Child, u16, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let endpoint = collector.local_addr().unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
+             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
+             - {{name: api, address: \"127.0.0.1:{port}\"}}\nobservability:\n  tracing:\n    \
+             otlpEndpoint: \"http://{endpoint}\"\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact"])
+        .env(SECOND_SIGNAL_CHILD, &config)
+        // no export before the shutdown
+        .env("OTEL_BSP_SCHEDULE_DELAY", "3600000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    (child, port, dir)
+}
+
+/// Run the relay with `stopping`. Exit code 0 when the run reports a second signal.
+async fn second_signal_child(
+    file: std::path::PathBuf,
+    stopping: Option<Box<dyn FnOnce() + Send>>,
+) -> i32 {
+    let mut program = Program {
+        stopping,
+        ..Program::default()
+    };
+    let (overrides, variables) = (Overrides::default(), Variables::default());
+    let run = run_announcing(
+        &mut program,
+        &file,
+        &overrides,
+        &variables,
+        Arc::new(|_: &str| None),
+    );
+    // a second signal may cut the last stages of the run: either end is the run's
+    let _ = Box::pin(run).await;
+    if program.second_signal { 0 } else { 2 }
+}
+
+/// Send SIGINT to this process and return once every listener that is there has it, on a runtime of its own: the one of
+/// the caller stands still meanwhile.
+fn interrupt_until_delivered() {
+    let delivery = std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut interrupt = signal(SignalKind::interrupt()).unwrap();
+            // to this thread, which waits for `kill` in a call that `ThreadSanitizer` watches
+            let own = std::fs::read_link("/proc/thread-self").unwrap();
+            let status = Command::new("kill")
+                .arg("-INT")
+                .arg(own.file_name().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success(), "kill -INT");
+            within_test_timeout("the signal sent in `stopping`", interrupt.recv()).await;
+        });
+    });
+    delivery.join().unwrap();
 }

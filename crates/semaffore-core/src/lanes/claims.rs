@@ -46,6 +46,7 @@ impl LaneKey {
             file: format!("{}/{}", loser.0, loser.1),
             reason: format!("{what} is claimed by {winner}{why}"),
             kept_previous: false,
+            set_file: None,
         }
     }
 }

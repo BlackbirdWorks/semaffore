@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_config::Connection;
 use semaffore_core::{Class, Command, Store, StoreError};
 use semaffore_testhelpers::{ManualWaiter, wait_until};
@@ -42,154 +43,108 @@ async fn closing() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-async fn store(port: u16, extra: &str) -> ValkeyStore {
-    store_within(port, "100ms", extra).await
-}
-
-async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeyStore {
+async fn store_with(port: u16, keys: &str, options: &GlideOptions) -> ValkeyStore {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: {lookup_timeout}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{keys}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+    ValkeyStore::connect_with("v", conn, options, &|_| None)
         .await
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
-    for (name, extra) in [
-        ("no retry block", ""),
-        ("attempts 1", ", retry: {attempts: 1}"),
-        ("attempts 2", ", retry: {attempts: 2}"),
-        ("attempts 3", ", retry: {attempts: 3}"),
-    ] {
-        let (port, server) = silent().await;
-        let store = store(port, extra).await;
-        let commands = [Command::Members {
-            key: "k".to_owned(),
-            ids: vec!["alice".to_owned()],
-        }];
-        let start = tokio::time::Instant::now();
-        let got = store.round_trip(&commands).await;
-        let took = start.elapsed();
-        assert!(
-            matches!(got, Err(StoreError::Unreached(Class::Timeout))),
-            "{name}: {got:?}"
-        );
-        assert_eq!(took, Duration::from_millis(100), "{name}");
-        server.abort();
-    }
+async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeyStore {
+    let keys = format!(", lookupTimeout: {lookup_timeout}{extra}");
+    store_with(port, &keys, &GlideOptions::default()).await
 }
 
-/// A bound below the default of 100 ms is taken as it is written.
-#[tokio::test(start_paused = true)]
-async fn a_lookup_timeout_of_ten_milliseconds_ends_a_silent_call_at_it() {
-    let (port, server) = silent().await;
-    let store = store_within(port, "10ms", "").await;
-    let commands = [Command::Members {
+/// The one command every row sends.
+fn members() -> [Command; 1] {
+    [Command::Members {
         key: "k".to_owned(),
         ids: vec!["alice".to_owned()],
-    }];
+    }]
+}
+
+/// The call ends at the lowest bound: `lookupTimeout` (also below its default of 100 ms), or the call bound
+/// (`segments.resolver.callTimeout`), which bounds the wait for the first dial too.
+#[rstest]
+#[case::no_retry_block("100ms", "", None, 100)]
+#[case::attempts_1("100ms", ", retry: {attempts: 1}", None, 100)]
+#[case::attempts_2("100ms", ", retry: {attempts: 2}", None, 100)]
+#[case::attempts_3("100ms", ", retry: {attempts: 3}", None, 100)]
+#[case::a_lookup_timeout_of_ten_milliseconds_ends_a_silent_call_at_it("10ms", "", None, 10)]
+#[case::the_call_timeout_bounds_the_wait_for_the_first_dial(
+    "30s",
+    ", timeouts: {connect: 30s}",
+    Some(100),
+    100
+)]
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_ends_the_call_at_the_bound(
+    #[case] lookup_timeout: &str,
+    #[case] extra: &str,
+    #[case] call_timeout_ms: Option<u64>,
+    #[case] want_ms: u64,
+) {
+    let (port, server) = silent().await;
+    let mut store = store_within(port, lookup_timeout, extra).await;
+    if let Some(millis) = call_timeout_ms {
+        store = store.with_call_timeout(Duration::from_millis(millis));
+    }
     let start = tokio::time::Instant::now();
-    let got = store.round_trip(&commands).await;
+    let got = store.round_trip(&members()).await;
     let took = start.elapsed();
+    server.abort();
     assert!(
         matches!(got, Err(StoreError::Unreached(Class::Timeout))),
         "{got:?}"
     );
-    assert_eq!(took, Duration::from_millis(10));
-    server.abort();
+    assert_eq!(took, Duration::from_millis(want_ms));
 }
 
 /// A retry that fails fast (the port refuses) is tried again, and still ends inside the one deadline of the call.
+#[rstest]
+#[case::no_retry_block("")]
+#[case::an_empty_block(", retry: {}")]
+#[case::attempts_1(", retry: {attempts: 1}")]
+#[case::attempts_10(", retry: {attempts: 10}")]
 #[tokio::test(start_paused = true)]
-async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
-    for (name, extra) in [
-        ("no retry block", ""),
-        ("an empty block", ", retry: {}"),
-        ("attempts 1", ", retry: {attempts: 1}"),
-        ("attempts 10", ", retry: {attempts: 10}"),
-    ] {
-        let port = semaffore_testhelpers::free_port();
-        let store = store(port, extra).await;
-        let commands = [Command::Members {
-            key: "k".to_owned(),
-            ids: vec!["alice".to_owned()],
-        }];
-        let start = tokio::time::Instant::now();
-        let got = store.round_trip(&commands).await;
-        let took = start.elapsed();
-        assert!(
-            matches!(got, Err(StoreError::Unreached(_))),
-            "{name}: {got:?}"
-        );
-        assert!(took <= Duration::from_millis(100), "{name}: took {took:?}");
-    }
+async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline(#[case] extra: &str) {
+    let store = store_within(semaffore_testhelpers::free_port(), "100ms", extra).await;
+    let start = tokio::time::Instant::now();
+    let got = store.round_trip(&members()).await;
+    let took = start.elapsed();
+    assert!(matches!(got, Err(StoreError::Unreached(_))), "{got:?}");
+    assert!(took <= Duration::from_millis(100), "took {took:?}");
 }
 
 /// A store that never made its connection is refused at once, whatever the retry block and `atomic` say: the read
-/// retries are for a connection that was made, and nothing is sent (the row of an established connection that is lost is in the emulator
-/// rows, `a_lost_connection_is_read_again_until_the_deadline`). Rows: `retry` block present or absent, `atomic`
-/// on (the default) or off; the sends are counted by the store, the time is the paused clock.
+/// retries are for a connection that was made, and nothing is sent (the row of an established connection that is lost
+/// is in the emulator rows, `a_lost_connection_is_read_again_until_the_deadline`). The sends are counted by the store,
+/// the time is the paused clock. Rows: `retry` block present or absent, `atomic` on (the default) or off.
+#[rstest]
+#[case::no_retry_block_default_atomic("")]
+#[case::no_retry_block_atomic_true(", atomic: true")]
+#[case::no_retry_block_atomic_false(", atomic: false")]
+#[case::retry_block_default_atomic(", retry: {attempts: 3}")]
+#[case::retry_block_atomic_true(", atomic: true, retry: {attempts: 3}")]
+#[case::retry_block_atomic_false(", atomic: false, retry: {attempts: 3}")]
+#[case::retry_block_with_attempts_0_atomic_false(", atomic: false, retry: {attempts: 0}")]
 #[tokio::test]
-async fn a_store_that_never_connected_is_refused_without_a_retry() {
-    struct Row {
-        name: &'static str,
-        extra: &'static str,
-    }
-    let rows = [
-        Row {
-            name: "no retry block, default atomic",
-            extra: "",
-        },
-        Row {
-            name: "no retry block, atomic true",
-            extra: ", atomic: true",
-        },
-        Row {
-            name: "no retry block, atomic false",
-            extra: ", atomic: false",
-        },
-        Row {
-            name: "retry block, default atomic",
-            extra: ", retry: {attempts: 3}",
-        },
-        Row {
-            name: "retry block, atomic true",
-            extra: ", atomic: true, retry: {attempts: 3}",
-        },
-        Row {
-            name: "retry block, atomic false",
-            extra: ", atomic: false, retry: {attempts: 3}",
-        },
-        Row {
-            name: "retry block with attempts 0, atomic false",
-            extra: ", atomic: false, retry: {attempts: 0}",
-        },
-    ];
-    for row in rows {
-        let (port, server) = closing().await;
-        let store = store_within(port, "3s", row.extra).await;
-        let commands = [Command::Members {
-            key: "k".to_owned(),
-            ids: vec!["alice".to_owned()],
-        }];
-        // the first call may spend the whole lookupTimeout on the first dial, and then sends nothing
-        drop(store.round_trip(&commands).await);
-        let sent = store.lookup_sends();
-        let got = store.round_trip(&commands).await;
-        server.abort();
-        assert!(
-            matches!(got, Err(StoreError::Unreached(_))),
-            "{}: {got:?}",
-            row.name
-        );
-        assert_eq!(store.lookup_sends(), sent, "{}: sent", row.name);
-    }
+async fn a_store_that_never_connected_is_refused_without_a_retry(#[case] extra: &str) {
+    let (port, server) = closing().await;
+    let store = store_within(port, "3s", extra).await;
+    // the first call may spend the whole lookupTimeout on the first dial, and then sends nothing
+    drop(store.round_trip(&members()).await);
+    let sent = store.lookup_sends();
+    let got = store.round_trip(&members()).await;
+    server.abort();
+    assert!(matches!(got, Err(StoreError::Unreached(_))), "{got:?}");
+    assert_eq!(store.lookup_sends(), sent, "sent");
 }
 
 /// The longest wait between two reconnects of the client stays far below the 3.2 s of the library default (`factor *
@@ -209,61 +164,32 @@ fn the_reconnect_wait_is_short_and_capped() {
 
 /// Both clients, the standalone and the cluster one, are configured with that wait: a missing setting on either would
 /// leave the library default of about 3.2 s.
+#[rstest]
+#[case::standalone(false)]
+#[case::cluster(true)]
 #[tokio::test]
-async fn both_client_configurations_carry_the_reconnect_strategy() {
+async fn both_client_configurations_carry_the_reconnect_strategy(#[case] cluster: bool) {
     let want = semaffore_valkey::RECONNECT_STRATEGY;
-    for (name, cluster) in [("standalone", false), ("cluster", true)] {
-        let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
-        let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
-        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-            panic!("no valkey connection");
-        };
-        let options = GlideOptions {
-            cluster,
-            ..GlideOptions::default()
-        };
-        let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
-            .await
-            .unwrap();
-        let got = store.reconnect_strategy().unwrap();
-        assert_eq!(
-            (
-                got.num_of_retries,
-                got.factor,
-                got.exponent_base,
-                got.jitter_percent
-            ),
-            (
-                want.num_of_retries,
-                want.factor,
-                want.exponent_base,
-                want.jitter_percent
-            ),
-            "{name}"
-        );
-    }
-}
-
-/// The call bound (`segments.resolver.callTimeout`) below `lookupTimeout` bounds the wait for the first dial too.
-#[tokio::test(start_paused = true)]
-async fn the_call_timeout_bounds_the_wait_for_the_first_dial() {
-    let (port, server) = silent().await;
-    let store = store_within(port, "30s", ", timeouts: {connect: 30s}")
-        .await
-        .with_call_timeout(Duration::from_millis(100));
-    let commands = [Command::Members {
-        key: "k".to_owned(),
-        ids: vec!["alice".to_owned()],
-    }];
-    let start = tokio::time::Instant::now();
-    let got = store.round_trip(&commands).await;
-    let took = start.elapsed();
-    server.abort();
-    assert!(
-        matches!(got, Err(StoreError::Unreached(Class::Timeout))),
-        "{got:?}"
+    let options = GlideOptions {
+        cluster,
+        ..GlideOptions::default()
+    };
+    let store = store_with(1, "", &options).await;
+    let got = store.reconnect_strategy().unwrap();
+    assert_eq!(
+        (
+            got.num_of_retries,
+            got.factor,
+            got.exponent_base,
+            got.jitter_percent
+        ),
+        (
+            want.num_of_retries,
+            want.factor,
+            want.exponent_base,
+            want.jitter_percent
+        )
     );
-    assert_eq!(took, Duration::from_millis(100));
 }
 
 /// A store that refuses the login until it is told to say nothing; it counts the connections that then hang.
@@ -299,24 +225,12 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
     let (silent, hung) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let (port, server) = refusing_then_silent(Arc::clone(&silent), Arc::clone(&hung)).await;
     let waiter = Arc::new(ManualWaiter::new());
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], timeouts: {{connect: 30s}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
-    );
-    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
     let options = GlideOptions {
         retry_waiter: Some(RetryWaiter(Arc::<ManualWaiter>::clone(&waiter))),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
-        .await
-        .unwrap();
-    let commands = [Command::Members {
-        key: "k".to_owned(),
-        ids: vec!["alice".to_owned()],
-    }];
+    let store = store_with(port, ", timeouts: {connect: 30s}", &options).await;
+    let commands = members();
     let every = Duration::from_millis(10);
     let waits = wait_until(every, async || waiter.waits() >= 1).await;
     assert!(waits, "the first dial did not fail");
@@ -327,13 +241,10 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
     assert!(retrying, "no retry reached the store");
     let during = store.round_trip(&commands).await;
     server.abort();
-    for (name, got) in [
-        ("after the first dial", first),
-        ("during the retry", during),
-    ] {
+    for got in [first, during] {
         assert!(
             matches!(got, Err(StoreError::Unreached(Class::Auth))),
-            "{name}: {got:?}"
+            "{got:?}"
         );
     }
 }
