@@ -11,6 +11,10 @@ const REFUSED: Result<u128, ScalarError> = Err(ScalarError::Duration);
 #[case::the_largest_duration("9223372036854775807ns", Ok(9_223_372_036_854_775_807))]
 #[case::one_past_the_largest("9223372036854775808ns", REFUSED)]
 #[case::past_the_largest_in_hours("4000000h", REFUSED)]
+#[case::seconds("30s", Ok(30_000_000_000))]
+#[case::a_fraction_of_a_second(".5s", Ok(500_000_000))]
+#[case::a_plus_sign("+2h", Ok(7_200_000_000_000))]
+#[case::negative("-1s", REFUSED)]
 #[case::zero("0s", REFUSED)]
 #[case::no_unit("30", REFUSED)]
 fn a_duration_reads_as_go_reads_it(#[case] text: &str, #[case] want: Result<u128, ScalarError>) {
