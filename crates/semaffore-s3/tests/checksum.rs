@@ -9,6 +9,7 @@ use semaffore_core::Source;
 
 #[rstest]
 #[case::not_set("", true)]
+#[case::when_supported("    responseChecksumValidation: whenSupported\n", true)]
 #[case::when_required("    responseChecksumValidation: whenRequired\n", false)]
 #[tokio::test]
 async fn the_response_checksum_setting_reaches_the_client(

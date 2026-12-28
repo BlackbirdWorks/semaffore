@@ -226,6 +226,7 @@ async fn a_source_names_its_bucket_and_its_request_limit_only(#[case] limit: Opt
 
 // the client is built with the library's serialisation of the endpoint, never with the text of the file
 #[rstest]
+#[case::a_block_scalar_with_its_line_end("127.0.0.1", |at: &str| format!("|\n      http://{at}"))]
 #[case::spaces_around_it("127.0.0.1", |at: &str| format!("\" http://{at} \""))]
 #[case::one_slash_after_the_scheme("127.0.0.1", |at: &str| format!("http:/{at}"))]
 #[case::upper_case_scheme_and_host("localhost", |at: &str| format!("HTTP://{}", at.to_ascii_uppercase()))]
