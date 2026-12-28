@@ -1830,7 +1830,16 @@ async fn a_refused_probe_command_is_no_failed_call(
         // a refused `MULTI` uses up one page
         pages: queue(
             (0..pages)
-                .map(|n| page("0", if n.saturating_add(2) < pages { "lost" } else { "ada" }))
+                .map(|n| {
+                    page(
+                        "0",
+                        if n.saturating_add(2) < pages {
+                            "lost"
+                        } else {
+                            "ada"
+                        },
+                    )
+                })
                 .collect(),
         ),
         cursors: Arc::clone(&cursors),
