@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, BreakerSettings, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
-    Entry, ExporterKind, FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup,
-    Tls, ValkeyConnection, shown_name, web_origin,
+    Entry, ExporterKind, FileConnection, Listener, Protocol, PublicUrl, Role, S3Connection, Secret,
+    Startup, Tls, ValkeyConnection, shown_name,
 };
 use thiserror::Error;
 
@@ -741,14 +741,13 @@ fn api_docs(bootstrap: &Bootstrap) -> Option<ApiDocs> {
         })
         .unwrap_or_default();
     swagger.enabled.then(|| ApiDocs {
-        // an empty one is unset, as the check of the file and semaphore read it
-        public_url: swagger.public_url.clone().filter(|url| !url.is_empty()),
-        listener,
-        // a checked file has no URL that is refused here
-        public_origin: swagger
+        // an empty one is unset, as the check of the file and semaphore read it; a checked file has no other that is
+        // refused here
+        public_url: swagger
             .public_url
             .as_deref()
-            .and_then(|url| web_origin(url).ok()),
+            .and_then(|url| PublicUrl::new(url).ok()),
+        listener,
     })
 }
 

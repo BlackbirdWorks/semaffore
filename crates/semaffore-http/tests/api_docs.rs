@@ -11,6 +11,7 @@ use axum::http::header;
 use axum::response::Response;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
+use semaffore_config::PublicUrl;
 use semaffore_core::{InProcess, Monotonic, Registry, Status};
 use semaffore_http::{
     ApiDocs, AppState, Broadcaster, Settings, SseSettings, WsSettings, api_document, main_api,
@@ -302,9 +303,8 @@ fn the_client_operations_say_where_they_are_served(
     #[case] described: bool,
 ) {
     let docs = ApiDocs {
-        public_url: public_url.map(str::to_owned),
+        public_url: public_url.map(|url| PublicUrl::new(url).expect("a public URL")),
         listener: "port 1031".to_owned(),
-        ..ApiDocs::default()
     };
 
     let document =
@@ -330,10 +330,14 @@ fn the_client_operations_say_where_they_are_served(
     Some("https://flags.example.com"),
     "connect-src 'self' https://flags.example.com;"
 )]
+#[case::the_origin_of_a_url_with_a_path(
+    Some("https://Flags.Example.com:8443/base"),
+    "connect-src 'self' https://flags.example.com:8443;"
+)]
 #[tokio::test]
-async fn the_page_policy(#[case] origin: Option<&str>, #[case] want: &str) {
+async fn the_page_policy(#[case] public_url: Option<&str>, #[case] want: &str) {
     let docs = ApiDocs {
-        public_origin: origin.map(str::to_owned),
+        public_url: public_url.map(|url| PublicUrl::new(url).expect("a public URL")),
         ..ApiDocs::default()
     };
 

@@ -110,37 +110,8 @@ Probe routes and `/info` log at `debug` level only.
 
 ## OpenTelemetry metrics
 
-With OTLP metrics enabled, Semaffore exports these relay-state metrics (attributes contain configuration names only):
-
-| Metric | Kind | Unit | Attributes | Meaning |
-| --- | --- | --- | --- | --- |
-| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.source`, `semaphore.flagsource.result` | Flag source passes (`ok` / `failed`). |
-| `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Seconds since last complete pass. |
-| `semaffore.flagsets.served` | gauge | `{flagset}` | | Served flag sets. |
-| `semaffore.flagsets.refused` | gauge | `{file}` | | Refused/unusable flag set files. |
-| `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected `SIGHUP` bootstrap reloads (admin-key errors). |
-| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations (first 100 flags get series; overflow shares `otel.metric.overflow=true`). |
-| `semaffore.collector.events` | counter | `{event}` | `outcome` (`received`, `ingested`, `invalid`, `not_public`, `oversized`) | Data collector events (only with `server.inProcessEvaluation: true`). |
-| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Queued usage records not yet flushed. |
-| `semaffore.usage.sent` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses the store took. |
-| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused permanently or sent without confirmation. |
-| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses dropped for any reason (includes `lost`). |
-| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Lookup segment queries. |
-| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups answered from memory cache. |
-| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls. |
-| `semaffore.segment.refused_while_dialing` | counter | | | Lookups refused while Valkey is still dialing. With the circuit breaker on (the default) most refusals of an outage come from the breaker and are not counted here. |
-| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Current count of segments using an unsupported metadata `format`. |
-| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency` (not counted in `semaffore.segment.unknown`). |
-| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` | Lookup segments by breaker state (`closed`, `open`, `half_open`). |
-| `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped by full stderr queue. |
-
-Store call timings are exported under Semaphore's client library names:
-
-| Metric | Kind | Unit | Meaning |
-| --- | --- | --- | --- |
-| `http.client.request.duration` | histogram | `s` | Each HTTP exchange with S3. |
-| `valkey_command_duration_seconds` | histogram | `s` | Each Valkey command or pipeline. |
-| `valkey_command_errors` | counter | | Valkey commands ending with an error. |
+With an OTLP endpoint set, the relay sends process, flag, segment, usage, stream and store metrics.
+See [Metrics](metrics.md) for the list, the Datadog setup and what to watch.
 
 ## OpenTelemetry tracing
 

@@ -1365,7 +1365,10 @@ async fn ops_access_layer(
     // before the line and before the router of the routes, which both see the cleaned path
     rewrite(&mut request);
     let clock = Arc::clone(&state.settings.access_clock.0);
-    let line = Line::of(&request, clock.elapsed(), Port::Ops);
+    let port = Port::Ops {
+        docs: state.settings.api_docs.is_some(),
+    };
+    let line = Line::of(&request, clock.elapsed(), port);
     let mut pending = Pending {
         line: Some(line),
         held: clock,
