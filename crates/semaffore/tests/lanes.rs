@@ -7829,6 +7829,28 @@ fn slow_of_info(rig: &Rig) -> serde_json::Value {
     serde_json::json!([info.pointer("/flagSources/slowReads"), reasons])
 }
 
+/// semaphore `loopConfig`: the wait after a first pass that worked is shortened by a random part of up to 5 s, so
+/// that relays started together do not poll in step; the start itself waits for nothing.
+#[tokio::test]
+async fn the_wait_after_the_first_good_pass_is_shortened_by_the_start_phase() {
+    let a = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.passes(1).await;
+    rig.schedule.tick();
+    rig.passes(2).await;
+    rig.schedule.tick();
+    rig.passes(3).await;
+
+    // the draws of the one lane, in order
+    let mut spread = Spread::new(7).fork();
+    let settings = PollSettings::default();
+    let first = settings.delay(0, spread.next_unit());
+    let first = first.saturating_sub(Duration::from_secs(5).mul_f64(spread.next_unit()));
+    let second = settings.delay(0, spread.next_unit());
+    assert_eq!(rig.schedule.delays().get(..2), Some(&[first, second][..]));
+    rig.stopped().await;
+}
+
 /// The `slowObjects` of `/info`, `null` while no object is remembered as slow.
 fn slow_objects_of_info(rig: &Rig) -> serde_json::Value {
     let served = rig.registry.load();

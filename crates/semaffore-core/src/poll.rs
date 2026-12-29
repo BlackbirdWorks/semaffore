@@ -70,11 +70,32 @@ impl PollSettings {
         }
     }
 
+    /// The start phase: a part of up to 5 s, and of no more than the interval, that shortens the one wait after a
+    /// first pass that worked, so that relays started together do not poll in step (semaphore `StartSpread`). `unit`
+    /// is as for [`PollSettings::delay`]. Zero with the jitter turned off.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::PollSettings;
+    ///
+    /// assert_eq!(PollSettings::default().start_phase(1.0), Duration::from_secs(5));
+    /// ```
+    #[must_use]
+    pub fn start_phase(&self, unit: f64) -> Duration {
+        if self.jitter <= 0.0 {
+            return Duration::ZERO;
+        }
+        self.interval
+            .min(MAX_START_PHASE)
+            .mul_f64(unit.clamp(0.0, 1.0))
+    }
+
     /// The wait before the next pass. `failures` is the number of failed passes in a row; `unit` is a number in
     /// `[0, 1]` that spreads the wait (the jitter source of the caller).
     ///
     /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
-    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it. With a jitter of zero every
+    /// wait is exact.
     ///
     /// # Examples
     ///
@@ -101,9 +122,16 @@ impl PollSettings {
         for _ in 1..failures.min(32) {
             wait = wait.saturating_mul(2).min(self.backoff_max);
         }
+        // semaphore: with the jitter turned off every wait is exact
+        if self.jitter <= 0.0 {
+            return wait;
+        }
         wait.mul_f64((1.0 - BACKOFF_FLOOR).mul_add(unit, BACKOFF_FLOOR))
     }
 }
+
+/// The longest start phase (semaphore `maxStartPhase`).
+const MAX_START_PHASE: Duration = Duration::from_secs(5);
 
 /// Waits for the next pass.
 pub trait Waiter: Send + Sync {

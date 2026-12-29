@@ -15,6 +15,7 @@ use crate::{
     guard::{guarded, guarded_call, pause},
     source::BoxFuture,
 };
+use semaffore_config::MIN_POLL_INTERVAL;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
@@ -338,7 +339,13 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         };
         passes = passes.saturating_add(1);
         let unit = spread.next_unit();
-        let delay = tools.env.settings.delay(failures, unit);
+        let mut delay = tools.env.settings.delay(failures, unit);
+        if passes == 1 && !failed {
+            let phase = tools.env.settings.start_phase(spread.next_unit());
+            delay = delay
+                .saturating_sub(phase)
+                .max(MIN_POLL_INTERVAL.min(delay));
+        }
         let retry = lane.start_retry(passes, unit);
         retried = retry.is_some();
         let delay = retry.map_or(delay, |retry| retry.min(delay));
