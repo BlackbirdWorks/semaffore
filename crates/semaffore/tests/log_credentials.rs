@@ -210,11 +210,12 @@ async fn a_valkey_connect_logs_no_password() {
     let (tx, rx) = mpsc::channel();
     let address = listener(b"-ERR refused\r\n", tx);
     let password = secret_file(PASSWORD);
+    // the listener refuses whatever it is sent, so the probe ends only at the client's timeouts: the shortest a
+    // connection takes. What the row waits for is the request, and the client dials again until one arrives
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: {bound}, io: {bound}}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
         decode(USER),
         password.path().display(),
-        bound = client_timeout(),
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {

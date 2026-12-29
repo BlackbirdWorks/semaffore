@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore::app::{RunError, start_watchdog};
 use semaffore_config::Entry;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig,
-    Normalize, Object, ObjectInfo, PollSettings, Readiness, Registry, Schedule, SegmentSetup,
-    SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, TimerWaiter, Version,
-    Waiter, run_lanes,
+    Monotonic, Normalize, Object, ObjectInfo, PollSettings, Readiness, Registry, Schedule,
+    SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
+    TimerWaiter, Version, Waiter, run_lanes,
 };
 use semaffore_testhelpers::{ManualTicker, capture_logs};
 use tokio::sync::watch;
@@ -192,11 +193,14 @@ impl Source for Store {
 
 /// The saved flag sets of a cache directory.
 #[derive(Clone, Default)]
-struct Saved(Arc<Mutex<Vec<Arc<SetRecord>>>>);
+struct Saved(Arc<Mutex<Vec<Arc<SetRecord>>>>, Duration);
 
 impl SnapshotCache for Saved {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
-        Box::pin(async move { locked(&self.0).clone() })
+        Box::pin(async move {
+            TimerWaiter.wait(self.1).await;
+            locked(&self.0).clone()
+        })
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
@@ -252,6 +256,17 @@ impl Relay {
         (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
         (cache, ahead_bytes, settings): (Option<Saved>, u64, PollSettings),
     ) -> Self {
+        let limits = (cache, ahead_bytes, settings, None);
+        Self::start_clocked(source, timeout, (set_sources, default_set), limits)
+    }
+
+    /// `used`: what the clock of the start already reads when the lanes are run.
+    fn start_clocked(
+        source: Arc<dyn Source>,
+        timeout: Duration,
+        (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
+        (cache, ahead_bytes, settings, used): (Option<Saved>, u64, PollSettings, Option<Duration>),
+    ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
             unusable: BTreeMap::new(),
@@ -280,6 +295,9 @@ impl Relay {
         });
         if let Some(cache) = cache {
             loader = loader.with_cache(Box::new(cache));
+        }
+        if let Some(used) = used {
+            loader = loader.with_start_clock(Arc::new(Used(Monotonic::start(), used)));
         }
         let (stop, stopped) = watch::channel(false);
         let (signal, signalled) = watch::channel(false);
@@ -475,14 +493,14 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
     assert_eq!((relay.ready(), relay.served()), (true, 0));
     tokio::time::sleep(Duration::from_secs(400)).await;
     let asked = locked(&store.named).clone();
-    // the retries are at most 7.5 s apart: the first longer gap is the wait of the schedule
+    // a retry is at most half of the start apart: the first longer gap is the wait of the schedule
     let wait = asked
         .windows(2)
         .filter_map(|pair| match pair {
             [first, second] => Some(second.duration_since(*first)),
             _ => None,
         })
-        .find(|gap| *gap > Duration::from_secs(10));
+        .find(|gap| *gap > Duration::from_secs(30));
     assert!(
         wait.is_some_and(|wait| {
             (Duration::from_secs(60)..=Duration::from_secs(120)).contains(&wait)
@@ -492,8 +510,8 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
     assert_eq!(relay.served(), 1);
 }
 
-/// With `jitter: 0` the retries of the start are exact too (semaphore `startWait`): 1 s doubling, up to an eighth of
-/// `startTimeout`.
+/// With `jitter: 0` the retries of the start are exact too (semaphore `startWait`): 1 s doubling, up to 30 s
+/// and at most half of what is left of `startTimeout`.
 #[tokio::test(start_paused = true)]
 async fn with_no_jitter_the_retries_of_the_start_are_exact() {
     let store = Store::with_sets(1);
@@ -509,7 +527,7 @@ async fn with_no_jitter_the_retries_of_the_start_are_exact() {
     let source = Arc::<Store>::clone(&store);
     let limits = (None, 1 << 30, settings);
     let _relay = Relay::start_with(source, START, (places, None), limits);
-    tokio::time::sleep(Duration::from_secs(30)).await;
+    tokio::time::sleep(Duration::from_secs(55)).await;
     let gaps: Vec<u128> = store
         .listed()
         .windows(2)
@@ -518,7 +536,15 @@ async fn with_no_jitter_the_retries_of_the_start_are_exact() {
             _ => None,
         })
         .collect();
-    assert_eq!(gaps, [1000, 2000, 4000, 7500, 7500, 7500]);
+    // the timer counts whole milliseconds, so half of what is left may be off by one or two
+    let want = [1000, 2000, 4000, 8000, 16_000, 14_500, 7250];
+    assert_eq!(gaps.len(), want.len(), "{gaps:?}");
+    assert!(
+        gaps.iter()
+            .zip(want)
+            .all(|(gap, want)| gap.abs_diff(want) <= 5),
+        "{gaps:?}"
+    );
 }
 
 fn entry(key: &str) -> Entry {
@@ -536,6 +562,59 @@ impl Elapsed for Frozen {
     fn elapsed(&self) -> Duration {
         Duration::ZERO
     }
+}
+
+/// A clock of the start that had already counted some time when it was handed over.
+struct Used(Monotonic, Duration);
+
+impl Elapsed for Used {
+    fn elapsed(&self) -> Duration {
+        self.1.saturating_add(self.0.elapsed())
+    }
+}
+
+/// What is left of `startTimeout` is counted from when the lanes are run, before the restore of the cache directory, so
+/// a long restore comes out of it; a clock of the start that is handed over counts in its place.
+#[rstest]
+#[case::the_clock_of_the_start_is_ahead(Some(Duration::from_secs(40)), Duration::ZERO)]
+#[case::the_restore_takes_long(None, Duration::from_secs(40))]
+#[tokio::test(start_paused = true)]
+async fn lanes_that_begin_late_retry_within_what_is_left_of_the_start(
+    #[case] used: Option<Duration>,
+    #[case] restore: Duration,
+) {
+    let store = Store::with_sets(1);
+    store.down_for(Duration::from_secs(75));
+    let places = vec![SetSource {
+        connection: "s3".to_owned(),
+        prefix: "sets/".to_owned(),
+    }];
+    let settings = PollSettings {
+        jitter: 0.0,
+        ..PollSettings::default()
+    };
+    let cache = Saved(Arc::default(), restore);
+    let source = Arc::<Store>::clone(&store);
+    let limits = (Some(cache), 1 << 30, settings, used);
+    let _relay = Relay::start_clocked(source, START, (places, None), limits);
+    tokio::time::sleep(Duration::from_secs(65)).await;
+    let gaps: Vec<u128> = store
+        .listed()
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [first, second] => Some(second.duration_since(*first).as_millis()),
+            _ => None,
+        })
+        .collect();
+    // 20 s are left at the first try: half of what is left, never under one second, until the start ends
+    let want = [1000, 2000, 4000, 6500, 3250, 1625, 1000, 1000];
+    assert_eq!(gaps.len(), want.len(), "{gaps:?}");
+    assert!(
+        gaps.iter()
+            .zip(want)
+            .all(|(gap, want)| gap.abs_diff(want) <= 5),
+        "{gaps:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
