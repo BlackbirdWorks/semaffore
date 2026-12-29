@@ -672,6 +672,12 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
   bound ends it is dialled and logged in, told in one check line and counted.
   `startup: skip` written is the same as no setting: the check asks for the commands too.
 
+semaphore 879 and 881 are on `main` only too, and semaphore now does as this relay did already: each change stream is
+an object that is off unless enabled, the GOFF routes are served only with `server.inProcessEvaluation`, and the flat
+breaker keys, the boolean stream switches and `server.ofrepEventStream` are refused. The `default/` entries of
+`KNOWN_DIFFERENCES` are differences from the released image alone: they stay until the image pin moves to a release
+with both, and are removed then. The golden rows and the URL rows are recorded from `main`.
+
 Deliberate differences from semaphore `main`:
 
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore

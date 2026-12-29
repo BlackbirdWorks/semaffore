@@ -73,17 +73,17 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["default/collector", "default/flag-change"],
         &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; semaphore serves both always",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; v1.16.0 serves both always, semaphore `main` does as this relay (881)",
     ),
     (
         &["default/stream"],
         &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; semaphore serves them unless turned off",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; v1.16.0 serves them unless turned off, semaphore `main` does as this relay (879, 881)",
     ),
     (
         &["default/removed-settings"],
         &["start"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; semaphore takes them",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; v1.16.0 takes them, semaphore `main` refuses them too (879)",
     ),
 ];
 
