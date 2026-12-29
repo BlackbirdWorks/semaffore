@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{SegmentSetup, Store, default_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::{Value, json};
@@ -82,79 +83,43 @@ async fn single(rig: &Rig, flag: &str, context: Value) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+#[rstest]
+#[case::member("beta-only", "alice", false, "a", None)]
+#[case::non_member("beta-only", "bob", false, "b", None)]
+#[case::store_down_on_error_not_member_by_default(
+    "beta-only",
+    "alice",
+    true,
+    "b",
+    Some("STORE_ERROR")
+)]
+#[case::store_down_on_error_member("gamma-only", "bob", true, "a", Some("STORE_ERROR"))]
 #[tokio::test]
-async fn member_non_member_and_store_error_follow_on_error() {
-    struct Row {
-        name: &'static str,
-        flag: &'static str,
-        user: &'static str,
-        down: bool,
-        want_variant: &'static str,
-        want_status: Option<&'static str>,
-    }
-    let rows = [
-        Row {
-            name: "member",
-            flag: "beta-only",
-            user: "alice",
-            down: false,
-            want_variant: "a",
-            want_status: None,
-        },
-        Row {
-            name: "non member",
-            flag: "beta-only",
-            user: "bob",
-            down: false,
-            want_variant: "b",
-            want_status: None,
-        },
-        Row {
-            name: "store down, onError notMember (default)",
-            flag: "beta-only",
-            user: "alice",
-            down: true,
-            want_variant: "b",
-            want_status: Some("STORE_ERROR"),
-        },
-        Row {
-            name: "store down, onError member",
-            flag: "gamma-only",
-            user: "bob",
-            down: true,
-            want_variant: "a",
-            want_status: Some("STORE_ERROR"),
-        },
-    ];
-    for row in rows {
-        let store = Arc::new(MemoryStore::new());
+async fn evaluate_flag_with_an_in_segment_term(
+    #[case] flag: &str,
+    #[case] user: &str,
+    #[case] down: bool,
+    #[case] variant: &str,
+    #[case] status: Option<&str>,
+) {
+    let store = Arc::new(MemoryStore::new());
+    for segment in ["beta", "gamma"] {
         store.put_set(
-            &default_key("", "beta", semaffore_config::Layout::Set),
+            &default_key("", segment, semaffore_config::Layout::Set),
             &["alice"],
         );
-        store.put_set(
-            &default_key("", "gamma", semaffore_config::Layout::Set),
-            &["alice"],
-        );
-        store.set_down(row.down);
-        let rig = Box::pin(rig(&store)).await;
-        let got = single(
-            &rig,
-            row.flag,
-            json!({"targetingKey": "t", "userId": row.user}),
-        )
-        .await;
-        assert_eq!(got["variant"], row.want_variant, "{}", row.name);
-        assert_eq!(
-            got["metadata"]
-                .get("semaphore_segmentStatus")
-                .and_then(Value::as_str),
-            row.want_status,
-            "{}",
-            row.name
-        );
-        rig.stop().await;
     }
+    store.set_down(down);
+    let rig = Box::pin(rig(&store)).await;
+    let got = single(&rig, flag, json!({"targetingKey": "t", "userId": user})).await;
+    assert_eq!(got["variant"], variant);
+    assert_eq!(
+        got["metadata"]
+            .get("semaphore_segmentStatus")
+            .and_then(Value::as_str),
+        status
+    );
+    rig.stop().await;
 }
 
 #[tokio::test]
@@ -186,31 +151,22 @@ async fn two_segments_in_one_rule_are_one_call_to_the_store() {
     rig.stop().await;
 }
 
-// each row: the block of `gamma` in the changed file, and the calls a lookup of `gamma` then makes
+// `gamma`: the block of `gamma` in the changed file; `calls`: those a lookup of `gamma` then makes
+#[rstest]
+#[case::the_settings_change_so_it_is_closed("breaker: {failures: 2, cooldown: 1h}", 1)]
+#[case::the_definition_changes_so_it_is_closed(
+    "missingKey: unknown, breaker: {failures: 1, cooldown: 1h}",
+    1
+)]
+#[case::nothing_but_on_error_so_it_stays_open(
+    "onError: unknown, breaker: {failures: 1, cooldown: 1h}",
+    0
+)]
 #[tokio::test]
-async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments() {
-    struct Row {
-        name: &'static str,
-        gamma: &'static str,
-        calls: u64,
-    }
-    let rows = [
-        Row {
-            name: "the settings change: closed",
-            gamma: "breaker: {failures: 2, cooldown: 1h}",
-            calls: 1,
-        },
-        Row {
-            name: "the definition changes: closed",
-            gamma: "missingKey: unknown, breaker: {failures: 1, cooldown: 1h}",
-            calls: 1,
-        },
-        Row {
-            name: "nothing but onError: open",
-            gamma: "onError: unknown, breaker: {failures: 1, cooldown: 1h}",
-            calls: 0,
-        },
-    ];
+async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments(
+    #[case] gamma: &str,
+    #[case] calls: u64,
+) {
     let segments = |gamma: &str| {
         format!(
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  \
@@ -218,28 +174,26 @@ async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments()
              - {{name: gamma, connection: mem, mode: lookup, lru: {{enabled: false}}, {gamma}}}\n"
         )
     };
-    for row in rows {
-        let store = Arc::new(MemoryStore::new());
-        store.set_down(true);
-        let first = segments("breaker: {failures: 1, cooldown: 1h}");
-        let mut rig = Box::pin(rig_of(&store, &first)).await;
-        let context = json!({"targetingKey": "t", "userId": "alice"});
-        // the calls of one evaluation of `flag`
-        let asked = async |rig: &Rig, flag: &str| {
-            let before = store.calls();
-            single(rig, flag, context.clone()).await;
-            store.calls() - before
-        };
-        for flag in ["beta-only", "gamma-only"] {
-            assert_eq!(asked(&rig, flag).await, 1, "{}: {flag} opens", row.name);
-            assert_eq!(asked(&rig, flag).await, 0, "{}: {flag} is open", row.name);
-        }
-        std::fs::write(rig.dir.path().join("segs.yaml"), segments(row.gamma)).unwrap();
-        rig.loader.pass().await;
-        assert_eq!(asked(&rig, "beta-only").await, 0, "{}", row.name);
-        assert_eq!(asked(&rig, "gamma-only").await, row.calls, "{}", row.name);
-        rig.stop().await;
+    let store = Arc::new(MemoryStore::new());
+    store.set_down(true);
+    let first = segments("breaker: {failures: 1, cooldown: 1h}");
+    let mut rig = Box::pin(rig_of(&store, &first)).await;
+    let context = json!({"targetingKey": "t", "userId": "alice"});
+    // the calls of one evaluation of `flag`
+    let asked = async |rig: &Rig, flag: &str| {
+        let before = store.calls();
+        single(rig, flag, context.clone()).await;
+        store.calls() - before
+    };
+    for flag in ["beta-only", "gamma-only"] {
+        assert_eq!(asked(&rig, flag).await, 1, "{flag} opens");
+        assert_eq!(asked(&rig, flag).await, 0, "{flag} is open");
     }
+    std::fs::write(rig.dir.path().join("segs.yaml"), segments(gamma)).unwrap();
+    rig.loader.pass().await;
+    assert_eq!(asked(&rig, "beta-only").await, 0);
+    assert_eq!(asked(&rig, "gamma-only").await, calls);
+    rig.stop().await;
 }
 
 // a cached member stays a member when the breaker of its segment is open and the file changes elsewhere
