@@ -1,6 +1,11 @@
 //! The change stream over server-sent events and what bulk answers say of it: port of semaphore
 //! `handler/semaphore/sse_flag_change.go`, `service/stream/sse.go` and `buildEventStreams`.
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use crate::StreamRefusal;
 use crate::docs::STREAM_TAG;
 use std::convert::Infallible;

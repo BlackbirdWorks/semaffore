@@ -3,6 +3,11 @@
 //! Port of semaphore `handler/semaphore/ws_flag_change.go` and `service/stream/websocket.go`. One task per connection reads, pings and writes; a change is encoded once for all
 //! the connections of a flag set.
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use crate::OverTls;
 use crate::docs::STREAM_TAG;
 use std::collections::BTreeMap;

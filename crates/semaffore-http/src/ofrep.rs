@@ -1,6 +1,11 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use crate::{
     Admitted, CloseUnread, JSON, ReadError, bulk_response, json_body, matches_tag,
     request::BodyError,

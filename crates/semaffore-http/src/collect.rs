@@ -13,6 +13,11 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use crate::docs::{EVALUATION_TAG, Refused};
 use crate::{Admitted, BodyRead, CloseUnread, ReadError, json_body, request::BodyError};
 use std::borrow::Cow;

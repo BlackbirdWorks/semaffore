@@ -9,6 +9,11 @@
 //!   refused;
 //! - invalid UTF-8 and a lone surrogate escape (`\ud800`) are read as U+FFFD, in strings and in names.
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use std::borrow::Cow;
 use std::fmt;
 

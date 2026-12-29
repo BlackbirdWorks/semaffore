@@ -1,6 +1,11 @@
 //! The `OpenAPI` document of the ops port and its Swagger page (semaphore `huma.go`, `docs_policy.go`). The document is
 //! derived from the handlers and the types they serialize; the page's files are embedded in the binary.
 
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
+
 use std::sync::Arc;
 
 use axum::body::Bytes;

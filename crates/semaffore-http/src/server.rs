@@ -884,6 +884,10 @@ async fn fallback(method: Method) -> Response {
 
 /// The route templates of the main port, the ones the router is built from: the span of a request names its route from
 /// this table (`http.route`).
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
+)]
 pub(crate) const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
@@ -1051,6 +1055,7 @@ pub fn main_api(
 }
 
 /// The document of the ops port: its own routes, and the routes of the main port as `settings` turns them on.
+#[must_use]
 pub fn api_document(settings: &Settings) -> utoipa::openapi::OpenApi {
     let mut document = ops_api(&settings.version).1;
     let streams = settings.streams.is_some();

@@ -4,6 +4,9 @@ use semaffore_http::{Settings, api_document};
 use serde_json::{Value, json};
 
 /// Fail unless `answer` matches the schema `name` of the document, and the document has that schema.
+///
+/// # Panics
+/// When it does not.
 pub fn assert_matches(name: &str, answer: &Value) {
     let document = serde_json::to_value(api_document(&Settings::default())).unwrap();
     let components = document["components"].clone();

@@ -32,7 +32,10 @@ static OURS: LazyLock<Value> = LazyLock::new(|| {
 /// Follow the `$ref` of a node, if it has one.
 fn resolved<'a>(document: &'a Value, node: &'a Value) -> &'a Value {
     node["$ref"].as_str().map_or(node, |name| {
-        resolved(document, document.pointer(&name[1..]).unwrap())
+        resolved(
+            document,
+            document.pointer(name.trim_start_matches('#')).unwrap(),
+        )
     })
 }
 
