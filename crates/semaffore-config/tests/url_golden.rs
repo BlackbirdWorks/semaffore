@@ -83,10 +83,6 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
         &[("http://h/\\", "bad", "path")],
     ),
     (
-        "an empty user part is none",
-        &[("base64:aHR0cDovL0Bo", "ok", "bad")],
-    ),
-    (
         "a user part that Go cannot read",
         &[
             ("base64:aHR0cDovL8OpQGg=", "cred", "bad"),

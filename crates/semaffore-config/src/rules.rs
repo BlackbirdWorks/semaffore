@@ -302,7 +302,7 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
         errs.push(invalid(path, "expected an http or https URL"));
         return None;
     };
-    if has_user(&url) {
+    if names_a_user(value) {
         errs.push(invalid(
             path,
             "credentials in the URL are not allowed, use a secret reference",
@@ -312,12 +312,10 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
     Some(url)
 }
 
-/// Whether an http or https URL holds a user name or a password, as semaphore `publicURL` asks before the rest. One
-/// with no host after its user part is no URL to the library, which still reports the user part while it reads.
+/// Whether an http or https URL holds a user part, as semaphore asks with `User != nil`. The library reports one
+/// while it reads, also an empty one, which its URL then does not hold, and also one with no host after it, which is
+/// no URL to it.
 pub(crate) fn names_a_user(value: &str) -> bool {
-    if let Some(url) = web_url(value) {
-        return has_user(&url);
-    }
     let (at, other) = (Cell::new(false), Cell::new(false));
     let note = |violation| match violation {
         SyntaxViolation::EmbeddedCredentials => at.set(true),
@@ -327,11 +325,13 @@ pub(crate) fn names_a_user(value: &str) -> bool {
     let read = Url::options()
         .syntax_violation_callback(Some(&note))
         .parse(value);
-    // Go reads no URL with a space or another letter in its user part, so of such a text nothing more is said
-    read == Err(ParseError::EmptyHost)
-        && at.get()
-        && !other.get()
-        && value.bytes().all(|byte| byte.is_ascii_graphic())
+    // Go reads no URL with a space or another letter in its user part, so of such a text with no host nothing more is
+    // said
+    at.get()
+        && (web_url(value).is_some()
+            || (read == Err(ParseError::EmptyHost)
+                && !other.get()
+                && value.bytes().all(|byte| byte.is_ascii_graphic())))
 }
 
 /// `value` as an http or https URL. One that the library reports a backslash in is none: it reads it as a slash, so
@@ -356,11 +356,6 @@ pub(crate) fn as_read(value: &mut Option<String>, form: fn(Url) -> String) {
     if let Some(url) = value.as_deref().and_then(web_url) {
         *value = Some(form(url));
     }
-}
-
-/// Whether the URL carries a user name or a password.
-pub(crate) fn has_user(url: &Url) -> bool {
-    !url.username().is_empty() || url.password().is_some()
 }
 
 pub(crate) fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {

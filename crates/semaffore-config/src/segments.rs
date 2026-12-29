@@ -159,8 +159,8 @@ pub struct SegmentDefinition {
     /// Cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lru: Option<SegmentLru>,
-    /// The circuit breaker of a lookup segment: each key written overrides `segments.resolver.default.breaker`. An
-    /// addition over semaphore, so it is left out of the JSON: it is no part of the identity of the definition.
+    /// The circuit breaker of a lookup segment: each key written overrides `segments.resolver.default.breaker`. It is
+    /// left out of the JSON: it is no part of the identity of the definition.
     #[serde(default, skip_serializing)]
     pub breaker: Option<BreakerSettings>,
 }

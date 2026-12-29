@@ -99,6 +99,23 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
     "  streams: {sse: {enabled: true, publicUrl: \"http://u@\"}}",
     "server.streams.sse.publicUrl: credentials in the URL are not allowed"
 )]
+#[case::an_empty_user_part(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@h\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_empty_user_part_with_a_port_and_a_path(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@h:8080/p\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_empty_user_and_password(
+    "  streams: {sse: {enabled: true, publicUrl: \"https://:@h\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_at_sign_in_the_path("  streams: {sse: {enabled: true, publicUrl: \"http://h/@x\"}}", "")]
+#[case::an_at_sign_in_the_query(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://h/?a=@\"}}",
+    "server.streams.sse.publicUrl: a query or a fragment is not allowed"
+)]
 #[case::a_query(
     "  streams: {sse: {enabled: true, publicUrl: \"https://h?a=b\"}}",
     "server.streams.sse.publicUrl: a query or a fragment is not allowed"

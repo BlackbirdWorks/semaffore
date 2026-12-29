@@ -67,7 +67,7 @@ pub struct ConcurrencySettings {
 pub struct SegmentTuning {
     /// The circuit breaker.
     pub breaker: Option<BreakerSettings>,
-    /// The cap on lookup calls, an addition over semaphore.
+    /// The cap on lookup calls.
     pub concurrency: Option<ConcurrencySettings>,
     /// Is semaphore's `breakerCooldown` written? It is removed, and refused.
     #[serde(default, deserialize_with = "written")]

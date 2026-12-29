@@ -1,6 +1,6 @@
 //! `server.streams`, `server.inProcessEvaluation` and `server.collector` (semaphore `streams.go`, `inprocess.go`,
-//! `server_settings.go`, `defaults.go`). The settings are read and checked. The stream settings are not those of
-//! semaphore: each stream is an object, and the public URL of the event stream is in the SSE one.
+//! `server_settings.go`, `defaults.go`). The settings are read and checked. Each stream is an object, and the public URL
+//! of the event stream is in the SSE one, as in semaphore.
 //! `server.collector` sets the limits of the data collector and `server.inProcessEvaluation` turns the routes
 //! of the in-process providers, the data collector among them, on; the start log names the other keys as not applied.
 
