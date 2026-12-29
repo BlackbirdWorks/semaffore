@@ -63,6 +63,9 @@ struct Arguments {
         default_missing_value = "true", value_parser = boolean,
         help = "Print this help and exit (wins over --version)")]
     help: Option<bool>,
+    /// What follows `--`: taken here, so that it is never read, or named, as a flag.
+    #[arg(last = true, hide = true)]
+    rest: Vec<OsString>,
 }
 
 /// The values a flag such as `--version=VALUE` takes in semaphore.
@@ -178,6 +181,9 @@ pub fn parse(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<CommandLine, UsageError> {
     let arguments = Arguments::try_parse_from(args).map_err(|error| refusal(&error))?;
+    if !arguments.rest.is_empty() {
+        return Err(UsageError::UnexpectedArgument);
+    }
     Ok(CommandLine {
         help: arguments.help.unwrap_or(false),
         version: arguments.version.unwrap_or(false),
@@ -223,6 +229,7 @@ pub fn usage() -> String {
     let command = Arguments::command();
     let rows: Vec<(String, String)> = command
         .get_arguments()
+        .filter(|arg| !arg.is_positional())
         .map(|arg| {
             let long = arg.get_long().unwrap_or_default();
             let mut flag = arg.get_short().map_or_else(

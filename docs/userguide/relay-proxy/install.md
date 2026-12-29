@@ -46,6 +46,17 @@ docker run --rm -p 1031:1031 -p 127.0.0.1:1032:1032 \
   ghcr.io/blackbirdworks/semaffore:latest
 ```
 
+The path can be given as a flag instead of the variable, after the image name:
+
+```shell
+docker run --rm -p 127.0.0.1:1031:1031 -p 127.0.0.1:1032:1032 \
+  -v "$PWD/bootstrap-docker.yaml:/etc/semaffore/bootstrap.yaml:ro" \
+  -v "$PWD/store:/data:ro" \
+  ghcr.io/blackbirdworks/semaffore:latest --config=/etc/semaffore/bootstrap.yaml
+```
+
+The flag needs an image of `v1.0.1` or later. In Compose it is `command: ["--config=/etc/semaffore/bootstrap.yaml"]`.
+
 ## Release archive (Linux)
 
 Download the archive for your architecture from [GitHub Releases](https://github.com/BlackbirdWorks/semaffore/releases) and unpack it onto your `PATH`:
@@ -112,12 +123,13 @@ gh attestation verify "semaffore_${VERSION#v}_Linux_x86_64.tar.gz" \
 
 ## Command-line interface
 
-Semaffore takes no command-line flags for server configuration — every setting lives in the bootstrap file or `SEMAPHORE_*` environment variables. Only three invocations exist:
+Every setting lives in the bootstrap file. A few can also be given as [flags or `SEMAPHORE_*` variables](run-reload-stop.md#starting-the-relay).
 
 | Command | Purpose |
 | --- | --- |
-| `SEMAPHORE_CONFIG=<file> semaffore` | Start the relay server. |
+| `semaffore --config=<file>` or `SEMAPHORE_CONFIG=<file> semaffore` | Start the relay server. |
 | `semaffore check <bootstrap.yaml> [folder]` | Validate configuration and local flag files without dialing any store. |
 | `semaffore --version` | Print the binary version and exit. |
+| `semaffore --help` | Print the flags and exit. |
 
 Next: [Quick start](getting-started.md).

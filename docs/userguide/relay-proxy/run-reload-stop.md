@@ -2,15 +2,34 @@
 
 This page covers starting the relay, applying setting changes without a restart, and stopping it cleanly.
 
-Start it with `SEMAPHORE_CONFIG` pointing at your bootstrap file. Flag files are picked up on their own. Send `SIGHUP` after you change `flags`, `flagSets.sources` or `auth.adminKeys` in the bootstrap file; other settings need a restart. An optional disk copy of the flags (`cacheDir`, off by default) helps the relay start when the store is unreachable.
+Start it with `--config` or `SEMAPHORE_CONFIG` pointing at your bootstrap file. Flag files are picked up on their own. Send `SIGHUP` after you change `flags`, `flagSets.sources` or `auth.adminKeys` in the bootstrap file; other settings need a restart. An optional disk copy of the flags (`cacheDir`, off by default) helps the relay start when the store is unreachable.
 
 ## Starting the relay
 
-Set `SEMAPHORE_CONFIG` to the path of your bootstrap YAML file:
+Give the path of your bootstrap YAML file with `--config` or in `SEMAPHORE_CONFIG`:
 
 ```shell
+semaffore --config=/etc/semaffore/bootstrap.yaml
 SEMAPHORE_CONFIG=/etc/semaffore/bootstrap.yaml semaffore
 ```
+
+Each flag has a variable that sets the same thing:
+
+| Flag | Variable | What it sets |
+|---|---|---|
+| `--config=FILE` | `SEMAPHORE_CONFIG` | Path of the bootstrap file. |
+| `--log-level=LEVEL` | `SEMAPHORE_LOG_LEVEL` | `observability.logging.level`. |
+| `--log-format=FORMAT` | `SEMAPHORE_LOG_FORMAT` | `observability.logging.format`. |
+| `--listen=ADDR` | `SEMAPHORE_LISTEN` | Address of the `api` listener. |
+| `--ops-listen=ADDR` | `SEMAPHORE_OPS_LISTEN` | Address of the `ops` listener. |
+| `--cache-dir=DIR` | `SEMAPHORE_CACHE_DIR` | `cacheDir`. |
+| `-v`, `--version` | | Print the version and exit. |
+| `-h`, `--help` | | Print the flags and exit; wins over `--version`. |
+
+A flag wins over its variable, and the variable wins over the bootstrap file. Write a value as `--flag=value` or
+`--flag value`. An empty flag (`--listen=`) counts as not given, except `--cache-dir=`, which turns the cache directory
+off. A flag given twice takes the last value. An unknown flag, a flag without its value and any other argument stop the
+start with exit status `2`.
 
 The relay reads all `SEMAPHORE_*` and supported `OTEL_*` variables once at startup. Any `SEMAPHORE_*` override wins over the bootstrap file.
 

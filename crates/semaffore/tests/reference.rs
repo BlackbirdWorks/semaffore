@@ -1,5 +1,5 @@
 //! `docs/userguide/reference/configuration.md` is held against the bootstrap schema (`semaffore_config::schema`, which `tests/schema.rs` of
-//! that crate holds against the reader) and against the `SEMAPHORE_*` variables.
+//! that crate holds against the reader) and against the `SEMAPHORE_*` variables and the command line flags.
 
 #![cfg(test)]
 
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use semaffore::cmdline::usage;
 use semaffore::environment::ALL_VARIABLES;
 use semaffore_config::schema::{BOOTSTRAP, Node};
 
@@ -35,6 +36,11 @@ fn schema_keys(node: &Node, at: &str, found: &mut BTreeSet<String>) {
 
 /// The code spans of the first cell of every row of the tables whose first heading is `heading`.
 fn first_cells(document: &str, heading: &str) -> BTreeSet<String> {
+    cells(document, heading, 0)
+}
+
+/// The code spans of the cell in `column` of every row of the tables whose first heading is `heading`.
+fn cells(document: &str, heading: &str, column: usize) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let (mut head, mut cell, mut wanted) = (false, 0_usize, false);
     for event in Parser::new_ext(document, Options::ENABLE_TABLES) {
@@ -45,7 +51,7 @@ fn first_cells(document: &str, heading: &str) -> BTreeSet<String> {
             Event::End(TagEnd::TableCell) => cell = cell.saturating_add(1),
             Event::End(TagEnd::Table) => wanted = false,
             Event::Text(text) if head && cell == 0 => wanted = &*text == heading,
-            Event::Code(code) if wanted && !head && cell == 0 => {
+            Event::Code(code) if wanted && !head && cell == column => {
                 found.insert(code.to_string());
             }
             _ => {}
@@ -80,6 +86,19 @@ fn the_reference_names_the_variables_of_the_relay_and_no_other() {
     let read: BTreeSet<String> = ALL_VARIABLES
         .iter()
         .map(|name| (*name).to_owned())
+        .collect();
+    assert_eq!(documented, read);
+}
+
+#[test]
+fn the_reference_names_the_flags_of_the_relay_and_no_other() {
+    let documented = cells(&reference(), "Variable", 1);
+    // every flag with a value, as the help lists it: `--config=FILE`
+    let read: BTreeSet<String> = usage()
+        .split_whitespace()
+        .filter_map(|word| word.split_once('='))
+        .filter(|(flag, _)| flag.starts_with("--"))
+        .map(|(flag, _)| flag.to_owned())
         .collect();
     assert_eq!(documented, read);
 }

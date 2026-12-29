@@ -55,6 +55,7 @@ fn missing(flag: &str, value: &str) -> UsageError {
 #[case::check_after_a_flag(&["--config=a", "check"], Err(UsageError::UnexpectedArgument))]
 #[case::the_end_of_the_flags(&["--"], Ok((false, false)))]
 #[case::positional_after_the_end_of_the_flags(&["--", "a"], Err(UsageError::UnexpectedArgument))]
+#[case::a_flag_after_the_end_of_the_flags(&["--", "--nope"], Err(UsageError::UnexpectedArgument))]
 #[case::version_with_a_value_that_is_no_bool(
     &["--version=maybe"],
     Err(UsageError::NotBool("--version".to_owned()))
