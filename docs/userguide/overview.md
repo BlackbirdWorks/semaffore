@@ -59,6 +59,7 @@ Semaffore serves **OFREP and health probes only by default** (disabled routes an
 - [In-process evaluation](relay-proxy/in-process-evaluation.md): opt-in rule delivery for GO Feature Flag in-process providers.
 - [Public flag sets](relay-proxy/public-flag-sets.md) and [security](relay-proxy/security.md).
 - [Run, reload and stop](relay-proxy/run-reload-stop.md): `SIGHUP`, `cacheDir`, graceful shutdown, and memory tuning.
+- [Metrics](relay-proxy/metrics.md), including Datadog setup.
 - [Probes, logs and telemetry](relay-proxy/probes-and-observability.md), [Kubernetes deployment](relay-proxy/deployment.md), and [troubleshooting](relay-proxy/troubleshooting.md).
 
 ### Configure flags & segments

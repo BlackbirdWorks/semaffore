@@ -114,7 +114,11 @@ fn the_collector_request_schema_is_what_the_decoder_reads() {
         ),
         ("on", "1", "SERVER", true, &json!(true))
     );
-    assert!(read.metadata.is_some());
+    // the `meta` member of the request takes the place of the metadata of the event
+    assert_eq!(
+        read.metadata.as_deref().cloned().map(Value::Object),
+        Some(body["meta"].clone())
+    );
     assert!(tracked.evaluation_context.is_some() && tracked.details.is_some());
 }
 

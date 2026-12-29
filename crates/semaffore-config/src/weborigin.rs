@@ -38,6 +38,46 @@ pub enum OriginError {
     Query,
 }
 
+/// A URL that [`web_origin`] accepts, as written, together with its origin.
+///
+/// ```
+/// use semaffore_config::PublicUrl;
+///
+/// let url = PublicUrl::new("https://Flags.example.com/base").unwrap();
+/// assert_eq!(url.as_str(), "https://Flags.example.com/base");
+/// assert_eq!(url.origin(), "https://flags.example.com");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicUrl {
+    written: String,
+    origin: String,
+}
+
+impl PublicUrl {
+    /// Check `written` and keep it with its origin.
+    ///
+    /// # Errors
+    /// Those of [`web_origin`].
+    pub fn new(written: &str) -> Result<Self, OriginError> {
+        Ok(Self {
+            origin: web_origin(written)?,
+            written: written.to_owned(),
+        })
+    }
+
+    /// The URL as it was written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.written
+    }
+
+    /// `scheme://host[:port]` in lower case.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+}
+
 /// The origin, `scheme://host[:port]`, of `raw`, built from the checked parts and in lower case. A path is allowed and
 /// is not part of it.
 ///

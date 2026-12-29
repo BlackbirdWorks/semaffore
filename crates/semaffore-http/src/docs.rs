@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
+use semaffore_config::PublicUrl;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::openapi::{OpenApi, Server};
 use utoipa_swagger_ui::Config;
@@ -17,15 +18,21 @@ use utoipa_swagger_ui::Config;
 const DOCUMENT: &str = "/swagger/openapi.json";
 /// The path of the page, as semaphore has it.
 const PAGE: &str = "/swagger/index.html";
+/// The routes that add the slash, send to the page and serve the files of the page.
+const NO_SLASH: &str = "/swagger";
+const SLASH: &str = "/swagger/";
+const ASSET: &str = "/swagger/{name}";
 
 /// What the ops port serves when `server.ops.swagger.enabled` is true.
 ///
 /// # Examples
 ///
 /// ```
+/// use semaffore_config::PublicUrl;
 /// use semaffore_http::{ApiDocs, Settings, api_document};
 ///
-/// let docs = ApiDocs { public_url: Some("https://flags.example.com".to_owned()), ..ApiDocs::default() };
+/// let public_url = PublicUrl::new("https://flags.example.com").ok();
+/// let docs = ApiDocs { public_url, ..ApiDocs::default() };
 /// let document = api_document(&Settings { api_docs: Some(docs), ..Settings::default() });
 ///
 /// let bulk = &document.paths.paths["/ofrep/v1/evaluate/flags"];
@@ -34,12 +41,11 @@ const PAGE: &str = "/swagger/index.html";
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApiDocs {
-    /// `server.ops.swagger.publicUrl` as it is written: the server of the client routes in the document.
-    pub public_url: Option<String>,
+    /// `server.ops.swagger.publicUrl`: as written, the server of the client routes in the document; its origin, what the
+    /// page may call next to its own.
+    pub public_url: Option<PublicUrl>,
     /// Where the main listener listens (`port 1031`), which the document names when there is no public URL.
     pub listener: String,
-    /// The origin of `server.ops.swagger.publicUrl`, which the page may call next to its own.
-    pub public_origin: Option<String>,
 }
 
 /// The ways a request carries its key, under the names semaphore gives them. No key is in the document.
@@ -82,9 +88,9 @@ fn security_schemes() -> [(&'static str, SecurityScheme); 4] {
 /// The policy of the page: its own files, and requests to its own origin and the public one alone.
 fn policy(docs: &ApiDocs) -> Option<HeaderValue> {
     let public = docs
-        .public_origin
+        .public_url
         .as_ref()
-        .map_or_else(String::new, |origin| format!(" {origin}"));
+        .map_or_else(String::new, |url| format!(" {}", url.origin()));
     HeaderValue::from_str(&format!(
         "default-src 'none'; base-uri 'none'; connect-src 'self'{public}; form-action 'none'; \
          frame-ancestors 'none'; img-src 'self' data:; sandbox allow-same-origin allow-scripts allow-popups \
@@ -130,6 +136,25 @@ fn asset(path: &str, config: &Arc<Config<'static>>, csp: &HeaderValue) -> Respon
 }
 
 impl ApiDocs {
+    /// The route of the files of the page.
+    pub(crate) const ASSET_ROUTE: &'static str = ASSET;
+
+    /// The route of `method` and `path` that [`ApiDocs::routes`] answers, as the access log names it: one name for all
+    /// the files of the page.
+    pub(crate) fn route_name(method: &Method, path: &str) -> Option<&'static str> {
+        if method != Method::GET && method != Method::HEAD {
+            return None;
+        }
+        [DOCUMENT, NO_SLASH, SLASH]
+            .into_iter()
+            .find(|route| *route == path)
+            .or_else(|| {
+                path.strip_prefix(SLASH)
+                    .filter(|name| !name.is_empty() && !name.contains('/'))
+                    .map(|_| ASSET)
+            })
+    }
+
     /// Add the routes of the main port to the document of the ops port (semaphore `locateOperations`): each operation
     /// names the public URL as its server, or the main listener in its description. The paths that the ops port serves
     /// too are left as they are.
@@ -140,7 +165,7 @@ impl ApiDocs {
             }
             for operation in [&mut item.get, &mut item.post].into_iter().flatten() {
                 if let Some(url) = &self.public_url {
-                    operation.servers = Some(vec![Server::new(url.clone())]);
+                    operation.servers = Some(vec![Server::new(url.as_str())]);
                 } else {
                     let said = operation.description.take().unwrap_or_default();
                     let served = format!(
@@ -183,9 +208,9 @@ impl ApiDocs {
         };
         vec![
             (DOCUMENT, get(served)),
-            ("/swagger", get(add_slash)),
-            ("/swagger/", get(to_page)),
-            ("/swagger/{name}", get(file)),
+            (NO_SLASH, get(add_slash)),
+            (SLASH, get(to_page)),
+            (ASSET, get(file)),
         ]
     }
 }

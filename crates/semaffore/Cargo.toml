@@ -56,7 +56,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # the generated flag sets and contexts of the comparison with the Go relay, and their shrinking
 proptest.workspace = true
 opentelemetry = { workspace = true, features = ["trace"] }
-opentelemetry_sdk = { workspace = true, features = ["trace", "testing"] }
+opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "testing"] }
 # the HTTP/1.1 and HTTP/2 clients of `rolling_deploy.rs`, which see how a connection ends
 bytes = "1"
 http-body-util = "0.1"

@@ -19,7 +19,7 @@ exporters:
     connection: audiences
     eventType: usage
     keyPrefix: "semaphore:usage"       # default; `:v1:` is appended automatically
-    flushInterval: 10s
+    flushInterval: 10s                 # default: 60s
     maxEventInMemory: 100000
     hourlyBuckets: true
     hourlyRetention: 168h
@@ -27,6 +27,10 @@ exporters:
     lastUsedRetention: 0s
     drainTimeout: 10s
 ```
+
+Counts are written every `flushInterval`, **60 seconds by default** (the example writes every 10 seconds).
+
+A public flag set (one with no API keys) is counted under the flag set name `@public`.
 
 ### Valkey key layout
 
@@ -44,10 +48,29 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 
 - `readConnection`, `maxBytes`, `blockTimeout`, and `overflowPolicy` (other than `dropNewest`) are ignored with a startup warning.
 - Track usage exporter health with OpenTelemetry metrics (`semaffore.usage.queued`, `semaffore.usage.sent`, `semaffore.usage.lost`, `semaffore.usage.dropped`), each labelled by exporter name, and `/info`.
-- `/info` shows for each exporter, under `exporters`:
-  - `usageWritten`: the uses this exporter's store took.
-  - `usageDropped`: the uses this exporter gave up for good (refused or unconfirmed writes, `onExhausted: drop`, or its queue being full).
+- `/info` (on the ops listener) shows each exporter under `config.exporters`:
+
+```shell
+curl -s http://localhost:1032/info | jq '.config.exporters'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `usageWritten` | Uses this exporter's store accepted. Left out while it is zero. |
+| `usageDropped` | Uses given up for good (refused or unconfirmed writes, `onExhausted: drop`, or a full queue). |
+| `lastError` | `none`, `readOnly`, `timeout`, `other` or `panic`: why the last write failed. |
+| `queued` | Records waiting to be written. |
+
 - Evaluations executed in-process by GO Feature Flag providers are **not** included in relay usage counts.
+
+## Usage counts do not move?
+
+Check these in order:
+
+1. An exporter is configured: `config.exporters` on `/info` lists it.
+2. You waited long enough: counts are written every 60 seconds unless you set `flushInterval`.
+3. The reader uses the same Valkey, the same database, the same `keyPrefix` and the same flag set name (`@public` for a public flag set).
+4. `lastError` is `none`. `readOnly` means the relay is connected to a read-only replica.
 
 ## Read usage counts with the Semaphore Go SDK
 
