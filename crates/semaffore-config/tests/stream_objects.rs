@@ -63,8 +63,8 @@ fn the_object_form_is_taken(#[case] input: &str, #[case] want: Streams) {
 }
 
 const WHILE_OFF: &str = "server.streams.sse.publicUrl: must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl";
-const SSE_REFUSED: &str = "server.streams.sse: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}";
-const WEBSOCKET_REFUSED: &str = "server.streams.websocket: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}";
+const SSE_REFUSED: &str = "server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}";
+const WEBSOCKET_REFUSED: &str = "server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}";
 const REMOVED: &str = "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true";
 
 #[rstest]
@@ -90,6 +90,14 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
 #[case::another_scheme(
     "  streams: {sse: {enabled: true, publicUrl: \"ftp://h\"}}",
     "server.streams.sse.publicUrl: expected an http or https URL"
+)]
+#[case::an_empty_user_part_and_no_host(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::a_user_and_no_host(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://u@\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
 )]
 #[case::a_query(
     "  streams: {sse: {enabled: true, publicUrl: \"https://h?a=b\"}}",

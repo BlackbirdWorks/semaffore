@@ -103,14 +103,6 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
         ],
     ),
     (
-        "no host after the user part",
-        &[
-            ("base64:aHR0cDovL0A=", "bad", "bad"),
-            ("base64:aHR0cDovL3VA", "bad", "bad"),
-            ("base64:aHR0cDovL3U6cEA=", "bad", "bad"),
-        ],
-    ),
-    (
         "port above 65535",
         &[
             ("https://h:65536", "bad", "bad"),

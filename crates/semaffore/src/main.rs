@@ -106,7 +106,6 @@ fn run() -> ExitCode {
     // a run that failed before it served never asked: registered here, before the runtime of the relay is shut down,
     // so that a signal during that is not lost
     let last = listened.try_recv().unwrap_or_else(|_| LastWait::listen());
-    // also one that came while OpenTelemetry stopped, which is no `HardStop`
     let hard_stop = program.second_signal;
     if hard_stop {
         // a second signal asked for the end at once: no wait for a thread stuck in a blocking call

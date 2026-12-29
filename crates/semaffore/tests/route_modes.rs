@@ -409,7 +409,7 @@ async fn info_of_an_empty_relay_matches_the_document() {
     "server: {streams: {sse: {enabled: true, inactivityDelaySec: 30}}}\n",
     &["server.streams.sse.inactivityDelaySec"]
 )]
-#[case::both_beside_the_websocket_off(
+#[case::only_the_delay_beside_origins_that_the_websocket_uses(
     "server: {streams: {websocket: {enabled: true}, sse: {inactivityDelaySec: 30}, allowedOrigins: [\"https://a.example.com\"]}}\n",
     &["server.streams.sse.inactivityDelaySec"]
 )]
@@ -430,8 +430,9 @@ async fn a_stream_setting_that_nothing_uses_is_named(#[case] input: &str, #[case
         usize::from(!want.is_empty()),
         "{text}"
     );
-    for name in want {
-        assert!(text.contains(name), "{name}: {text}");
+    if !want.is_empty() {
+        let whole = format!("{LINE} not_applied={}\n", want.join(","));
+        assert!(text.contains(&whole), "{whole}: {text}");
     }
     assert!(!text.contains("not supported by this relay"), "{text}");
 }

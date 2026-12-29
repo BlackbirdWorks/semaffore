@@ -15,7 +15,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{has_user, http_url, invalid, web_url};
+use crate::rules::{http_url, invalid, names_a_user, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 use http::uri::Authority;
 
@@ -210,10 +210,10 @@ impl<T> Stream<T> {
 }
 
 /// What is told of a value of each stream that is no object (semaphore `failNotMapping`).
-const SSE_HINT: &str = "expected a mapping, the true or false form is removed: write sse: {enabled: true} or \
-                        {enabled: false}";
-const WEBSOCKET_HINT: &str = "expected a mapping, the true or false form is removed: write websocket: {enabled: \
-                              true} or {enabled: false}";
+const SSE_HINT: &str = "invalid YAML: expected a mapping, the true or false form is removed: write sse: \
+                        {enabled: true} or {enabled: false}";
+const WEBSOCKET_HINT: &str = "invalid YAML: expected a mapping, the true or false form is removed: write \
+                              websocket: {enabled: true} or {enabled: false}";
 
 struct StreamVisitor<T> {
     hint: &'static str,
@@ -488,7 +488,7 @@ impl Streams {
             return;
         };
         // clients are told the URL as it is, so the refusal does not point at a secret reference (semaphore `publicURL`)
-        if web_url(url).is_some_and(|url| has_user(&url)) {
+        if names_a_user(url) {
             errs.push(invalid(URL, "credentials in the URL are not allowed"));
         } else if http_url(URL, url, errs)
             .is_some_and(|url| url.query().is_some() || url.fragment().is_some())

@@ -2054,8 +2054,8 @@ async fn both_relays_differ_in_their_defaults_as_accepted() {
     assert_eq!(
         refused.to_string(),
         "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true\n\
-         server.streams.sse: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}\n\
-         server.streams.websocket: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}",
+         server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}\n\
+         server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}",
         "default/removed-settings"
     );
     assert_eq!(listed("default/removed-settings"), ["start"]);
