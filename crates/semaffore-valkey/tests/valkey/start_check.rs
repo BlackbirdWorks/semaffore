@@ -1,10 +1,13 @@
 //! The start check of a store: what it probes and the class it gives.
 
-use crate::{META_DEFS, Rotation, Server, announce, connect, seg, segments, state, tls_server};
+use crate::{
+    META_DEFS, Rotation, Server, announce, connect, seg, segments, self_signed_material, serve_tls,
+    signed_material, state, tls_server,
+};
 use rstest::rstest;
 use semaffore_core::{
     Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, StoreError,
-    SystemTicker, Trace, default_key,
+    SystemTicker, TlsFault, Trace, default_key,
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
@@ -512,7 +515,7 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
 #[case::an_untrusted_certificate(
     Target::Tls,
     ", tls: {enable: true}",
-    Check::Failed(Class::Tls, "")
+    Check::Failed(Class::Tls(TlsFault::UnknownIssuer), "")
 )]
 // the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
 // handshake ends at its deadline too: `timeout`, not `tls`
@@ -559,6 +562,42 @@ async fn the_start_check_classes_of_real_errors(
         task.abort();
     }
     assert_eq!(got, want);
+}
+
+/// Through the real client: a server certificate with the CA mark is refused, whether it is its own `caBundleFile` or
+/// signed by the CA of the bundle. Without the mark both connect.
+#[rstest]
+#[case::self_signed("self-leaf", self_signed_material(false), Check::Passed)]
+#[case::self_signed_with_the_ca_mark(
+    "self-ca",
+    self_signed_material(true),
+    Check::Failed(Class::Tls(TlsFault::CaAsServer), "")
+)]
+#[case::signed_by_a_ca(
+    "signed-leaf",
+    signed_material(rcgen::IsCa::ExplicitNoCa),
+    Check::Passed
+)]
+#[case::signed_by_a_ca_with_the_ca_mark(
+    "signed-ca",
+    signed_material(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)),
+    Check::Failed(Class::Tls(TlsFault::CaAsServer), "")
+)]
+#[tokio::test]
+async fn a_server_certificate_with_and_without_the_ca_mark(
+    #[case] tag: &str,
+    #[case] material: tempfile::TempDir,
+    #[case] want: Check,
+) {
+    let (dir, server) = serve_tls(tag, material).await;
+    let bundle = dir.path().join("ca.crt");
+    let extra = format!(
+        ", timeouts: {{connect: 2s, io: 2s}}, tls: {{enable: true, caBundleFile: \"{}\"}}",
+        bundle.display()
+    );
+    let store = connect(&[server.address()], &extra, &GlideOptions::default()).await;
+    store.declare(&ProbePlan::of(&[probed_lookup()]));
+    assert_eq!(store.probe().await, want);
 }
 
 /// A store that is down is not a store that refuses: `Refused`, which waiting cures.
