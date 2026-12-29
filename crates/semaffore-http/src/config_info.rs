@@ -12,9 +12,10 @@ use semaffore_core::{
     SnapshotState, Status, VersionSource,
 };
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// The object, ready to serialize.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigInfo {
     flag_sources: FlagSources,
@@ -48,17 +49,19 @@ pub struct ConfigInfo {
     snapshot: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct FlagSources {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_pass: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_error_at: Option<Timestamp>,
     content_checksum: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
-    objects: Vec<Object>,
+    objects: Vec<HeldObject>,
     invalid: Vec<Invalid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incomplete_sources: Vec<Incomplete>,
@@ -86,22 +89,24 @@ struct FlagSources {
     sources: Vec<SourceInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct SourceInfo {
     source: String,
     passes: u64,
     failures: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_pass: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_error_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
 }
 
-#[derive(Serialize)]
-struct Object {
+#[derive(Serialize, ToSchema)]
+struct HeldObject {
     name: String,
     kind: &'static str,
     connection: String,
@@ -110,7 +115,7 @@ struct Object {
     size: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct Invalid {
     file: String,
@@ -118,14 +123,14 @@ struct Invalid {
     kept_previous: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Incomplete {
     source: String,
     reason: &'static str,
     detail: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct RequestLimitInfo {
     connection: String,
@@ -133,33 +138,36 @@ struct RequestLimitInfo {
     refused: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Reloads {
     applied: u64,
     ignored: u64,
     rejected: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct Staleness {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_confirmed: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_successful_reload: Option<Timestamp>,
     age_seconds: f64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, ToSchema)]
 struct Round {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     at: Option<Timestamp>,
     outcome: &'static str,
     code: &'static str,
     generation: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct FlagSetInfo {
     name: String,
@@ -175,7 +183,7 @@ struct FlagSetInfo {
     segments: Option<SegmentCountsInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct SegmentCountsInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,21 +194,21 @@ struct SegmentCountsInfo {
     dynamic: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<usize>,
-    /// Definitions that are not loaded, the first [`MAX_CONFLICTS`] of them.
+    /// Definitions that are not loaded, the first of them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     conflicts: Vec<Conflict>,
     #[serde(rename = "conflictCount", skip_serializing_if = "Option::is_none")]
     conflict_count: Option<usize>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Conflict {
     name: String,
     kept: String,
     skipped: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct DynamicStates {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshots: Vec<SnapshotVersionInfo>,
@@ -213,7 +221,7 @@ struct DynamicStates {
     healthy: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotVersionInfo {
     name: String,
@@ -223,7 +231,7 @@ struct SnapshotVersionInfo {
     sdk: Option<SdkInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct SdkInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,14 +249,14 @@ struct SdkInfo {
     format_unsupported: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Mismatch {
     field: &'static str,
     writer: String,
     relay: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct SegmentStore {
     name: String,
     kind: &'static str,
@@ -262,7 +270,7 @@ struct SegmentStore {
     refused_while_dialing: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct Exporter {
     name: String,
@@ -271,6 +279,7 @@ struct Exporter {
     last_error: &'static str,
     /// An addition of this relay, left out while `lastError` is `none`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     last_error_at: Option<Timestamp>,
     /// Failed flushes; an addition of this relay, left out while there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,7 +294,7 @@ struct Exporter {
     read_only: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct SegmentBindings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshots: Vec<ConnectionSnapshots>,
@@ -298,7 +307,7 @@ struct SegmentBindings {
     lookups: Vec<LookupCache>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct LookupCache {
     connection: String,
     name: String,
@@ -307,16 +316,17 @@ struct LookupCache {
 }
 
 /// The settings of the breaker of a lookup segment, the override of its definition applied: an addition over semaphore.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct BreakerInForce {
     enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     failures: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
     cooldown: Option<semaffore_config::Duration>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionSnapshots {
     connection: String,
@@ -327,7 +337,7 @@ struct ConnectionSnapshots {
     members: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct UnknownFields {
     kind: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -512,12 +522,12 @@ fn segment_counts(counts: &SegmentCounts, states: Option<SegmentStates>) -> Segm
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Problem {
     code: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ObjectState {
     name: String,
@@ -530,20 +540,20 @@ struct ObjectState {
     kept: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Withdrawn {
     name: String,
     generation: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Public {
     sets: Vec<String>,
     flags: usize,
     present: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct CacheInfo {
     last_save_error: &'static str,
@@ -642,7 +652,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
             .place
             .objects
             .iter()
-            .map(|object| Object {
+            .map(|object| HeldObject {
                 name: object.name.clone(),
                 kind: object.kind.word(),
                 connection: object.connection.clone(),

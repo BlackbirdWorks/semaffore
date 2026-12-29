@@ -64,10 +64,10 @@ pub struct Broadcaster {
 }
 
 /// The connections that the relay closed for their own fault, since the start.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Closed {
-    /// [`WS_QUEUE`] changes were waiting for the client.
+    /// The queue of changes waiting for the client was full.
     pub queue_full: u64,
     /// A write did not end in time.
     pub write_timeouts: u64,

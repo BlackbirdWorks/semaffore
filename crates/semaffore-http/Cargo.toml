@@ -38,6 +38,11 @@ percent-encoding = "2"
 base64.workspace = true
 dashmap = "6"
 tokio-tungstenite = { version = "0.29", default-features = false }
+# the OpenAPI document of the ops port, derived from the handlers and the types they serialize
+utoipa = "6"
+utoipa-axum = "0.3"
+# the Swagger UI files, embedded from a crate (`vendored`): the build downloads nothing
+utoipa-swagger-ui = { version = "10", default-features = false, features = ["vendored"] }
 
 [lints]
 workspace = true

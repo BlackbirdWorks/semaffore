@@ -35,6 +35,34 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `publications`: `snapshots` and `setsRebuilt` counters.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
+## OpenAPI document
+
+The `ops` listener can serve an OpenAPI document of its routes and a Swagger page to read and try them. It is off by
+default. The main listener never serves them.
+
+```yaml
+version: 2
+connections:
+  files: {type: file, path: flags}
+flags:
+  sources:
+    - {connection: files, key: flags.yaml}
+server:
+  listeners:
+    - {name: api, address: ":1031"}
+    - {name: ops, address: "127.0.0.1:1032", role: ops}
+  ops:
+    swagger:
+      enabled: true
+      publicUrl: https://flags.example.com
+```
+
+- Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`.
+- `publicUrl` is where clients reach the main listener. The page may call that address and its own, no other.
+- `publicUrl` is `http` or `https`, a DNS name or an IPv4 address, an optional port and path. IPv6, `user:password@`,
+  a query and a fragment are refused.
+- Both need no key. Keep the `ops` listener on a private address.
+
 ## Logs
 
 Logs go to standard error, controlled by `observability.logging` or environment variables:

@@ -15,6 +15,7 @@ use semaffore_config::gojson;
 use semaffore_core::FlagSetState;
 use semaffore_stream::limiter::Reason;
 use serde::Serialize;
+use utoipa::ToSchema;
 
 mod access;
 mod auth;
@@ -22,6 +23,7 @@ mod cleanpath;
 mod collect;
 mod config_info;
 mod configsync;
+mod docs;
 mod etag;
 mod flag_routes;
 mod listen;
@@ -43,6 +45,7 @@ pub use cleanpath::clean_path;
 pub use collect::{Admission, Batch, Budget, COLLECT, CollectError, CollectLimits, decode_events};
 pub use config_info::{ConfigInfo, config_info};
 pub use configsync::{Target, behind};
+pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
 pub use listen::{
     Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, Prefixed,
@@ -55,8 +58,8 @@ pub use pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 pub use request::{BodyError, decode_context, decode_flag_list};
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
-    MainRoute, MainService, Settings, StoreWait, VERSION, ops_router, ops_service, route_template,
-    router,
+    MainRoute, MainService, Settings, StoreWait, VERSION, ops_api, ops_router, ops_service,
+    route_template, router,
 };
 pub use spanattr::SpanEntries;
 pub use sse::{Advertised, EventStream, SSE_PATH, SseSettings};
@@ -130,7 +133,7 @@ enum StreamRefusal {
 }
 
 /// The change streams in `/info`: the limits (0 for none) and the counts.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct StreamInfo {
     max: u64,
@@ -172,7 +175,7 @@ fn bulk_response(status: StatusCode, body: Body) -> Response {
 }
 
 /// The counts of one transport in `/info`.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct TransportInfo {
     open: u64,
     /// The clients that a change published now reaches (semaphore `Stats.Registered`).
@@ -185,7 +188,7 @@ struct TransportInfo {
 const BULK_HEADERS: usize = 12;
 
 /// The refusals by reason, under the labels of the metrics.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct RefusedInfo {
     cap: u64,
     draining: u64,

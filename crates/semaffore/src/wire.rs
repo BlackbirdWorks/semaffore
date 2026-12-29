@@ -8,7 +8,7 @@ use std::time::Duration;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, BreakerSettings, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
     Entry, ExporterKind, FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup,
-    Tls, ValkeyConnection, shown_name,
+    Tls, ValkeyConnection, shown_name, web_origin,
 };
 use thiserror::Error;
 
@@ -22,7 +22,9 @@ use semaffore_core::{
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
 use semaffore_http::SpanEntries;
-use semaffore_http::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
+use semaffore_http::{
+    ApiDocs, CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings,
+};
 use semaffore_http::{ListenerConnections, Settings, StoreWait};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
@@ -671,6 +673,7 @@ pub(crate) fn settings_of(
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
         context_enrichment: Arc::new(enrichment_of(&bootstrap.evaluation)?),
         in_process: in_process(bootstrap)?,
+        api_docs: api_docs(bootstrap),
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
@@ -724,6 +727,18 @@ pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
         flag_metadata: lists.flag_metadata.clone(),
         refused_headers: lists.refused_headers.clone(),
     }
+}
+
+/// `server.ops.swagger`, when it is enabled.
+fn api_docs(bootstrap: &Bootstrap) -> Option<ApiDocs> {
+    let swagger = bootstrap.server.ops.as_ref()?.swagger.as_ref()?;
+    swagger.enabled.then(|| ApiDocs {
+        // a checked file has no URL that is refused here
+        public_origin: swagger
+            .public_url
+            .as_deref()
+            .and_then(|url| web_origin(url).ok()),
+    })
 }
 
 /// What the flag configuration shows, when `server.inProcessEvaluation` turns its route on.
