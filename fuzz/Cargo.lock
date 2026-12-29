@@ -3058,6 +3058,7 @@ dependencies = [
  "jiff",
  "rustls",
  "rustls-native-certs",
+ "rustls-webpki",
  "semaffore-config",
  "semaffore-core",
  "thiserror 2.0.21",
