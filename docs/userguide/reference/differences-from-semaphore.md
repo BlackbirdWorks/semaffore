@@ -40,6 +40,7 @@ Semaffore does the S3 and Valkey relay job of [Semaphore](https://github.com/Bla
 - **`SIGHUP` on `flags` block**: Removing all API keys from `flags` drops the set immediately and re-serves it publicly only after a fresh pass reads the new block.
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
 - **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
+- **WebSocket close**: when the relay ends a WebSocket with code `1001`, it waits up to 500 ms for the client's close before it closes the connection. Semaphore closes right after the close frame, so a client that is still writing can get a connection reset before it reads the code. The stream no longer counts against the caps while the relay waits.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 
 Contributors can find the full list of differences in the [Semaffore repository](https://github.com/BlackbirdWorks/semaffore).

@@ -519,6 +519,9 @@ lines to 1 s.
   `-h=false` are read as false where semaphore refuses them, and a cache directory that is not UTF-8 (`--cache-dir`, or
   `SEMAPHORE_CACHE_DIR` without that flag) is refused where semaphore takes any bytes. As in semaphore, a flag given
   twice takes the last value.
+- After the close frame 1001 of a WebSocket (a stop, or an access that ended) the relay holds the socket until the
+  client's close, at most 500 ms; semaphore closes the socket right after the frame, which can reset a client that still
+  writes, ahead of its read of the frame. The stream's place under the caps is free during the hold.
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
