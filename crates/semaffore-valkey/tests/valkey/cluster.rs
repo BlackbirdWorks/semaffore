@@ -1,9 +1,9 @@
 //! A store on a real cluster: slot groups, moved slots, and nodes that hang or go away.
 
 use crate::{
-    FAR, NOW, Proxy, ROTATED, START_TRIES, Server, Wire, answers, cluster, connect, connect_timed,
-    docker, export_once, far_call, glide_read_from, password, record, replicated_cluster, seg,
-    segments, segments_bounded, state, tick_next, usage_sink,
+    FAR, NOW, Proxy, ROTATED, START_TRIES, Server, Wire, answers, cluster, connect,
+    connect_bounded, connect_timed, docker, export_once, far_call, glide_read_from, password,
+    record, replicated_cluster, seg, segments, segments_bounded, state, tick_next, usage_sink,
 };
 use rstest::rstest;
 use semaffore_core::{Check, ProbePlan, ProbeSegment, Segments, Store, Trace, default_key};
@@ -1163,7 +1163,8 @@ async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
 }
 
 /// One step of moving every key of `keys` from the first node to the second: the slots are marked, then the keys are
-/// migrated, then every node is told the new owner.
+/// migrated, then every node is told the new owner, the target first as Valkey's reshard does: a source told first
+/// sends a key to a target that sends it back until that one is told too.
 fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
     let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
     let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
@@ -1171,15 +1172,20 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
     for (slot, key) in slots.iter().zip(keys) {
         match step {
             "marked" => {
-                to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
-                from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+                let importing = to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
+                assert_eq!(importing, "OK");
+                let migrating = from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+                assert_eq!(migrating, "OK");
             }
             "keys moved" => {
-                from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+                let moved = from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+                assert_eq!(moved, "OK");
             }
             _ => {
-                for server in servers {
-                    server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                let others = servers.iter().filter(|server| server.port != to.port);
+                for server in std::iter::once(to).chain(others) {
+                    let told = server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                    assert_eq!(told, "OK");
                 }
             }
         }
@@ -1188,7 +1194,7 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
 
 /// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
 /// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
     let (servers, nodes) = cluster("redirects").await;
     let from = servers.first().unwrap();
@@ -1226,13 +1232,15 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
     }
     let mut stores = Vec::new();
     for atomic in [", atomic: false", ", atomic: true"] {
+        // the redirects alone are asked about: no bound of a call may end one on a slow machine
         let options = GlideOptions {
             cluster: true,
+            default_io_timeout: Some(Duration::from_secs(60)),
             ..GlideOptions::default()
         };
-        let store = connect(&nodes, atomic, &options).await;
+        let store = connect_bounded(&nodes, atomic, &options, FAR).await;
         assert!(store.wait_up(test_timeout()).await, "{atomic}");
-        let segments = Arc::new(segments(store, &defs));
+        let segments = Arc::new(segments_bounded(store, &defs, far_call()));
         assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
         stores.push((atomic, segments));
     }
@@ -1255,7 +1263,8 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
         .collect();
     let slots: Vec<String> = keys.iter().map(|k| slot_of(k).to_string()).collect();
     for step in ["marked", "keys moved", "owner changed"] {
-        migrate(&servers, step, &slots, &keys);
+        // `docker exec` blocks its thread: the running lookups and the client's connections must go on meanwhile
+        tokio::task::block_in_place(|| migrate(&servers, step, &slots, &keys));
         for (atomic, segments) in &stores {
             for _ in 0..3 {
                 let failed = never_wrong(segments, &names, step).await;
