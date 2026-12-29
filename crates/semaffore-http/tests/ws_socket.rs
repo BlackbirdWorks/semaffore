@@ -385,11 +385,15 @@ mod rows {
         let client = rig.client(Mode::Healthy).await;
         let start = tokio::time::Instant::now();
         rig.limiter.end_all();
-        while client.closed_with.get().is_none() {
-            tokio::task::yield_now().await;
-        }
+        let told = async {
+            while client.closed_with.get().is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        semaffore_testhelpers::within_test_timeout("the close frame", told).await;
         assert_eq!(client.closed_with.get(), Some(&1001));
         assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
+        assert_eq!(rig.limiter.open(), 0, "its place is free for another");
         if answers {
             let pong = Message::Pong(axum::body::Bytes::new());
             client.says.send(pong).expect("held");

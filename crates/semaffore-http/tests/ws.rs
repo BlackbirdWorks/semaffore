@@ -27,6 +27,7 @@ mod rows {
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
+    use semaffore_testhelpers::within_test_timeout;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpSocket, TcpStream};
     use tokio_tungstenite::WebSocketStream;
@@ -439,6 +440,37 @@ mod rows {
         let served = tokio::time::timeout(Duration::from_secs(60), rig.served).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         until("released", || rig.limiter.open() == 0).await;
+    }
+
+    /// A socket dropped as soon as the close frame is sent answers a later write of the client with a reset, and the
+    /// write after that fails. The client here reads nothing until both of its writes are taken. The clock is paused
+    /// and the runtime is never idle from the close frame to the writes, so the bound of the hold cannot pass.
+    #[tokio::test]
+    async fn a_client_that_answers_late_in_the_hold_has_its_writes_taken() {
+        let rig = Rig::new();
+        let mut client = rig.client(KEY_A_B64).await;
+        tokio::time::pause();
+        rig.limiter.end_all();
+        // the close frame with 1001, unread: pings may be ahead of it
+        let sent = async {
+            let mut head = [0_u8; 64];
+            loop {
+                let read = client.get_ref().peek(&mut head).await.expect("peek");
+                let seen = head.get(..read).expect("read");
+                if seen.windows(4).any(|bytes| bytes == [0x88, 2, 0x03, 0xe9]) {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        within_test_timeout("the close frame", sent).await;
+        for write in ["the first", "the second"] {
+            let pong = client.send(Message::Pong("p".into())).await;
+            assert!(pong.is_ok(), "{write} write: {pong:?}");
+        }
+        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
+        tokio::time::resume();
+        rig.gone(0).await;
     }
 
     /// gorilla's close handler sends the close back; without it the client sees 1006.

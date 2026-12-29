@@ -652,6 +652,8 @@ impl<S: Socket> Connection<S> {
         let told = tokio::time::timeout(CLOSE_TIMEOUT, told).await;
         // after an over-long message the rest of the frames cannot be read
         if matches!(end, End::Away) && matches!(told, Ok(Ok(()))) {
+            // the place is free for another stream, such as this client's next, while the socket is held
+            self.slot.release();
             self.answered().await;
         }
     }
