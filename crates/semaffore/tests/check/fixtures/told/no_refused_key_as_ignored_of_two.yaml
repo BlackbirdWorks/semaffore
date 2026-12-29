@@ -1,0 +1,18 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      v: {type: valkey, addresses: ["a:1"], client: {Password: x, Username: y}}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+args:
+  - "$ROOT/bootstrap.yaml"
+told:
+  - "Password"
+  - "Username"
+untold:
+  - "ignored: connections.v.client"
+at_least:
+  "connections.v.client.": 2

@@ -1,0 +1,10 @@
+files:
+  "flags/a.yaml": |
+    'line 2[0]: foo': {variations: {a: 1}}
+    foo: {variations: {a: 1}}
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: flags/a.yaml
+counts:
+  "foo.defaultRule: missing default rule": 2

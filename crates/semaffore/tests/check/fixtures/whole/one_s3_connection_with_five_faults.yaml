@@ -1,0 +1,23 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      bk:
+        type: s3
+        credentials: {type: $MARKER}
+        endpoint: $MARKER
+        caBundleFile: ca.pem
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+        - {connection: bk, prefix: b/}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: S3 connection `bk`: caBundleFile is not supported'
+- 'error: bootstrap.yaml: bootstrap file: connections.bk.endpoint: expected an http or https URL (line 7)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: connections.bk: invalid value, expected one of ``, `chain`, `static`, `assumeRole`, `webIdentity` at line 5 column 5 (connections.bk.credentials.type, line 6)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: connections.bk: missing field `region` at line 5 column 5'
+- 'error: bootstrap.yaml: flagSets.sources[1].connection: connection "bk" sets no bucket (line 12)'
+- 'warning: bootstrap.yaml: not checked: connections.bk: the bucket is not read and no credentials are looked up'
+- 'warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (bk, control); give each its folder with --connection-folder NAME=FOLDER'

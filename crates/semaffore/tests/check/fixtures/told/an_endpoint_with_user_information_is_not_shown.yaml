@@ -1,0 +1,15 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      one: {type: s3, bucket: b, region: r, endpoint: "http://u:$MARKER@localhost:1"}
+    flagSets:
+      sources:
+        - {connection: one, prefix: flagsets/}
+args:
+  - "$ROOT/bootstrap.yaml"
+code: 1
+told:
+  - "connections.one"
+untold:
+  - "$MARKER"

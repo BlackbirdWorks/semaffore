@@ -1,0 +1,20 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, colour: $MARKER}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: connections.control.path: required value missing (line 3)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `<name on line 3 column 25>`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 25'
+- 'error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)'

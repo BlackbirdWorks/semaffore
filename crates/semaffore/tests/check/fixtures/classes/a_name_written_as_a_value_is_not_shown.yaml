@@ -1,0 +1,28 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      targeting:
+        - {name: $MARKER, query: 'a eq 1', variation: $MARKER}
+        - {name: $MARKER, query: 'a eq 1', variation: a}
+      defaultRule:
+        progressiveRollout:
+          initial: {variation: $MARKER, date: 2026-01-01T00:00:00Z}
+          end: {variation: $MARKER, date: 2026-02-01T00:00:00Z}
+    g:
+      variations: {a: 1}
+      defaultRule: {percentage: {$MARKER: 100}}
+    h:
+      variations: {a: 1}
+      defaultRule: {percentage: {$MARKER: -1}}
+code: 1
+told:
+- 'f.targeting[0]: invalid variation: it does not exist'
+- 'f.targeting[1]: duplicated rule name'
+- 'f.defaultRule: invalid progressive rollout, end variation does not exist'
+- 'g.defaultRule: invalid percentage: a variation does not exist'
+- 'h.defaultRule: invalid percentage: negative, not finite or above 100'

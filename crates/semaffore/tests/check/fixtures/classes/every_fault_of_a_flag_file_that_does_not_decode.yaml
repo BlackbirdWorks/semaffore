@@ -1,0 +1,24 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      targeting: $MARKER
+    g:
+      variations: {a: 1}
+      targeting:
+        - disable: [$MARKER]
+        - trackEvents: true
+          percentage: $MARKER
+      defaultRule: {variation: a}
+    h:
+      disable: {x: $MARKER}
+code: 1
+told:
+- 'f.targeting: decode error at line 3'
+- 'g.targeting[0].disable: decode error at line 7'
+- 'g.targeting[1].percentage: decode error at line 9'
+- 'h.disable: decode error at line 12'

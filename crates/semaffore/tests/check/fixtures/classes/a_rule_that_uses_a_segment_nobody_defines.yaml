@@ -1,0 +1,14 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      targeting:
+        - {query: 'targetingKey in segment("beta")', variation: b}
+      defaultRule: {variation: a}
+code: 0
+told:
+- 'warning: a: flag f, segment beta: the rule uses a segment that is not defined: it matches nobody'

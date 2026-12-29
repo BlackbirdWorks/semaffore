@@ -1,0 +1,13 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      a: {type: s3, region: r, bucket: a, credentials: {type: webIdentity, roleArn: 'arn:aws:iam::1:role/r', tokenFile: /none}}
+    flagSets:
+      sources:
+        - {connection: a, prefix: flagsets/}
+args:
+  - "$ROOT/boot.yaml"
+code: 0
+told:
+  - "not checked: connections.a.credentials.tokenFile: the file is read on the relay's host"

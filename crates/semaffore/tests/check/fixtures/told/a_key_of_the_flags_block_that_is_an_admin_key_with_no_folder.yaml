@@ -1,0 +1,24 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flags:
+      sources:
+        - {connection: control, key: flags/a.yaml}
+      apiKeys: [$MARKER]
+    auth:
+      adminKeys: [$MARKER]
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+args:
+  - "$ROOT/boot.yaml"
+code: 1
+counts:
+  "boot.yaml: flag set default: an API key of it is also in auth.adminKeys": 1
+untold:
+  - "$MARKER"
+untold_out:
+  - "$MARKER"

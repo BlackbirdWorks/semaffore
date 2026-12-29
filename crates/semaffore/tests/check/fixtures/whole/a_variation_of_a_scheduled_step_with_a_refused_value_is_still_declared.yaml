@@ -1,0 +1,16 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    v:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          variations: {b: 2030-01-01, c: 1}
+          defaultRule: {variation: b}
+code: 1
+lines:
+- 'error: flags/a.yaml: v.scheduledRollout[0].variations.b: invalid-value at line 6 (named by flagsets/a.yaml)'

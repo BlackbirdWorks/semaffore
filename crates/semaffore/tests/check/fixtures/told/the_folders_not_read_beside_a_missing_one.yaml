@@ -1,0 +1,21 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      one: {type: file, path: .}
+      two: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: one, prefix: src/}
+        - {connection: two, prefix: src/}
+  "there/src/a.yaml": |
+    public: true
+args:
+  - "$ROOT/bootstrap.yaml"
+  - "--connection-folder"
+  - "one=$ROOT/missing"
+  - "--connection-folder"
+  - "two=$ROOT/there"
+code: 1
+told:
+  - "not checked: the files of the folder of two: another folder cannot be read"

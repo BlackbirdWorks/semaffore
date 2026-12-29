@@ -1,0 +1,17 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    n:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - ~
+        - {date: 2030-01-01T00:00:00Z, defaultRule: {variation: zz}}
+        - 7
+code: 1
+lines:
+- 'error: flags/a.yaml: line 6: n.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: n.scheduledRollout[2]: decode error at line 7 (named by flagsets/a.yaml)'

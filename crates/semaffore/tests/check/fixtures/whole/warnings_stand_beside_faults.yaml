@@ -1,0 +1,32 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    notifiers: [x]
+    auth:
+      adminKeys: ['']
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: flags/s.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: a, members: [u]}
+      - {name: a, members: [v]}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: auth.adminKeys[0]: an admin key is not empty (line 9)'
+- 'warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded'
+- 'warning: bootstrap.yaml: ignored: notifiers'

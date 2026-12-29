@@ -1,0 +1,16 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule:
+        progressiveRollout:
+          initial: {variation: a}
+          end: {variation: a, date: $MARKER}
+code: 1
+lines:
+- 'error: flags/a.yaml: f.defaultRule.progressiveRollout.end.date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 6 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 3: f.defaultRule: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)'

@@ -1,0 +1,11 @@
+files:
+args:
+  - "boot.yaml"
+  - "--connection-folder"
+  - "a\nerror: forged\u001b[2J"
+code: 2
+told:
+  - "the 1st --connection-folder argument"
+untold:
+  - "forged"
+  - "\u001b"

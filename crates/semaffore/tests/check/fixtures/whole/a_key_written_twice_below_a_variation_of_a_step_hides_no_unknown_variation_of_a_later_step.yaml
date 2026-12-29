@@ -1,0 +1,16 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - {date: 2030-01-01T00:00:00Z, variations: {c: {$MARKER: 1, $MARKER: 2}}}
+        - {date: 2031-01-01T00:00:00Z, defaultRule: {variation: c}}
+code: 1
+lines:
+- 'error: flags/a.yaml: f.scheduledRollout[0].variations.c: a key there is not allowed: it is written twice at line 5 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: f.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)'
