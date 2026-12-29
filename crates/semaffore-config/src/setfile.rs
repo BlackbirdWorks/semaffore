@@ -42,14 +42,18 @@ pub fn as_folder(prefix: &mut String) {
 }
 
 /// A `name` or `connection` that no bootstrap or flag set file may declare is told by where it stands, never by what
-/// it is: a secret can be written where a name belongs.
-fn unname(name: &mut Option<String>, path: &str, names: &Names) {
+/// it is: a secret can be written where a name belongs. A name that `told` holds, a refused connection of the
+/// bootstrap file, is told as that file has it, so that the two still match.
+fn unname(name: &mut Option<String>, path: &str, names: &Names, told: &BTreeMap<String, String>) {
     if let Some(name) = name
         && !name.is_empty()
         && name != UNWRITTEN
         && !valid_name(name)
     {
-        *name = Told::at(names.value_place(path, name)).to_string();
+        *name = told.get(name).map_or_else(
+            || Told::at(names.value_place(path, name)).to_string(),
+            Clone::clone,
+        );
     }
 }
 // semaphore tells a key or prefix that is not set by the empty string
@@ -301,17 +305,23 @@ impl SetFile {
     pub fn partial(text: &str) -> Option<Self> {
         let (mut file, places) = ConfigError::partial::<Self>(text)?;
         let names = ConfigError::read_names(text);
-        file.unname(&names, &places);
+        file.unname(&names, &places, &BTreeMap::new());
         Some(file)
     }
 
     /// Every refused `name` and `connection` as it is told.
-    fn unname(&mut self, names: &Names, places: &BTreeMap<String, Vec<usize>>) {
-        unname(&mut self.name, "name", names);
+    fn unname(
+        &mut self,
+        names: &Names,
+        places: &BTreeMap<String, Vec<usize>>,
+        told: &BTreeMap<String, String>,
+    ) {
+        // a flag set name is no connection
+        unname(&mut self.name, "name", names, &BTreeMap::new());
         for (list, entries) in [("flags", &mut self.flags), ("segments", &mut self.segments)] {
             for (at, entry) in entries.iter_mut().enumerate() {
                 let path = written_places(&format!("{list}[{at}].connection"), places);
-                unname(&mut entry.connection, &path, names);
+                unname(&mut entry.connection, &path, names, told);
             }
         }
     }
@@ -415,6 +425,30 @@ impl SetFile {
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        Self::from_yaml_told(text, &BTreeMap::new())
+    }
+
+    /// [`SetFile::from_yaml`], where a refused `connection` that `told` holds, written name to told form
+    /// ([`Checked::told_names`](crate::Checked::told_names)), is told in that form.
+    ///
+    /// # Errors
+    /// Those of [`SetFile::from_yaml`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use semaffore_config::SetFile;
+    ///
+    /// let told = BTreeMap::from([("a b".to_owned(), "<one>".to_owned())]);
+    /// let set = SetFile::from_yaml_told("flags:\n  - {connection: a b, key: a.yaml}\n", &told)?;
+    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<one>"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn from_yaml_told(
+        text: &str,
+        told: &BTreeMap<String, String>,
+    ) -> Result<Self, ConfigError> {
         // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
         // in it (it then has no source to serve)
         let mut file = ConfigError::read_set_file::<Option<Self>>(text)
@@ -422,7 +456,7 @@ impl SetFile {
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
         let names = ConfigError::read_names(text);
-        file.unname(&names, &BTreeMap::new());
+        file.unname(&names, &BTreeMap::new(), told);
         Ok(file)
     }
 
@@ -439,6 +473,23 @@ impl SetFile {
     /// ```
     #[must_use]
     pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
+        Self::sound_entries_told(text, &BTreeMap::new())
+    }
+
+    /// [`SetFile::sound_entries`], the refused connections told as [`SetFile::from_yaml_told`] tells them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use semaffore_config::SetFile;
+    ///
+    /// let told = BTreeMap::from([("a b".to_owned(), "<one>".to_owned())]);
+    /// let [flags, _] = SetFile::sound_entries_told("flags:\n  - {connection: a b}\n", &told);
+    /// assert_eq!(flags[0].entry.connection.as_deref(), Some("<one>"));
+    /// ```
+    #[must_use]
+    pub fn sound_entries_told(text: &str, told: &BTreeMap<String, String>) -> [Vec<SoundEntry>; 2] {
         let names = ConfigError::read_names(text);
         let lists = ["flags", "segments"];
         let mut list_names = lists.into_iter();
@@ -459,7 +510,7 @@ impl SetFile {
                         entry.prefix = Some("x".to_owned());
                     }
                     let path = format!("{list_name}[{at}].connection");
-                    unname(&mut entry.connection, &path, &names);
+                    unname(&mut entry.connection, &path, &names, told);
                     SoundEntry { at, entry, unread }
                 })
                 .collect()

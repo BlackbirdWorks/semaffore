@@ -248,7 +248,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     match folders(&bootstrap, arguments, &[], None) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for told in folder_findings(&file, &bootstrap, &folders).await {
+            for told in folder_findings(&file, &bootstrap, &folders, BTreeMap::new()).await {
                 if !found.contains(&told) {
                     found.push(told);
                 }
@@ -420,7 +420,7 @@ async fn refused_findings(
     match folders(&part, arguments, &checked.lost, Some(&checked)) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for told in folder_findings(&file, &part, &folders).await {
+            for told in folder_findings(&file, &part, &folders, checked.told_names()).await {
                 if !found.contains(&told) {
                     found.push(told);
                 }
@@ -867,6 +867,7 @@ async fn folder_findings(
     file: &str,
     bootstrap: &Bootstrap,
     folders: &BTreeMap<String, PathBuf>,
+    told: BTreeMap<String, String>,
 ) -> Vec<Finding> {
     let mut sources = BTreeMap::new();
     let (mut unrooted, mut skipped) = (Vec::new(), Vec::new());
@@ -912,6 +913,7 @@ async fn folder_findings(
         wire::max_objects(bootstrap),
         &wire::span_entries(bootstrap).refused_headers,
     )
+    .with_told_connections(told)
     .with_declared_connections(
         // those that are not read are declared all the same
         bootstrap

@@ -772,7 +772,7 @@ impl Tree {
     fn mapping(&self, id: Option<Id>) -> &[(Id, Id)] {
         match id.and_then(|id| self.nodes.get(self.target(id))) {
             Some(Node::Map(pairs, _)) => pairs,
-            _ => &[],
+            Some(Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Alias(_)) | None => &[],
         }
     }
 
@@ -854,7 +854,7 @@ impl Tree {
     fn scalar_text(&self, id: Id) -> Option<&str> {
         match self.nodes.get(self.target(id)) {
             Some(Node::Scalar(scalar)) => Some(&scalar.text),
-            _ => None,
+            Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
         }
     }
 
@@ -2301,7 +2301,7 @@ impl Tree {
                     }
                 }
                 Some(Node::Seq(items, _)) => open.extend(items),
-                _ => {}
+                Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {}
             }
         }
         found
@@ -2314,7 +2314,9 @@ impl Tree {
                 matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == *wanted)
             }),
             (Node::Seq(items, _), PathStep::Index(at)) => items.get(*at).map(|item| (*item, *item)),
-            _ => None,
+            (Node::Map(..), PathStep::Index(_))
+            | (Node::Seq(..), PathStep::Key(_))
+            | (Node::Open | Node::Scalar(_) | Node::Alias(_), _) => None,
         }
     }
 

@@ -12,7 +12,6 @@ use semaffore_config::{
 };
 use semaffore_eval::{FindingKind, every_flag_fault};
 
-use super::parsing::tell_undeclared;
 use super::{
     EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
     Problem, ProblemKind, REJECTED_DEFINITIONS, SetFault, UNDEFINED_SEGMENT, entry_rules, fetch,
@@ -530,7 +529,7 @@ impl Loader {
             return Vec::new();
         };
         let file = label(set);
-        let (mut entries, unread_entries) = listed(&text);
+        let (mut entries, unread_entries) = listed(&text, &self.told_connections);
         let each = entries
             .iter_mut()
             .map(|((list, at), entry)| (*list, *at, entry));
@@ -538,31 +537,31 @@ impl Loader {
         // each rule that is broken: its key path and what it says; the lines are found once, at the end
         let mut ruled: Vec<(String, String)> = Vec::new();
         let mut found = Vec::new();
-        let (fields, unread_keys, unread_flags) = match SetFile::from_yaml(&text) {
-            Ok(fields) => (Some(fields), None, false),
-            Err(error) => {
-                let mut faults = SetFile::read_faults(&text);
-                if faults.is_empty()
-                    && matches!(
-                        error,
-                        ConfigError::Yaml(_) | ConfigError::SetFileKeys { .. }
-                    )
-                {
-                    faults.push(error.to_string());
+        let (fields, unread_keys, unread_flags) =
+            match SetFile::from_yaml_told(&text, &self.told_connections) {
+                Ok(fields) => (Some(fields), None, false),
+                Err(error) => {
+                    let mut faults = SetFile::read_faults(&text);
+                    if faults.is_empty()
+                        && matches!(
+                            error,
+                            ConfigError::Yaml(_) | ConfigError::SetFileKeys { .. }
+                        )
+                    {
+                        faults.push(error.to_string());
+                    }
+                    // by the path a fault starts with: an unknown field lists every name there is
+                    let of = |field: &str| {
+                        let path = format!("yaml: {field}");
+                        faults.iter().any(|fault| fault.starts_with(&path))
+                    };
+                    let keys = [of("apiKeys"), of("public")];
+                    let (unread, flags) = (keys.contains(&true).then_some(keys), of("flags"));
+                    found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
+                    (SetFile::partial(&text), unread, flags)
                 }
-                // by the path a fault starts with: an unknown field lists every name there is
-                let of = |field: &str| {
-                    let path = format!("yaml: {field}");
-                    faults.iter().any(|fault| fault.starts_with(&path))
-                };
-                let keys = [of("apiKeys"), of("public")];
-                let (unread, flags) = (keys.contains(&true).then_some(keys), of("flags"));
-                found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
-                (SetFile::partial(&text), unread, flags)
-            }
-        };
-        if let Some(mut fields) = fields {
-            tell_undeclared(text.as_bytes(), &mut fields, |name| self.declares(name));
+            };
+        if let Some(fields) = fields {
             // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
             if fields.flags.is_empty() && !unread_flags {
                 ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
@@ -876,8 +875,11 @@ impl Loader {
 }
 
 /// The entries of a flag set file as far as they read, and what of each is written and not read.
-fn listed(text: &str) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
-    let [flags, segments] = SetFile::sound_entries(text);
+fn listed(
+    text: &str,
+    told: &BTreeMap<String, String>,
+) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
+    let [flags, segments] = SetFile::sound_entries_told(text, told);
     let mut unread_entries = BTreeMap::new();
     let lists = [("flags", flags), ("segments", segments)];
     let entries = lists

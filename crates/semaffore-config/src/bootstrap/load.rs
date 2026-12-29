@@ -877,6 +877,23 @@ impl Checked {
         self.renamed.0.get(written).map(String::as_str)
     }
 
+    /// Every name of [`Checked::folder_name`], written to told, for the reader of the flag set files, which name the
+    /// connections as the bootstrap file writes them. The written names are to be matched only, never shown.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nconnections:\n  a b: {type: file, path: .}\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert!(checked.told_names().contains_key("a b"));
+    /// ```
+    #[must_use]
+    pub fn told_names(&self) -> BTreeMap<String, String> {
+        self.renamed.0.clone()
+    }
+
     /// A key path of [`Checked::part`] as the file has it: a list there may lack elements that are not read.
     ///
     /// # Examples

@@ -228,6 +228,44 @@ fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
     assert!(told.contains(&winner), "{winner} in {told}");
 }
 
+/// A set file entry that writes a refused connection is that connection: its file is read.
+#[rstest]
+#[case::an_underscore("ZmxhZ19zdG9yZQ==")]
+#[case::a_password_at_a_host(PASSWORD_AT_HOST)]
+fn a_set_file_entry_of_a_refused_connection_is_followed(#[case] encoded: &str) {
+    let name = decoded(encoded);
+    let dir = tempfile::tempdir().expect("a folder");
+    let yaml = format!("version: 2\n{FILES}  \"{name}\": {{type: file, path: .}}\n{SOURCES}");
+    let set = format!(
+        "name: one\npublic: true\nflags:\n  - {{connection: \"{name}\", key: flags/a.yaml}}\n"
+    );
+    let flag = "f:\n  variations: {a: true}\n  defaultRule: {variation: zzz}\n";
+    for (path, text) in [
+        ("bootstrap.yaml", yaml.as_str()),
+        ("sets/one.yaml", set.as_str()),
+        ("flags/a.yaml", flag),
+    ] {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("created");
+        std::fs::write(path, text).expect("written");
+    }
+    let folder = dir.path().display().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .args(["check", "bootstrap.yaml"])
+        .args(["--connection-folder", &format!("files={folder}")])
+        .args(["--connection-folder", &format!("{name}={folder}")])
+        .env_clear()
+        .current_dir(dir.path())
+        .output()
+        .expect("run");
+    let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
+    told.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert_told(&told, &name, "bootstrap.yaml", 4);
+    let file = "<name on line 4 column 3>/flags/a.yaml";
+    assert!(told.contains(file), "{file} in {told}");
+    assert!(!told.contains("is not one that holds files"), "{told}");
+}
+
 #[rstest]
 #[case::without_an_equal_sign(&["--connection-folder", "NAME"], "the 1st --connection-folder argument: expected NAME=FOLDER")]
 #[case::of_no_connection(

@@ -30,8 +30,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
-    let parsed = read_set_file(&object.body, key);
+pub(super) fn parse_set(
+    object: Object,
+    key: &str,
+    told: &BTreeMap<String, String>,
+) -> (Object, SetParsed) {
+    let parsed = read_set_file(&object.body, key, told);
     (object, parsed)
 }
 
@@ -286,8 +290,9 @@ pub(super) fn parse_set_told(
     object: Object,
     key: &str,
     declared: &BTreeSet<String>,
+    told: &BTreeMap<String, String>,
 ) -> (Object, SetParsed) {
-    let (object, (mut parsed, mut claims_only)) = parse_set(object, key);
+    let (object, (mut parsed, mut claims_only)) = parse_set(object, key, told);
     let known = |name: &str| declared.contains(name);
     if let Ok(file) = &mut parsed {
         tell_undeclared(&object.body, file, known);
@@ -300,11 +305,11 @@ pub(super) fn parse_set_told(
 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
-pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
+pub(super) fn read_set_file(body: &[u8], key: &str, told: &BTreeMap<String, String>) -> SetParsed {
     let decoded = crate::text::document(body)
         .ok_or(Refusal::NotUtf8)
         .and_then(|text| {
-            SetFile::from_yaml(&text).map_err(|error| match error {
+            SetFile::from_yaml_told(&text, told).map_err(|error| match error {
                 ConfigError::SetFileKeys { .. } => Refusal::KeySettings(error.to_string()),
                 ConfigError::Yaml(_)
                 | ConfigError::Read(_)
