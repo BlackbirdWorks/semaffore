@@ -37,8 +37,12 @@ Query `GET /info` on the ops listener (`role: ops`):
 
 ## OpenAPI document
 
-The `ops` listener can serve an OpenAPI document of its routes and a Swagger page to read and try them. It is off by
+The `ops` listener can serve an OpenAPI document of the relay and a Swagger page to read and try it. It is off by
 default. The main listener never serves them.
+
+The page shows the routes that this relay serves as it is configured: the probes and `/info` of the `ops` listener, the
+OFREP routes of the main listener, the streams of changes when they are on, and the routes for in-process providers when
+`server.inProcessEvaluation` is on. A route of the main listener takes an API key: set it with "Authorize".
 
 ```yaml
 version: 2
@@ -58,7 +62,9 @@ server:
 ```
 
 - Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`.
-- `publicUrl` is where clients reach the main listener. The page may call that address and its own, no other.
+- `publicUrl` is where clients reach the main listener. With it, "Try it out" on a route of the main listener calls that
+  address. Without it, each such route says which port serves it, and "Try it out" on it does not reach the relay.
+- The page may call `publicUrl` and its own address, no other.
 - `publicUrl` is `http` or `https`, a DNS name or an IPv4 address, an optional port and path. IPv6, `user:password@`,
   a query and a fragment are refused.
 - Both need no key. Keep the `ops` listener on a private address.
