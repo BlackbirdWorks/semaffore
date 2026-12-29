@@ -641,8 +641,19 @@ fn is_wide(number: f64) -> bool {
             && !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&number))
 }
 
-#[derive(Serialize)]
-struct ChangeBody<'a> {
+/// The body of `GET /v1/flag/change`.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::ChangeBody;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(ChangeBody::name(), "flagChange");
+/// ```
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = flagChange, description = "The hashes of the flags, one by one and all together")]
+pub struct ChangeBody<'a> {
     flags: BTreeMap<&'a str, u32>,
     hash: u32,
 }

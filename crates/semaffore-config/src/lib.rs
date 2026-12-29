@@ -18,6 +18,7 @@ mod setfile;
 mod spanattr;
 mod streaming;
 mod told;
+mod weborigin;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
@@ -42,8 +43,8 @@ pub use bootstrap::{
     Logging, LruSettings, MIN_POLL_INTERVAL, Metrics, Normalize, Observability, OnExhausted, Ops,
     OverflowPolicy, Pipelining, Pprof, Protocol, RedisFlagFile, Retry, Role, Sampler, Secret,
     SegmentResolver, SegmentTuning, Segments, SelfSigned, Server, Shutdown, SpanAttributes,
-    Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing, VERSION, ValkeyTimeouts,
-    Written, valid_name,
+    Startup, StoreRetry, StoreSentinel, StoreTls, Swagger, Timeouts, Tls, Tracing, VERSION,
+    ValkeyTimeouts, Written, valid_name,
 };
 pub use connection::{
     ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,
@@ -67,6 +68,7 @@ pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
 use unicode_general_category::{GeneralCategory, get_general_category};
+pub use weborigin::{OriginError, PublicUrl, web_origin};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///

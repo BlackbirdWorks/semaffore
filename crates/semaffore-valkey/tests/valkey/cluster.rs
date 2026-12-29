@@ -1,9 +1,9 @@
 //! A store on a real cluster: slot groups, moved slots, and nodes that hang or go away.
 
 use crate::{
-    FAR, NOW, Proxy, ROTATED, START_TRIES, Server, Wire, answers, cluster, connect, connect_timed,
-    docker, export_once, far_call, glide_read_from, password, record, replicated_cluster, seg,
-    segments, segments_bounded, state, tick_next, usage_sink,
+    FAR, NOW, Proxy, ROTATED, START_TRIES, Server, Wire, answers, cluster, connect,
+    connect_bounded, connect_timed, docker, export_once, far_call, glide_read_from, password,
+    record, replicated_cluster, seg, segments, segments_bounded, state, tick_next, usage_sink,
 };
 use rstest::rstest;
 use semaffore_core::{Check, ProbePlan, ProbeSegment, Segments, Store, Trace, default_key};
@@ -464,7 +464,8 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
 }
 
 /// A node that hangs already when the connection is first made holds neither the connect beyond the connect timeout nor
-/// the lookups of the healthy nodes (semaphore's library connects each node when it is first used).
+/// the lookups of the healthy nodes (semaphore's library connects each node when it is first used). A lookup has [`FAR`], so that one of a healthy node
+/// ends before it only when the hung node does not hold it: a short bound would fail it on a slow machine instead.
 #[tokio::test]
 async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     let (servers, nodes) = cluster("cold").await;
@@ -482,6 +483,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         .filter(|n| !on_victim(n))
         .take(4)
         .collect();
+    let only_healthy: Vec<(&str, &str)> = healthy.iter().map(|n| (n.as_str(), "alice")).collect();
     let first = servers.first().unwrap();
     let mut defs = String::from("segments:\n");
     for name in std::iter::once(&hung).chain(&healthy) {
@@ -497,8 +499,8 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     // the hung node is a seed too, but not the first
     let store = connect_timed(
         &nodes,
-        "2s",
-        ", timeouts: {io: 30s, connect: 2s}",
+        FAR,
+        &format!(", timeouts: {{io: {FAR}, connect: 1s}}"),
         &GlideOptions {
             cluster: true,
             ..GlideOptions::default()
@@ -509,21 +511,18 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         store.wait_up(Duration::from_secs(20)).await,
         "the hung node held the connect"
     );
-    let segments = segments(store, &defs);
-    let all: Vec<(&str, &str)> = std::iter::once(&hung)
-        .chain(&healthy)
-        .map(|n| (n.as_str(), "alice"))
-        .collect();
-    let got = segments.prefetch_traced(&all, &Trace::off()).await;
-    for (segment, id) in &all {
-        let subject = Value::String((*id).to_owned());
-        let want = if *segment == hung {
-            SegmentState::Unknown
-        } else {
-            SegmentState::Member
-        };
-        assert_eq!(got.state(segment, Some(&subject)), want, "{segment}");
-    }
+    let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
+    healthy_stay_answered("cold", (&store, segments), &hung, &only_healthy).await;
+    // the lookup of the hung node ends at its bound as one that was not answered, not as "not a member"
+    let short = semaffore_core::CallBound::new(
+        Some(Duration::from_millis(500)),
+        Arc::new(semaffore_core::TimerWaiter),
+    );
+    let bounded = Arc::new(segments_bounded(Arc::clone(&store), &defs, short));
+    assert_eq!(
+        state(&bounded, &hung, "alice").await,
+        (SegmentState::Unknown, true)
+    );
     servers.get(1).unwrap().signal("unpause");
 }
 
@@ -600,6 +599,33 @@ fn cli_of(node: &Node, args: &[&str]) -> String {
     docker(&all)
 }
 
+/// The rows of `CLUSTER NODES` as `node` says them, split into their fields.
+fn listing(node: &Node) -> Vec<Vec<String>> {
+    cli_of(node, &["CLUSTER", "NODES"])
+        .lines()
+        .map(|line| line.split_whitespace().map(str::to_owned).collect())
+        .collect()
+}
+
+fn is_primary(row: &[String]) -> bool {
+    row.get(2).is_some_and(|flags| flags.contains("master"))
+}
+
+/// The id of the primary that `CLUSTER NODES` text gives `slot` to.
+fn owner_of(nodes: &str, slot: u16) -> Option<String> {
+    nodes.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let id = fields.next()?;
+        let flags = fields.nth(1)?;
+        let owns = flags.contains("master")
+            && fields.skip(5).any(|range| {
+                let (low, high) = range.split_once('-').unwrap_or((range, range));
+                matches!((low.parse::<u16>(), high.parse::<u16>()), (Ok(l), Ok(h)) if (l..=h).contains(&slot))
+            });
+        owns.then(|| id.to_owned())
+    })
+}
+
 /// The nodes a hand-over of one slot is between.
 struct Parties {
     slot: String,
@@ -664,57 +690,90 @@ impl Parties {
         }
     }
 
-    /// Moves every slot of the target to the third primary, and waits until every node says so.
+    /// Gives every slot of the target to the third primary, and waits until every node says so. The set is on the
+    /// source, so the target holds no key and its slots are handed over in one command on each node, where a reshard
+    /// moves them one at a time.
     async fn empty_target(&self, nodes: &[(Server, Proxy)]) {
         for (server, _) in nodes {
             server.cli(&["CONFIG", "SET", "cluster-allow-replica-migration", "no"]);
         }
-        let listing = cli_of(&self.from, &["CLUSTER", "NODES"]);
-        let third = listing
-            .lines()
-            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        let rows = listing(&self.from);
+        let third = rows
+            .iter()
             .find(|row| {
-                row.get(2).is_some_and(|flags| flags.contains("master"))
+                is_primary(row)
                     && ![&self.from_id, &self.to_id]
                         .iter()
-                        .any(|id| row.first() == Some(&id.as_str()))
+                        .any(|id| row.first() == Some(*id))
             })
-            .and_then(|row| row.first().map(|id| (*id).to_owned()))
             .unwrap();
-        let at = format!("127.0.0.1:{}", self.from.port);
-        let container = self.from.container.clone();
-        let (from, to) = (self.to_id.clone(), third);
-        // the nodes talk through the proxies, which run on this runtime
-        tokio::task::spawn_blocking(move || {
-            docker(&[
-                "exec",
-                &container,
-                "valkey-cli",
-                "--cluster",
-                "reshard",
-                &at,
-                "--cluster-from",
-                &from,
-                "--cluster-to",
-                &to,
-                "--cluster-slots",
-                "16384",
-                "--cluster-yes",
-            ])
+        let third_id = third.first().unwrap().clone();
+        let target = rows
+            .iter()
+            .find(|row| row.first() == Some(&self.to_id))
+            .unwrap();
+        let (low, high) = target.get(8).unwrap().split_once('-').unwrap();
+        let (to_port, third_port) = (self.to.port.as_str(), third.get(1).unwrap().clone());
+        // a replica takes no slot command: it follows what the primaries say
+        for (server, _) in nodes
+            .iter()
+            .filter(|(server, _)| server.cli(&["INFO", "replication"]).contains("role:master"))
+        {
+            assert_eq!(
+                server.cli(&["CLUSTER", "DELSLOTSRANGE", low, high]),
+                "OK",
+                "{to_port}"
+            );
+        }
+        let (taker, _) = nodes
+            .iter()
+            .find(|(_, proxy)| third_port.contains(&format!(":{}@", proxy.port)))
+            .unwrap();
+        // a newer epoch, so that no node takes an old claim of the target over this one
+        taker.cli(&["CLUSTER", "BUMPEPOCH"]);
+        // a ping the target sent before it gave the slots up can hand them back to the taker before it claims them
+        let claimed = wait_until(Duration::from_millis(200), async || {
+            let claimed = taker.cli(&["CLUSTER", "ADDSLOTSRANGE", low, high]) == "OK";
+            if !claimed {
+                taker.cli(&["CLUSTER", "DELSLOTSRANGE", low, high]);
+            }
+            claimed
         })
-        .await
-        .unwrap();
+        .await;
+        assert!(claimed, "the slots of the target were never taken over");
+        let slot: u16 = low.parse().unwrap();
         let empty = wait_until(Duration::from_millis(200), async || {
             nodes.iter().all(|(server, _)| {
-                server
-                    .cli(&["CLUSTER", "NODES"])
-                    .lines()
-                    .find(|line| line.starts_with(&self.to_id))
-                    .is_some_and(|line| line.split_whitespace().count() == 8)
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                info.contains("cluster_state:ok")
+                    && owner_of(&server.cli(&["CLUSTER", "NODES"]), slot).as_ref()
+                        == Some(&third_id)
+                    && server
+                        .cli(&["CLUSTER", "NODES"])
+                        .lines()
+                        .find(|line| line.starts_with(&self.to_id))
+                        .is_some_and(|line| line.split_whitespace().count() == 8)
             })
         })
         .await;
         assert!(empty, "the target still owns slots");
+    }
+
+    /// Waits until every node names one owner of the slot, and another than the source.
+    async fn wait_moved(&self, nodes: &[(Server, Proxy)]) {
+        let slot: u16 = self.slot.parse().unwrap();
+        let agreed = wait_until(Duration::from_millis(200), async || {
+            let owners: HashSet<Option<String>> = nodes
+                .iter()
+                .map(|(server, _)| owner_of(&server.cli(&["CLUSTER", "NODES"]), slot))
+                .collect();
+            owners.len() == 1
+                && owners
+                    .iter()
+                    .all(|owner| owner.as_ref().is_some_and(|id| *id != self.from_id))
+        })
+        .await;
+        assert!(agreed, "the nodes do not agree on the new owner");
     }
 
     /// The changes made before and after the end of an unfinished migration are read.
@@ -761,6 +820,11 @@ impl Parties {
             to_id,
             standby,
         } = self;
+        if change == Change::Cut {
+            // every connection of clients to the owner ends, the one that scans with them
+            cli_of(from, &["CLIENT", "KILL", "TYPE", "normal"]);
+            return;
+        }
         if change != Change::Failover {
             cli_of(to, &["CLUSTER", "SETSLOT", slot, "IMPORTING", from_id]);
             cli_of(from, &["CLUSTER", "SETSLOT", slot, "MIGRATING", to_id]);
@@ -791,79 +855,97 @@ enum Change {
     Unfinished,
     /// The same, to a node that owns no slot, as one that was just added: it has no client of its own.
     UnfinishedToEmpty,
+    /// The slot stays: the connection that scans is closed, and another one takes its place.
+    Cut,
 }
 
-/// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
-/// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
+/// The slot of a set changes server in the middle of its scan, by a failover and by a migration, or the connection
+/// that scans is closed: no set that is read misses a member (issue #368), and after a failover, a `MOVED` or a closed
+/// connection the scan starts again (issue #410). Also while a migration has moved the key and has not ended, where the old owner
 /// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
 /// redirects, scans.
+/// Where no host is named, the client library cannot follow a `MOVED` (it has no host either) and asks other nodes
+/// until its own limit of slot reads lets it read the slots again, 15 to 30 s: there the scan that met the change
+/// publishes no part of the set, a store that connects afterwards reads it whole, and in the end so does the store that
+/// met the change. One cluster for each case: each changes who owns what.
+
+#[rstest]
+#[case::asked("asked", Change::Unfinished, false, "")]
+#[case::cut("cut", Change::Cut, false, "")]
+#[case::asked_empty("asked-empty", Change::UnfinishedToEmpty, false, "")]
+#[case::failed("failed", Change::Failover, false, "")]
+#[case::moved("moved", Change::Migration, false, "")]
+#[case::nohost_failed("nohost-failed", Change::Failover, true, "")]
+#[case::nohost_moved("nohost-moved", Change::Migration, true, "")]
+#[case::nohost_plain("nohost-plain", Change::Migration, true, ", atomic: false")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scan_whose_slot_changes_server_holds_every_member() {
-    struct Row {
-        tag: &'static str,
-        change: Change,
-        unnamed: bool,
-        extra: &'static str,
+async fn a_scan_whose_slot_changes_server_holds_every_member(
+    #[case] tag: &str,
+    #[case] change: Change,
+    #[case] unnamed: bool,
+    #[case] extra: &str,
+) {
+    let wire = Arc::new(Wire::default());
+    let nodes = proxied_cluster(tag, &wire).await;
+    if unnamed {
+        for (server, _) in &nodes {
+            server.cli(&[
+                "CONFIG",
+                "SET",
+                "cluster-preferred-endpoint-type",
+                "unknown-endpoint",
+            ]);
+        }
     }
-    let row = |tag, change, unnamed, extra| Row {
-        tag,
-        change,
-        unnamed,
-        extra,
-    };
-    for Row {
-        tag,
-        change,
-        unnamed,
-        extra,
-    } in [
-        row("asked", Change::Unfinished, false, ""),
-        row("asked-empty", Change::UnfinishedToEmpty, false, ""),
-        row("failed", Change::Failover, false, ""),
-        row("moved", Change::Migration, false, ""),
-        row("nohost-failed", Change::Failover, true, ""),
-        row("nohost-moved", Change::Migration, true, ""),
-        row("nohost-plain", Change::Migration, true, ", atomic: false"),
-    ] {
-        let wire = Arc::new(Wire::default());
-        let nodes = proxied_cluster(tag, &wire).await;
-        if unnamed {
-            for (server, _) in &nodes {
-                server.cli(&[
-                    "CONFIG",
-                    "SET",
-                    "cluster-preferred-endpoint-type",
-                    "unknown-endpoint",
-                ]);
-            }
-        }
-        let key = default_key("", "big", semaffore_config::Layout::Set);
-        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
-        cli_of(
-            &parties.from,
-            &[
-                "EVAL",
-                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
-                "1",
-                &key,
-            ],
+    let key = default_key("", "big", semaffore_config::Layout::Set);
+    let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+    cli_of(
+        &parties.from,
+        &[
+            "EVAL",
+            "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+            "1",
+            &key,
+        ],
+    );
+    assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
+    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+    let seeds: Vec<String> = nodes
+        .iter()
+        .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+        .collect();
+    if change == Change::UnfinishedToEmpty {
+        parties.empty_target(&nodes).await;
+    }
+    let store = connect(&seeds, extra, &GlideOptions::default()).await;
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+
+    let (moved, hand) = (key.clone(), Arc::clone(&parties));
+    // the page of the scan that meets the change
+    let at = 3;
+    *wire.hand_over.lock().unwrap() = Some((at, Box::new(move || hand.hand_over(&moved, change))));
+
+    let read = if unnamed {
+        let met = store.members(&key).await;
+        assert!(
+            met.as_ref().map_or(true, |set| set.as_ref() == Some(&all)),
+            "{tag}: a part of the set was read"
         );
-        assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
-        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
-        let seeds: Vec<String> = nodes
-            .iter()
-            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
-            .collect();
-        if change == Change::UnfinishedToEmpty {
-            parties.empty_target(&nodes).await;
-        }
-        let store = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(store.wait_up(Duration::from_secs(30)).await);
-
-        let (moved, hand) = (key.clone(), Arc::clone(&parties));
-        *wire.hand_over.lock().unwrap() =
-            Some((3, Box::new(move || hand.hand_over(&moved, change))));
-
+        parties.wait_moved(&nodes).await;
+        let later = connect(&seeds, extra, &GlideOptions::default()).await;
+        assert!(later.wait_up(Duration::from_secs(30)).await);
+        let read = later.members(&key).await.unwrap();
+        // the store that met the change is not left on the old owner: it reads the slots again after its limit
+        let recovered = wait_until(Duration::from_millis(200), async || {
+            store.members(&key).await.ok().flatten().as_ref() == Some(&all)
+        })
+        .await;
+        assert!(
+            recovered,
+            "{tag}: the store that met the change never read the set"
+        );
+        read
+    } else {
         let mut read = None;
         let complete = wait_until(Duration::from_millis(200), async || {
             read = store.members(&key).await.ok().flatten();
@@ -871,15 +953,28 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         })
         .await;
         assert!(complete, "{tag}: the set was never read");
+        read
+    };
+    assert!(
+        wire.hand_over.lock().unwrap().is_none(),
+        "{tag}: no hand-over"
+    );
+    let missing = all.difference(&read.unwrap()).count();
+    assert_eq!(missing, 0, "{tag}");
+    if !unnamed && matches!(change, Change::Failover | Change::Migration | Change::Cut) {
+        // the pages up to the change and then a whole read, not only the rest of one: what was read before the change
+        // was thrown away
+        let order = std::sync::atomic::Ordering::SeqCst;
+        let first = wire.scans.load(order);
+        assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
+        let pages = wire.scans.load(order).saturating_sub(first);
         assert!(
-            wire.hand_over.lock().unwrap().is_none(),
-            "{tag}: no hand-over"
+            first >= pages.saturating_add(at),
+            "{tag}: {first} pages, {pages} a read"
         );
-        let missing = all.difference(&read.unwrap()).count();
-        assert_eq!(missing, 0, "{tag}");
-        if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
-            parties.follows_to_the_end(&store, &key, all).await;
-        }
+    }
+    if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
+        parties.follows_to_the_end(&store, &key, all).await;
     }
 }
 
@@ -1163,7 +1258,8 @@ async fn never_wrong(segments: &Segments, names: &[String], at: &str) -> usize {
 }
 
 /// One step of moving every key of `keys` from the first node to the second: the slots are marked, then the keys are
-/// migrated, then every node is told the new owner.
+/// migrated, then every node is told the new owner, the target first as Valkey's reshard does: a source told first
+/// sends a key to a target that sends it back until that one is told too.
 fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
     let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
     let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
@@ -1171,15 +1267,20 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
     for (slot, key) in slots.iter().zip(keys) {
         match step {
             "marked" => {
-                to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
-                from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+                let importing = to.cli(&["CLUSTER", "SETSLOT", slot, "IMPORTING", &id_of(from)]);
+                assert_eq!(importing, "OK");
+                let migrating = from.cli(&["CLUSTER", "SETSLOT", slot, "MIGRATING", &id_of(to)]);
+                assert_eq!(migrating, "OK");
             }
             "keys moved" => {
-                from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+                let moved = from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"]);
+                assert_eq!(moved, "OK");
             }
             _ => {
-                for server in servers {
-                    server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                let others = servers.iter().filter(|server| server.port != to.port);
+                for server in std::iter::once(to).chain(others) {
+                    let told = server.cli(&["CLUSTER", "SETSLOT", slot, "NODE", &id_of(to)]);
+                    assert_eq!(told, "OK");
                 }
             }
         }
@@ -1188,7 +1289,7 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
 
 /// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
 /// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
     let (servers, nodes) = cluster("redirects").await;
     let from = servers.first().unwrap();
@@ -1226,13 +1327,15 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
     }
     let mut stores = Vec::new();
     for atomic in [", atomic: false", ", atomic: true"] {
+        // the redirects alone are asked about: no bound of a call may end one on a slow machine
         let options = GlideOptions {
             cluster: true,
+            default_io_timeout: Some(Duration::from_secs(60)),
             ..GlideOptions::default()
         };
-        let store = connect(&nodes, atomic, &options).await;
+        let store = connect_bounded(&nodes, atomic, &options, FAR).await;
         assert!(store.wait_up(test_timeout()).await, "{atomic}");
-        let segments = Arc::new(segments(store, &defs));
+        let segments = Arc::new(segments_bounded(store, &defs, far_call()));
         assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
         stores.push((atomic, segments));
     }
@@ -1255,7 +1358,8 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
         .collect();
     let slots: Vec<String> = keys.iter().map(|k| slot_of(k).to_string()).collect();
     for step in ["marked", "keys moved", "owner changed"] {
-        migrate(&servers, step, &slots, &keys);
+        // `docker exec` blocks its thread: the running lookups and the client's connections must go on meanwhile
+        tokio::task::block_in_place(|| migrate(&servers, step, &slots, &keys));
         for (atomic, segments) in &stores {
             for _ in 0..3 {
                 let failed = never_wrong(segments, &names, step).await;

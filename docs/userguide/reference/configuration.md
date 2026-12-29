@@ -286,6 +286,10 @@ listener of each role, and one of them must be `api`.
 | `server.listeners[].tls.selfSigned` | mapping | | Only without the four keys above. |
 | `server.listeners[].tls.selfSigned.hosts` | list, at most 32 | none | DNS names or IP addresses of the certificate. |
 | `server.listeners[].tls.minVersion` | `1.2`, `1.3` | `1.2` | Lowest TLS version. |
+| `server.ops` | mapping | | |
+| `server.ops.swagger` | mapping | off | |
+| `server.ops.swagger.enabled` | boolean | `false` | Serves the [OpenAPI document and Swagger page](../relay-proxy/probes-and-observability.md#openapi-document) on the `ops` listener, which it needs. |
+| `server.ops.swagger.publicUrl` | URL | none | Where clients reach the main listener. Needs `enabled: true`. |
 
 ### Requests and shutdown
 
@@ -381,7 +385,7 @@ These are read and not applied. The relay starts, and one `warn` line names them
 | `notifiers` | Nothing notifies. |
 | `flagSets.eventAccelerator` | Sources are only polled. |
 | `server.validateFlags` | No such route. |
-| `server.ops`, `server.ops.pprof`, `server.ops.pprof.enabled` | There is no pprof. |
+| `server.ops.pprof`, `server.ops.pprof.enabled` | There is no pprof. |
 | `server.collector.maxInFlightSize` | `maxBodySize` bounds the memory here. |
 | `observability.metrics`, `observability.metrics.enabled`, `observability.metrics.legacyNames`, `observability.metrics.perFlagLabels`, `observability.metrics.perSegmentLabels`, `observability.metrics.maxSegmentLabels` | There is no Prometheus endpoint. `maxSegmentLabels` is still checked (it needs `perSegmentLabels: true`). |
 | `segments.resolver.maxOverdue`, `segments.resolver.shutdownGrace` | Not used; `maxOverdue` must be 1 or more. |

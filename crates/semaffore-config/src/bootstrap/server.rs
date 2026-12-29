@@ -105,13 +105,38 @@ pub struct Pprof {
     pub enabled: bool,
 }
 
+/// The `OpenAPI` document and the Swagger UI of the ops listener (semaphore `Swagger`).
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Swagger {
+    /// Serve them on the ops listener; never on the api listener.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where clients reach the main listener.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
+    pub public_url: Option<String>,
+}
+
+// a refused URL may hold credentials
+impl std::fmt::Debug for Swagger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Swagger")
+            .field("enabled", &self.enabled)
+            .field("public_url", &self.public_url.as_ref().map(|_| "(set)"))
+            .finish()
+    }
+}
+
 /// Ops listener tuning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Ops {
     /// pprof.
     pub pprof: Option<Pprof>,
+    /// The `OpenAPI` document and its page.
+    pub swagger: Option<Swagger>,
 }
 
 /// Body limit of the evaluation endpoints.

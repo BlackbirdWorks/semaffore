@@ -59,7 +59,8 @@ pub use flush::{
 };
 pub use guard::{guarded, guarded_call, pause};
 pub use inprocess::{
-    Builds, Configuration, EncodeError, FlagChange, InProcess, InlineLimits, ShownEnrichment,
+    Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
+    ShownEnrichment,
 };
 pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,

@@ -1,0 +1,173 @@
+# Metrics
+
+The relay sends metrics about itself over OpenTelemetry (OTLP): memory, CPU, flag loads, segment lookups, usage export and more. They are off until you set an OTLP endpoint, and there is no Prometheus `/metrics` endpoint.
+
+## Switch it on
+
+In the bootstrap file:
+
+```yaml
+observability:
+  tracing:
+    otlpEndpoint: http://otel-collector.internal:4318
+    serviceName: semaffore
+```
+
+Or with environment variables:
+
+```shell
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.internal:4318
+export OTEL_SERVICE_NAME=semaffore
+```
+
+- The relay speaks OTLP `http/protobuf` only. Use the HTTP port (`4318`), not the gRPC port (`4317`).
+- The endpoint switches on traces as well. For metrics only, set `OTEL_TRACES_EXPORTER=none`. You then lose `http.server.request.duration`.
+- Metrics are sent every 60 seconds. Change it with `OTEL_METRIC_EXPORT_INTERVAL` (milliseconds).
+- The start log and `openTelemetry` on `/info` show what is on.
+
+## Send them to Datadog
+
+The Datadog Agent (7.32.0 or later) takes OTLP over HTTP once you turn on its OTLP receiver. In `datadog.yaml`:
+
+```text
+otlp_config:
+  receiver:
+    protocols:
+      http:
+        endpoint: localhost:4318
+```
+
+This fits an Agent and a relay on the same host: only that host can send to it. If the relay is in another container or pod, the Agent must listen on `0.0.0.0:4318`. Do not let that port be reached from outside your network. On the Agent container:
+
+```text
+DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT=0.0.0.0:4318
+```
+
+Then point the relay at the Agent. On the same host:
+
+```shell
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+With containers, use the name or address of the Agent instead of `localhost`; in Kubernetes, the node address. See [OTLP ingestion in the Datadog Agent](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/) for Helm and Operator settings.
+
+With an OpenTelemetry Collector, enable the `http` protocol of its `otlp` receiver (port `4318`) and set the endpoint to the Collector.
+
+## Metrics
+
+A counter only goes up while the process runs. It starts again at zero after a restart.
+
+### Process and runtime
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `process.memory.usage` | up-down counter | `By` | | Memory the process holds in RAM (resident set size). | Always |
+| `process.memory.virtual` | up-down counter | `By` | | Virtual memory size. | Always |
+| `process.cpu.time` | counter | `s` | `process.cpu.state`: `user`, `system` | CPU time used. | Always |
+| `process.thread.count` | up-down counter | `{thread}` | | Threads of the process. | Always |
+| `tokio.runtime.workers` | gauge | `{thread}` | | Worker threads that run requests. | Always |
+| `tokio.runtime.alive_tasks` | gauge | `{task}` | | Tasks started and not yet finished. | Always |
+| `tokio.runtime.global_queue_depth` | gauge | `{task}` | | Tasks waiting in the shared queue for a worker. | Always |
+| `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the log reader was too slow. | Always |
+| `http.server.request.duration` | histogram | `s` | `http.request.method` (`_OTHER` for an unusual method), `url.scheme`: `http`, `https`, `network.protocol.name`: `http`, `network.protocol.version`, `http.route`, `http.response.status_code` | Time to serve each request of the main listener, but not of the health probes or `skipPaths`. `http.route` is the route pattern, never the path. | Traces are on too, after the first such request |
+
+`http.server.request.duration` does not time:
+
+- `/health`, `/livez`, `/readyz` and `/startupz`;
+- paths that match `observability.tracing.skipPaths`, so a path that you leave out of traces is also left out of latency and request counts;
+- anything on the ops listener, such as `/info`.
+
+It times every other request of the main listener, also the ones that traces sampling drops.
+
+### Flag sources and flag sets
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.source`, `semaphore.flagsource.result`: `ok`, `failed` | Reads of each flag source. `ok` means everything was read. | Always |
+| `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Seconds since the last read that got everything. | After the first such read of that source |
+| `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets being served. | Always |
+| `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that cannot be used. | Always |
+| `semaffore.reloads.rejected` | counter | `{reload}` | | Reloads (`SIGHUP`) rejected because an admin key could not be loaded, or ended by an internal fault. Other refused reloads are only in the error log. | Always |
+| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Rules that failed to evaluate. The first 100 flags are named; the rest share one series with `otel.metric.overflow`: `true`. | After the first failure |
+
+### Segments
+
+`semaphore.segment.connection` is the name of the connection in your configuration.
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments. | A served flag set uses segments |
+| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups answered from memory. | A served flag set uses segments |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookups and failed snapshot reads. | A served flag set uses segments |
+| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose data is in a format this relay cannot read. | A served flag set uses segments |
+| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Lookup segments in each circuit breaker state. `open` means the store is not being asked. | A served flag set uses segments |
+| `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Times a breaker moved into that state. | After the first change |
+| `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason`: `store` (the call failed), `circuit_open` (not asked), `timeout`, `unsupported_format`, `unanswered` (no answer for this id) | Lookups that could not say whether the id is a member. Not counted: a missing set under `missingKey: unknown`, snapshot segments, and lookups refused at the concurrency limit (see `semaffore.segment.concurrency.refused`). | After the first one |
+| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups not sent because the connection was at its limit of calls in flight. | After the first one |
+| `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome`: `ok`, `error`, `timeout` | Time of each store call for a lookup. Answers from memory are not timed. | After the first call |
+| `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused while the store connection was still being opened. An open breaker refuses without counting here. | A segment store is configured |
+
+### Usage export
+
+One series for each exporter. `semaphore.exporter.name` is its name in `exporters:`.
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Records waiting to be written. | An exporter is configured |
+| `semaffore.usage.sent` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Uses the store accepted. | An exporter is configured |
+| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Uses the store refused for good, or sent and never confirmed. | An exporter is configured |
+| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Uses given up for any reason. Includes `lost`. | An exporter is configured |
+| `semaffore.usage.flush_failures` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes to the store that failed. | An exporter is configured |
+
+### Streams
+
+Only when a change stream is turned on. `transport` is `sse` or `websocket`.
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaphore.streams.open` | gauge | `{stream}` | `transport`: `sse`, `websocket` | Streams open on this replica. | Streams on |
+| `semaphore.streams.max` | gauge | `{stream}` | | Limit on open streams. `0` means no limit. | Streams on |
+| `semaphore.streams.refused` | counter | `{stream}` | `transport`: `sse`, `websocket`, `reason`: `cap`, `draining`, `key_cap`, `anonymous_cap` | Streams refused with `503`. | Streams on |
+| `semaphore.streams.registered` | gauge | `{stream}` | `transport`: `sse`, `websocket` | Streams that the next flag change will reach. | Streams on |
+| `semaphore.streams.stale_events` | counter | `{event}` | `transport`: `sse`, `websocket` | Changes skipped because the client already had a newer state. | Streams on |
+| `semaphore.streams.start_write_errors` | counter | `{stream}` | | Streams that ended before their first data was written. | SSE on |
+| `semaphore.streams.websocket.writes` | counter | `{message}` | | Change messages delivered. | WebSocket on |
+| `semaphore.streams.websocket.flagsets` | gauge | `{flagset}` | | Flag sets with connected clients. | WebSocket on |
+| `semaphore.streams.websocket.closed` | counter | `{client}` | `reason`: `queue_full`, `write_timeout`, `write_error` | Clients the relay disconnected. | WebSocket on |
+
+### Data collector
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.collector.events` | counter | `{event}` | `outcome`: `received`, `ingested`, `invalid`, `not_public`, `oversized` | Events sent to the data collector. `received` counts all of them. | `server.inProcessEvaluation: true` |
+
+### Calls to stores
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`: `http`, `https`, `server.address`, `server.port`, `http.response.status_code` | Time of each request to S3. `server.port` and the status code are left out when there is none. | After the first request |
+| `valkey_command_duration_seconds` | histogram | `s` | | Time of each Valkey command or pipeline. | After the first command |
+| `valkey_command_errors` | counter | | | Valkey commands that failed. | After the first failure |
+
+### Logs
+
+Logs are not sent over OTLP. They go to standard error; see [Probes, logs and telemetry](probes-and-observability.md#logs). The only log metric is `semaffore.log.lines.dropped`, above.
+
+## What to watch
+
+For a relay behind a load balancer, start with these:
+
+- `process.memory.usage`: steady growth, or close to the container limit.
+- `tokio.runtime.alive_tasks` and `tokio.runtime.global_queue_depth`: both rising means the relay is falling behind.
+- `semaffore.flagsource.last_pass.age`: much longer than your polling interval means flags are stale.
+- `semaffore.flagsource.passes` with `semaphore.flagsource.result`: `failed`: rising means reads fail. A source that has had no complete read since the start has no `last_pass.age`, so only this one shows it.
+- `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
+- `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.
+- `semaffore.usage.dropped` and `semaffore.usage.lost`: above `0` means usage counts are incomplete.
+
+## Not exported
+
+- No garbage collector figures: the relay has no garbage collector.
+- No count of open files or sockets. Use your platform's metrics for that.
+
+Next: [Deploy on Kubernetes](deployment.md).

@@ -4,11 +4,15 @@
 //! the connections of a flag set.
 
 use crate::OverTls;
+use crate::STREAM_TAG;
+use crate::server::MainRoute;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequestParts, Request, State};
@@ -64,10 +68,10 @@ pub struct Broadcaster {
 }
 
 /// The connections that the relay closed for their own fault, since the start.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Closed {
-    /// [`WS_QUEUE`] changes were waiting for the client.
+    /// The queue of changes waiting for the client was full.
     pub queue_full: u64,
     /// A write did not end in time.
     pub write_timeouts: u64,
@@ -698,36 +702,57 @@ fn failed_read(error: axum::Error) -> End {
     }
 }
 
-impl AppState {
-    /// The handler of the stream. The key and the slot were checked ahead of the router.
-    pub(crate) async fn ws_events(State(state): State<Self>, request: Request) -> Response {
-        let (Some(stream), Some(ws)) = (
-            request.extensions().get::<OpenStream>().cloned(),
-            state.settings.ws.clone(),
-        ) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if let Err(status) = checked(&request, &ws.allowed_origins) {
-            return refusal(status);
-        }
-        let (mut parts, _) = request.into_parts();
-        // gorilla takes a token of a list, the extractor the whole value only
-        for (name, token) in [
-            (header::CONNECTION, "upgrade"),
-            (header::UPGRADE, "websocket"),
-            (header::SEC_WEBSOCKET_VERSION, "13"),
-        ] {
-            parts.headers.insert(name, HeaderValue::from_static(token));
-        }
-        let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
-            return refusal(StatusCode::BAD_REQUEST);
-        };
-        let registry = Arc::clone(&state.registry);
-        upgrade
-            .read_buffer_size(READ_BUFFER)
-            .write_buffer_size(0)
-            .max_message_size(MAX_READ)
-            .max_frame_size(MAX_READ)
-            .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
+/// The stream of the changes of the flags, over a websocket.
+// the key and the slot were checked ahead of the router
+#[utoipa::path(
+    get,
+    path = WS_PATH,
+    tag = STREAM_TAG,
+    responses(
+        (status = 101, description = "The connection is a websocket"),
+        (status = 400, description = "Not a websocket handshake"),
+        (status = 401, description = "No key, or a wrong one"),
+        (status = 403, description = "The origin is not allowed"),
+        (status = 405, description = "A handshake that is not a `GET`"),
+        (status = 426, description = "The connection asks for an upgrade to another protocol"),
+        (status = 503, description = "Too many open streams, or the relay is stopping"),
+    ),
+    security(("XApiKeyAuth" = []), ("BearerAuth" = []), ("ApiKeyQueryAuth" = []), ()),
+)]
+async fn ws_events(State(state): State<AppState>, request: Request) -> Response {
+    let (Some(stream), Some(ws)) = (
+        request.extensions().get::<OpenStream>().cloned(),
+        state.settings.ws.clone(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Err(status) = checked(&request, &ws.allowed_origins) {
+        return refusal(status);
+    }
+    let (mut parts, _) = request.into_parts();
+    // gorilla takes a token of a list, the extractor the whole value only
+    for (name, token) in [
+        (header::CONNECTION, "upgrade"),
+        (header::UPGRADE, "websocket"),
+        (header::SEC_WEBSOCKET_VERSION, "13"),
+    ] {
+        parts.headers.insert(name, HeaderValue::from_static(token));
+    }
+    let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
+        return refusal(StatusCode::BAD_REQUEST);
+    };
+    let registry = Arc::clone(&state.registry);
+    upgrade
+        .read_buffer_size(READ_BUFFER)
+        .write_buffer_size(0)
+        .max_message_size(MAX_READ)
+        .max_frame_size(MAX_READ)
+        .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
+}
+
+impl MainRoute {
+    /// The route of the websocket stream.
+    pub(crate) fn websocket_route() -> UtoipaMethodRouter<AppState> {
+        routes!(ws_events)
     }
 }

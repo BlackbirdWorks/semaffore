@@ -13,13 +13,17 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
+use crate::server::MainRoute;
 use crate::{Admitted, BodyRead, CloseUnread, ReadError, json_body, request::BodyError};
+use crate::{EVALUATION_TAG, Refused};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use arc_swap::ArcSwap;
 use axum::Extension;
@@ -314,7 +318,8 @@ pub enum CollectError {
     TooMany(u64),
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = collectorMessage)]
 struct Message<'a> {
     message: &'a str,
 }
@@ -345,7 +350,8 @@ impl IntoResponse for CollectError {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = collectorAnswer)]
 struct Answer {
     #[serde(rename = "ingestedContentCount")]
     ingested: u64,
@@ -1591,86 +1597,178 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     }
 }
 
-impl AppState {
-    /// The handler of [`COLLECT`].
-    ///
-    /// # Errors
-    /// [`CollectError`] when the key opens no flag set, the body is over a limit, late or missing, or is no list of events.
-    pub(crate) async fn collect(
-        State(state): State<Self>,
-        trace: Option<Extension<Trace>>,
-        request: Request,
-    ) -> Result<Response, CollectError> {
-        let (
-            Parts {
-                headers,
-                mut extensions,
-                ..
-            },
-            body,
-        ) = request.into_parts();
-        let admitted = Admitted::of(&mut extensions, &headers, &state.registry)
-            .map_err(CollectError::Refused)?;
-        let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
-        let limits = state.settings.collector;
-        let budget = &state.settings.collector_budget;
-        let share = Share {
-            set: name,
-            limit: limits.body_bytes,
-            registry: &state.registry,
-        };
-        let (body, held) = read_body(&headers, body, share, budget).await?;
-        let mut span = trace
-            .map_or_else(Trace::off, |Extension(trace)| trace)
-            .child("collectEventData", SpanKind::Internal);
-        if !ReadError::is_json(&headers) {
-            return Err(CollectError::Invalid);
+/// The shape of the body of a collector request, for the `OpenAPI` document.
+///
+/// The relay reads the body with [`decode_events`]; an event with a member of the wrong type is left out, not
+/// refused. A test holds the two together.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::CollectRequest;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(CollectRequest::name(), "collectorRequest");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = collectorRequest, description = "The events and the metadata. An event with a member of the wrong type is left out.")]
+pub struct CollectRequest {
+    /// Takes the place of the metadata of every feature event.
+    #[schema(value_type = Object, required = false)]
+    pub meta: Option<BTreeMap<String, String>>,
+    /// The events.
+    pub events: Vec<Option<CollectEvent>>,
+}
+
+/// One event of a collector request: a feature event, or a tracking event with `kind: tracking`.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::CollectEvent;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(CollectEvent::name(), "CollectEvent");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(description = "A feature event, or a tracking event with the kind `tracking`")]
+pub struct CollectEvent {
+    /// `tracking` for a tracking event.
+    pub kind: Option<String>,
+    /// `user` or `anonymousUser`.
+    #[schema(rename = "contextKind")]
+    pub context_kind: Option<String>,
+    /// The targeting key.
+    #[schema(rename = "userKey")]
+    pub user_key: Option<String>,
+    /// The flag, or the name of the tracking event.
+    pub key: Option<String>,
+    /// Unix seconds.
+    #[schema(rename = "creationDate")]
+    pub creation_date: Option<i64>,
+    /// The variation that was served (feature).
+    pub variation: Option<String>,
+    /// The version of the flag (feature).
+    pub version: Option<String>,
+    /// Where the evaluation was made (feature).
+    pub source: Option<String>,
+    /// Whether the default value of the client was served (feature).
+    pub default: Option<bool>,
+    /// The value that was served (feature).
+    #[schema(value_type = Option<Value>)]
+    pub value: Option<Value>,
+    /// The metadata of the event (feature).
+    #[schema(value_type = Option<Object>)]
+    pub metadata: Option<BTreeMap<String, String>>,
+    /// The evaluation context (tracking).
+    #[schema(rename = "evaluationContext", value_type = Option<Object>)]
+    pub evaluation_context: Option<BTreeMap<String, String>>,
+    /// The details of the event (tracking).
+    #[schema(rename = "trackingEventDetails", value_type = Option<Object>)]
+    pub tracking_event_details: Option<BTreeMap<String, String>>,
+}
+
+/// Take the events of the evaluations that a provider made itself.
+///
+/// The key, the body and the events are checked before anything is kept.
+#[utoipa::path(
+    post,
+    path = COLLECT,
+    tag = EVALUATION_TAG,
+    request_body(content = CollectRequest, content_type = "application/json", description = "The events and the metadata"),
+    responses(
+        (status = 200, description = "The events are taken", body = Answer),
+        (status = 400, description = "No list of events", body = Message),
+        (status = 401, description = "No key, or a wrong one", body = Refused),
+        (status = 408, description = "The body did not arrive in time", body = Message),
+        (status = 413, description = "Over a limit", body = Message),
+        (status = 500, description = "Internal server error", body = Message),
+        (status = 503, description = "Too busy", body = Message),
+    ),
+    security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
+)]
+// the errors: the key opens no flag set, the body is over a limit, late or missing, or is no list of events
+async fn collect(
+    State(state): State<AppState>,
+    trace: Option<Extension<Trace>>,
+    request: Request,
+) -> Result<Response, CollectError> {
+    let (
+        Parts {
+            headers,
+            mut extensions,
+            ..
+        },
+        body,
+    ) = request.into_parts();
+    let admitted =
+        Admitted::of(&mut extensions, &headers, &state.registry).map_err(CollectError::Refused)?;
+    let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
+    let limits = state.settings.collector;
+    let budget = &state.settings.collector_budget;
+    let share = Share {
+        set: name,
+        limit: limits.body_bytes,
+        registry: &state.registry,
+    };
+    let (body, held) = read_body(&headers, body, share, budget).await?;
+    let mut span = trace
+        .map_or_else(Trace::off, |Extension(trace)| trace)
+        .child("collectEventData", SpanKind::Internal);
+    if !ReadError::is_json(&headers) {
+        return Err(CollectError::Invalid);
+    }
+    let decoding = budget.decode(body.len(), limits.body_bytes).await?;
+    // looked up again after the body, which can take long to arrive: a reload may have taken the key away
+    let set = Admitted::authenticate(&state.registry.peek(), &headers);
+    let intake = Arc::clone(&state.settings.events);
+    let left = Left::default();
+    let taken = if body.len() <= INLINE_BYTES {
+        let (mut handover, events) = Handover::open(&body, set, &intake, limits.events)?;
+        if handover.received > 0 && events.is_empty() {
+            tokio::task::yield_now().await;
         }
-        let decoding = budget.decode(body.len(), limits.body_bytes).await?;
-        // looked up again after the body, which can take long to arrive: a reload may have taken the key away
-        let set = Admitted::authenticate(&state.registry.peek(), &headers);
-        let intake = Arc::clone(&state.settings.events);
-        let left = Left::default();
-        let taken = if body.len() <= INLINE_BYTES {
-            let (mut handover, events) = Handover::open(&body, set, &intake, limits.events)?;
-            if handover.received > 0 && events.is_empty() {
-                tokio::task::yield_now().await;
-            }
-            for event in events {
-                // Go asks `ctx.Done()` before each event: here `hyper` can only give the request up while it gives way
-                tokio::task::yield_now().await;
-                handover.hand(event);
-            }
-            handover.end()
-        } else {
-            // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
-            let gone = Arc::clone(&left.0);
-            let decode = move || {
-                let taken = take(&body, set, &intake, limits.events, &gone);
-                drop((body, held, decoding));
-                taken
-            };
-            match tokio::task::spawn_blocking(decode).await {
-                Ok(taken) => taken?,
-                Err(ended) => match ended.try_into_panic() {
-                    // the panic catch of the main port answers it
-                    Ok(panic) => std::panic::resume_unwind(panic),
-                    Err(_) => return Err(CollectError::Unread),
-                },
-            }
-        };
-        for (name, count) in [
-            ("collectEventData.eventCollectionSize", taken.received),
-            ("collectEventData.trackingCollectionSize", taken.tracking),
-            ("collectEventData.evaluationCollectionSize", taken.features),
-        ] {
-            span.set(name, Attr::Int(i64::try_from(count).unwrap_or(i64::MAX)));
+        for event in events {
+            // Go asks `ctx.Done()` before each event: here `hyper` can only give the request up while it gives way
+            tokio::task::yield_now().await;
+            handover.hand(event);
         }
-        Ok(json_body(
-            StatusCode::OK,
-            &Answer {
-                ingested: taken.features.saturating_add(taken.tracking),
+        handover.end()
+    } else {
+        // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
+        let gone = Arc::clone(&left.0);
+        let decode = move || {
+            let taken = take(&body, set, &intake, limits.events, &gone);
+            drop((body, held, decoding));
+            taken
+        };
+        match tokio::task::spawn_blocking(decode).await {
+            Ok(taken) => taken?,
+            Err(ended) => match ended.try_into_panic() {
+                // the panic catch of the main port answers it
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(_) => return Err(CollectError::Unread),
             },
-        ))
+        }
+    };
+    for (name, count) in [
+        ("collectEventData.eventCollectionSize", taken.received),
+        ("collectEventData.trackingCollectionSize", taken.tracking),
+        ("collectEventData.evaluationCollectionSize", taken.features),
+    ] {
+        span.set(name, Attr::Int(i64::try_from(count).unwrap_or(i64::MAX)));
+    }
+    Ok(json_body(
+        StatusCode::OK,
+        &Answer {
+            ingested: taken.features.saturating_add(taken.tracking),
+        },
+    ))
+}
+
+impl MainRoute {
+    /// The route of the collector.
+    pub(crate) fn collect_route() -> UtoipaMethodRouter<AppState> {
+        routes!(collect)
     }
 }

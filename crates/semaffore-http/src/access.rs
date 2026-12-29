@@ -5,6 +5,7 @@
 //! the caller chose: the route is the template of the router, never the path, the method is one of the standard names,
 //! and the error is a fixed class. No key, flag key, id, query, header value or client address is in it.
 
+use crate::docs::ApiDocs;
 use crate::server::AppState;
 use std::time::Duration;
 
@@ -51,8 +52,11 @@ pub enum Port {
         /// Whether it serves the change stream over a WebSocket.
         websocket: bool,
     },
-    /// The ops port: the probes and `/info`, all of them monitoring paths.
-    Ops,
+    /// The ops port.
+    Ops {
+        /// Whether it serves the `OpenAPI` document and its page.
+        docs: bool,
+    },
 }
 
 /// What is kept of a request until it has an answer. Making one copies no text.
@@ -65,7 +69,7 @@ pub enum Port {
 /// use semaffore_http::{Line, Port};
 ///
 /// let request = Request::get("/health").body(Body::empty()).unwrap();
-/// let line = Line::of(&request, Duration::ZERO, Port::Ops);
+/// let line = Line::of(&request, Duration::ZERO, Port::Ops { docs: false });
 /// line.write(Duration::from_millis(1), 200, 0, None);
 /// ```
 pub struct Line {
@@ -105,13 +109,18 @@ impl Line {
                     } => route_template(&method, path).filter(|route| {
                         AppState::is_installed(route, configuration, sse, websocket)
                     }),
-                    Port::Ops => None,
+                    Port::Ops { docs } => {
+                        docs.then(|| ApiDocs::route_name(&method, path)).flatten()
+                    }
                 }
                 .unwrap_or(UNMATCHED)
             })
         };
         // a monitoring path never answers 404 itself: its listener has no route for it
-        let level = level_of(status, || quiet.is_some() || route() == UNMATCHED);
+        // a file of the page that is not there is a path that the caller picked, like one with no route
+        let level = level_of(status, || {
+            quiet.is_some() || [UNMATCHED, ApiDocs::ASSET_ROUTE].contains(&route())
+        });
         let message = match status {
             500.. => "Server error",
             400..500 => "Client error",

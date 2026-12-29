@@ -35,7 +35,7 @@ mod set_file;
 
 /// The first wait of the start retry, and its cap.
 const START_RETRY_FIRST: Duration = Duration::from_secs(1);
-const START_RETRY_CAP: Duration = Duration::from_secs(10);
+const START_RETRY_CAP: Duration = Duration::from_secs(30);
 mod problems;
 mod providers;
 mod publish;
@@ -44,9 +44,9 @@ mod served;
 mod slow;
 
 use crate::{
-    BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter, poll::Waiter,
-    refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
+    BOOTSTRAP_CONNECTION, ContentDigest, Elapsed, LaneLink, Parsed, cache::SetRecord,
+    cache::SnapshotCache, inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter,
+    poll::Waiter, refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
     segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
     source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
     state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
@@ -850,6 +850,8 @@ pub struct Loader {
     starting: cut::Starting,
     /// `startTimeout`, when the start is bounded by it.
     start_timeout: Option<Duration>,
+    /// The time since the start of the relay, for the retries of the start.
+    start_clock: Option<Arc<dyn Elapsed>>,
     /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
     read_once: bool,
     // when the pass that runs started, none without a clock
@@ -980,6 +982,7 @@ impl Loader {
             check_waiter: Arc::new(TimerWaiter),
             starting: cut::Starting::default(),
             start_timeout: None,
+            start_clock: None,
             read_once: false,
             unread: Box::default(),
             started: None,
@@ -1126,13 +1129,37 @@ impl Loader {
     /// # drop(loader);
     /// ```
     ///
-    /// The timeout only sizes the waits of the first passes: this loader keeps no clock of the start. The caller must
+    /// The timeout only sizes the waits of the first passes ([`Loader::with_start_clock`] says how much of it has
+    /// passed). The caller must
     /// end the start through the [`Status`] it gave [`Loader::new`]: [`Status::end_first_pull_at_bound`] when the time
     /// has passed, or, when something holds that back, [`Status::elapse_start_timeout`] and later
     /// [`Status::pass_start_deadline`]. Without it a read that hangs holds the first pass.
     #[must_use]
     pub const fn with_start_timeout(mut self, timeout: Duration) -> Self {
         self.start_timeout = Some(timeout);
+        self
+    }
+
+    /// The time since the start of the relay: what of [`Loader::with_start_timeout`] is used up, which sizes the
+    /// retries of the start. Without this call it is counted from when [`run_lanes`](crate::run_lanes) is called,
+    /// before the restore of the cache directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{Loader, LoaderConfig, Monotonic, Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_start_clock(Arc::new(Monotonic::start()));
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub fn with_start_clock(mut self, since_start: Arc<dyn Elapsed>) -> Self {
+        self.start_clock = Some(since_start);
         self
     }
 
@@ -1146,15 +1173,20 @@ impl Loader {
         self.start_timeout.is_some() && unread && !self.status.start_deadline_passed()
     }
 
-    /// The longest wait before the pass after `passes` of them while the start waits: it doubles from one second up to
-    /// an eighth of `startTimeout` (10 s at most), so that several attempts fit before the start ends. `None` after
-    /// the first read, and once `startTimeout` has elapsed: the schedule is then the only wait.
-    pub(crate) fn start_retry(&self, passes: u32, unit: f64) -> Option<Duration> {
+    /// The longest wait before the pass after `passes` of them while the start waits, `spent` of it gone (semaphore
+    /// `startWait`): it doubles from one second up to 30 s and is at most half of what is left of `startTimeout`, so
+    /// that a try remains before the start ends, but not under one second. `None` after the first read, and once
+    /// `startTimeout` has elapsed: the schedule is then the only wait.
+    pub(crate) fn start_retry(&self, passes: u32, unit: f64, spent: Duration) -> Option<Duration> {
         // `startTimeout` alone ends the retry: a connection that is waited for holds the start deadline back, and the
         // passes until then are still those of the start
         let waits = self.start_waits() && !self.status.start_timeout_elapsed();
         let timeout = self.start_timeout.filter(|_| waits)?;
-        let cap = timeout.checked_div(8)?.min(START_RETRY_CAP);
+        let left = timeout.checked_sub(spent).filter(|left| !left.is_zero())?;
+        let cap = left
+            .checked_div(2)?
+            .max(START_RETRY_FIRST)
+            .min(START_RETRY_CAP);
         let doubled = START_RETRY_FIRST.saturating_mul(1 << passes.saturating_sub(1).min(16));
         Some(
             doubled
@@ -1236,6 +1268,10 @@ impl Loader {
         self.cache = Some(cache);
         self.recording = true;
         self
+    }
+
+    pub(crate) fn take_start_clock(&mut self) -> Option<Arc<dyn Elapsed>> {
+        self.start_clock.take()
     }
 
     pub(crate) fn take_cache(&mut self) -> Option<Box<dyn SnapshotCache>> {

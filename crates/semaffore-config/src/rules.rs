@@ -16,6 +16,7 @@ use crate::bootstrap::{
 };
 use crate::error::ConfigError;
 use crate::scalar::ByteSize;
+use crate::weborigin::web_origin;
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
 pub(crate) const MIN_ATTEMPTS: i64 = 1;
@@ -686,6 +687,40 @@ fn covers(wide: &str, other: &str) -> bool {
     }
 }
 
+/// `swagger` (`server_settings.go`): the document needs an ops listener, and its public URL needs the document.
+fn swagger(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+    const ENABLED: &str = "server.ops.swagger.enabled";
+    const URL: &str = "server.ops.swagger.publicUrl";
+    let Some(swagger) = boot
+        .server
+        .ops
+        .as_ref()
+        .and_then(|ops| ops.swagger.as_ref())
+    else {
+        return;
+    };
+    let ops = boot
+        .server
+        .listeners
+        .iter()
+        .any(|listener| listener.role == Some(Role::Ops));
+    if swagger.enabled && !ops {
+        errs.push(invalid(
+            ENABLED,
+            "needs a listener with role ops, the API document is never served on the api listener",
+        ));
+    }
+    let Some(url) = swagger.public_url.as_deref().filter(|url| !url.is_empty()) else {
+        return;
+    };
+    if !swagger.enabled {
+        errs.push(invalid(URL, "needs server.ops.swagger.enabled: true"));
+    }
+    if let Err(refused) = web_origin(url) {
+        errs.push(invalid(URL, refused.to_string()));
+    }
+}
+
 /// `metricsRule`: the cap of the segment labels is not negative, and it needs the series it caps.
 fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     let Some(metrics) = &boot.observability.metrics else {
@@ -952,6 +987,7 @@ impl Bootstrap {
         }
         listeners(self, errs);
         server_limits(self, errs);
+        swagger(self, errs);
         segments(self, errs);
         metrics(self, errs);
         exporters(self, errs);

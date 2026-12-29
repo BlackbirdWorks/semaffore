@@ -35,6 +35,41 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `publications`: `snapshots` and `setsRebuilt` counters.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
+## OpenAPI document
+
+The `ops` listener can serve an OpenAPI document of the relay and a Swagger page to read and try it. It is off by
+default. The main listener never serves them.
+
+The page shows the routes that this relay serves as it is configured: the probes and `/info` of the `ops` listener, the
+OFREP routes of the main listener, the streams of changes when they are on, and the routes for in-process providers when
+`server.inProcessEvaluation` is on. A route of the main listener takes an API key: set it with "Authorize".
+
+```yaml
+version: 2
+connections:
+  aws: {type: s3, bucket: my-flags, region: eu-west-1}
+flagSets:
+  sources:
+    - {connection: aws, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: ":1031"}
+    - {name: ops, address: "127.0.0.1:1032", role: ops}
+  ops:
+    swagger:
+      enabled: true
+      publicUrl: https://flags.example.com
+```
+
+- Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`. `/swagger` and `/swagger/` lead to the page.
+- `publicUrl` is where clients reach the main listener. With it, "Try it out" on a route of the main listener calls that
+  address. Without it, each such route says which port serves it, and "Try it out" on it sends the request, with the API
+  key you entered, to the `ops` listener, which answers `404`. Set `publicUrl` to try client routes.
+- The page may call `publicUrl` and its own address, no other.
+- `publicUrl` is `http` or `https`, a DNS name or an IPv4 address, an optional port and path. IPv6, `user:password@`,
+  a query and a fragment are refused.
+- Both need no key. Keep the `ops` listener on a private address.
+
 ## Logs
 
 Logs go to standard error, controlled by `observability.logging` or environment variables:
@@ -75,37 +110,8 @@ Probe routes and `/info` log at `debug` level only.
 
 ## OpenTelemetry metrics
 
-With OTLP metrics enabled, Semaffore exports these relay-state metrics (attributes contain configuration names only):
-
-| Metric | Kind | Unit | Attributes | Meaning |
-| --- | --- | --- | --- | --- |
-| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.source`, `semaphore.flagsource.result` | Flag source passes (`ok` / `failed`). |
-| `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Seconds since last complete pass. |
-| `semaffore.flagsets.served` | gauge | `{flagset}` | | Served flag sets. |
-| `semaffore.flagsets.refused` | gauge | `{file}` | | Refused/unusable flag set files. |
-| `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected `SIGHUP` bootstrap reloads (admin-key errors). |
-| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations (first 100 flags get series; overflow shares `otel.metric.overflow=true`). |
-| `semaffore.collector.events` | counter | `{event}` | `outcome` (`received`, `ingested`, `invalid`, `not_public`, `oversized`) | Data collector events (only with `server.inProcessEvaluation: true`). |
-| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Queued usage records not yet flushed. |
-| `semaffore.usage.sent` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses the store took. |
-| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused permanently or sent without confirmation. |
-| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses dropped for any reason (includes `lost`). |
-| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Lookup segment queries. |
-| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups answered from memory cache. |
-| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls. |
-| `semaffore.segment.refused_while_dialing` | counter | | | Lookups refused while Valkey is still dialing. With the circuit breaker on (the default) most refusals of an outage come from the breaker and are not counted here. |
-| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Current count of segments using an unsupported metadata `format`. |
-| `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency` (not counted in `semaffore.segment.unknown`). |
-| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` | Lookup segments by breaker state (`closed`, `open`, `half_open`). |
-| `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped by full stderr queue. |
-
-Store call timings are exported under Semaphore's client library names:
-
-| Metric | Kind | Unit | Meaning |
-| --- | --- | --- | --- |
-| `http.client.request.duration` | histogram | `s` | Each HTTP exchange with S3. |
-| `valkey_command_duration_seconds` | histogram | `s` | Each Valkey command or pipeline. |
-| `valkey_command_errors` | counter | | Valkey commands ending with an error. |
+With an OTLP endpoint set, the relay sends process, flag, segment, usage, stream and store metrics.
+See [Metrics](metrics.md) for the list, the Datadog setup and what to watch.
 
 ## OpenTelemetry tracing
 
