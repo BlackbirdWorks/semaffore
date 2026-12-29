@@ -1193,7 +1193,8 @@ impl Segments {
                             | StoreError::Timeout
                             | StoreError::ReadOnly
                             | StoreError::Protocol
-                            | StoreError::CursorLoop => ReadClass::Read,
+                            | StoreError::CursorLoop
+                            | StoreError::Unproven => ReadClass::Read,
                         })
                 }
             };
@@ -1703,6 +1704,7 @@ const fn unanswered(error: &StoreError) -> bool {
         StoreError::ReadOnly
         | StoreError::Protocol
         | StoreError::WrongType
-        | StoreError::CursorLoop => false,
+        | StoreError::CursorLoop
+        | StoreError::Unproven => false,
     }
 }

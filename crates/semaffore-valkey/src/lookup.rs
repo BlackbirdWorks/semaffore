@@ -462,7 +462,8 @@ impl ValkeyStore {
                         StoreError::ReadOnly
                         | StoreError::Protocol
                         | StoreError::WrongType
-                        | StoreError::CursorLoop,
+                        | StoreError::CursorLoop
+                        | StoreError::Unproven,
                     )),
                 ) => return Err(err),
             }
@@ -898,6 +899,10 @@ impl ValkeyStore {
                     code => reply_error(code),
                 }));
             }
+            // a node client or one server: nothing else would tell that another server answers the next page
+            if !unpinned && answered == (None, None) {
+                return Err(ScanEnd::Failed(StoreError::Unproven));
+            }
             if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
                 return Err(ScanEnd::Moved(StoreError::Unavailable));
             }
@@ -974,9 +979,16 @@ impl ValkeyStore {
     ) -> Result<Result<Page, GlideError>, Elapsed> {
         loop {
             let run_allowed = !self.run_id_refused.load(Ordering::Relaxed);
+            let id_allowed = !self.client_id_refused.load(Ordering::Relaxed);
+            // with both refused a scan cannot be published: both are asked again, the user may have been granted one
+            let neither = !run_allowed && !id_allowed;
             let atomic = unpinned && run_allowed;
-            let ask_id = !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
-            let ask_run = run_allowed && (atomic || !unpinned);
+            let ask_id = !unpinned && (id_allowed || neither);
+            let ask_run = if unpinned {
+                run_allowed
+            } else {
+                run_allowed || neither
+            };
             let mut pipeline = pipe();
             if atomic {
                 pipeline.atomic();

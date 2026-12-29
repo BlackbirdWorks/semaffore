@@ -146,6 +146,10 @@ pub enum StoreError {
     /// `ErrCursorLoop`).
     #[error("the segment store returned a scan cursor that it had returned before")]
     CursorLoop,
+    /// Neither the connection id nor the run id of the server that answered a page of a scan is known, so the pages may
+    /// be of two servers.
+    #[error("the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO")]
+    Unproven,
 }
 
 impl StoreError {
@@ -160,7 +164,8 @@ impl StoreError {
             | Self::ReadOnly
             | Self::Protocol
             | Self::WrongType
-            | Self::CursorLoop => Class::Other,
+            | Self::CursorLoop
+            | Self::Unproven => Class::Other,
         }
     }
 }

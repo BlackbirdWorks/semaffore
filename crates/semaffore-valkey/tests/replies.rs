@@ -1706,17 +1706,19 @@ fn two_pages() -> Vec<String> {
     vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
     (Err(StoreError::WrongType), &["0", "5"])
 ))]
-#[case::a_user_that_may_not_ask_the_connection_id(scan_of(
-    &["-NOPERM no\r\n"],
-    two_pages(),
-    both(&["0", "5"])
-))]
+#[case::a_user_that_may_not_ask_the_connection_id(ScanRow {
+    runs: &['a', 'a'],
+    ..scan_of(&["-NOPERM no\r\n"], two_pages(), both(&["0", "5"]))
+})]
 // Who answered, and a slot whose owner has no client.
-#[case::a_passing_error_to_the_connection_id_keeps_the_check(scan_of(
-    &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
-    lost_then_again(),
-    started_again()
-))]
+#[case::a_passing_error_to_the_connection_id_keeps_the_check(ScanRow {
+    runs: &['a'],
+    ..scan_of(
+        &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
+        lost_then_again(),
+        started_again()
+    )
+})]
 #[case::the_same_connection_id_on_another_server(ScanRow {
     runs: &['a', 'b', 'b', 'b'],
     ..scan_of(SAME_ID, lost_then_again(), started_again())
@@ -1800,6 +1802,61 @@ async fn a_scan_never_takes_a_cursor_to_another_server(#[case] row: ScanRow) {
     );
 }
 
+/// A user that may run neither command that names the server cannot prove that the pages of a scan came from one:
+/// the set is not published, the last one stays, and the next refresh asks again.
+#[rstest]
+#[case::one_server(false)]
+#[case::the_client_of_a_cluster_node(true)]
+#[tokio::test]
+async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluster: bool) {
+    let fake = Fake::start_as(cluster).await;
+    let holding = |member: &[u8]| Script {
+        scan: Some(one_page(&[member])),
+        ..Script::default()
+    };
+    fake.set(holding(b"$3\r\nada\r\n"));
+    let client = if cluster {
+        connected(store_in_cluster(fake.port, "").await).await
+    } else {
+        connected(store(fake.port, "").await).await
+    };
+    let dynamic: Arc<dyn Store> = client.clone();
+    let segments = unversioned(dynamic);
+    segments.follow_meta().await;
+    assert_eq!(segments.refresh().await, 0);
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    fake.set(Script {
+        ids: refused(),
+        runs: refused(),
+        ..holding(b"$3\r\nbob\r\n")
+    });
+    let read = client.members("k").await;
+    let unread = watch_pass(&segments, "v", Due::ALL, None).await;
+    let held = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
+    fake.set(holding(b"$3\r\nbob\r\n"));
+    let again = watch_pass(&segments, "v", Due::ALL, None).await;
+    let now = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
+    let states = |seen: Vec<(_, (SegmentState, _))>| -> Vec<SegmentState> {
+        seen.into_iter().map(|(_, (state, _))| state).collect()
+    };
+    assert_eq!(
+        (
+            read.map_err(|error| error.to_string()),
+            unread,
+            states(held),
+            again,
+            states(now)
+        ),
+        (
+            Err("the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO".to_owned()),
+            1,
+            vec![SegmentState::Member, SegmentState::NotMember],
+            0,
+            vec![SegmentState::NotMember, SegmentState::Member]
+        )
+    );
+}
+
 /// What one row of [`a_refused_probe_command_is_no_failed_call`] refuses.
 #[derive(Default)]
 struct Refusal {
@@ -1850,7 +1907,11 @@ async fn a_refused_probe_command_is_no_failed_call(
     fake.set(Script {
         slots: case.unnamed.then_some(slots),
         ids: queue(case.id.into_iter().map(str::to_owned).collect()),
-        runs: queue(case.run.into_iter().map(str::to_owned).collect()),
+        // without the connection id the run id must be known, or the set is not read
+        runs: queue(match case.id {
+            Some(_) => vec!["$10\r\nrun_id:abc\r\n".to_owned(); 8],
+            None => case.run.into_iter().map(str::to_owned).collect(),
+        }),
         raw: case.multi.then(|| ("MULTI", NO_MULTI.as_bytes().to_vec())),
         refused_queued: case.queued,
         // a refused `MULTI` uses up one page

@@ -165,11 +165,13 @@ Notice that omitting `keyPrefix` uses the default `semaphore:segment:` prefix, w
 ## 6. Valkey ACL permissions
 
 When locking down Valkey users (`MULTI`/`EXEC` are in neither `@read` nor `@write`, and usage delivery markers need `GET` or they turn off and counts can be double-counted):
-- **Dynamic segments**: `SMISMEMBER` (`set` layout), `EXISTS` (`keys` layout or `missingKey: unknown`), `SSCAN` (snapshots), `GET` (explicit `version:` key), optional `HMGET` (`:meta` tracking), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and optional `CLIENT ID`/`INFO` for snapshot consistency checks.
+- **Dynamic segments**: `SMISMEMBER` (`set` layout), `EXISTS` (`keys` layout or `missingKey: unknown`), `SSCAN` (snapshots), `GET` (explicit `version:` key), optional `HMGET` (`:meta` tracking), optional `MULTI`/`EXEC` when `atomic` is unset (required when `atomic: true`), and, for snapshot segments, at least one of `CLIENT ID` and `INFO` (required: see below). On a cluster with replica reads both are optional.
 - **Lookup sets held in memory** (`lru.hold`, on by default): optional `SCARD` and `SSCAN`. Without them the relay logs one warning, does not hold a set with members and sends its lookups to Valkey (answers are still cached for their `ttl`). With `SCARD` alone, an empty or missing set with `missingKey: notMember` is still held, without `SSCAN`. `ACL LOG` keeps counting the refusals until you grant both or set `lru.hold: false`.
 - **Usage export**: `MULTI`, `EXEC`, `HINCRBY`, `EXPIREAT`, `ZADD`, `ZREMRANGEBYSCORE`, `PERSIST` (when `lastUsedRetention: 0s`), plus optional `SET` and `GET` (delivery markers).
 - **Connection**: `PING`, `INFO`, `CLIENT|SETINFO`, `CLIENT|SETNAME`, plus `CLUSTER SLOTS` and `ASKING` on a cluster, and `SELECT` when `db` is not `0`.
 - Semaffore does not support Valkey Sentinel (`sentinel:` is refused); pass standalone or cluster endpoint addresses in `addresses`.
+
+Snapshot segments need `CLIENT ID` or `INFO` (`+client|id`, `+info`): one of them is required. They tell the relay which server answered each page of a snapshot read. A user that is refused both cannot read a snapshot: the read fails with `the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO`, the last complete set stays in use, and the next refresh tries again. A failed first read is handled as the connection's `startup` setting says.
 
 One Valkey connection authenticates as **one ACL user**. For least privilege, declare two separate `valkey` connections in `bootstrap.yaml` (`username: segments` and `username: usage`) with the separate users below (add `~<key>` for custom prefixes or version keys, and `+select` when using a non-zero `db`):
 

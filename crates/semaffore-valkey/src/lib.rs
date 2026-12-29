@@ -415,7 +415,8 @@ const fn unanswered(error: &StoreError) -> bool {
         StoreError::ReadOnly
         | StoreError::Protocol
         | StoreError::WrongType
-        | StoreError::CursorLoop => false,
+        | StoreError::CursorLoop
+        | StoreError::Unproven => false,
     }
 }
 
