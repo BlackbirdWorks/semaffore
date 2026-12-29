@@ -1,0 +1,11 @@
+files:
+  flagsets/a.yaml: |
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: control/flagsets/a.yaml: flag set has no API keys (add apiKeys or set public: true)'

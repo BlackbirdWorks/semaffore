@@ -1,0 +1,7 @@
+files:
+  flagsets/a.yaml: |
+    colour: red
+code: 1
+told:
+- 'error: control/flagsets/a.yaml: '
+- unknown field `<name on line 1 column 1>`, expected one of

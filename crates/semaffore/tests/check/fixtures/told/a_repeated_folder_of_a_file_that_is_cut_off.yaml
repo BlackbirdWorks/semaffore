@@ -1,0 +1,16 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      b: {type: file, path: .}
+    flagSets:
+      sources: [
+args:
+  - "$ROOT/boot.yaml"
+  - "--connection-folder"
+  - "a b=x"
+  - "--connection-folder"
+  - "a b=y"
+code: 2
+told:
+  - "--connection-folder is given twice for one connection"

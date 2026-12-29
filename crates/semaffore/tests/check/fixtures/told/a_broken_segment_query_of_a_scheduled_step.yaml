@@ -1,0 +1,16 @@
+files:
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          targeting:
+            - {name: vip, query: 'plan eqq "pro" and targetingKey in segment("beta")', variation: b}
+code: 1
+told:
+  - "f.scheduledRollout[0]: invalid query"

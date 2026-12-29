@@ -1,0 +1,18 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      a: {type: s3, region: r, bucket: a}
+    flagSets:
+      sources:
+        - {connection: a, prefix: ./flagsets/}
+  "a/flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+args:
+  - "$ROOT/boot.yaml"
+  - "$ROOT/a"
+code: 0
+told:
+  - "no flag set file was found"

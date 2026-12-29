@@ -1,0 +1,20 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      jitter: 7
+      sources:
+        - {connection: control, prefix: flagsets/}
+        - {prefix: b/}
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  "flagsets/a.yaml": |
+    public: maybe
+    flags:
+      - key: flags/a.yaml
+untold:
+  - "<name not shown>"

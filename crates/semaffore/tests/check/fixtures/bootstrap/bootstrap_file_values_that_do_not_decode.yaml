@@ -1,0 +1,19 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    colour: $MARKER
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      jitter: $MARKER
+      maxObjects: [$MARKER]
+      sources:
+        - {connection: control, prefix: flagsets/}
+    version: 3
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: version: the key is written twice at line 10'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 6 column 11'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flagSets.maxObjects: expected an integer at line 7 column 15'
+- 'error: bootstrap.yaml: bootstrap file: yaml: unknown field `<name on line 2 column 1>`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 2 column 1'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

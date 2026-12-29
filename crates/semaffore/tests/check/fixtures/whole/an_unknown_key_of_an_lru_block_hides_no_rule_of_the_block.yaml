@@ -1,0 +1,25 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: flags/s.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - name: q
+        connection: control
+        mode: lookup
+        lru: {maxEntries: 0, shards: 0, other: 1}
+code: 1
+lines:
+- 'error: flags/s.yaml: line 5: segments[0].connection: the connection cannot serve this definition'
+- 'error: flags/s.yaml: line 7: segments[0].lru.maxEntries: must be at least 1 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: line 7: segments[0].lru.shards: must be at least 1 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: segments[0].lru: decode error at line 7 (named by flagsets/a.yaml)'

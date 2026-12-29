@@ -11,11 +11,11 @@ use semaffore_config::Overrides;
 use semaffore_otel::Variables;
 use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::install_logs;
+use semaffore_testhelpers::test_timeout;
 use semaffore_testhelpers::write_file;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
 const PLACES: &str = "flagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 
@@ -103,7 +103,7 @@ async fn start_refusal(file: &Path) -> String {
     // a bound, so that a file the start takes fails the row and does not serve for ever
     let (overrides, variables) = (Overrides::default(), Variables::default());
     let start = app::run_with(file, &overrides, &variables, Arc::new(|_: &str| None));
-    tokio::time::timeout(Duration::from_secs(60), start)
+    tokio::time::timeout(test_timeout(), start)
         .await
         .unwrap()
         .unwrap_err()
@@ -187,36 +187,6 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
             );
         }
     }
-}
-
-#[test]
-fn check_warns_of_the_opentelemetry_settings_the_start_only_warns_of() {
-    let marker = marker();
-    let dir = tempfile::tempdir().unwrap();
-    write_file(
-        dir.path(),
-        "bootstrap.yaml",
-        &format!("{BOOTSTRAP}observability:\n  tracing: {{otlpEndpoint: \"{marker}:4317\"}}\n"),
-    );
-    let file = dir.path().join("bootstrap.yaml");
-    let ran = run_with_variables(
-        &[file.to_str().unwrap()],
-        &[
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", &marker),
-            ("OTEL_EXPORTER_OTLP_COMPRESSION", &marker),
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:1"),
-        ],
-    );
-    assert_eq!(ran.code, Some(0), "{}", ran.err);
-    for want in [
-        "warning: ",
-        "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_PROTOCOL",
-        "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_COMPRESSION",
-        "otlpEndpoint is not a URL",
-    ] {
-        assert!(ran.err.contains(want), "{want}: {}", ran.err);
-    }
-    assert!(!ran.err.contains(&marker), "{}", ran.err);
 }
 
 /// What needs a secret, a store or a file of the relay's host is not run, and each is told.

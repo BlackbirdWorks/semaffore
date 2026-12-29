@@ -1,0 +1,21 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: control, key: flagsets/a.yaml}
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: a, members: [x]}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: flagSets.sources[0].key: connection "control" is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix (line 6)'
+- 'warning: bootstrap.yaml: not checked: flagSets.sources[0]: it has a key, so no files are read for it'

@@ -1,0 +1,24 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    observability:
+      tracing: {otlpEndpoint: "$MARKER:4317"}
+args:
+  - "$ROOT/bootstrap.yaml"
+env:
+  "OTEL_EXPORTER_OTLP_PROTOCOL": "$MARKER"
+  "OTEL_EXPORTER_OTLP_COMPRESSION": "$MARKER"
+  "OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:1"
+code: 0
+told:
+  - "warning: "
+  - "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_PROTOCOL"
+  - "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_COMPRESSION"
+  - "otlpEndpoint is not a URL"
+untold:
+  - "$MARKER"

@@ -1,0 +1,24 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    dec:
+      variations: {a: 1}
+      disable: [1]
+    unknownvar:
+      variations: {a: 1}
+      defaultRule: {variation: zz}
+    badquery:
+      variations: {a: 1}
+      targeting:
+        - query: a eq
+          variation: a
+      defaultRule: {variation: a}
+code: 1
+lines:
+- 'error: flags/a.yaml: dec.disable: decode error at line 3 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 10: badquery.targeting[0]: invalid query (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 1: dec.defaultRule: missing default rule (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: unknownvar.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)'

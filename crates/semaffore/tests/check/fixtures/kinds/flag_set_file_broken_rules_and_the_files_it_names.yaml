@@ -1,0 +1,27 @@
+files:
+  flagsets/b.yaml: |
+    name: Bad Name
+    apiKeys: [$MARKER, $MARKER]
+    public: true
+    flags:
+      - key: bad.yaml
+      - key: none.yaml
+      - {key: a.yaml, prefix: b}
+      - {connection: nowhere, key: c.yaml}
+      - key: /abs.yaml
+    segments:
+      - {}
+  bad.yaml: |
+    f:
+      variations: {a: 1}
+code: 1
+lines:
+- 'error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)'
+- 'error: control/flagsets/b.yaml: line 11: segments[0]: each entry sets exactly one of key and prefix'
+- 'error: control/flagsets/b.yaml: line 1: name: the flag set name "<name on line 1 column 7>" does not match ^[a-z][a-z0-9-]{0,62}$'
+- 'error: control/flagsets/b.yaml: line 2: apiKeys[1]: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]'
+- 'error: control/flagsets/b.yaml: line 3: public: public: true cannot be combined with apiKeys'
+- 'error: control/flagsets/b.yaml: line 7: flags[2]: each entry sets exactly one of key and prefix'
+- 'error: control/flagsets/b.yaml: line 8: flags[3].connection: connection "<name on line 8 column 18>" is not one that holds files'
+- 'error: control/flagsets/b.yaml: line 9: flags[4]: a key or prefix must not start with a slash'
+- 'error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)'

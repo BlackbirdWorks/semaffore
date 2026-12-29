@@ -1,0 +1,22 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    apiKeys: [$MARKER]
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: flags/s.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: a, members: [u]}
+      - {name: a, members: [v]}
+code: 1
+lines:
+- 'error: control/flagsets/a.yaml: line 1: public: public: true cannot be combined with apiKeys'
+- 'warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded'

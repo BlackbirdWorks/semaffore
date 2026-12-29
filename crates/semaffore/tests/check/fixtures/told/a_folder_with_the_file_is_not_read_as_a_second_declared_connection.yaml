@@ -1,0 +1,25 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      a: {type: s3, region: r, bucket: a}
+      b: {type: s3, region: r, bucket: b}
+    flagSets:
+      sources:
+        - {connection: a, prefix: flagsets/}
+  "a/flagsets/a.yaml": |
+    public: true
+    flags:
+      - {connection: b, key: flags/x.yaml}
+  "a/flags/x.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+args:
+  - "$ROOT/boot.yaml"
+  - "$ROOT/a"
+code: 0
+told:
+  - "not checked: the files of the folder: the file declares several flag connections (a, b)"
+untold:
+  - "flags/x.yaml"

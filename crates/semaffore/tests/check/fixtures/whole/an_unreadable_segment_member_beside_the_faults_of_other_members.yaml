@@ -1,0 +1,25 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: flags/s.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: one, members: [u, {x: $MARKER}, u, '']}
+      - {name: two, members: [[1], b, b], extra: 1}
+code: 1
+lines:
+- 'error: flags/s.yaml: line 4: segments[0].members[2]: is a duplicate of an earlier member (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: line 4: segments[0].members[3]: is empty or longer than 4096 bytes (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: line 5: segments[1].members[2]: is a duplicate of an earlier member (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: segments[0].members[1]: decode error at line 4 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: segments[1].members[0]: decode error at line 5 (named by flagsets/a.yaml)'
+- 'warning: flags/s.yaml: unknown key segments[1].<name on line 5 column 39> is ignored'

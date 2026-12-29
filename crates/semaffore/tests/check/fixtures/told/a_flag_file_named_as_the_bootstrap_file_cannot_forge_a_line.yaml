@@ -1,0 +1,16 @@
+files:
+  "bucket/flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: bootstrap.yaml
+  "bucket/bootstrap.yaml": |
+    "a\nwarning: forged":
+      variations: {a: 1}
+args:
+  - "bootstrap.yaml"
+  - "bucket"
+code: 1
+told:
+  - "a\\nwarning: forged"
+no_line_starts:
+  - "warning: forged"

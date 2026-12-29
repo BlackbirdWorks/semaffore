@@ -1,0 +1,22 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      jitter: 7
+      nope: 1
+      sources:
+        - {connection: control, prefix: flagsets/}
+        - {connection: nowhere, prefix: a/}
+    observability:
+      tracing: {bogus: 1, otlpEndpoint: 'ftp://x', skipPaths: [x]}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: connection: "<name on line 9 column 20>" is not a connection of the file (flagSets.sources[1].connection, line 9)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flagSets: unknown field `<name on line 6 column 3>`, expected one of `pollInterval`, `jitter`, `maxObjects`, `eventAccelerator`, `sources` at line 6 column 3'
+- 'error: bootstrap.yaml: bootstrap file: yaml: observability.tracing: unknown field `<name on line 11 column 13>`, expected one of `otlpEndpoint`, `serviceName`, `sampler`, `skipPaths`, `spanAttributes`, `trustedCaller` at line 11 column 13'
+- 'error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)'
+- 'error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 11)'
+- 'error: bootstrap.yaml: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 11)'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

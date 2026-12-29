@@ -1,0 +1,7 @@
+files:
+  "flagsets/a.yaml": ""
+code: 1
+told:
+  - "the object is empty"
+untold:
+  - "no flag set file"

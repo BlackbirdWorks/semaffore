@@ -1,0 +1,10 @@
+files:
+  flagsets/a.yaml: |
+    colour: red
+    shape: $MARKER
+    flags: 1
+code: 1
+told:
+- unknown field `<name on line 1 column 1>`, expected one of
+- unknown field `<name on line 2 column 1>`, expected one of
+- 'flags: invalid value'

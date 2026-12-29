@@ -1,0 +1,9 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: ''
+code: 1
+told:
+- 'error: flags/a.yaml: the object is empty'
