@@ -31,6 +31,8 @@ pub enum IgnoredKey {
     CollectorOff,
     /// Settings of `server.streams` while neither change stream is on.
     StreamsOff,
+    /// A setting of `server.streams` that nothing uses while a change stream is on.
+    StreamUnused(&'static str),
     /// A key of a connection.
     Connection {
         /// Connection name.
@@ -96,7 +98,7 @@ impl IgnoredKey {
                 told(name);
                 told(key);
             }
-            Self::Setting(_) | Self::CollectorOff | Self::StreamsOff => {}
+            Self::Setting(_) | Self::CollectorOff | Self::StreamsOff | Self::StreamUnused(_) => {}
         }
     }
 }
@@ -104,7 +106,7 @@ impl IgnoredKey {
 impl fmt::Display for IgnoredKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Setting(path) => f.write_str(path),
+            Self::Setting(path) | Self::StreamUnused(path) => f.write_str(path),
             Self::CollectorOff => f.write_str("server.collector"),
             Self::StreamsOff => f.write_str("server.streams"),
             Self::Connection { name, key } => write!(f, "connections.{name}.{key}"),
@@ -221,8 +223,12 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         out.push(IgnoredKey::CollectorOff);
     }
     let streams = &file.server.streams;
-    if !streams.sse_on() && !streams.websocket_on() && streams.has_settings() {
-        out.push(IgnoredKey::StreamsOff);
+    if !streams.sse_on() && !streams.websocket_on() {
+        if streams.has_settings() {
+            out.push(IgnoredKey::StreamsOff);
+        }
+    } else {
+        out.extend(streams.unused_settings().map(IgnoredKey::StreamUnused));
     }
     let mut note = |set: bool, path: &'static str| {
         if set {

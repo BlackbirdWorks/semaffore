@@ -73,17 +73,17 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["default/collector", "default/flag-change"],
         &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; semaphore serves both always",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; v1.16.0 serves both always, semaphore `main` does as this relay (881)",
     ),
     (
         &["default/stream"],
         &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; semaphore serves them unless turned off",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; v1.16.0 serves them unless turned off, semaphore `main` does as this relay (879, 881)",
     ),
     (
         &["default/removed-settings"],
         &["start"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; semaphore takes them",
+        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; v1.16.0 takes them, semaphore `main` refuses them too (879)",
     ),
 ];
 
@@ -2054,8 +2054,8 @@ async fn both_relays_differ_in_their_defaults_as_accepted() {
     assert_eq!(
         refused.to_string(),
         "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true\n\
-         server.streams.sse: the boolean form is removed: write server.streams.sse.enabled: true\n\
-         server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: true",
+         server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}\n\
+         server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}",
         "default/removed-settings"
     );
     assert_eq!(listed("default/removed-settings"), ["start"]);

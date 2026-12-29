@@ -16,7 +16,7 @@ If you reuse a [Semaphore](https://github.com/BlackbirdWorks/semaphore) bootstra
 | `segments.waitForStores` | `true` | — | `/readyz` waits for first dial of in-use segment stores. |
 | `segments.resolver.maxIdBytes` | `512` | — | Maximum lookup ID length. |
 | `segments.resolver.default.breaker.enabled` | `true` | — | Use `breaker: {enabled, failures, cooldown}`. |
-| `segments.resolver.default.concurrency.limit` | `0` (unlimited) | — | Semaffore extension; caps concurrent lookup calls per segment connection. |
+| `segments.resolver.default.concurrency.limit` | `0` (unlimited) | — | Caps concurrent lookup calls per segment connection. |
 | `server.listeners[].address` | `:1031` (API) | `SEMAPHORE_LISTEN`, `SEMAPHORE_OPS_LISTEN` | No ops listener unless configured. |
 | `server.listeners[].maxConnections` | `0` (unlimited) | — | Semaffore extension; set on API listener only. |
 | `server.evaluation.maxBodySize` | `64KiB` | — | Maximum OFREP request body (`1 byte` to `16MiB`). |

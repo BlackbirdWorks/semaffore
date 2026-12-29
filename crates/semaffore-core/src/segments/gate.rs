@@ -1,6 +1,6 @@
 //! The optional cap on the store calls of lookups that run at once on one connection
-//! (`segments.resolver.default.concurrency`), an addition over semaphore. Nothing queues at it: a call over the cap is
-//! refused, and its lookups follow their `onError`. Only a lookup that the cache could not answer comes here.
+//! (`segments.resolver.default.concurrency`). Nothing queues at it: a call over the cap is refused, and its lookups
+//! follow their `onError`. Only a lookup that the cache could not answer comes here.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

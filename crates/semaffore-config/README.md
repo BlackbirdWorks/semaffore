@@ -48,9 +48,7 @@ flowchart TB
 ## Differences from Semaphore
 
 - **YAML only**: refuses JSON and TOML flag/segment files (`only YAML is read`).
-- **Circuit breaker object**: takes `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`) and refuses Semaphore's flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`).
-- **Opt-in stream objects**: requires `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and `server.streams.websocket: {enabled}`; refuses boolean stream switches, `server.ofrepEventStream`, and `publicUrl` while SSE is off.
-- **Relay extensions**: `segments.resolver.default.concurrency` and `server.listeners[].maxConnections`.
+- **Relay extension**: `server.listeners[].maxConnections`.
 - **URL validation**: uses WHATWG rules via the `url` crate (rejects invalid numeric-final hosts like `999.1.1.1`, IPv6 zones, ports above 65535, and backslashes; trims surrounding whitespace and accepts multiple slashes after the scheme).
 - **Error formatting**: malformed bootstrap files format as `yaml: <path>: <reason> at line N column M`; multi-fault reporting applies inside `server.streams`, `server.inProcessEvaluation`, and `server.collector`.
 - **Refused deployment options**: Valkey `sentinel`, `tls.serverName` (when TLS enabled), S3 `caBundleFile`, `server.unixSocketPath`/`unixSocketMode`, `startup: fail`, `exporters.<name>.rollUp`, and Valkey `client` topology/duplicate options.
