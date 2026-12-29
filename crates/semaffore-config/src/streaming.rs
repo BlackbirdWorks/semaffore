@@ -367,6 +367,23 @@ impl Streams {
             || self.allowed_origins.is_some()
     }
 
+    /// With a stream on, the settings given that nothing uses (semaphore `unusedStreamSettings`).
+    pub(crate) fn unused_settings(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (
+                "server.streams.allowedOrigins",
+                !self.websocket_on() && !self.allowed_origins().is_empty(),
+            ),
+            (
+                "server.streams.sse.inactivityDelaySec",
+                (!self.sse_on() || self.public_url().is_none())
+                    && self.inactivity_delay_sec().is_some_and(|secs| secs != 0),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(path, unused)| unused.then_some(path))
+    }
+
     fn cap(&self) -> u64 {
         u64::try_from(self.max_connections.unwrap_or(DEFAULT_MAX_STREAMS)).unwrap_or(0)
     }

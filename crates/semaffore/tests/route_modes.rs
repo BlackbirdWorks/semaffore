@@ -398,3 +398,40 @@ async fn info_of_an_empty_relay_matches_the_document() {
         .unwrap();
     assert_matches("Info", &serde_json::from_slice(&bytes).unwrap());
 }
+
+/// Semaphore `unusedStreamSettings`: with a stream on, a setting that nothing uses is named.
+#[rstest]
+#[case::origins_without_the_websocket(
+    "server: {streams: {sse: {enabled: true}, allowedOrigins: [\"https://a.example.com\"]}}\n",
+    &["server.streams.allowedOrigins"]
+)]
+#[case::a_delay_that_is_not_advertised(
+    "server: {streams: {sse: {enabled: true, inactivityDelaySec: 30}}}\n",
+    &["server.streams.sse.inactivityDelaySec"]
+)]
+#[case::both_beside_the_websocket_off(
+    "server: {streams: {websocket: {enabled: true}, sse: {inactivityDelaySec: 30}, allowedOrigins: [\"https://a.example.com\"]}}\n",
+    &["server.streams.sse.inactivityDelaySec"]
+)]
+#[case::all_used(
+    "server: {streams: {websocket: {enabled: true}, sse: {enabled: true, publicUrl: \"https://flags.example.com\", inactivityDelaySec: 30}, allowedOrigins: [\"https://a.example.com\"]}}\n",
+    &[]
+)]
+#[tokio::test]
+async fn a_stream_setting_that_nothing_uses_is_named(#[case] input: &str, #[case] want: &[&str]) {
+    const LINE: &str =
+        "server.streams settings have no effect: their stream is off or not advertised";
+    install_logs();
+    let log = capture_logs();
+    warn_ignored(input);
+    let text = log.text();
+    assert_eq!(
+        text.matches(LINE).count(),
+        usize::from(!want.is_empty()),
+        "{text}"
+    );
+    for name in want {
+        assert!(text.contains(name), "{name}: {text}");
+    }
+    assert!(!text.contains("not supported by this relay"), "{text}");
+}
