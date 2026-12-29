@@ -63,7 +63,8 @@ server:
 
 - Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`. `/swagger` and `/swagger/` lead to the page.
 - `publicUrl` is where clients reach the main listener. With it, "Try it out" on a route of the main listener calls that
-  address. Without it, each such route says which port serves it, and "Try it out" on it does not reach the relay.
+  address. Without it, each such route says which port serves it, and "Try it out" on it sends the request, with the API
+  key you entered, to the `ops` listener, which answers `404`. Set `publicUrl` to try client routes.
 - The page may call `publicUrl` and its own address, no other.
 - `publicUrl` is `http` or `https`, a DNS name or an IPv4 address, an optional port and path. IPv6, `user:password@`,
   a query and a fragment are refused.
