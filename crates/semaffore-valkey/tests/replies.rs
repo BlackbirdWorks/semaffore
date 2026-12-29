@@ -2321,3 +2321,24 @@ async fn a_refused_set_is_told_until_it_is_read(
         (Ok(Some(found(&["ada"]))), want)
     );
 }
+
+/// Once both commands that name the server are refused they are not sent again for a set of one page: each send would
+/// be one more refusal on the server.
+#[tokio::test]
+async fn refused_naming_commands_are_not_sent_again_for_one_page_sets() {
+    let fake = Fake::start_as(false).await;
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let (ids, runs) = (refused(), refused());
+    fake.set(Script {
+        ids: Arc::clone(&ids),
+        runs: Arc::clone(&runs),
+        scan: Some(one_page(&[b"$3\r\nada\r\n"])),
+        ..Script::default()
+    });
+    let client = connected(store(fake.port, "").await).await;
+    let left = |queue: &Queue| queue.lock().unwrap_or_else(PoisonError::into_inner).len();
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    let after_one = (left(&ids), left(&runs));
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    assert_eq!((left(&ids), left(&runs)), after_one);
+}

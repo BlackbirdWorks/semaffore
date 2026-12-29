@@ -1001,16 +1001,16 @@ impl ValkeyStore {
         unpinned: bool,
         asking: bool,
     ) -> Result<Result<Page, GlideError>, Elapsed> {
-        // a refused `INFO` is asked again for a set that could not be read without it
+        // a refused command is asked again only for a set that could not be read without it: each try is one more
+        // refusal on the server
         let key = words.first().and_then(|words| words.get(1));
-        let mut ask_again =
-            self.reads_primary() && key.is_some_and(|key| self.refused_scans().contains(*key));
+        let mut ask_again = key.is_some_and(|key| self.refused_scans().contains(*key));
         loop {
             let run_allowed = !self.run_id_refused.load(Ordering::Relaxed);
             let id_allowed = !self.client_id_refused.load(Ordering::Relaxed);
-            // with both refused a scan cannot be published: both are asked again, the user may have been granted one
-            let neither = !run_allowed && !id_allowed;
-            let atomic = unpinned && (run_allowed || ask_again);
+            // with both refused such a set cannot be published: the user may have been granted one since
+            let neither = !run_allowed && !id_allowed && ask_again;
+            let atomic = unpinned && (run_allowed || (ask_again && self.reads_primary()));
             let ask_id = !unpinned && (id_allowed || neither);
             let ask_run = if unpinned {
                 atomic
@@ -1074,7 +1074,7 @@ impl ValkeyStore {
     /// Stops a command that only names the server from being asked, and says so the first time.
     fn refuse(&self, refused: &AtomicBool, command: &'static str) {
         if !refused.swap(true, Ordering::Relaxed) {
-            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is not asked again");
+            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is asked again only for a set that could not be read without it");
         }
     }
 
