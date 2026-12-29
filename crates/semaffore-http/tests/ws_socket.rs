@@ -56,7 +56,7 @@ mod rows {
         RevokedAndStopsMidWrite,
     }
 
-    /// A socket of a client that sends nothing.
+    /// A socket of a client that sends only what a row hands it.
     struct Socket {
         mode: Mode,
         stuck: bool,
@@ -68,6 +68,7 @@ mod rows {
         revokes: Option<Arc<Registry>>,
         /// The code of the close frame the socket took.
         closed_with: Arc<OnceLock<u16>>,
+        heard: mpsc::UnboundedReceiver<Message>,
     }
 
     impl Drop for Socket {
@@ -79,8 +80,15 @@ mod rows {
     impl Stream for Socket {
         type Item = Result<Message, axum::Error>;
 
-        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            Poll::Pending
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            match self.heard.poll_recv(context) {
+                Poll::Ready(Some(message)) => Poll::Ready(Some(Ok(message))),
+                // a client that says nothing, not one that left
+                Poll::Ready(None) | Poll::Pending => Poll::Pending,
+            }
         }
     }
 
@@ -153,6 +161,7 @@ mod rows {
         texts: mpsc::UnboundedReceiver<String>,
         dropped: Arc<AtomicBool>,
         closed_with: Arc<OnceLock<u16>>,
+        says: mpsc::UnboundedSender<Message>,
     }
 
     fn set(keys: Vec<ApiKey>) -> FlagSetState {
@@ -207,7 +216,9 @@ mod rows {
             let (sender, texts) = mpsc::unbounded_channel();
             let dropped = Arc::new(AtomicBool::new(false));
             let closed_with = Arc::new(OnceLock::new());
+            let (says, heard) = mpsc::unbounded_channel();
             let socket = Socket {
+                heard,
                 stops: matches!(mode, Mode::StopsMidWrite | Mode::RevokedAndStopsMidWrite)
                     .then(|| Arc::clone(&self.limiter)),
                 revokes: (mode == Mode::RevokedAndStopsMidWrite)
@@ -238,6 +249,7 @@ mod rows {
                 texts,
                 dropped,
                 closed_with,
+                says,
             }
         }
 
@@ -357,5 +369,35 @@ mod rows {
         assert_eq!(closed_with.get(), None);
         assert_eq!(rig.broadcaster.closed(), Closed::default());
         assert_eq!(rig.broadcaster.writes(), 0);
+    }
+
+    /// A socket that is dropped with the client's pong or close still to come is reset, and the client's write then
+    /// fails ahead of its read of the close frame: the relay holds the socket for the answer, for a bounded time.
+    #[rstest]
+    #[case::answers(true, Duration::ZERO)]
+    #[case::says_nothing(false, Duration::from_millis(500))]
+    #[tokio::test(start_paused = true)]
+    async fn a_client_ended_by_a_stop_is_held_until_it_answers(
+        #[case] answers: bool,
+        #[case] held: Duration,
+    ) {
+        let rig = Rig::new();
+        let client = rig.client(Mode::Healthy).await;
+        let start = tokio::time::Instant::now();
+        rig.limiter.end_all();
+        while client.closed_with.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(client.closed_with.get(), Some(&1001));
+        assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
+        if answers {
+            let pong = Message::Pong(axum::body::Bytes::new());
+            client.says.send(pong).expect("held");
+            tokio::task::yield_now().await;
+            assert!(!client.dropped.load(Ordering::Acquire), "no answer yet");
+            client.says.send(Message::Close(None)).expect("held");
+        }
+        ends(client, "stopped").await;
+        assert_eq!(start.elapsed(), held);
     }
 }

@@ -649,7 +649,24 @@ impl<S: Socket> Connection<S> {
             reason: Utf8Bytes::default(),
         };
         let told = self.socket.send(Message::Close(Some(frame)));
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, told).await;
+        let told = tokio::time::timeout(CLOSE_TIMEOUT, told).await;
+        // after an over-long message the rest of the frames cannot be read
+        if matches!(end, End::Away) && matches!(told, Ok(Ok(()))) {
+            self.answered().await;
+        }
+    }
+
+    /// Wait, for a bounded time, for the client's close. A socket dropped with a pong or a close of the client still to
+    /// come is reset: the client's write then fails ahead of its read of the close frame.
+    async fn answered(&mut self) {
+        let answer = async {
+            while let Some(Ok(message)) = self.socket.next().await {
+                if matches!(message, Message::Close(_)) {
+                    break;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, answer).await;
     }
 }
 
