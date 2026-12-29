@@ -2207,6 +2207,47 @@ fn bad_stream_files() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Unknown keys of these files. The Go relay prints each one (`unknown key: "name"`, the name in the path too, an empty
+/// one for a key that is a list); semaffore never prints an unknown key, since a secret can be typed there, and gives
+/// its line and column instead. Each pair is the Go line and the one of semaffore.
+const KNOWN_NAME_DIFFERENCES: &[(&str, &str)] = &[
+    (
+        r#"server.streams.zzqqbanana: unknown key: "zzqqbanana""#,
+        r#"server.streams.<name on line 8 column 13>: unknown key: "<name on line 8 column 13>""#,
+    ),
+    (
+        r#"server.streams.: unknown key: """#,
+        r#"server.streams.<name on line 8 column 37>: unknown key: "<name on line 8 column 37>""#,
+    ),
+    (
+        r#"server.streams.: unknown key: """#,
+        r#"server.streams.<name on line 8 column 34>: unknown key: "<name on line 8 column 34>""#,
+    ),
+    (
+        r#"server.collector.banana: unknown key: "banana""#,
+        r#"server.collector.<name on line 8 column 15>: unknown key: "<name on line 8 column 15>""#,
+    ),
+    (
+        r#"server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: "count""#,
+        r#"server.inProcessEvaluation.maxInlinedSegmentSize.<name on line 14 column 49>: unknown key: "<name on line 14 column 49>""#,
+    ),
+];
+
+/// Take each pair of [`KNOWN_NAME_DIFFERENCES`] that the two refusals have out of both, and mark it as used.
+fn take_known_names(go: &mut Vec<String>, ours: &mut Vec<String>, used: &mut [bool]) {
+    for (&(theirs, own), used) in KNOWN_NAME_DIFFERENCES.iter().zip(used) {
+        let at = (
+            go.iter().position(|line| line == theirs),
+            ours.iter().position(|line| line == own),
+        );
+        if let (Some(go_at), Some(ours_at)) = at {
+            go.remove(go_at);
+            ours.remove(ours_at);
+            *used = true;
+        }
+    }
+}
+
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
 /// refuses it at the same paths with the same texts.
 #[tokio::test]
@@ -2233,6 +2274,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     let files = bad_stream_files()
         .iter()
         .map(|&(server, ours)| (server.to_owned(), ours.to_owned(), None));
+    let mut used = vec![false; KNOWN_NAME_DIFFERENCES.len()];
     for (server, ours, only_go) in files.chain(differing) {
         let text = format!("{HEAD}{server}");
         let dir = tempfile::tempdir().unwrap();
@@ -2301,8 +2343,16 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         let mut go: Vec<String> = go.iter().map(|line| in_semaphore_words(line)).collect();
         go.sort_unstable();
         ours.sort_unstable();
+        take_known_names(&mut go, &mut ours, &mut used);
         assert_eq!(ours, go, "{server}");
     }
+    // a pair whose lines are not told any more is taken off the list
+    let unused: Vec<_> = KNOWN_NAME_DIFFERENCES
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| !**used)
+        .collect();
+    assert!(unused.is_empty(), "no refusal has these lines: {unused:?}");
 }
 
 /// How the first read of the `flags` block goes: the two ways a relay with that block alone ends ready, `degraded`.

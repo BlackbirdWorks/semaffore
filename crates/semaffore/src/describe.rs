@@ -3,11 +3,12 @@
 //! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
-use http::header::HeaderName;
+use http::{HeaderName, HeaderValue};
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::str::FromStr;
 use tracing::field;
 use url::Url;
 
@@ -324,8 +325,8 @@ pub(crate) fn unsupported(
 /// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no
 /// span can leave (semaphore `OtelService.LogStart`).
 ///
-/// `info` is what `/info` says, so the two agree. Of the OTLP headers only the names are told, never a value. The
-/// attribute names are those of semaphore; a list is told as its debug text.
+/// `info` is what `/info` says, so the two agree. Of the OTLP headers only a count and where they are set is told,
+/// never a name or a value. The attribute names are those of semaphore; a list is told as its debug text.
 ///
 /// ```
 /// use semaffore::describe::{describe, log_start};
@@ -338,7 +339,7 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     let on = info.enabled();
     let traces = info.traces();
     let metrics = info.metrics();
-    let (names, left_out) = header_names(
+    let (headers, headers_from) = headers_set(
         variables,
         [traces.map(|_| "TRACES"), metrics.map(|_| "METRICS")],
     );
@@ -364,8 +365,12 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
         metrics.endpoint = metrics.map(SignalInfo::endpoint),
         metrics.source = metrics.map(SignalInfo::source),
         trusted_caller = tracing.is_some_and(|t| t.trusted_caller),
-        otlp_header_names = (on && !names.is_empty()).then(|| field::debug(&names)),
-        otlp_header_names_left_out = (on && left_out > 0).then_some(left_out),
+        otlp_headers = (on && headers > 0).then_some(headers),
+        otlp_headers_from = (on && headers > 0).then(|| headers_from
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")),
         "OpenTelemetry"
     );
     if let Some(reason) = nothing_leaves(info, tracing, variables) {
@@ -373,30 +378,31 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     }
 }
 
-/// The names of the OTLP headers that the exporters of the signals that are on send, sorted, and how many entries are
-/// not told. The values carry credentials and are dropped here.
-///
-/// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
-/// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
-/// padding. semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
-/// this is stricter about names and follows what is sent.
-fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<String>, usize) {
-    let mut all = BTreeSet::new();
-    let mut names = BTreeSet::new();
+/// How many OTLP headers the exporters of the signals that are on send, and the variables that set them. No name and
+/// no value is told: what stands before the first `=` can be a credential too. semaphore tells every name, and reads
+/// the variable of the traces and the general one whatever signal is on; this follows what is sent.
+fn headers_set(variables: &Variables, signals: [Option<&str>; 2]) -> (usize, BTreeSet<String>) {
+    let mut names = HashSet::new();
+    let mut from = BTreeSet::new();
     for signal in signals.into_iter().flatten() {
         // as the exporter: the variable of the signal wins over the general one
-        for (name, value) in semaffore_otel::export_headers(signal, variables) {
-            if HeaderName::from_bytes(name.as_bytes()).is_ok()
-                && !value.is_empty()
-                && !value.starts_with('=')
-            {
-                names.insert(name.clone());
-            }
-            all.insert(name);
+        let sent = semaffore_otel::export_headers(signal, variables);
+        if sent.is_empty() {
+            continue;
         }
+        let own = format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS");
+        from.insert(if variables.get(&own).is_some() {
+            own
+        } else {
+            "OTEL_EXPORTER_OTLP_HEADERS".to_owned()
+        });
+        // as the exporter: what is no HTTP header is not sent, and the case of a name makes no second one
+        names.extend(sent.into_iter().filter_map(|(name, value)| {
+            HeaderValue::from_str(&value).ok()?;
+            HeaderName::from_str(&name).ok()
+        }));
     }
-    let left_out = all.len().saturating_sub(names.len());
-    (names.into_iter().collect(), left_out)
+    (names.len(), from)
 }
 
 /// Why no span can leave although tracing was asked for (Go `nothingLeaves`).

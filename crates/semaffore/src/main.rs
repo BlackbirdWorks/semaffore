@@ -1,6 +1,7 @@
 //! `SEMAPHORE_CONFIG=<bootstrap.yaml> semaffore`: the relay, configured by the file and the variables of semaphore.
 //! `semaffore check <bootstrap.yaml> [folder]`: the same readers over local files.
 
+use semaffore_config::printable;
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
@@ -115,10 +116,14 @@ fn run() -> ExitCode {
     }
     // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
     // are written first, and the reason is not queued: a full queue would drop it
-    let reason = result
-        .as_ref()
-        .err()
-        .map_or_else(String::new, |err| format!("semaffore: {}\n", err.report()));
+    let reason = result.as_ref().err().map_or_else(String::new, |err| {
+        // a refusal of the bootstrap file names the file: what is wrong is told by its line
+        let file = match err {
+            app::RunError::Config(_) => format!("{}: ", printable(&config.display().to_string())),
+            _ => String::new(),
+        };
+        format!("semaffore: {file}{}\n", err.report())
+    });
     let wait = program.log_wait();
     let log = program.log.take();
     let written = if let Ok(last) = last {

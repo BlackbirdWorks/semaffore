@@ -108,7 +108,10 @@ fn lines(all: &[&str]) -> Vec<String> {
 )]
 #[case::unknown_key(
     "streams: {sse: {enabled: true}, maxConnection: 5}",
-    yaml("streams.maxConnection", "unknown key: \"maxConnection\"")
+    yaml(
+        "streams.<name on line 8 column 35>",
+        "unknown key: \"<name on line 8 column 35>\""
+    )
 )]
 #[case::cap_as_text(
     "streams: {sse: {enabled: true}, maxConnections: \"5\"}",
@@ -222,25 +225,25 @@ fn lines(all: &[&str]) -> Vec<String> {
 #[case::unknown_bound(
     "inProcessEvaluation: {maxInlinedSegmentSize: {count: 5}}",
     yaml(
-        "inProcessEvaluation.maxInlinedSegmentSize.count",
-        "unknown key: \"count\""
+        "inProcessEvaluation.maxInlinedSegmentSize.<name on line 8 column 49>",
+        "unknown key: \"<name on line 8 column 49>\""
     )
 )]
 #[case::blocks_in_the_order_of_the_file("collector: {banana: 1}\n  streams:\n    allowedOrigins: [1, ~]\n    zzq: 2\n  inProcessEvaluation: yes please", lines(&[
-    "yaml: server.collector.banana: unknown key: \"banana\"",
+    "yaml: server.collector.<name on line 8 column 15>: unknown key: \"<name on line 8 column 15>\"",
     "yaml: server.streams.allowedOrigins[0]: expected a string",
     "yaml: server.streams.allowedOrigins[1]: required value missing: empty list entry",
-    "yaml: server.streams.zzq: unknown key: \"zzq\"",
+    "yaml: server.streams.<name on line 11 column 5>: unknown key: \"<name on line 11 column 5>\"",
     KIND,
 ]))]
 #[case::a_merge_key_and_a_key_that_is_no_string("streams: {<<: 1, 1: 2}", lines(&[
-    "yaml: server.streams.<<: unknown key: \"<<\"",
-    "yaml: server.streams.1: unknown key: \"1\"",
+    "yaml: server.streams.<name on line 8 column 13>: unknown key: \"<name on line 8 column 13>\"",
+    "yaml: server.streams.<name on line 8 column 20>: unknown key: \"<name on line 8 column 20>\"",
 ]))]
 #[case::keys_that_are_no_scalars_with_another_fault("streams: {sse: {enabled: 1}, ? {a: b} : 1, ? [c] : 2}", lines(&[
     "yaml: server.streams.sse.enabled: expected a boolean",
-    "yaml: server.streams.: unknown key: \"\"",
-    &format!("yaml: server.streams.: {TWICE}"),
+    "yaml: server.streams.<name on line 8 column 34>: unknown key: \"<name on line 8 column 34>\"",
+    &format!("yaml: server.streams.<name on line 8 column 48>: {TWICE}"),
 ]))]
 #[case::a_block_and_a_bound_written_twice("inProcessEvaluation: {maxInlinedSegmentSize: {ids: 1, ids: 2}}\n  inProcessEvaluation: true", lines(&[
     &format!("yaml: server.inProcessEvaluation.maxInlinedSegmentSize.ids: {TWICE}"),
@@ -319,7 +322,7 @@ fn lines(all: &[&str]) -> Vec<String> {
     yaml("collector.maxInFlightSize", SIZE)
 )]
 #[case::two_bad_values("streams: {sse: {enabled: 1}, maxConnections: a}", lines(&["yaml: server.streams.sse.enabled: expected a boolean", "yaml: server.streams.maxConnections: expected an integer"]))]
-#[case::a_key_that_is_no_scalar("streams: {sse: {enabled: true}, ? [a] : 1}", lines(&["yaml: server.streams.: unknown key: \"\""]))]
+#[case::a_key_that_is_no_scalar("streams: {sse: {enabled: true}, ? [a] : 1}", lines(&["yaml: server.streams.<name on line 8 column 37>: unknown key: \"<name on line 8 column 37>\""]))]
 #[case::a_list_for_the_block_with_two_shapes(
     "inProcessEvaluation: []",
     line("server.inProcessEvaluation", "expected struct")

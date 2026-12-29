@@ -27,10 +27,15 @@ use semaffore_eval::Queries;
 use semaffore_eval::validate_flag_file;
 use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
-    let parsed = read_set_file(&object.body, key);
+pub(super) fn parse_set(
+    object: Object,
+    key: &str,
+    told: &BTreeMap<String, String>,
+) -> (Object, SetParsed) {
+    let parsed = read_set_file(&object.body, key, told);
     (object, parsed)
 }
 
@@ -178,13 +183,17 @@ pub(super) fn check_flags(flags: &Flags) -> Result<(), Refusal> {
 /// path: a load refuses the file for the first ([`check_set_file`]), a check tells all.
 pub(super) fn set_file_rules(file: &SetFile, key: &str) -> Vec<(String, SetFault)> {
     let mut faults = Vec::new();
-    let name = file
-        .name
-        .clone()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| stem(key));
+    let written = file.name.clone().filter(|n| !n.is_empty());
+    let from_stem = written.is_none();
+    let name = written.unwrap_or_else(|| stem(key));
     if !valid_name(&name) {
-        let reason = format!("the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$");
+        // the reader holds a refused written name as it is told; one from the file name is escaped here
+        let shown = if from_stem {
+            format!("{name:?}")
+        } else {
+            format!("\"{name}\"")
+        };
+        let reason = format!("the flag set name {shown} does not match ^[a-z][a-z0-9-]{{0,62}}$");
         faults.push(("name".to_owned(), SetFault::Name(reason)));
     } else if name == "default" {
         let reason =
@@ -262,13 +271,45 @@ fn set_file_problem(error: &ConfigError) -> String {
     )
 }
 
+/// [`SetFile::tell_undeclared`] for every entry of `file`, read from `body`.
+pub(super) fn tell_undeclared(body: &[u8], file: &mut SetFile, declared: impl Fn(&str) -> bool) {
+    let Some(text) = crate::text::document(body) else {
+        return;
+    };
+    let flags = file.flags.iter_mut().enumerate();
+    let segments = file.segments.iter_mut().enumerate();
+    let entries = flags
+        .map(|(at, entry)| ("flags", at, entry))
+        .chain(segments.map(|(at, entry)| ("segments", at, entry)));
+    SetFile::tell_undeclared(&text, entries, declared);
+}
+
+/// [`parse_set`], the connections that `declared` lacks told by place. A second read of the text may be needed for
+/// that, so it is done here too, off the async workers.
+pub(super) fn parse_set_told(
+    object: Object,
+    key: &str,
+    declared: &BTreeSet<String>,
+    told: &BTreeMap<String, String>,
+) -> (Object, SetParsed) {
+    let (object, (mut parsed, mut claims_only)) = parse_set(object, key, told);
+    let known = |name: &str| declared.contains(name);
+    if let Ok(file) = &mut parsed {
+        tell_undeclared(&object.body, file, known);
+    }
+    if let Some(file) = &mut claims_only {
+        tell_undeclared(&object.body, Arc::make_mut(file), known);
+    }
+    (object, (parsed, claims_only))
+}
+
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
-pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
+pub(super) fn read_set_file(body: &[u8], key: &str, told: &BTreeMap<String, String>) -> SetParsed {
     let decoded = crate::text::document(body)
         .ok_or(Refusal::NotUtf8)
         .and_then(|text| {
-            SetFile::from_yaml(&text).map_err(|error| match error {
+            SetFile::from_yaml_told(&text, told).map_err(|error| match error {
                 ConfigError::SetFileKeys { .. } => Refusal::KeySettings(error.to_string()),
                 ConfigError::Yaml(_)
                 | ConfigError::Read(_)

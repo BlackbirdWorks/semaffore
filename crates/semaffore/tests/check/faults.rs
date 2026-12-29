@@ -95,7 +95,7 @@ fn every_fault_rows() -> Vec<EveryFault> {
                 "error: control/flagsets/a.yaml: yaml: apiKeys: wrong type at line 1 column 10",
                 "error: control/flagsets/a.yaml: yaml: flags[1].key: invalid value, expected a string at line 6 column 10",
                 "error: control/flagsets/a.yaml: yaml: public: wrong type at line 2 column 9",
-                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
+                "error: control/flagsets/a.yaml: yaml: unknown field `<name on line 3 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
                 "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
                 "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
             ],
@@ -131,7 +131,7 @@ fn refused_set_rows() -> Vec<EveryFault> {
             ],
             code: 1,
             want: vec![
-                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
+                "error: control/flagsets/a.yaml: yaml: unknown field `<name on line 2 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
                 "error: flags/a.yaml: one.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)",
                 "error: flags/a.yaml: two.variations.a: invalid-value at line 5 (named by flagsets/a.yaml)",
                 "error: gone.yaml: cannot be read: the object does not exist (named by flagsets/a.yaml)",

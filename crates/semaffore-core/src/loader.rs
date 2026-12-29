@@ -351,10 +351,21 @@ const MAX_UNKNOWN_PATHS: usize = 10;
 pub struct UnknownFields {
     kind: &'static str,
     name: String,
+    /// The connection and key of the object, which `name` hides in a hash: the operator opens this file at the line
+    /// a path of `keys` says.
+    file: String,
     keys: UnknownKeys,
 }
 
 impl UnknownFields {
+    /// Each path as `object/path`, which orders it and tells a change, and as `file: path`, which is told.
+    fn paths(&self) -> impl Iterator<Item = (String, String)> {
+        self.keys.paths().iter().map(|path| {
+            let id = format!("{}/{path}", self.name);
+            (id, format!("{}: {path}", self.file))
+        })
+    }
+
     /// The name of the object in the log.
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -370,26 +381,31 @@ impl UnknownFields {
             crate::text::hex(place.get(..6).unwrap_or_default()),
             crate::text::hex(content.get(..4).unwrap_or_default())
         );
-        Self { kind, name, keys }
+        Self {
+            kind,
+            name,
+            file: label(id),
+            keys,
+        }
     }
 }
 
 impl Loader {
     /// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
-    /// ten smallest `object/path` strings.
+    /// paths of the ten smallest objects, as `file: path`: a path names a line, so it goes with its file.
     pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
         ["flags", "segments"]
             .into_iter()
             .filter_map(|kind| {
                 let mut count = 0usize;
-                let mut fields: Vec<String> = Vec::new();
+                let mut paths: Vec<(String, String)> = Vec::new();
                 for object in objects.values().filter(|object| object.kind == kind) {
                     count = count.saturating_add(object.keys.count());
-                    let paths = object.keys.paths().iter();
-                    fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
+                    paths.extend(object.paths());
                 }
-                fields.sort_unstable();
-                fields.truncate(MAX_UNKNOWN_PATHS);
+                paths.sort_unstable();
+                paths.truncate(MAX_UNKNOWN_PATHS);
+                let fields = paths.into_iter().map(|(_, told)| told).collect();
                 (count > 0).then_some(UnknownSummary {
                     kind,
                     fields,
@@ -407,32 +423,34 @@ impl Loader {
     pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
         for kind in ["flags", "segments"] {
             let mut count = 0usize;
-            let mut fields: Vec<String> = Vec::new();
+            // each path under the name of its object, which tells a change, and as it is told, with its file
+            let mut paths: Vec<(String, String)> = Vec::new();
+            let mut files: Vec<&str> = Vec::new();
             for object in objects.values().filter(|object| object.kind == kind) {
                 count = count.saturating_add(object.keys.count());
-                for path in object.keys.paths() {
-                    if fields.len() >= MAX_UNKNOWN_PATHS {
-                        break;
-                    }
-                    fields.push(format!("{}/{path}", object.name));
+                if object.keys.count() > 0 && files.len() < MAX_UNKNOWN_PATHS {
+                    files.push(&object.file);
                 }
+                let room = MAX_UNKNOWN_PATHS.saturating_sub(paths.len());
+                paths.extend(object.paths().take(room));
             }
+            let (ids, fields): (Vec<String>, Vec<String>) = paths.into_iter().unzip();
             let last = told.get(kind);
-            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice())
-            {
+            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, ids.as_slice()) {
                 continue;
             }
             if count > 0 {
                 // a log field holds no list: the value is the JSON text of one
                 let listed = serde_json::to_string(&fields).unwrap_or_default();
-                tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
+                let files = files.join(", ");
+                tracing::warn!(kind, count, fields = %listed, files = %files, "unknown fields in flag files and segments files");
             } else {
                 tracing::info!(
                     kind,
                     "unknown fields cleared in flag files and segments files"
                 );
             }
-            told.insert(kind, (count, fields));
+            told.insert(kind, (count, ids));
         }
     }
 }
@@ -774,6 +792,10 @@ pub struct Loader {
     // the most flag set files a pass takes from one place
     max_objects: usize,
     refused_span_headers: Arc<[String]>,
+    /// Every connection the bootstrap file declares, those that hold no files too.
+    connections_declared: Arc<BTreeSet<String>>,
+    /// The refused connections of the bootstrap file, written to told; only a check of a refused file has any.
+    told_connections: Arc<BTreeMap<String, String>>,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -940,6 +962,8 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
+            connections_declared: Arc::default(),
+            told_connections: Arc::default(),
             cache: None,
             recording: false,
             restored: HashMap::new(),
@@ -1047,6 +1071,8 @@ impl Loader {
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
+        lane.connections_declared = Arc::clone(&self.connections_declared);
+        lane.told_connections = Arc::clone(&self.told_connections);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.publishing.follow(LaneLink::new(key, place));
@@ -1269,6 +1295,36 @@ impl Loader {
     pub fn with_refused_span_headers(mut self, names: &[String]) -> Self {
         self.refused_span_headers = names.into();
         self
+    }
+
+    /// The connections the bootstrap file declares. A flag set file that names another one is told by where it names
+    /// it, never by the name; the connections the loader reads from are declared in any case.
+    #[must_use]
+    pub fn with_declared_connections(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.connections_declared = Arc::new(names.into_iter().collect());
+        self
+    }
+
+    /// The names of the bootstrap file that are not to be shown, written to told: a flag set file that writes one
+    /// names that connection, under the told form. A check of a refused file needs it; the relay does not start on one.
+    #[must_use]
+    pub fn with_told_connections(mut self, told: BTreeMap<String, String>) -> Self {
+        self.told_connections = Arc::new(told);
+        self
+    }
+
+    /// Is `name` a connection of the bootstrap file?
+    fn declares(&self, name: &str) -> bool {
+        self.connections_declared.contains(name)
+            || self.sources.contains_key(name)
+            || self.cfg.unusable.contains_key(name)
+    }
+
+    /// Every name that [`Self::declares`], to hand to a blocking thread.
+    fn declared_names(&self) -> BTreeSet<String> {
+        let declared = self.connections_declared.iter();
+        let used = self.sources.keys().chain(self.cfg.unusable.keys());
+        declared.chain(used).cloned().collect()
     }
 
     /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.

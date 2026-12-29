@@ -109,11 +109,11 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
 )]
 #[case::an_unknown_key_of_sse(
     "  streams: {sse: {enabled: true, baseUrl: x}}",
-    "yaml: server.streams.sse.baseUrl: unknown key: \"baseUrl\" at line 8 column 34"
+    "yaml: server.streams.sse.<name on line 8 column 34>: unknown key: \"<name on line 8 column 34>\" at line 8 column 34"
 )]
 #[case::an_unknown_key_of_websocket(
     "  streams: {websocket: {enabled: true, publicUrl: x}}",
-    "yaml: server.streams.websocket.publicUrl: unknown key: \"publicUrl\" at line 8 column 40"
+    "yaml: server.streams.websocket.<name on line 8 column 40>: unknown key: \"<name on line 8 column 40>\" at line 8 column 40"
 )]
 #[case::enabled_as_a_text(
     "  streams: {sse: {enabled: yes}}",

@@ -188,9 +188,10 @@ fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
     );
 }
 
-/// Two names that are told alike stay two definitions, and neither shows what was cut.
+/// What is read holds every refused name as it is told, by its own place, so two that are alike for 64 characters stay
+/// two definitions; neither a line nor the part holds one as written.
 #[test]
-fn names_told_alike_keep_their_definitions() {
+fn refused_names_keep_their_definitions_and_are_not_shown() {
     let long = "n".repeat(64);
     let text = format!(
         "version: 2\nconnections:\n  a: {{type: file, path: .}}\n  \"a:other\": {{type: file, path: x}}\n  \
@@ -202,19 +203,20 @@ fn names_told_alike_keep_their_definitions() {
     let part = checked.part.expect("a readable file");
     assert_eq!(part.connections.len(), 4, "{:?}", part.connections.keys());
     assert_eq!(part.exporters.len(), 2, "{:?}", part.exporters.keys());
-    assert!(!format!("{:?}", part.connections.keys()).contains("other"));
-    let used: Vec<&str> = part
-        .flags
-        .iter()
-        .flat_map(|flags| &flags.sources)
-        .map(|entry| entry.connection.as_str())
-        .collect();
-    let paths: Vec<String> = used
-        .iter()
-        .map(|name| format!("{:?}", part.connections.get(*name)))
-        .collect();
-    assert_ne!(paths[0], paths[1], "{used:?}");
-    assert!(paths[1].contains("\"x\""), "{paths:?}");
+    let told_name = "<name on line 4 column 3>";
+    assert!(part.connections.contains_key(told_name));
+    let held = format!("{part:?}");
+    assert!(!held.contains("other") && !held.contains(&long), "{held}");
+    let sources = &part.flags.as_ref().expect("flags").sources;
+    assert_eq!(sources[1].connection, told_name);
+    let told = format!("{:?} {:?}", checked.faults, checked.rules);
+    assert!(!told.contains("other") && !told.contains(&long), "{told}");
+    let shown = format!(
+        "{} {}",
+        part.connection_name("a:other"),
+        part.exporter_name("e:other")
+    );
+    assert!(!shown.contains("other"), "{shown}");
 }
 
 /// A conflict of two TLS sources stands when the values of one of them do not read.

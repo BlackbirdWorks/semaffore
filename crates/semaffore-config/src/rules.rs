@@ -1,6 +1,7 @@
 //! Per-section rules of the bootstrap file that semaphore's validator applies (`validate.go`, `validate_default.go`,
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
+use crate::Told;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -15,7 +16,6 @@ use crate::bootstrap::{
 };
 use crate::error::ConfigError;
 use crate::scalar::ByteSize;
-use crate::shown_key;
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
 pub(crate) const MIN_ATTEMPTS: i64 = 1;
@@ -708,7 +708,7 @@ fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
 /// exporter takes usage records only.
 fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     for (name, exporter) in &boot.exporters {
-        let path = format!("exporters.{}", shown_key(name));
+        let path = format!("exporters.{}", boot.exporter_name(name));
         if exporter.connection.as_deref().is_none_or(str::is_empty) {
             errs.push(invalid(
                 format!("{path}.connection"),
@@ -917,7 +917,7 @@ pub(crate) struct SourceEntry<'a> {
     /// The path of the entry.
     pub(crate) base: &'a str,
     /// The name of the connection.
-    pub(crate) connection: &'a str,
+    pub(crate) connection: Told<'a>,
     /// `key`, when set and not empty.
     pub(crate) key: Option<&'a str>,
     /// `prefix`, when set and not empty.
@@ -934,7 +934,7 @@ impl SourceEntry<'_> {
             errs.push(ConfigError::invalid(
                 format!("{base}.key"),
                 format!(
-                    "connection {connection:?} is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix"
+                    "connection \"{connection}\" is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix"
                 ),
             ));
         }
@@ -945,7 +945,7 @@ impl Bootstrap {
     /// The sections that are checked by value, after the typed read.
     pub(crate) fn validate_sections(&self, errs: &mut Vec<ConfigError>) {
         for (name, connection) in &self.connections {
-            connection.check(&shown_key(name), errs);
+            connection.check(self.connection_name(name), errs);
         }
         if let Some(flags) = &self.flags {
             default_flag_set(flags, errs);
@@ -971,6 +971,8 @@ pub(crate) struct Tolerant<T> {
     pub(crate) places: BTreeMap<String, Vec<usize>>,
     /// Some of the file was not read at all: no rule may then say that the file lacks a thing.
     pub(crate) cut: bool,
+    /// The names of the connections and exporters in the order the file writes them, repeated ones too.
+    pub(crate) written: crate::Names,
 }
 
 /// `line` with each place in a list that an element was taken out of written as the file has it.

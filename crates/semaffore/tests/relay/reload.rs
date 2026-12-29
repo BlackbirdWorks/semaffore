@@ -2591,16 +2591,17 @@ async fn unknown_keys_of_a_segments_file_are_told_once() {
     for piece in [
         "kind=\"segments\"".to_owned(),
         "count=4".to_owned(),
+        "files=mem/segs.yaml".to_owned(),
         format!(
             "fields={}",
             serde_json::to_string(
                 &[
-                    "extra",
-                    "segments[0].onEror",
-                    "segments[1].aa",
-                    "segments[1].zed"
+                    "<name on line 3 column 1>",
+                    "segments[0].<name on line 5 column 36>",
+                    "segments[1].<name on line 6 column 39>",
+                    "segments[1].<name on line 6 column 31>"
                 ]
-                .map(|path| format!("f-81015e1935ba-a2de205e/{path}"))
+                .map(|path| format!("mem/segs.yaml: {path}"))
             )
             .unwrap()
         ),

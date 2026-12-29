@@ -180,7 +180,11 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
             ran.err
         );
         if name.starts_with("a mistyped key") {
-            assert!(ran.err.contains("unknown field `colour`"), "{}", ran.err);
+            assert!(
+                ran.err.contains("unknown field `<name on line "),
+                "{}",
+                ran.err
+            );
         }
     }
 }

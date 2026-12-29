@@ -59,18 +59,20 @@ fn refusal(block: &str) -> Option<String> {
 #[case::a_misspelt_option(
     "maxFlushDeley: '{M}'",
     Some(
-        "maxFlushDeley: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",
+        "<name on line 3 column 50>: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",
     )
 )]
 #[case::a_misspelt_option_of_the_dialer(
     "Dialer: {KeepAlve: '{M}'}",
     Some(
-        "Dialer.KeepAlve: unknown key; the nearest names are keepAlive, resolver, keepAliveConfig",
+        "Dialer.<name on line 3 column 59>: unknown key; the nearest names are keepAlive, resolver, keepAliveConfig",
     )
 )]
 #[case::a_misspelt_option_of_the_resolver(
     "dialer: {resolver: {preferGoo: '{M}'}}",
-    Some("dialer.resolver.preferGoo: unknown key; the nearest names are preferGo, strictErrors",)
+    Some(
+        "dialer.resolver.<name on line 3 column 70>: unknown key; the nearest names are preferGo, strictErrors",
+    )
 )]
 #[case::an_option_of_the_resolver_that_yaml_cannot_carry(
     "Dialer: {Resolver: {Dial: '{M}'}}",
@@ -79,7 +81,7 @@ fn refusal(block: &str) -> Option<String> {
 #[case::a_value_written_into_the_name(
     "maxFlushDelay:{M}",
     Some(
-        "maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
+        "<name on line 3 column 50>: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
     )
 )]
 #[case::an_option_that_yaml_cannot_carry(

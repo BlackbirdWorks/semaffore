@@ -79,6 +79,6 @@ A built-in credential header (`Authorization`, `Cookie`, `X-API-Key`, and the re
 
 ## Unknown keys and validation
 
-Flag files are forward compatible: unknown keys are logged as warnings rather than rejecting the file. Run `semaffore check bootstrap.yaml ./bucket` to inspect warnings and catch typos such as `defaultRul` before deploying.
+Flag files are forward compatible: unknown keys are logged as warnings rather than rejecting the file. Run `semaffore check bootstrap.yaml ./bucket` to inspect warnings and catch typos before deploying. A warning gives the [line of an unknown key, not its name](../tooling/check.md#keys-and-names-that-are-not-shown).
 
 Next: [Targeting rules](target-with-flags.md).

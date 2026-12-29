@@ -1,5 +1,6 @@
 //! The connections of the bootstrap file: one module per kind and the one place that tells them apart.
 
+use crate::Place;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -7,7 +8,7 @@ use yaml_serde::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
-use crate::shown_key;
+use crate::{Names, Told};
 
 mod file;
 mod s3;
@@ -45,37 +46,92 @@ pub struct Serves {
 
 /// The `client` block of a connection: free-form settings of the client library.
 ///
-/// `Debug` prints the names and no value, as an operator may write a password there; a name is cut at its first `:`, as
-/// `password:value` written without the blank is one name.
+/// `Debug` prints no value, as an operator may write a password there, and no key: a key of the block is free text,
+/// told by where it stands ([`Told::at`]).
 ///
 /// ```
 /// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
 /// assert!(block.contains_key("Password"));
-/// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
+/// assert_eq!(format!("{block:?}"), r#"{"<name not shown>"}"#);
 /// # Ok::<(), yaml_serde::Error>(())
 /// ```
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
-pub struct ClientBlock(BTreeMap<String, Value>);
+#[derive(Clone, Default)]
+pub struct ClientBlock {
+    values: BTreeMap<String, Value>,
+    /// Where the file writes each key: a key that is not told is named by its line.
+    written: BTreeMap<String, Place>,
+}
+
+/// As Go compares a map: the order of the keys is no part of what the block says.
+impl PartialEq for ClientBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl Eq for ClientBlock {}
+
+impl ClientBlock {
+    /// Where `key` of the block stands.
+    pub(crate) fn place(&self, key: &str) -> Place {
+        self.written.get(key).copied().unwrap_or_default()
+    }
+
+    /// Take the places of `keys`, every key of the block as the file writes it. Of a repeated key the first stays, as
+    /// its value does.
+    pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
+        // the last one collected wins
+        self.written = keys.iter().rev().cloned().collect();
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientBlock {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Block;
+        impl<'de> serde::de::Visitor<'de> for Block {
+            type Value = ClientBlock;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<ClientBlock, A::Error> {
+                let mut block = ClientBlock::default();
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    block.values.insert(key, value);
+                }
+                Ok(block)
+            }
+        }
+        deserializer.deserialize_map(Block)
+    }
+}
 
 impl std::ops::Deref for ClientBlock {
     type Target = BTreeMap<String, Value>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.values
     }
 }
 
 impl std::ops::DerefMut for ClientBlock {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.values
     }
 }
 
 impl std::fmt::Debug for ClientBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_set()
-            .entries(self.0.keys().map(|key| shown_key(key)))
+            .entries(
+                self.values
+                    .keys()
+                    .map(|key| Told::at(self.place(key)).to_string()),
+            )
             .finish()
     }
 }
@@ -120,8 +176,8 @@ impl Connection {
     }
 
     /// The refused `startup` keys of the connections of [`Self::unusable`].
-    pub(crate) fn unusable_startup(root: &Value) -> Vec<ConfigError> {
-        unsupported::startup_faults(root)
+    pub(crate) fn unusable_startup(root: &Value, names: &Names) -> Vec<ConfigError> {
+        unsupported::startup_faults(root, names)
     }
 
     /// What its adapter can be used for; none for a type with no adapter.
@@ -138,7 +194,7 @@ impl Connection {
     /// The checks of the connections block; `refused` takes what the relay cannot run without.
     pub(crate) fn check_declared(
         &self,
-        name: &str,
+        name: Told<'_>,
         errs: &mut Vec<ConfigError>,
         refused: &mut Vec<ConfigError>,
     ) {
@@ -149,7 +205,7 @@ impl Connection {
     }
 
     /// The rules of its own settings.
-    pub(crate) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(crate) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         match self {
             Self::File(file) => file.check(name, errs),
             Self::S3(s3) => s3.check(name, errs),
@@ -177,10 +233,26 @@ impl Connection {
         }
     }
 
+    /// The `client` block, for the reader of a refused file to count its places.
+    pub(crate) const fn client_block_mut(&mut self) -> Option<&mut ClientBlock> {
+        match self {
+            Self::S3(s3) => Some(&mut s3.client),
+            Self::Valkey(valkey) => Some(&mut valkey.client),
+            Self::File(_) | Self::Unsupported => None,
+        }
+    }
+
+    /// Is `key` of its `client` block an option that the client library documents, so that it may be told?
+    pub(crate) fn documents_option(&self, key: &str) -> bool {
+        match self {
+            Self::Valkey(_) => valkey::documented_option(key),
+            Self::S3(_) => S3Connection::documented_option(key),
+            Self::File(_) | Self::Unsupported => false,
+        }
+    }
+
     /// The `client` block, and the keys of it that are applied.
-    pub(crate) fn client_block(
-        &self,
-    ) -> Option<(&BTreeMap<String, Value>, &'static [&'static str])> {
+    pub(crate) const fn client_block(&self) -> Option<(&ClientBlock, &'static [&'static str])> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),
             Self::Valkey(valkey) => Some(valkey.client_block()),

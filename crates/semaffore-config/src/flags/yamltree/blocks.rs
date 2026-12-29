@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 
 use super::{Id, Node, ReadError, Reader, Tree, Values, node_tag, path_text};
 use crate::error::{ConfigError, YamlError};
-use crate::shown_key;
 use crate::streaming::{Collector, InProcess, Streams};
+use crate::{Told, schema};
 
 type Read = fn(&Tree, Id) -> Result<(), ReadError>;
 
@@ -101,13 +101,14 @@ impl Walk {
 
     /// The fault of the typed reading of the node at `path`.
     fn read_fault(&mut self, path: &str, at: Id, error: ReadError) {
-        let marked = error.at(self.tree.place(at)).marked();
+        let mut marked = error.in_node(at).at(self.tree.place(at)).marked();
+        self.tree.find_unknown(&mut marked);
         let mut path = path.to_owned();
         let inner = path_text(&marked.path);
         if !inner.is_empty() {
             path = format!("{path}.{inner}");
         }
-        let told = YamlError::told(&path, &marked.error.to_string());
+        let told = YamlError::told(&path, &marked.error.to_string(), marked.key_at);
         let message = format!("{path}: {told}");
         self.faults
             .push(ConfigError::Yaml(YamlError::new(&message, marked.at)));
@@ -116,7 +117,16 @@ impl Walk {
     /// One key of the mapping at `path`: `false` where it was written before.
     fn first(&mut self, seen: &mut Vec<String>, path: &str, key: &str, at: Id) -> bool {
         if seen.iter().any(|one| one == key) {
-            let path = format!("{path}.{}", shown_key(key));
+            // a setting of the block is told by its name, any other key by where it stands
+            let block = path.split('.').try_fold(schema::BOOTSTRAP, |above, step| {
+                above.below(schema::Step::Key(step))
+            });
+            let told = if block.is_some_and(|block| block.knows(key)) {
+                Told::accepted(key)
+            } else {
+                Told::at(self.tree.key_place(at))
+            };
+            let path = format!("{path}.{told}");
             self.fault(&path, at, "duplicate name: key written twice");
             return false;
         }
@@ -138,7 +148,9 @@ impl Walk {
             if !self.first(&mut seen, path, &key, key_id) {
                 continue;
             }
-            let child = format!("{path}.{}", shown_key(&key));
+            // a key of the block is told by its name, any other one by where it stands
+            let child = format!("{path}.{key}");
+            let unnamed = format!("{path}.{}", Told::at(self.tree.key_place(key_id)));
             if let Some((_, nested)) = block.nested.iter().find(|(name, _)| *name == key) {
                 if !is_null(&self.tree, value) {
                     self.block(&child, nested, value);
@@ -146,22 +158,25 @@ impl Walk {
             } else if block.texts == Some(key.as_str()) {
                 self.texts(&child, value);
             } else if key == "<<" || !is_text(&self.tree, key_id) {
-                self.unknown(&child, &key, key_id);
+                self.unknown(&unnamed, key_id);
             } else {
                 // the block with this one key: the typed reading tells what is wrong with it
                 let at = self.tree.place(key_id);
                 let one = self.tree.add(Node::Map(vec![(key_id, value)], None), at);
                 match (block.read)(&self.tree, one) {
                     Ok(()) => {}
-                    Err(error) if error.is_unknown_field() => self.unknown(&child, &key, key_id),
+                    Err(error) if error.is_unknown_field() => self.unknown(&unnamed, key_id),
                     Err(error) => self.read_fault(path, value, error),
                 }
             }
         }
     }
 
-    fn unknown(&mut self, path: &str, key: &str, at: Id) {
-        let reason = format!("unknown key: {}", go_quoted(&shown_key(key)));
+    fn unknown(&mut self, path: &str, at: Id) {
+        let reason = format!(
+            "unknown key: {}",
+            go_quoted(&Told::at(self.tree.key_place(at)).to_string())
+        );
         self.fault(path, at, &reason);
     }
 
