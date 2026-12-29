@@ -1,6 +1,7 @@
 //! A copy or cache directory that is refused or panics.
 
 use super::*;
+use rstest::rstest;
 
 /// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
 #[tokio::test]
@@ -41,52 +42,38 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     assert_eq!((state.enabled, state.save_errors), (false, 0));
 }
 
-/// As a first pass refuses it: a restored flag set with a segment connection that has no adapter is not served.
+/// As a first pass refuses it: a restored flag set with a segment connection that has no adapter is not served. `kind`
+/// is the type that connection `v` has at the restart, `told` the lines that refuse a flag set.
+#[rstest]
+#[case::the_connection_can_be_used(None, &["a:1"], 0)]
+#[case::the_connection_has_no_adapter(Some("redis"), &[], 1)]
 #[tokio::test]
-async fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
-    struct Case {
-        name: &'static str,
-        /// The type that connection `v` has at the restart, none when it can be used.
-        kind: Option<&'static str>,
-        /// The flag sets served after the restart, and the lines that refuse one.
-        want: (&'static [&'static str], usize),
+async fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served(
+    #[case] kind: Option<&str>,
+    #[case] served: &[&str],
+    #[case] told: usize,
+) {
+    let (files, cache) = source(false);
+    put(
+        &files,
+        "seg/s.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v}\n",
+    );
+    put(
+        &files,
+        "one/a.yaml",
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+    );
+    run(&files, &cache, "").await;
+    if let Some(kind) = kind {
+        lock(&files.unusable).insert("v".to_owned(), kind.to_owned());
     }
-    let cases = [
-        Case {
-            name: "the connection can be used",
-            kind: None,
-            want: (&["a:1"], 0),
-        },
-        Case {
-            name: "the connection has no adapter",
-            kind: Some("redis"),
-            want: (&[], 1),
-        },
-    ];
-    for case in cases {
-        let (files, cache) = source(false);
-        lock(&files.files).insert(
-            "seg/s.yaml".to_owned(),
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v}\n"
-                .to_owned(),
-        );
-        lock(&files.files).insert(
-            "one/a.yaml".to_owned(),
-            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
-                .to_owned(),
-        );
-        run(&files, &cache, "").await;
-        if let Some(kind) = case.kind {
-            lock(&files.unusable).insert("v".to_owned(), kind.to_owned());
-        }
-        // only the copy can give the flag set
-        lock(&files.down).push("one/");
-        let logs = capture_logs();
-        let (served, _) = run(&files, &cache, "").await;
-        assert_eq!(served, case.want.0, "{}: served", case.name);
-        let told = logs.lines_with("of a type this relay cannot use");
-        assert_eq!(told, case.want.1, "{}: told", case.name);
-    }
+    // only the copy can give the flag set
+    lock(&files.down).push("one/");
+    let logs = capture_logs();
+    let got = run(&files, &cache, "").await.0;
+    assert_eq!(got, served);
+    assert_eq!(logs.lines_with("of a type this relay cannot use"), told);
 }
 
 /// A copy whose restore or save panics; it counts the saves that were tried.
@@ -117,84 +104,65 @@ impl SnapshotCache for Panics {
     }
 }
 
+#[rstest]
+#[case::the_save_panics(false, false)]
+#[case::the_save_panics_when_it_is_called(false, true)]
+#[case::the_restore_panics(true, false)]
 #[tokio::test]
-async fn a_copy_that_panics_does_not_end_the_lanes() {
-    struct Case {
-        name: &'static str,
-        restore: bool,
-        at_call: bool,
+async fn a_copy_that_panics_does_not_end_the_lanes(#[case] restore: bool, #[case] at_call: bool) {
+    let (files, cache) = source(false);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, _) = loader(&files, &cache, "", &registry, &status);
+    let saves = Arc::new(watch::Sender::new(0));
+    let loader = loader.with_cache(Box::new(Panics {
+        restore,
+        at_call,
+        saves: Arc::clone(&saves),
+    }));
+    let (stop, stopped) = watch::channel(false);
+    let schedule = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::<ManualWaiter>::clone(&schedule),
+        Arc::new(ManualWaiter::new()),
+    );
+    let task = tokio::spawn(run_lanes(
+        loader,
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
+        stopped,
+        None,
+        None,
+    ));
+    // after a restore that panics nothing is saved
+    if !restore {
+        let mut tried = saves.subscribe();
+        let first = tokio::time::timeout(test_timeout(), tried.wait_for(|saves| *saves >= 1))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(first, "no save was tried");
     }
-    let cases = [
-        Case {
-            name: "the save panics",
-            restore: false,
-            at_call: false,
-        },
-        Case {
-            name: "the save panics when it is called",
-            restore: false,
-            at_call: true,
-        },
-        Case {
-            name: "the restore panics",
-            restore: true,
-            at_call: false,
-        },
-    ];
-    for case in cases {
-        let (files, cache) = source(false);
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-        let (loader, _) = loader(&files, &cache, "", &registry, &status);
-        let saves = Arc::new(watch::Sender::new(0));
-        let loader = loader.with_cache(Box::new(Panics {
-            restore: case.restore,
-            at_call: case.at_call,
-            saves: Arc::clone(&saves),
-        }));
-        let (stop, stopped) = watch::channel(false);
-        let schedule = Arc::new(ManualWaiter::new());
-        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
-            Arc::<ManualWaiter>::clone(&schedule),
-            Arc::new(ManualWaiter::new()),
-        );
-        let task = tokio::spawn(run_lanes(
-            loader,
-            Schedule {
-                settings: PollSettings::default(),
-                waits,
-                spread: Spread::new(7),
-            },
-            stopped,
-            None,
-            None,
-        ));
-        // after a restore that panics nothing is saved
-        if !case.restore {
-            let mut tried = saves.subscribe();
-            let first = tokio::time::timeout(test_timeout(), tried.wait_for(|saves| *saves >= 1))
-                .await
-                .is_ok_and(|waited| waited.is_ok());
-            assert!(first, "{}: no save was tried", case.name);
+    put(
+        &files,
+        "one/c.yaml",
+        "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n",
+    );
+    let served = tokio::time::timeout(test_timeout(), async {
+        while registry.load().sets().count() < 2 {
+            schedule.tick();
+            tokio::task::yield_now().await;
         }
-        lock(&files.files).insert(
-            "one/c.yaml".to_owned(),
-            "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n".to_owned(),
-        );
-        let served = tokio::time::timeout(test_timeout(), async {
-            while registry.load().sets().count() < 2 {
-                schedule.tick();
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        assert!(served.is_ok(), "{}: the lanes go on", case.name);
-        stop.send_replace(true);
-        let joined = tokio::time::timeout(test_timeout(), task).await;
-        assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
-        assert_eq!(*saves.borrow() == 0, case.restore, "{}: saves", case.name);
-        let failed = status.cache_state().save_errors > 0;
-        assert_eq!(failed, !case.restore, "{}: counted as failed", case.name);
-    }
+    })
+    .await;
+    assert!(served.is_ok(), "the lanes go on");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(test_timeout(), task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "joined");
+    assert_eq!(*saves.borrow() == 0, restore, "saves");
+    let failed = status.cache_state().save_errors > 0;
+    assert_eq!(failed, !restore, "counted as failed");
 }
 
 /// A copy whose restore panics, over a copy that holds flag sets.
@@ -319,56 +287,30 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
 }
 
 /// The copy is read as the source is (semaphore `Consumer.Seed` loads it through the same engine).
+#[rstest]
+#[case::utf16_set_flag_and_segments_files(true, &[], &["a:2", "default:2"])]
+#[case::a_flag_the_operator_refuses_stays_out(false, &["x-tenant"], &["a:1", "default:1"])]
 #[tokio::test]
-async fn a_restart_serves_from_the_copy_what_was_served_live() {
-    struct Case {
-        name: &'static str,
-        utf16: bool,
-        refused: &'static [&'static str],
-        want: &'static [&'static str],
-    }
-    let cases = [
-        Case {
-            name: "UTF-16 flag set, flag and segments files",
-            utf16: true,
-            refused: &[],
-            want: &["a:2", "default:2"],
-        },
-        Case {
-            name: "a flag the operator refuses stays out",
-            utf16: false,
-            refused: &["x-tenant"],
-            want: &["a:1", "default:1"],
-        },
-    ];
-    for case in cases {
-        let (files, cache) = source(false);
-        files.utf16.store(case.utf16, Ordering::Relaxed);
-        {
-            let mut all = lock(&files.files);
-            all.insert(
-                "f.yaml".to_owned(),
-                format!(
-                    "{FLAG}g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  spanAttributes:\n    requestHeaders: [x-tenant]\n"
-                ),
-            );
-            all.insert(
-                "one/a.yaml".to_owned(),
-                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: s.yaml\n"
-                    .to_owned(),
-            );
-            all.insert(
-                "s.yaml".to_owned(),
-                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    connection: v\n".to_owned(),
-            );
-        }
-        let live = look(&files, &cache, "f.yaml").await;
-        assert_eq!(live.served, ["a:2", "default:2"], "{}: live", case.name);
-        lock(&files.down).extend([ROOT]);
-        *lock(&files.refused) = case.refused.iter().map(|&name| name.to_owned()).collect();
-        let restored = look(&files, &cache, "f.yaml").await;
-        assert_eq!(restored.served, case.want, "{}", case.name);
-    }
+async fn a_restart_serves_from_the_copy_what_was_served_live(
+    #[case] utf16: bool,
+    #[case] refused: &[&str],
+    #[case] want: &[&str],
+) {
+    let (files, cache) = source(false);
+    files.utf16.store(utf16, Ordering::Relaxed);
+    put(&files, "f.yaml", include_str!("fixtures/span_flags.yaml"));
+    put(
+        &files,
+        "one/a.yaml",
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: s.yaml\n",
+    );
+    put(&files, "s.yaml", include_str!("fixtures/beta_segment.yaml"));
+    let live = look(&files, &cache, "f.yaml").await;
+    assert_eq!(live.served, ["a:2", "default:2"], "live");
+    lock(&files.down).extend([ROOT]);
+    *lock(&files.refused) = strings(refused);
+    let restored = look(&files, &cache, "f.yaml").await;
+    assert_eq!(restored.served, want);
 }
 
 /// A build that is not served drops nothing of the saved copy of a restored flag set: when the listing fails later,
