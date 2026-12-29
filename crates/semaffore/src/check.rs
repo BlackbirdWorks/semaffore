@@ -69,6 +69,16 @@ fn named_folder(argument: &str) -> Option<(&str, &str)> {
         .filter(|(name, folder)| !name.is_empty() && !folder.is_empty())
 }
 
+/// Whether two arguments give one name, of those with one `=` alone: it says itself where its name ends.
+fn repeats_a_name(arguments: &[String]) -> bool {
+    let mut named = HashSet::new();
+    arguments
+        .iter()
+        .filter(|argument| argument.matches('=').count() == 1)
+        .filter_map(|argument| named_folder(argument))
+        .any(|(name, _)| !named.insert(name))
+}
+
 /// The connection and folder of one `--connection-folder`, the connection by the name it is held under. A name the
 /// schema refuses may hold a `=` of its own, so each place the argument can be cut at is looked up, the longest first.
 fn resolved(argument: &str, checked: Option<&Checked>) -> Option<(String, PathBuf)> {
@@ -193,15 +203,22 @@ const UNTOLD: &str = "<name on line ";
 /// already: a connection by the bootstrap file.
 fn name_the_files(findings: &mut [Finding], bootstrap: &str) {
     for finding in findings {
-        // a name of a connection leads the path of each file read through it
-        let through = [&finding.file, &finding.text]
-            .iter()
-            .any(|part| part.contains(UNTOLD) && part.contains(">/"));
         // the finding of the bootstrap file has its path as its file, and no other has
-        if through && finding.file != bootstrap {
-            finding.text = format!("{} (the name is in {bootstrap})", finding.text);
+        if through(finding) && finding.file != bootstrap {
+            name_the_file(finding, bootstrap);
         }
     }
+}
+
+/// Does a name that is not told lead a path of the line, as that of a connection does for each file read through it?
+fn through(finding: &Finding) -> bool {
+    [&finding.file, &finding.text]
+        .iter()
+        .any(|part| part.contains(UNTOLD) && part.contains(">/"))
+}
+
+fn name_the_file(finding: &mut Finding, bootstrap: &str) {
+    finding.text = format!("{} (the name is in {bootstrap})", finding.text);
 }
 
 fn finding(severity: Severity, file: &str, text: String) -> Finding {
@@ -278,8 +295,8 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
         .split('\n')
         .zip(lines)
         .map(|(fault, line)| {
-            // a name that is told by its line says the line itself
-            let line = line.filter(|_| !fault.contains("<name on line "));
+            // a name that is told by its line says that line itself, and no other
+            let line = line.filter(|line| !fault.contains(&format!("{UNTOLD}{line} column ")));
             line.map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
         })
         .collect()
@@ -391,9 +408,14 @@ async fn refused_findings(
         .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
     let Some(part) = &checked.part else {
+        // no connection is listed, so the file cannot say where a refused name ends
+        let twice = repeats_a_name(&arguments.connection_folders);
+        if twice {
+            found.push(finding(Severity::Problem, &file, TWICE.to_owned()));
+        }
         return Answer {
             findings: found,
-            wrong_arguments: false,
+            wrong_arguments: twice,
         };
     };
     let mut beside = warnings(&file, part, &checked.lost, telemetry).await;
@@ -924,6 +946,22 @@ async fn folder_findings(
             .map(str::to_owned),
     );
     let mut found = loader.check().await;
+    // a connection of the bootstrap file that holds no files is told by its line there, in a line of a set file too
+    let refused: Vec<String> = bootstrap
+        .connections
+        .keys()
+        .map(String::as_str)
+        .chain(bootstrap.declared_names())
+        .filter(|name| name.starts_with(UNTOLD))
+        .map(|name| format!("connection {name:?}"))
+        .collect();
+    for finding in &mut found {
+        let names_one = refused.iter().any(|name| finding.text.contains(name));
+        // a line with such a path is given the file with the others
+        if names_one && finding.file != file && !through(finding) {
+            name_the_file(finding, file);
+        }
+    }
     found.extend(
         status
             .collisions()

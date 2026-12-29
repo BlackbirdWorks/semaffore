@@ -616,3 +616,68 @@ fn check_tells_the_place_of_an_undeclared_connection_of_a_json_bootstrap_file() 
     let told = "\"<name on line 2 column 76>\" is not a connection of the file (flagSets.sources[1].connection, line 2)";
     assert!(ran.err.contains(told), "{}", ran.err);
 }
+
+/// A name told by its place says its own line only: the line of a faulty setting further down is still told.
+#[test]
+fn a_rule_below_a_refused_name_keeps_its_own_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"a b\":\n    type: valkey\n    addresses: ['h:1']\n    db: -1\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
+    write_file(dir.path(), "bootstrap.yaml", text);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml")]);
+    let want = "connections.<name on line 4 column 3>.db: invalid value: expected at least 0 (line 7)";
+    assert!(ran.err.lines().any(|line| line.ends_with(want)), "{}", ran.err);
+}
+
+/// A connection with a refused name that holds no files: each line that tells it names the bootstrap file.
+#[test]
+fn every_line_of_a_refused_connection_without_files_names_the_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"a b\": {type: valkey, addresses: ['h:1']}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
+    write_file(dir.path(), "bootstrap.yaml", text);
+    write_file(
+        dir.path(),
+        "flagsets/a.yaml",
+        "public: true\nflags:\n  - {connection: \"a b\", key: a.yaml}\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let of_set: Vec<&str> = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("flagsets/a.yaml"))
+        .collect();
+    let named = format!("(the name is in {root}/bootstrap.yaml)");
+    assert_eq!(of_set.len(), 2, "{}", ran.err);
+    assert!(of_set.iter().all(|line| line.ends_with(&named)), "{}", ran.err);
+}
+
+/// Of a refused file whose connections are not listed, one `=` alone says where a name ends: a repeat is told and ends
+/// with code 2.
+#[rstest]
+#[case::no_yaml("version: 2\nconnections: 7\n  b: {type: file, path: .}\n", &["a b=x", "a b=y"], 2, true)]
+#[case::cut_off("version: 2\nconnections:\n  b: {type: file, path: .}\nflagSets:\n  sources: [\n", &["a b=x", "a b=y"], 2, true)]
+#[case::several_equals("version: 2\nconnections: 7\n  b: {type: file, path: .}\n", &["a=b=x", "a=c=y"], 1, false)]
+#[case::two_names("version: 2\nconnections: 7\n  b: {type: file, path: .}\n", &["a b=x", "a c=y"], 1, false)]
+fn a_repeated_folder_of_a_file_that_is_not_read(
+    #[case] text: &str,
+    #[case] folders: &[&str],
+    #[case] code: i32,
+    #[case] told: bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "boot.yaml", text);
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    let mut args = vec![boot.as_str()];
+    for folder in folders {
+        args.extend(["--connection-folder", folder]);
+    }
+    let ran = run(&args);
+    let line = "--connection-folder is given twice for one connection";
+    assert_eq!(
+        (ran.code, ran.err.contains(line)),
+        (Some(code), told),
+        "{}",
+        ran.err
+    );
+}
