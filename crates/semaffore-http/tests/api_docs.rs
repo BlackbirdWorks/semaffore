@@ -156,10 +156,26 @@ fn settings(mode: Mode, api_docs: Option<ApiDocs>) -> Settings {
     settings
 }
 
+/// The paths of the document and the page, and spellings of them that a router could take for them.
+const NEVER_ON_MAIN: [&str; 12] = [
+    PATHS[0],
+    PATHS[1],
+    PATHS[2],
+    PATHS[3],
+    "/swagger",
+    "/swagger/openapi.json/",
+    "//swagger//openapi.json",
+    "/Swagger/openapi.json",
+    "/SWAGGER/INDEX.HTML",
+    "/swagger/../swagger/index.html",
+    "/swagger-ui/index.html",
+    "/openapi.json",
+];
+
 #[rstest]
 #[tokio::test]
 async fn main_port(
-    #[values(0, 1, 2, 3)] path: usize,
+    #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)] path: usize,
     #[values(false, true)] enabled: bool,
     #[values(Mode::Default, Mode::Streams, Mode::InProcess)] mode: Mode,
 ) {
@@ -167,7 +183,7 @@ async fn main_port(
         settings: Arc::new(settings(mode, enabled.then(ApiDocs::default))),
         ..state(None)
     };
-    let request = Request::get(PATHS[path])
+    let request = Request::get(NEVER_ON_MAIN[path])
         .body(Body::empty())
         .expect("request");
 
@@ -302,4 +318,15 @@ async fn the_page_loads_the_document_and_no_validator() {
 
     assert!(script.contains("\"url\": \"openapi.json\""), "{script}");
     assert!(script.contains("\"validatorUrl\": \"none\""), "{script}");
+}
+
+#[rstest]
+fn the_websocket_route_lists_its_statuses() {
+    let (_, document) = main_api(false, false, true);
+
+    let document = serde_json::to_value(document).expect("json");
+    let answers = &document["paths"]["/stream/v1/ws/flag/change"]["get"]["responses"];
+
+    let listed: Vec<&String> = answers.as_object().expect("responses").keys().collect();
+    assert_eq!(listed, ["101", "400", "401", "403", "405", "426", "503"]);
 }

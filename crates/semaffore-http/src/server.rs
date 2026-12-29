@@ -2,6 +2,7 @@
 
 mod cors;
 
+use crate::EVALUATE_ONE;
 use crate::docs::ApiDocs;
 use crate::{
     Admitted, Message, Panicked, StreamInfo, StreamRefusal, cleanpath::clean_path, json_body,
@@ -44,7 +45,6 @@ use crate::{
     auth::Refusal,
     collect::{self, COLLECT},
     config_info::{ConfigInfo, config_info},
-    flag_routes,
     listen::{Connections, Streamed},
     ofrep,
     otel_info::OpenTelemetryInfo,
@@ -882,13 +882,6 @@ async fn fallback(method: Method) -> Response {
     not_found()
 }
 
-/// The route templates of the main port, the ones the router is built from: the span of a request names its route from
-/// this table (`http.route`).
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-pub(crate) const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 /// The route of the hashes that tell a client that a flag changed.
@@ -989,9 +982,9 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => routes!(ofrep::evaluate_one),
             Self::EvaluateBulk => routes!(ofrep::evaluate_bulk),
-            Self::Collect => routes!(collect::collect),
-            Self::FlagChange => routes!(flag_routes::flag_change),
-            Self::FlagConfiguration => routes!(flag_routes::flag_configuration),
+            Self::Collect => Self::collect_route(),
+            Self::FlagChange => Self::flag_change_route(),
+            Self::FlagConfiguration => Self::flag_configuration_route(),
             Self::Health => routes!(health),
             Self::Livez => routes!(livez),
             Self::Readyz => routes!(readyz),
@@ -1034,14 +1027,23 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
 
 /// The routes of the main port in one configuration, and what the `OpenAPI` document says of them: a route is added with
 /// its `#[utoipa::path]` alone.
+///
+/// # Examples
+///
+/// ```
+/// let (_router, document) = semaffore_http::main_api(true, false, false);
+///
+/// assert!(document.paths.paths.contains_key("/v1/flag/configuration"));
+/// assert!(!document.paths.paths.contains_key("/stream/v1/sse/flag/change"));
+/// ```
 pub fn main_api(
     in_process: bool,
     sse: bool,
     websocket: bool,
 ) -> (Router<AppState>, utoipa::openapi::OpenApi) {
     let streams = [
-        sse.then(|| routes!(sse::sse_events)),
-        websocket.then(|| routes!(ws::ws_events)),
+        sse.then(MainRoute::sse_route),
+        websocket.then(MainRoute::websocket_route),
     ];
     MainRoute::ALL
         .into_iter()
@@ -1055,6 +1057,17 @@ pub fn main_api(
 }
 
 /// The document of the ops port: its own routes, and the routes of the main port as `settings` turns them on.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::{Settings, api_document};
+///
+/// let document = api_document(&Settings::default());
+///
+/// assert!(document.paths.paths.contains_key("/info"));
+/// assert!(document.paths.paths.contains_key("/ofrep/v1/evaluate/flags"));
+/// ```
 #[must_use]
 pub fn api_document(settings: &Settings) -> utoipa::openapi::OpenApi {
     let mut document = ops_api(&settings.version).1;
@@ -1298,6 +1311,15 @@ async fn info(State(state): State<AppState>) -> Response {
 
 /// The routes of the ops port and the `OpenAPI` document of them: a route is added with its `#[utoipa::path]` alone, so
 /// that the document lists what is served.
+///
+/// # Examples
+///
+/// ```
+/// let (_router, document) = semaffore_http::ops_api("v1");
+///
+/// assert_eq!(document.info.version, "v1");
+/// assert!(!document.paths.paths.contains_key("/ofrep/v1/evaluate/flags"));
+/// ```
 pub fn ops_api(version: &str) -> (Router<AppState>, utoipa::openapi::OpenApi) {
     let (schemas, paths, route) = routes!(info);
     let mut api = OpenApiRouter::new().routes((schemas, paths, route.fallback(fallback)));

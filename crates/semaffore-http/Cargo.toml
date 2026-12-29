@@ -50,6 +50,7 @@ workspace = true
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 h2 = "0.4"
+jsonschema = { version = "0.61", default-features = false }
 proptest.workspace = true
 reqwest = { workspace = true, features = ["rustls", "http2"] }
 rstest.workspace = true

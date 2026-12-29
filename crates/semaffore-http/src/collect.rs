@@ -13,19 +13,17 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
-use crate::docs::{EVALUATION_TAG, Refused};
+use crate::server::MainRoute;
 use crate::{Admitted, BodyRead, CloseUnread, ReadError, json_body, request::BodyError};
+use crate::{EVALUATION_TAG, Refused};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use arc_swap::ArcSwap;
 use axum::Extension;
@@ -322,7 +320,7 @@ pub enum CollectError {
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[schema(as = collectorMessage)]
-pub(crate) struct Message<'a> {
+struct Message<'a> {
     message: &'a str,
 }
 
@@ -354,7 +352,7 @@ impl IntoResponse for CollectError {
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[schema(as = collectorAnswer)]
-pub(crate) struct Answer {
+struct Answer {
     #[serde(rename = "ingestedContentCount")]
     ingested: u64,
 }
@@ -1599,6 +1597,77 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     }
 }
 
+/// The shape of the body of a collector request, for the `OpenAPI` document.
+///
+/// The relay reads the body with [`decode_events`]; an event with a member of the wrong type is left out, not
+/// refused. A test holds the two together.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::CollectRequest;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(CollectRequest::name(), "collectorRequest");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = collectorRequest, description = "The events and the metadata. An event with a member of the wrong type is left out.")]
+pub struct CollectRequest {
+    /// Takes the place of the metadata of every feature event.
+    #[schema(value_type = Object, required = false)]
+    pub meta: Option<BTreeMap<String, String>>,
+    /// The events.
+    pub events: Vec<Option<CollectEvent>>,
+}
+
+/// One event of a collector request: a feature event, or a tracking event with `kind: tracking`.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::CollectEvent;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(CollectEvent::name(), "CollectEvent");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(description = "A feature event, or a tracking event with the kind `tracking`")]
+pub struct CollectEvent {
+    /// `tracking` for a tracking event.
+    pub kind: Option<String>,
+    /// `user` or `anonymousUser`.
+    #[schema(rename = "contextKind")]
+    pub context_kind: Option<String>,
+    /// The targeting key.
+    #[schema(rename = "userKey")]
+    pub user_key: Option<String>,
+    /// The flag, or the name of the tracking event.
+    pub key: Option<String>,
+    /// Unix seconds.
+    #[schema(rename = "creationDate")]
+    pub creation_date: Option<i64>,
+    /// The variation that was served (feature).
+    pub variation: Option<String>,
+    /// The version of the flag (feature).
+    pub version: Option<String>,
+    /// Where the evaluation was made (feature).
+    pub source: Option<String>,
+    /// Whether the default value of the client was served (feature).
+    pub default: Option<bool>,
+    /// The value that was served (feature).
+    #[schema(value_type = Option<Value>)]
+    pub value: Option<Value>,
+    /// The metadata of the event (feature).
+    #[schema(value_type = Option<Object>)]
+    pub metadata: Option<BTreeMap<String, String>>,
+    /// The evaluation context (tracking).
+    #[schema(rename = "evaluationContext", value_type = Option<Object>)]
+    pub evaluation_context: Option<BTreeMap<String, String>>,
+    /// The details of the event (tracking).
+    #[schema(rename = "trackingEventDetails", value_type = Option<Object>)]
+    pub tracking_event_details: Option<BTreeMap<String, String>>,
+}
+
 /// Take the events of the evaluations that a provider made itself.
 ///
 /// The key, the body and the events are checked before anything is kept.
@@ -1606,7 +1675,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     post,
     path = COLLECT,
     tag = EVALUATION_TAG,
-    request_body(content = Object, content_type = "application/json", description = "The events and the metadata"),
+    request_body(content = CollectRequest, content_type = "application/json", description = "The events and the metadata"),
     responses(
         (status = 200, description = "The events are taken", body = Answer),
         (status = 400, description = "No list of events", body = Message),
@@ -1619,7 +1688,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
 )]
 // the errors: the key opens no flag set, the body is over a limit, late or missing, or is no list of events
-pub(crate) async fn collect(
+async fn collect(
     State(state): State<AppState>,
     trace: Option<Extension<Trace>>,
     request: Request,
@@ -1695,4 +1764,11 @@ pub(crate) async fn collect(
             ingested: taken.features.saturating_add(taken.tracking),
         },
     ))
+}
+
+impl MainRoute {
+    /// The route of the collector.
+    pub(crate) fn collect_route() -> UtoipaMethodRouter<AppState> {
+        routes!(collect)
+    }
 }

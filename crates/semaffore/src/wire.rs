@@ -741,7 +741,8 @@ fn api_docs(bootstrap: &Bootstrap) -> Option<ApiDocs> {
         })
         .unwrap_or_default();
     swagger.enabled.then(|| ApiDocs {
-        public_url: swagger.public_url.clone(),
+        // an empty one is unset, as the check of the file and semaphore read it
+        public_url: swagger.public_url.clone().filter(|url| !url.is_empty()),
         listener,
         // a checked file has no URL that is refused here
         public_origin: swagger

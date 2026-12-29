@@ -1642,6 +1642,10 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     relay.stop().await;
 }
 
+/// The key of the flag set of these rows, and one of no flag set, in base64.
+const KEY_ONE: &str = "a2V5LW9uZQ==";
+const KEY_NONE: &str = "a2V5LW5vbmU=";
+
 /// What an evaluation request of these tests asks with.
 const CONTEXT: &str = r#"{"context":{"targetingKey":"u"}}"#;
 
@@ -1650,42 +1654,42 @@ const CONTEXT: &str = r#"{"context":{"targetingKey":"u"}}"#;
 #[case::one(
     "/ofrep/v1/evaluate/flags/on",
     Some(CONTEXT),
-    Some("key-one"),
+    Some(KEY_ONE),
     200,
     "serverEvaluationSuccess"
 )]
 #[case::bulk(
     "/ofrep/v1/evaluate/flags",
     Some(CONTEXT),
-    Some("key-one"),
+    Some(KEY_ONE),
     200,
     "bulkEvaluationSuccess"
 )]
 #[case::unknown_flag(
     "/ofrep/v1/evaluate/flags/absent",
     Some(CONTEXT),
-    Some("key-one"),
+    Some(KEY_ONE),
     404,
     "flagNotFound"
 )]
 #[case::no_context(
     "/ofrep/v1/evaluate/flags/on",
     Some("{}"),
-    Some("key-one"),
+    Some(KEY_ONE),
     400,
     "evaluationFailure"
 )]
 #[case::no_bulk_context(
     "/ofrep/v1/evaluate/flags",
     Some("{}"),
-    Some("key-one"),
+    Some(KEY_ONE),
     400,
     "bulkEvaluationFailure"
 )]
 #[case::refused_key(
     "/ofrep/v1/evaluate/flags",
     Some(CONTEXT),
-    Some("key-none"),
+    Some(KEY_NONE),
     401,
     "errorMessage"
 )]
@@ -1714,6 +1718,7 @@ async fn the_answers_of_a_running_relay_match_its_document(
         None => client.get(url),
     };
     if let Some(key) = key {
+        let key = String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
         request = request.bearer_auth(key);
     }
 

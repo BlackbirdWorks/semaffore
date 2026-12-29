@@ -1,11 +1,6 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
 use crate::{
     Admitted, CloseUnread, JSON, ReadError, bulk_response, json_body, matches_tag,
     request::BodyError,
@@ -32,11 +27,11 @@ use utoipa::ToSchema;
 use semaffore_config::gojson;
 
 use crate::{
+    EVALUATE_ONE, OFREP_TAG, Refused,
     auth::Refusal,
     configsync,
-    docs::{OFREP_TAG, Refused},
-    request::Top,
-    server::{AppState, EVALUATE_BULK, EVALUATE_ONE},
+    request::EvaluationRequest,
+    server::{AppState, EVALUATE_BULK},
     sse,
 };
 use semaffore_core::{
@@ -54,7 +49,7 @@ const BULK_ITEM_BYTES: usize = 192;
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
-pub(crate) struct Single<'a> {
+struct Single<'a> {
     key: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Value>)]
@@ -161,7 +156,7 @@ impl Serialize for Metadata<'_> {
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = bulkEvaluationSuccess)]
-pub(crate) struct Bulk<'a> {
+struct Bulk<'a> {
     #[schema(value_type = Vec<Item>)]
     flags: Items<'a>,
     #[serde(rename = "eventStreams", skip_serializing_if = "Option::is_none")]
@@ -186,7 +181,7 @@ impl Serialize for Items<'_> {
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = evaluationFailure)]
-pub(crate) struct EvaluateError<'a> {
+struct EvaluateError<'a> {
     #[serde(rename = "errorCode")]
     error_code: &'a str,
     #[serde(rename = "errorDetails")]
@@ -197,7 +192,7 @@ pub(crate) struct EvaluateError<'a> {
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = flagNotFound)]
-pub(crate) struct NotFound<'a> {
+struct NotFound<'a> {
     #[serde(rename = "errorCode")]
     error_code: &'static str,
     #[serde(rename = "errorDetails")]
@@ -207,7 +202,7 @@ pub(crate) struct NotFound<'a> {
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = bulkEvaluationFailure)]
-pub(crate) struct CommonError {
+struct CommonError {
     #[serde(rename = "errorCode")]
     error_code: &'static str,
     #[serde(rename = "errorDetails")]
@@ -503,7 +498,7 @@ fn flag_key_of(path: &str) -> String {
     path = EVALUATE_ONE,
     tag = OFREP_TAG,
     params(("flagKey" = String, Path, description = "The key of the flag")),
-    request_body = Top,
+    request_body = EvaluationRequest,
     responses(
         (status = 200, description = "The value of the flag", body = Single),
         (status = 400, description = "The request or the flag can not be evaluated", body = EvaluateError),
@@ -708,7 +703,7 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
         ("flagConfigEtag" = Option<String>, Query, description = "The tag of a flag configuration that the client was told of"),
         ("flagConfigLastModified" = Option<String>, Query, description = "The time of a flag configuration that the client was told of"),
     ),
-    request_body = Top,
+    request_body = EvaluationRequest,
     responses(
         (status = 200, description = "The values of the flags", body = Bulk,
             headers(("ETag" = String, description = "The tag of this answer"))),

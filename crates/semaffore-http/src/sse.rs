@@ -1,17 +1,15 @@
 //! The change stream over server-sent events and what bulk answers say of it: port of semaphore
 //! `handler/semaphore/sse_flag_change.go`, `service/stream/sse.go` and `buildEventStreams`.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
+use crate::STREAM_TAG;
 use crate::StreamRefusal;
-use crate::docs::STREAM_TAG;
+use crate::server::MainRoute;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::ready;
 use std::sync::Arc;
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Version, header};
@@ -221,7 +219,7 @@ fn frame(id: &str, data: &str) -> Event {
     ),
     security(("XApiKeyAuth" = []), ("BearerAuth" = []), ("ApiKeyQueryAuth" = []), ()),
 )]
-pub(crate) async fn sse_events(State(state): State<AppState>, request: Request) -> Response {
+async fn sse_events(State(state): State<AppState>, request: Request) -> Response {
     ready(AppState::sse_response(&state, &request)).await
 }
 
@@ -286,5 +284,12 @@ impl AppState {
                 .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
         }
         response
+    }
+}
+
+impl MainRoute {
+    /// The route of the stream of server-sent events.
+    pub(crate) fn sse_route() -> UtoipaMethodRouter<AppState> {
+        routes!(sse_events)
     }
 }

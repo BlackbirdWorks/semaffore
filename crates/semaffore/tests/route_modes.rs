@@ -355,6 +355,11 @@ const OPS: &str = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\
     r#"[{"url":"https://flags.example.com"}]"#,
     ""
 )]
+#[case::empty_public_url(
+    "{enabled: true, publicUrl: \"\"}}\n",
+    "null",
+    "Served by the main listener (port 1031), not by the ops listener."
+)]
 #[tokio::test]
 async fn the_document_of_a_wired_relay_names_the_main_listener(
     #[case] swagger: &str,

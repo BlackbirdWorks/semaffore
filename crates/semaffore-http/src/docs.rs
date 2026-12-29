@@ -1,11 +1,6 @@
 //! The `OpenAPI` document of the ops port and its Swagger page (semaphore `huma.go`, `docs_policy.go`). The document is
 //! derived from the handlers and the types they serialize; the page's files are embedded in the binary.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -21,6 +16,19 @@ use utoipa_swagger_ui::Config;
 const DOCUMENT: &str = "/swagger/openapi.json";
 
 /// What the ops port serves when `server.ops.swagger.enabled` is true.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::{ApiDocs, Settings, api_document};
+///
+/// let docs = ApiDocs { public_url: Some("https://flags.example.com".to_owned()), ..ApiDocs::default() };
+/// let document = api_document(&Settings { api_docs: Some(docs), ..Settings::default() });
+///
+/// let bulk = &document.paths.paths["/ofrep/v1/evaluate/flags"];
+/// let servers = bulk.post.as_ref().and_then(|post| post.servers.as_deref()).unwrap_or_default();
+/// assert_eq!(servers.iter().map(|server| server.url.as_str()).collect::<Vec<_>>(), ["https://flags.example.com"]);
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApiDocs {
     /// `server.ops.swagger.publicUrl` as it is written: the server of the client routes in the document.
@@ -29,20 +37,6 @@ pub struct ApiDocs {
     pub listener: String,
     /// The origin of `server.ops.swagger.publicUrl`, which the page may call next to its own.
     pub public_origin: Option<String>,
-}
-
-/// The group of the OFREP routes, as semaphore names it.
-pub(crate) const OFREP_TAG: &str = "OpenFeature Remote Evaluation Protocol (OFREP)";
-/// The group of the routes of the in-process providers.
-pub(crate) const EVALUATION_TAG: &str = "Semaphore Evaluation API";
-/// The group of the streams of changes.
-pub(crate) const STREAM_TAG: &str = "Semaphore Evaluation Stream API";
-
-/// The body of a refused or failed request.
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = errorMessage)]
-pub(crate) struct Refused {
-    message: String,
 }
 
 /// The ways a request carries its key, under the names semaphore gives them. No key is in the document.
@@ -55,7 +49,7 @@ fn security_schemes() -> [(&'static str, SecurityScheme); 4] {
             "ApiKeyAuth",
             header(
                 "Authorization",
-                "An API key of the flag set as authorization key",
+                "An API key of the flag set, sent as `Authorization: Bearer <API key>`",
             ),
         ),
         (

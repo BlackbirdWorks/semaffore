@@ -9,11 +9,6 @@
 //!   refused;
 //! - invalid UTF-8 and a lone surrogate escape (`\ud800`) are read as U+FFFD, in strings and in names.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
 use std::borrow::Cow;
 use std::fmt;
 
@@ -21,7 +16,6 @@ use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use thiserror::Error;
-use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Type};
 
 /// A request body that is not a request.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -75,30 +69,65 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
     })
 }
 
+/// The shape of the body of an OFREP evaluation request, for the `OpenAPI` document.
+///
+/// The relay reads the body with [`decode_context`], which also takes what this type does not say (other spellings of
+/// a name, `null`); a test holds the two together.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::EvaluationRequest;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(EvaluationRequest::name(), "evaluationRequest");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = evaluationRequest, description = "The body of an evaluation request")]
+pub struct EvaluationRequest {
+    /// The evaluation context of the request.
+    pub context: EvaluationContext,
+}
+
+/// The evaluation context of a request: the targeting key and any other member.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::EvaluationContext;
+///
+/// let context = EvaluationContext { targeting_key: Some("user".to_owned()) };
+/// assert_eq!(context.targeting_key.as_deref(), Some("user"));
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(description = "The targeting key and any other member")]
+pub struct EvaluationContext {
+    /// Who the flags are evaluated for.
+    #[schema(rename = "targetingKey", nullable = false)]
+    pub targeting_key: Option<String>,
+}
+
+/// The shape of the body of a flag configuration request, for the `OpenAPI` document.
+///
+/// The relay reads it with [`decode_flag_list`].
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::{FlagConfigurationRequest, decode_flag_list};
+///
+/// let request = FlagConfigurationRequest { flags: Some(vec![Some("a".to_owned())]) };
+/// assert_eq!(decode_flag_list(br#"{"flags":["a"]}"#).ok(), request.flags.map(|flags| flags.into_iter().flatten().collect()));
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = flagConfigurationRequest, description = "The flags that are asked for")]
+pub struct FlagConfigurationRequest {
+    /// The flags to give; every flag when empty.
+    pub flags: Option<Vec<Option<String>>>,
+}
+
 /// The body: an object or `null`.
-pub(crate) struct Top;
-
-// the schema sits beside the decoder of the body: there is no struct to derive it from
-impl utoipa::PartialSchema for Top {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
-        let context = ObjectBuilder::new()
-            .property(
-                "targetingKey",
-                ObjectBuilder::new().schema_type(Type::String),
-            )
-            .description(Some("The evaluation context of the request"));
-        ObjectBuilder::new()
-            .property("context", context)
-            .required("context")
-            .into()
-    }
-}
-
-impl utoipa::ToSchema for Top {
-    fn name() -> Cow<'static, str> {
-        Cow::Borrowed("evaluationRequest")
-    }
-}
+struct Top;
 
 impl<'de> Visitor<'de> for Top {
     type Value = Option<Map<String, Value>>;
@@ -131,22 +160,7 @@ impl<'de> Visitor<'de> for Top {
 }
 
 /// The body of a flag configuration request: an object or `null`.
-pub(crate) struct FlagList;
-
-impl utoipa::PartialSchema for FlagList {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
-        let flags = ArrayBuilder::new()
-            .items(ObjectBuilder::new().schema_type(Type::String))
-            .description(Some("The flags to give; every flag when empty"));
-        ObjectBuilder::new().property("flags", flags).into()
-    }
-}
-
-impl utoipa::ToSchema for FlagList {
-    fn name() -> Cow<'static, str> {
-        Cow::Borrowed("flagConfigurationRequest")
-    }
-}
+struct FlagList;
 
 impl<'de> Visitor<'de> for FlagList {
     type Value = Vec<String>;

@@ -5,6 +5,8 @@
 #![cfg(test)]
 
 pub mod common;
+#[path = "common/schema.rs"]
+pub mod schema;
 
 use common::app_state;
 use std::collections::BTreeMap;
@@ -22,6 +24,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use rstest::rstest;
+use schema::assert_matches;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
@@ -897,4 +900,40 @@ anon:
         .expect("request");
     let answer = relay.send(request).await;
     assert_eq!(answer.json()["value"], json!(want));
+}
+
+// the answers that the handlers really give, against the schemas of the document
+#[rstest]
+#[case::every_flag(Method::POST, FLAG_CONFIGURATION, "{}", 200, "flagConfiguration")]
+#[case::the_listed_flags(Method::POST, FLAG_CONFIGURATION, SOME_LIST, 200, "flagConfiguration")]
+#[case::unread(Method::POST, FLAG_CONFIGURATION, "[", 400, "ConfigurationError")]
+#[case::change(Method::GET, FLAG_CHANGE, "", 200, "flagChange")]
+#[case::collected(
+    Method::POST,
+    "/v1/data/collector",
+    r#"{"events":[]}"#,
+    200,
+    "collectorAnswer"
+)]
+#[case::not_collected(Method::POST, "/v1/data/collector", "{}", 400, "collectorMessage")]
+#[tokio::test]
+async fn the_answers_match_the_document(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] status: u16,
+    #[case] name: &str,
+) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("x-api-key", key())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .expect("request");
+
+    let answer = Relay::on(FLAGS).send(request).await;
+
+    assert_eq!(answer.status.as_u16(), status, "{}", answer.body);
+    assert_matches(name, &answer.json());
 }

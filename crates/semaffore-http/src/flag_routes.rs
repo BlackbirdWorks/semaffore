@@ -3,17 +3,16 @@
 //!
 //! Both are there only with `server.inProcessEvaluation`.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
-use crate::docs::{EVALUATION_TAG, Refused};
-use crate::request::FlagList;
+use crate::request::FlagConfigurationRequest;
+use crate::server::MainRoute;
 use crate::server::{FLAG_CHANGE, FLAG_CONFIGURATION};
 use crate::{Admitted, JSON, Message, ReadError, auth::Refusal, json_body, matches_tag};
+use crate::{EVALUATION_TAG, Refused};
 use semaffore_core::ChangeBody;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use axum::Extension;
 use axum::body::{Body, Bytes};
@@ -36,9 +35,87 @@ const INLINE_NAMES: usize = 256;
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ConfigurationError {
+struct ConfigurationError {
     error_code: &'static str,
     error_details: String,
+}
+
+/// The body of a 500 of the flag configuration, for the `OpenAPI` document.
+///
+/// The refusal of every route, or the error of a flag set that can not be written.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::ConfigurationFailure;
+///
+/// let internal = ConfigurationFailure::Internal { message: "Internal Server Error".to_owned() };
+/// assert_eq!(serde_json::to_value(internal).ok(), Some(serde_json::json!({"message": "Internal Server Error"})));
+/// ```
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = configurationFailure, description = "The request failed, or the flag configuration can not be written")]
+#[serde(untagged)]
+pub enum ConfigurationFailure {
+    /// The request failed.
+    Internal {
+        /// What failed.
+        message: String,
+    },
+    /// The flag configuration can not be written.
+    Encoding {
+        /// The code of the failure.
+        #[serde(rename = "errorCode")]
+        error_code: String,
+        /// What failed.
+        #[serde(rename = "errorDetails")]
+        error_details: String,
+    },
+}
+
+/// The shape of the flag configuration, for the `OpenAPI` document.
+///
+/// The relay writes it from bytes it has encoded once. A test holds it against a real answer.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::FlagConfigurationAnswer;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(FlagConfigurationAnswer::name(), "flagConfiguration");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = flagConfiguration, description = "The flags and what the relay adds to the context")]
+pub struct FlagConfigurationAnswer {
+    /// The flags by name.
+    pub flags: BTreeMap<String, ConfiguredFlag>,
+    /// What the relay adds to every evaluation context.
+    #[schema(rename = "evaluationContextEnrichment", value_type = Object, required = false)]
+    pub evaluation_context_enrichment: Option<BTreeMap<String, String>>,
+}
+
+/// One flag of the flag configuration: its definition, of which these members are always or specially there.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::ConfiguredFlag;
+///
+/// let flag = ConfiguredFlag { track_events: true, segments: None, requires_server_evaluation: None };
+/// assert!(flag.track_events);
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(description = "The definition of a flag, with any other member of it")]
+pub struct ConfiguredFlag {
+    /// Whether the events of the flag are tracked.
+    #[schema(rename = "trackEvents")]
+    pub track_events: bool,
+    /// The segments the flag uses, when it uses any.
+    #[schema(nullable = false)]
+    pub segments: Option<Vec<String>>,
+    /// Whether only the relay can evaluate the flag; there with `segments`.
+    #[schema(rename = "requiresServerEvaluation", nullable = false)]
+    pub requires_server_evaluation: Option<bool>,
 }
 
 /// The 304 answer: the tag and nothing else.
@@ -136,7 +213,7 @@ fn listed_answer(
     ),
     security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
 )]
-pub(crate) async fn flag_change(State(state): State<AppState>, request: Request) -> Response {
+async fn flag_change(State(state): State<AppState>, request: Request) -> Response {
     let (mut parts, _) = request.into_parts();
     let admitted = match Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
         Ok(admitted) => admitted,
@@ -167,17 +244,18 @@ pub(crate) async fn flag_change(State(state): State<AppState>, request: Request)
     path = FLAG_CONFIGURATION,
     tag = EVALUATION_TAG,
     params(("If-None-Match" = Option<String>, Header, description = "The tag of the answer that the client holds")),
-    request_body(content = FlagList, content_type = "application/json"),
+    request_body(content = FlagConfigurationRequest, content_type = "application/json"),
     responses(
-        (status = 200, description = "The flag configuration", body = Object),
+        (status = 200, description = "The flag configuration", body = FlagConfigurationAnswer),
         (status = 304, description = "The client holds this answer"),
         (status = 400, description = "The request can not be read", body = ConfigurationError),
         (status = 401, description = "No key, or a wrong one", body = Refused),
-        (status = 500, description = "Internal server error", body = Refused),
+        (status = 413, description = "The request body is over the limit", body = Refused),
+        (status = 500, description = "Internal server error", body = ConfigurationFailure),
     ),
     security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
 )]
-pub(crate) async fn flag_configuration(
+async fn flag_configuration(
     State(state): State<AppState>,
     trace: Option<Extension<Trace>>,
     request: Request,
@@ -249,4 +327,16 @@ pub(crate) async fn flag_configuration(
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
     response
+}
+
+impl MainRoute {
+    /// The route of the hashes of the flags.
+    pub(crate) fn flag_change_route() -> UtoipaMethodRouter<AppState> {
+        routes!(flag_change)
+    }
+
+    /// The route of the flag configuration.
+    pub(crate) fn flag_configuration_route() -> UtoipaMethodRouter<AppState> {
+        routes!(flag_configuration)
+    }
 }

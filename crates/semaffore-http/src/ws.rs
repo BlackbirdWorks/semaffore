@@ -3,18 +3,16 @@
 //! Port of semaphore `handler/semaphore/ws_flag_change.go` and `service/stream/websocket.go`. One task per connection reads, pings and writes; a change is encoded once for all
 //! the connections of a flag set.
 
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "items of the OpenAPI annotations: `unreachable_pub` refuses a plain `pub` here"
-)]
-
 use crate::OverTls;
-use crate::docs::STREAM_TAG;
+use crate::STREAM_TAG;
+use crate::server::MainRoute;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequestParts, Request, State};
@@ -696,11 +694,13 @@ fn failed_read(error: axum::Error) -> End {
         (status = 400, description = "Not a websocket handshake"),
         (status = 401, description = "No key, or a wrong one"),
         (status = 403, description = "The origin is not allowed"),
+        (status = 405, description = "A handshake that is not a `GET`"),
+        (status = 426, description = "The connection asks for an upgrade to another protocol"),
         (status = 503, description = "Too many open streams, or the relay is stopping"),
     ),
     security(("XApiKeyAuth" = []), ("BearerAuth" = []), ("ApiKeyQueryAuth" = []), ()),
 )]
-pub(crate) async fn ws_events(State(state): State<AppState>, request: Request) -> Response {
+async fn ws_events(State(state): State<AppState>, request: Request) -> Response {
     let (Some(stream), Some(ws)) = (
         request.extensions().get::<OpenStream>().cloned(),
         state.settings.ws.clone(),
@@ -729,4 +729,11 @@ pub(crate) async fn ws_events(State(state): State<AppState>, request: Request) -
         .max_message_size(MAX_READ)
         .max_frame_size(MAX_READ)
         .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
+}
+
+impl MainRoute {
+    /// The route of the websocket stream.
+    pub(crate) fn websocket_route() -> UtoipaMethodRouter<AppState> {
+        routes!(ws_events)
+    }
 }

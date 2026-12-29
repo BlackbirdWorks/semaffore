@@ -42,11 +42,15 @@ mod ws;
 pub use access::{Line, Port};
 pub use auth::Refusal;
 pub use cleanpath::clean_path;
-pub use collect::{Admission, Batch, Budget, COLLECT, CollectError, CollectLimits, decode_events};
+pub use collect::{
+    Admission, Batch, Budget, COLLECT, CollectError, CollectEvent, CollectLimits, CollectRequest,
+    decode_events,
+};
 pub use config_info::{ConfigInfo, config_info};
 pub use configsync::{Target, behind};
 pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
+pub use flag_routes::{ConfigurationFailure, ConfiguredFlag, FlagConfigurationAnswer};
 pub use listen::{
     Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, Prefixed,
     READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, Streamed, TlsListener,
@@ -55,7 +59,10 @@ pub use listen::{
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
 pub use pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
-pub use request::{BodyError, decode_context, decode_flag_list};
+pub use request::{
+    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_context,
+    decode_flag_list,
+};
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
     MainRoute, MainService, Settings, StoreWait, VERSION, api_document, main_api, ops_api,
@@ -131,6 +138,24 @@ enum StreamRefusal {
     /// No slot: the client is told to come back after so many seconds.
     Limit { reason: Reason, retry_after: u64 },
 }
+
+/// The group of the OFREP routes, as semaphore names it.
+const OFREP_TAG: &str = "OpenFeature Remote Evaluation Protocol (OFREP)";
+/// The group of the routes of the in-process providers.
+const EVALUATION_TAG: &str = "Semaphore Evaluation API";
+/// The group of the streams of changes.
+const STREAM_TAG: &str = "Semaphore Evaluation Stream API";
+
+/// The body of a refused or failed request.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(as = errorMessage)]
+struct Refused {
+    message: String,
+}
+
+/// The route templates of the main port, the ones the router is built from: the span of a request names its route from
+/// this table (`http.route`).
+const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 
 /// The change streams in `/info`: the limits (0 for none) and the counts.
 #[derive(Serialize, ToSchema)]
