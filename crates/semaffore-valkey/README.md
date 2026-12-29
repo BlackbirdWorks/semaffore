@@ -4,7 +4,7 @@ Valkey `Store` (dynamic segments) and `UsageSink` (usage counters) adapter built
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-core`, `valkey-glide`, `arc-swap`, `rustls`, `tokio-rustls`, `rustls-native-certs`, `tokio` (`fs`, `macros`, `net`, `sync`, `time`).
+- **Depends on**: `semaffore-config`, `semaffore-core`, `valkey-glide`, `arc-swap`, `rustls`, `tokio-rustls`, `rustls-native-certs`, `rustls-webpki` (to name why a certificate was refused), `tokio` (`fs`, `macros`, `net`, `sync`, `time`).
 - **Depended on by**: `semaffore`.
 - **Excludes**: HTTP routes, S3, YAML parsing, and rule evaluation.
 
@@ -47,6 +47,7 @@ flowchart TB
 ## Differences from Semaphore
 
 - Uses the official `valkey-glide` Rust client rather than Go's `valkey-go`.
+- Refuses a Valkey server certificate that is marked as a CA (`CA:TRUE`), self-signed or CA-signed: the TLS library does not take a CA certificate as a server certificate, Go does. The connection check names the cause.
 - Refuses Valkey `sentinel` and `tls.serverName` (when TLS is enabled); ignores `pipelining` and `blockingPipeline` (GLIDE manages pipelining).
 - Network retry only applies when `atomic: false` and `retry.attempts != 0`; uses a fixed internal pause bounded by `lookupTimeout` rather than `retry.attempts`/`retry.backoff` counts directly.
 - Re-reads `{fromFile}` passwords on each new client.

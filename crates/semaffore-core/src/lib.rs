@@ -73,9 +73,9 @@ pub use loader::{
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
-    MetaWatch, PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter, Verdict,
-    Waiter, run_after_connections_refreshable, run_bounded, run_check, run_holder_traced,
-    run_meta_watch, run_refreshable,
+    MetaWatch, PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter,
+    TlsFault, Verdict, Waiter, run_after_connections_refreshable, run_bounded, run_check,
+    run_holder_traced, run_meta_watch, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
 pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
