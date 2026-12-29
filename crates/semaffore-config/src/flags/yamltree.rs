@@ -786,11 +786,7 @@ impl Tree {
                 continue;
             }
             let mut merged = Vec::new();
-            for (key, value) in self
-                .mapping(Some(id))
-                .iter()
-                .take_while(|_| reading.pay(0))
-            {
+            for (key, value) in self.mapping(Some(id)).iter().take_while(|_| reading.pay(0)) {
                 if self.scalar_text(*key) == Some(name) {
                     return Some(*value);
                 }

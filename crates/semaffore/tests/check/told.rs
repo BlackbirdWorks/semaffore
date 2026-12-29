@@ -625,8 +625,13 @@ fn a_rule_below_a_refused_name_keeps_its_own_line() {
     write_file(dir.path(), "bootstrap.yaml", text);
     let root = dir.path().to_str().unwrap();
     let ran = run(&[&format!("{root}/bootstrap.yaml")]);
-    let want = "connections.<name on line 4 column 3>.db: invalid value: expected at least 0 (line 7)";
-    assert!(ran.err.lines().any(|line| line.ends_with(want)), "{}", ran.err);
+    let want =
+        "connections.<name on line 4 column 3>.db: invalid value: expected at least 0 (line 7)";
+    assert!(
+        ran.err.lines().any(|line| line.ends_with(want)),
+        "{}",
+        ran.err
+    );
 }
 
 /// A connection with a refused name that holds no files: each line that tells it names the bootstrap file.
@@ -649,7 +654,11 @@ fn every_line_of_a_refused_connection_without_files_names_the_bootstrap_file() {
         .collect();
     let named = format!("(the name is in {root}/bootstrap.yaml)");
     assert_eq!(of_set.len(), 2, "{}", ran.err);
-    assert!(of_set.iter().all(|line| line.ends_with(&named)), "{}", ran.err);
+    assert!(
+        of_set.iter().all(|line| line.ends_with(&named)),
+        "{}",
+        ran.err
+    );
 }
 
 /// Of a refused file whose connections are not listed, one `=` alone says where a name ends: a repeat is told and ends
