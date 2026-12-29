@@ -515,9 +515,6 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
-- A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a
-  name twice; here the first definition stands and the flag set is served, as on semaphore `main` (see [Segments](../userguide/configure-flags/segments.md);
-  semaphore pull request 856, not yet in a release).
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.
