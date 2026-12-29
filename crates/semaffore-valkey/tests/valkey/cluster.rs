@@ -761,6 +761,11 @@ impl Parties {
             to_id,
             standby,
         } = self;
+        if change == Change::Cut {
+            // every connection of clients to the owner ends, the one that scans with them
+            cli_of(from, &["CLIENT", "KILL", "TYPE", "normal"]);
+            return;
+        }
         if change != Change::Failover {
             cli_of(to, &["CLUSTER", "SETSLOT", slot, "IMPORTING", from_id]);
             cli_of(from, &["CLUSTER", "SETSLOT", slot, "MIGRATING", to_id]);
@@ -791,10 +796,13 @@ enum Change {
     Unfinished,
     /// The same, to a node that owns no slot, as one that was just added: it has no client of its own.
     UnfinishedToEmpty,
+    /// The slot stays: the connection that scans is closed, and another one takes its place.
+    Cut,
 }
 
-/// The slot of a set changes server in the middle of its scan, by a failover and by a migration: no set that is read
-/// misses a member (issue #368). Also while a migration has moved the key and has not ended, where the old owner
+/// The slot of a set changes server in the middle of its scan, by a failover and by a migration, or the connection
+/// that scans is closed: no set that is read misses a member (issue #368), and after a failover, a `MOVED` or a closed
+/// connection the scan starts again (issue #410). Also while a migration has moved the key and has not ended, where the old owner
 /// answers `ASK`: the set is read, and the changes before and after the end of the migration are followed. Also where `CLUSTER SLOTS` names no host, so that the cluster client, which follows
 /// redirects, scans.
 #[tokio::test(flavor = "multi_thread")]
@@ -818,6 +826,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         extra,
     } in [
         row("asked", Change::Unfinished, false, ""),
+        row("cut", Change::Cut, false, ""),
         row("asked-empty", Change::UnfinishedToEmpty, false, ""),
         row("failed", Change::Failover, false, ""),
         row("moved", Change::Migration, false, ""),
@@ -877,6 +886,14 @@ async fn a_scan_whose_slot_changes_server_holds_every_member() {
         );
         let missing = all.difference(&read.unwrap()).count();
         assert_eq!(missing, 0, "{tag}");
+        if !unnamed && matches!(change, Change::Failover | Change::Migration | Change::Cut) {
+            // more pages than one read of the set takes: what was read before the change was thrown away
+            let order = std::sync::atomic::Ordering::SeqCst;
+            let first = wire.scans.load(order);
+            assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
+            let pages = wire.scans.load(order).saturating_sub(first);
+            assert!(first > pages, "{tag}: {first} pages, {pages} a read");
+        }
         if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
             parties.follows_to_the_end(&store, &key, all).await;
         }
