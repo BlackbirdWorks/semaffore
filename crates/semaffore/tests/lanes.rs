@@ -7479,10 +7479,17 @@ fn block_with_segments() -> DefaultSet {
     block
 }
 
-/// A restored `flags` block that the start bound cut keeps its copy over a later read that is abandoned and one that
-/// lists nothing.
+/// A `flags` block that the start bound cut stays as the cut left it over a later read that is abandoned and one that
+/// lists nothing: with a restored copy it stays served, without one it stays cut.
+#[rstest]
+#[case::a_restored_copy_stays_served(true, Some(1), 1)]
+#[case::without_a_cache_directory_it_stays_cut(false, None, 0)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restored_block_stays_over_an_abandoned_read_and_one_that_lists_nothing() {
+async fn a_block_cut_at_the_start_bound_stays_over_an_abandoned_read_and_one_that_lists_nothing(
+    #[case] restored: bool,
+    #[case] served: Option<usize>,
+    #[case] flag_sets: usize,
+) {
     let (a, cache) = restored_block_of(block_with_segments).await;
     a.gated.store(true, Ordering::SeqCst);
     // the place answers that it holds nothing, which no later pass is given again without asking
@@ -7492,7 +7499,7 @@ async fn a_restored_block_stays_over_an_abandoned_read_and_one_that_lists_nothin
     let rig = Rig::start_from(
         &[Arc::clone(&a)],
         &[],
-        Some(Box::new(cache)),
+        restored.then(|| -> Box<dyn SnapshotCache> { Box::new(cache) }),
         Some(block_with_segments()),
     );
     rig.status.bootstrapped();
@@ -7505,15 +7512,20 @@ async fn a_restored_block_stays_over_an_abandoned_read_and_one_that_lists_nothin
     a.parked().await;
     rig.bound.tick();
     rig.passes(2).await;
-    assert_eq!(rig.serves("default"), Some(1), "abandoned");
+    assert_eq!(rig.serves("default"), served, "abandoned");
 
     a.fail.store(true, Ordering::SeqCst);
     rig.schedule.tick();
     rig.passes(3).await;
-    assert_eq!(rig.serves("default"), Some(1), "a read that listed nothing");
+    assert_eq!(rig.serves("default"), served, "a read that listed nothing");
     assert_eq!(
-        info_of_the_sources(&rig).get("flagSets"),
-        Some(&1.into()),
+        info_of_the_sources(&rig),
+        serde_json::json!({
+            "restoredUnconfirmed": null,
+            "invalid": ["flags: the store cannot list a prefix now (error)"],
+            "invalidCount": 1,
+            "flagSets": flag_sets,
+        }),
         "/info"
     );
     rig.stopped().await;
