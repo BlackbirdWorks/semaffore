@@ -1,0 +1,25 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      spare: 5
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - {connection: spare, key: flags/a.yaml}
+args:
+  - "$ROOT/bootstrap.yaml"
+  - "--connection-folder"
+  - "control=$ROOT"
+told:
+  - "connection \"spare\""
+untold:
+  - "<name on line"

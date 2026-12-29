@@ -1,0 +1,12 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 2030-01-01, b: x}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: flags/a.yaml: f.variations.a: invalid-value at line 2'

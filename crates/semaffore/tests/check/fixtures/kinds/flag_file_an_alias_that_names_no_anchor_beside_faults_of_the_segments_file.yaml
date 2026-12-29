@@ -1,0 +1,22 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: $MARKER}
+      defaultRule: *none
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: B, members: [$MARKER]}
+      - {name: c, connection: nowhere}
+code: 1
+lines:
+- 'error: flags/a.yaml: line 3: variations: an alias names no anchor (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 5: segments[1].connection: the connection cannot serve this definition'

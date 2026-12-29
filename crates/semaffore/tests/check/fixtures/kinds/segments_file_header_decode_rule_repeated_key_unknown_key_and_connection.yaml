@@ -1,0 +1,30 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  segs.yaml: |
+    apiVersion: semaphore/v9
+    kind: Segments
+    segments:
+      - {name: B, memberz: $MARKER, members: [$MARKER]}
+      - {name: c, members: $MARKER}
+      - name: ghost
+        connection: nowhere
+        connection: $MARKER
+      - {members: [$MARKER]}
+code: 1
+lines:
+- 'error: segs.yaml: line 1: apiVersion: unsupported apiVersion (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 7: segments[2].connection: the connection cannot serve this definition'
+- 'error: segs.yaml: line 9: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
+- 'error: segs.yaml: segments[1].members: decode error at line 5 (named by flagsets/a.yaml)'
+- 'error: segs.yaml: segments[2].connection: the key is written twice at line 8 (named by flagsets/a.yaml)'
+- 'warning: segs.yaml: unknown key segments[0].<name on line 4 column 15> is ignored'

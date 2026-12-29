@@ -190,6 +190,52 @@ impl Spread {
     }
 }
 
+/// Why a TLS handshake failed, as far as the TLS library says. It holds nothing of the certificate.
+///
+/// ```
+/// use semaffore_core::{Class, TlsFault};
+///
+/// let class = Class::Tls(TlsFault::CaAsServer);
+/// assert_eq!(class.word(), "tls");
+/// assert!(class.cause().ends_with("basicConstraints=critical,CA:FALSE"));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsFault {
+    /// No trusted authority signed the server certificate.
+    UnknownIssuer,
+    /// The certificate does not name the host that was dialled.
+    NameMismatch,
+    /// The certificate is expired or not valid yet.
+    Expired,
+    /// The server certificate carries the CA mark (`basicConstraints` `CA:TRUE`). The TLS library of the relay
+    /// refuses it, whether the certificate is self-signed or signed by a CA.
+    CaAsServer,
+    /// Any other failed handshake.
+    Other,
+}
+
+impl TlsFault {
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::UnknownIssuer => {
+                "the TLS handshake failed: unknown issuer: give the CA that signed the server certificate in tls.caBundleFile"
+            }
+            Self::NameMismatch => {
+                "the TLS handshake failed: name mismatch: the server certificate does not name the host of the address"
+            }
+            Self::Expired => {
+                "the TLS handshake failed: the server certificate is expired or not valid yet: renew it and check the clock of the relay"
+            }
+            Self::CaAsServer => {
+                "the TLS handshake failed: the server certificate is marked as a CA, which is refused for a server certificate, whether self-signed or signed by a CA: make it with basicConstraints=critical,CA:FALSE"
+            }
+            Self::Other => {
+                "the TLS handshake failed: check tls.enable, the CA bundle and the server name"
+            }
+        }
+    }
+}
+
 /// The class of a failed start-up check (semaphore `connectcheck.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -199,8 +245,8 @@ pub enum Class {
     Timeout,
     /// The name does not resolve.
     Dns,
-    /// The TLS handshake failed.
-    Tls,
+    /// The TLS handshake failed, for the reason inside.
+    Tls(TlsFault),
     /// The credentials were refused.
     Auth,
     /// The identity may not run a command of the check.
@@ -224,9 +270,7 @@ impl Class {
                 "no answer within the bound: check the route to the address, the firewall and the connect timeout"
             }
             Self::Dns => "the name does not resolve: check the host name and the DNS of the relay",
-            Self::Tls => {
-                "the TLS handshake failed: check tls.enable, the CA bundle and the server name"
-            }
+            Self::Tls(fault) => fault.cause(),
             Self::Auth => "the credentials were refused: check the user, the password or the key",
             Self::Permission => "the identity may not run the check: check the ACL or the policy",
             Self::Other => "the check failed",
@@ -241,7 +285,7 @@ impl Class {
             Self::Refused => "refused",
             Self::Timeout => "timeout",
             Self::Dns => "dns",
-            Self::Tls => "tls",
+            Self::Tls(_) => "tls",
             Self::Auth => "auth",
             Self::Permission => "permission",
             Self::Other => "other",
@@ -262,7 +306,7 @@ impl Class {
     /// command (the rule of `startup: wait`).
     #[must_use]
     pub const fn cured_by_waiting_gated(self) -> bool {
-        !matches!(self, Self::Auth | Self::Tls | Self::Permission)
+        !matches!(self, Self::Auth | Self::Tls(_) | Self::Permission)
     }
 }
 

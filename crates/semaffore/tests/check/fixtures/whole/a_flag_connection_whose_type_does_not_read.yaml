@@ -1,0 +1,23 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: $MARKER, path: .}
+    flagSets:
+      jitter: 7
+      sources:
+        - {connection: control, prefix: flagsets/}
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+code: 1
+lines:
+- 'warning: bootstrap.yaml: not checked: the files of the folder: not every entry of connections is read; give each flag connection its folder with --connection-folder NAME=FOLDER'
+- 'error: bootstrap.yaml: bootstrap file: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: connections.control.type: invalid value, expected one of `file`, `s3`, `valkey`, `azureBlobStorage`, `bitbucket`, `dynamodb`, `github`, `gitlab`, `googleStorage`, `http`, `kinesis`, `kubernetesConfigMap`, `mongodb`, `postgresql`, `redis`, `redshift`, `sqs` at line 3 column 19'
+- 'warning: bootstrap.yaml: not checked: connections.control: it is not read, so nothing that goes through it is checked'
+- 'warning: bootstrap.yaml: not checked: flagSets.sources[0]: the files it names are not read, for its connection is not read'

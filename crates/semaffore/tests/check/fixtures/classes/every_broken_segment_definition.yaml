@@ -1,0 +1,21 @@
+files:
+  flagsets/a.yaml: |
+    apiKeys: [$MARKER]
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: Beta, members: [u]}
+      - {name: gamma}
+code: 1
+told:
+- 'segments[0].name: not 1 to 64'
+- 'segments[1]: needs a connection'

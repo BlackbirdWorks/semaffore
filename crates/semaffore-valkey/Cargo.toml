@@ -20,6 +20,8 @@ tokio = { workspace = true, features = ["fs", "macros", "time", "sync", "net"] }
 # the relay's own dial, to tell why a connection cannot be made (the versions GLIDE already locks)
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
+# the error type behind a certificate that rustls has no name for (a CA certificate shown by the server)
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 base64.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing.workspace = true

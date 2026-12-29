@@ -1,0 +1,14 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+    g:
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 3: g.variations: no variation available (named by flagsets/a.yaml)'

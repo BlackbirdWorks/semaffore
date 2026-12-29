@@ -90,3 +90,4 @@ hand crates/semaffore-eval/tests/fixtures/engine/*.yaml one flag per file that a
 hand crates/semaffore-eval/tests/fixtures/enrichment/*.yaml one flag per file that a case of the enrichment tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/schedule_stages/*.yaml one flag per file that a case of the schedule stage tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/help.txt the help text of this relay; the flags are those of semaphore, the text is its own
+hand crates/semaffore/tests/check/fixtures/** the files and the expected output of `semaffore check`, written by hand

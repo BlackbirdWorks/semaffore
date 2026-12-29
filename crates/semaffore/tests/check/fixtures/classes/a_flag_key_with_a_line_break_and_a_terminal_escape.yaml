@@ -1,0 +1,11 @@
+files:
+  flagsets/a.yaml: |
+    apiKeys: [$MARKER]
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    "a\nwarning: forged\e[2J":
+      variations: {a: 1}
+code: 1
+told:
+- 'a\nwarning: forged\u{1b}[2J.defaultRule: missing default rule'

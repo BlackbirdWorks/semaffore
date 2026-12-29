@@ -1,0 +1,20 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      cache: {type: valkey, addresses: ["a:1"], password: {fromEnv: PW}, tls: {enable: true}}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    server:
+      listeners:
+        - {name: api, address: ":1031", maxConnections: 5}
+        - ops
+args:
+  - "$ROOT/bootstrap.yaml"
+code: 1
+told: []
+untold:
+  - "valkey password is sent without TLS"
+  - "maxConnections is set on the only listener"

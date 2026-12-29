@@ -1,0 +1,16 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    h:
+      variations: {a: 1, b: x, c: ~}
+      defaultRule: {name: d, percentage: {zz: -1}}
+told:
+- h.variations
+- nil value for variation c
+- negative, not finite or above 100
+- a variation does not exist
+untold:
+- Valid

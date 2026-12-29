@@ -1,0 +1,54 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      a: {type: s3, region: r, bucket: a}
+      b: {type: s3, region: r, bucket: b}
+    flagSets:
+      sources:
+        - {connection: a, prefix: flagsets/}
+        - {connection: b, prefix: flagsets/}
+  "a/flagsets/a.yaml": |
+    apiKeys: [$KEY_A]
+    flags:
+      - key: flags/x.yaml
+    segments:
+      - key: segments/s.yaml
+  "a/flags/x.yaml": |
+    f:
+      variations: {a: 1}
+  "b/flagsets/b.yaml": |
+    apiKeys: [$KEY_B]
+    flags:
+      - key: flags/x.yaml
+    segments:
+      - key: segments/s.yaml
+  "b/flags/x.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+      zzz: 1
+  "a/segments/s.yaml": |
+    apiVersion: semaphore/v1
+    kind: Segments
+    zzz: 1
+    segments:
+      - {name: beta, members: [u]}
+  "b/segments/s.yaml": |
+    apiVersion: semaphore/v1
+    kind: Segments
+    zzz: 1
+    segments:
+      - {name: beta, members: [u]}
+args:
+  - "$ROOT/boot.yaml"
+  - "--connection-folder"
+  - "a=$ROOT/a"
+  - "--connection-folder"
+  - "b=$ROOT/b"
+code: 1
+told:
+  - "error: a/flags/x.yaml: "
+  - "warning: b/flags/x.yaml: unknown key"
+  - "warning: a/segments/s.yaml: unknown key"
+  - "warning: b/segments/s.yaml: unknown key"

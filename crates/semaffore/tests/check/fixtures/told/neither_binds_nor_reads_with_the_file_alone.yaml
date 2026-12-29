@@ -1,0 +1,20 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    server:
+      listeners:
+        - {name: api, address: ":1031"}
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: flags/a.yaml
+args:
+  - "$ROOT/bootstrap.yaml"
+told:
+  - "not checked: server.listeners[0].address: the address is not bound"
+  - "not checked: the flag files: no folder is given"

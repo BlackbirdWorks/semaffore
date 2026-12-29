@@ -1,0 +1,43 @@
+files:
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          defaultRule:
+            percentage: {a: nope}
+    g:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          targeting:
+            - {query: a eq 1, percentage: {a: nope}}
+    h:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          defaultRule:
+            percentage: {a: nope}
+          targeting:
+            - {query: a eq 1, percentage: {}}
+    i:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+      scheduledRollout:
+        - date: 2030-01-01T00:00:00Z
+          targeting:
+            - 7
+            - {query: a eq 1, percentage: {a: 0, b: nope}}
+            - {query: a eq 1, percentage: {a: 0}}
+counts:
+  "f.scheduledRollout[0]: invalid percentages": 0
+  "g.scheduledRollout[0]: invalid percentages": 0
+  "h.scheduledRollout[0]: invalid percentages": 1
+  "i.scheduledRollout[0]: invalid percentages": 1

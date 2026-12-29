@@ -1,0 +1,20 @@
+files:
+  flagsets/a.yaml: |
+    name: same
+    public: true
+  flagsets/b.yaml: |
+    name: same
+    public: true
+    flags:
+      - key: bad.yaml
+      - key: none.yaml
+  bad.yaml: |
+    f:
+      variations: {a: 1}
+code: 1
+lines:
+- 'error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)'
+- 'error: control/flagsets/a.yaml: flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source'
+- 'error: control/flagsets/a.yaml: flags: needs at least one source'
+- 'error: control/flagsets/b.yaml: line 1: name: the flag set name "same" is claimed by control/flagsets/a.yaml, which comes first by its object key'
+- 'error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)'

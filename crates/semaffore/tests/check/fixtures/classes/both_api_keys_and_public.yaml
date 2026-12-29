@@ -1,0 +1,13 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    apiKeys: [$MARKER]
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: control/flagsets/a.yaml: public: true cannot be combined with apiKeys'
