@@ -1,9 +1,10 @@
-//! The relay as a process: its variables and its one argument, and the signals it handles. Each row starts the real
+//! The relay as a process: its variables and its flags, and the signals it handles. Each row starts the real
 //! binary on a free port and waits for what it asserts by polling, with a bound.
 
 #![cfg(test)]
 
 use base64::Engine as _;
+use rstest::rstest;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -1506,6 +1507,7 @@ struct Row {
     plain: bool,
     /// Text that must not be in the log.
     absent: &'static str,
+    args: Vec<&'static str>,
 }
 
 fn row(name: &'static str, port: u16) -> Row {
@@ -1516,6 +1518,7 @@ fn row(name: &'static str, port: u16) -> Row {
         want_log: "",
         plain: false,
         absent: "",
+        args: Vec::new(),
     }
 }
 
@@ -1527,7 +1530,7 @@ fn run_rows(rows: Vec<Row>) {
         let config = site.config().display().to_string();
         let mut env: Vec<(&str, &str)> = vec![("SEMAPHORE_CONFIG", config.as_str())];
         env.extend(row.env.iter().map(|(k, v)| (*k, v.as_str())));
-        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        let mut relay = Relay::start(site.dir.path(), &row.args, &env);
         assert!(
             ready(&mut relay, row.port),
             "{}: {}",
@@ -1778,75 +1781,225 @@ fn a_sighup_reads_the_file_with_the_variables_of_the_start() {
     );
 }
 
+/// `@file` stands for the bootstrap file and `@missing` for a path with no file.
+#[rstest]
+#[case::config_with_an_equals_sign(&["--config=@file"], None)]
+#[case::config_as_two_arguments(&["--config", "@file"], None)]
+#[case::the_variable(&[], Some("@file"))]
+#[case::the_flag_wins_over_the_variable(&["--config=@file"], Some("@missing"))]
+#[case::an_empty_flag_leaves_the_variable(&["--config="], Some("@file"))]
+#[case::given_twice_the_last_one_counts(&["--config=@missing", "--config", "@file"], None)]
+#[case::between_version_false_and_the_end_of_the_flags(
+    &["--version=false", "--config=@file", "--"],
+    None
+)]
+fn the_relay_starts_from_the_config_flag_or_the_variable(
+    #[case] args: &[&str],
+    #[case] variable: Option<&str>,
+) {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let file = site.config().display().to_string();
+    let missing = site.dir.path().join("none.yaml").display().to_string();
+    let fill = |text: &str| text.replace("@file", &file).replace("@missing", &missing);
+    let args: Vec<String> = args.iter().map(|arg| fill(arg)).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let variable = variable.map(fill);
+    let env: Vec<(&str, &str)> = variable
+        .iter()
+        .map(|path| ("SEMAPHORE_CONFIG", path.as_str()))
+        .collect();
+    let mut relay = Relay::start(site.dir.path(), &args, &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+}
+
+/// The file names one address, the variables (when `variables`) a second one and the flags a third: the relay serves
+/// on the ones of the flags.
+#[rstest]
+#[case::over_the_file(false)]
+#[case::over_the_variables_and_the_file(true)]
+fn the_listen_flags_move_the_listeners(#[case] variables: bool) {
+    let (file, api, ops) = (free_port(), free_port(), free_port());
+    let (variable_api, variable_ops) = (free_port(), free_port());
+    let site = Site::new(file, "");
+    let config = format!("--config={}", site.config().display());
+    let listen = format!("127.0.0.1:{api}");
+    let ops_listen = format!("--ops-listen=127.0.0.1:{ops}");
+    let variable_listen = format!("127.0.0.1:{variable_api}");
+    let variable_ops_listen = format!("127.0.0.1:{variable_ops}");
+    let env = if variables {
+        vec![
+            ("SEMAPHORE_LISTEN", variable_listen.as_str()),
+            ("SEMAPHORE_OPS_LISTEN", variable_ops_listen.as_str()),
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[&config, "--listen", &listen, &ops_listen],
+        &env,
+    );
+    assert!(ready(&mut relay, ops), "{}", relay.output());
+    for port in [api, ops] {
+        let want = format!("\"address\":\"127.0.0.1:{port}\"");
+        assert!(relay.has_logged(&want), "{want} in {}", relay.output());
+    }
+    assert!(
+        until(|| status(api, "/livez").is_some()),
+        "{}",
+        relay.output()
+    );
+    // the flags are applied again when the file is read again
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("nothing that needs a restart changed"),
+        "{}",
+        relay.output()
+    );
+}
+
+/// The row of [`the_log_and_cache_flags_are_applied`] that `port` serves.
+fn flag_row(args: &[&'static str], port: u16) -> Row {
+    Row {
+        args: args.to_vec(),
+        ..row("flags", port)
+    }
+}
+
+#[rstest]
+#[case::log_format(&["--log-format=text"], &[], "listening", "", true)]
+#[case::log_level(&["--log-level", "error"], &[], "", "listening", false)]
+#[case::log_flags_over_the_variables(
+    &["--log-level=info", "--log-format=json"],
+    &[("SEMAPHORE_LOG_LEVEL", "error"), ("SEMAPHORE_LOG_FORMAT", "text")],
+    "\"message\":\"listening\"",
+    "",
+    false
+)]
+// not a directory, so the refusal shows that the flag reached the cache directory
+#[case::cache_dir(&["--cache-dir=/dev/null"], &[], "cache directory refused", "", false)]
+#[case::an_empty_cache_dir_turns_the_variable_off(
+    &["--cache-dir="],
+    &[("SEMAPHORE_CACHE_DIR", "/dev/null")],
+    "",
+    "cache directory refused",
+    false
+)]
+fn the_log_and_cache_flags_are_applied(
+    #[case] args: &[&'static str],
+    #[case] env: &[(&'static str, &str)],
+    #[case] want_log: &'static str,
+    #[case] absent: &'static str,
+    #[case] plain: bool,
+) {
+    run_rows(vec![Row {
+        env: env
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()))
+            .collect(),
+        want_log,
+        absent,
+        plain,
+        ..flag_row(args, free_port())
+    }]);
+}
+
 #[test]
-fn the_one_argument_is_version() {
-    struct Case {
-        name: &'static str,
-        args: &'static [&'static str],
-        code: i32,
-        out: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "--version",
-            args: &["--version"],
-            code: 0,
-            out: "semaffore ",
-        },
-        Case {
-            name: "another flag",
-            args: &["--config", "x.yaml"],
-            code: 2,
-            out: "no arguments are taken",
-        },
-        Case {
-            name: "version with more",
-            args: &["--version", "--help"],
-            code: 2,
-            out: "no arguments are taken",
-        },
-        Case {
-            name: "version with a value",
-            args: &["--version=1"],
-            code: 2,
-            out: "no arguments are taken",
-        },
-        Case {
-            name: "an empty argument",
-            args: &[""],
-            code: 2,
-            out: "no arguments are taken",
-        },
-        Case {
-            name: "-v",
-            args: &["-v"],
-            code: 2,
-            out: "no arguments are taken",
-        },
-        Case {
-            name: "no bootstrap file",
-            args: &[],
-            code: 1,
-            out: "no bootstrap file given: set SEMAPHORE_CONFIG",
-        },
+fn the_cache_dir_flag_wins_over_the_variable() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let (flag, variable) = (
+        site.dir.path().join("flag"),
+        site.dir.path().join("variable"),
+    );
+    let args = [
+        format!("--config={}", site.config().display()),
+        format!("--cache-dir={}", flag.display()),
     ];
-    for case in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut relay = Relay::start(dir.path(), case.args, &[]);
-        assert_eq!(
-            relay.code(),
-            Some(case.code),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        assert!(
-            relay.output().contains(case.out),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-    }
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[&args[0], &args[1]],
+        &[("SEMAPHORE_CACHE_DIR", variable.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    assert!(until(|| dir_holds(&flag, "")), "{}", relay.output());
+    assert!(!variable.exists(), "{}", relay.output());
+}
+
+#[rstest]
+#[case::log_level("--log-level=loud", "set by flag --log-level")]
+#[case::log_format("--log-format=xml", "set by flag --log-format")]
+#[case::listen("--listen=nowhere", "set by flag --listen")]
+#[case::ops_listen("--ops-listen=nowhere", "set by flag --ops-listen")]
+fn a_bad_flag_value_is_refused_with_its_source(#[case] arg: &str, #[case] want: &str) {
+    let site = Site::new(free_port(), "");
+    let config = format!("--config={}", site.config().display());
+    let mut relay = Relay::start(site.dir.path(), &[&config, arg], &[]);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert!(relay.output().contains(want), "{}", relay.output());
+}
+
+#[rstest]
+#[case::unknown_flag(&["--nope"], "unknown flag --nope")]
+#[case::unknown_flag_after_help(&["--help", "--nope=x"], "unknown flag --nope")]
+#[case::missing_value(
+    &["--config"],
+    "--config: invalid command line: --config=FILE needs a value"
+)]
+#[case::positional(&["serve"], "unexpected argument")]
+#[case::an_empty_argument(&[""], "unexpected argument")]
+#[case::version_with_a_value_that_is_no_bool(
+    &["--version=maybe"],
+    "--version: bool value must be true, 1, yes, false, 0 or no"
+)]
+fn a_command_line_that_does_not_parse_is_refused(#[case] args: &[&str], #[case] want: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(dir.path(), args, &[]);
+    assert_eq!(relay.code(), Some(2), "{}", relay.output());
+    let usage = include_str!("fixtures/help.txt");
+    assert_eq!(
+        relay.output(),
+        format!("semaffore: invalid command line: {want}\n\n{usage}")
+    );
+}
+
+#[rstest]
+#[case::long_help(&["--help"])]
+#[case::short_help(&["-h"])]
+#[case::help_wins_over_version(&["--help", "--version"])]
+#[case::help_wins_over_a_config(&["--version", "--config=x.yaml", "-h"])]
+fn help_prints_the_flags(#[case] args: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(dir.path(), args, &[]);
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert_eq!(relay.output(), include_str!("fixtures/help.txt"));
+}
+
+/// The release check reads this line, so it is held byte for byte.
+#[rstest]
+#[case::long_version(&["--version"])]
+#[case::short_version(&["-v"])]
+#[case::version_after_a_config(&["--config=x.yaml", "--version"])]
+fn version_prints_the_version(#[case] args: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(dir.path(), args, &[]);
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert_eq!(
+        relay.output(),
+        format!("semaffore {}\n", semaffore_http::VERSION)
+    );
+}
+
+#[test]
+fn a_start_with_no_bootstrap_file_names_both_ways_to_give_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(dir.path(), &[], &[]);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert_eq!(
+        relay.output(),
+        "semaffore: no bootstrap file given: use --config or SEMAPHORE_CONFIG\n"
+    );
 }
 
 /// A server that takes every connection and never answers: a call into it is held open. The row reads how many

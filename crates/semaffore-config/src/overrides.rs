@@ -1,5 +1,5 @@
-//! The `SEMAPHORE_*` variables that override the bootstrap file (semaphore
-//! `bootstrap.Overrides` and `applyOverrides`).
+//! The values that override the bootstrap file, from the `SEMAPHORE_*` variables or the command line flags
+//! (semaphore `bootstrap.Overrides` and `applyOverrides`).
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -8,7 +8,7 @@ use crate::bootstrap::{Bootstrap, Listener, LogFormat, LogLevel, Logging, Role, 
 use crate::error::ConfigError;
 use crate::scalar::{DelayOrZero, Duration};
 
-/// One value from the environment, with the text that names where it came from, for the error of a
+/// One value from the environment or the command line, with the text that names where it came from, for the error of a
 /// bad value (`environment variable SEMAPHORE_LISTEN`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -30,7 +30,7 @@ impl Given {
     }
 }
 
-/// What the environment says: the values that win over the bootstrap file, each with where it came from.
+/// What the environment and the command line say: the values that win over the bootstrap file, each with where it came from.
 ///
 /// ```
 /// use semaffore_config::{Bootstrap, Given, Overrides};
