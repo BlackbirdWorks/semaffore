@@ -155,6 +155,8 @@ async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default(
     *lock(&files.default_keys) = keys(reverted);
     let found = look(&files, &cache, "d/g.yaml").await;
     assert_eq!(found.served, ["a:1", "default:1"], "reverted");
+    let public = found.registry.load().public().is_some();
+    assert_eq!(public, reverted.is_empty(), "reverted: public");
 }
 
 /// New content that is too large for the cache directory cannot replace the copy: a copy that holds a removed key

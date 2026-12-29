@@ -133,7 +133,7 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
     // the first save fails, so a later one has to write the copy
     cache.1.send_replace(1);
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-    let (loader, _) = loader(&files, &cache, "", &registry, &status);
+    let (loader, places) = loader(&files, &cache, "", &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
@@ -148,6 +148,16 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
         None,
         None,
     ));
+    // every place has been looked at before the stop, so the last save holds every flag set
+    let places = u64::try_from(places).unwrap_or_default();
+    let mut seen = status.subscribe();
+    let looked = tokio::time::timeout(
+        test_timeout(),
+        seen.wait_for(|passes| *passes >= places && status.flag_sources_read()),
+    )
+    .await
+    .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "not every place was looked at");
     let mut failing = cache.1.subscribe();
     let failed = tokio::time::timeout(test_timeout(), failing.wait_for(|left| *left == 0))
         .await
