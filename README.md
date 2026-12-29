@@ -36,7 +36,8 @@ Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore).** **A Rust S
   [Differences from Semaphore](https://semaffore.blackbirdworks.dev/reference/differences-from-semaphore)).
 - **Check before you ship**: `semaffore check` finds mistakes in your files without connecting to any store.
 - **Audiences**: list user IDs in a file, or keep large and fast-changing lists in Valkey.
-- **Separate teams**: each flag set has its own API keys, or is explicitly public. Secrets come from environment
+- **Separate teams**: each flag set in `flagSets` has its own API keys, or is explicitly public; `flags.apiKeys`
+  restricts the bootstrap `flags`, which need no key without it. Secrets come from environment
   variables or files.
 - **Keeps going**: an optional disk copy of the flags (`cacheDir`) helps the relay start when the store is down, and a
   Valkey password read from a file can be changed without a restart.

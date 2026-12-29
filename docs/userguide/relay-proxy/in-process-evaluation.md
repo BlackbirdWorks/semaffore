@@ -12,7 +12,7 @@ A flag is served **switched off** (with the reason in its `semaphore_in_process_
 
 - it uses a `lookup` segment,
 - it uses a `snapshot` segment that has an `onError` other than `notMember`, normalizes IDs (`trimLower`), is not loaded yet, or contains an ID longer than `segments.resolver.maxIdBytes`,
-- a member of a static or `snapshot` segment is empty, looks like a number (such as `"42"`), or contains a quote, a backslash, an invisible character (such as a tab, a line break or a zero-width space) or a broken character (shown as `�`),
+- a member of a static or `snapshot` segment looks like a number (such as `"42"`), or contains a quote, a backslash, an invisible character (such as a tab, a line break or a zero-width space) or a broken character (shown as `�`),
 - a segment is used through a nested attribute (such as `user.id in segment("s")`),
 - a segment is used in a JSON Logic rule,
 - it uses segments inside a `public: true` flag set (segment members are never sent to keyless callers),

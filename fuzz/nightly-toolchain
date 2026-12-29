@@ -1,4 +1,4 @@
-# The nightly of every fuzz job and fuzz task, pinned so that a fuzz build is the same today and tomorrow.
+# The nightly of every fuzz, sanitizer and Miri job and fuzz task, pinned so that a build is the same today and tomorrow.
 # rustc of 2026-12-28 (nightly-2026-12-29) no longer compiles asn1-rs 0.7.2, which a floating `nightly` picked up.
 # It moves only on purpose: change the date here after `cargo fuzz build` passes with the new one.
 nightly-2026-12-28
