@@ -553,8 +553,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
 - A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to an eighth of
-  `startTimeout` (10 s at most), each with jitter. semaphore waits twice the polling interval or more, so with the
-  defaults one failed first read ends its process (semaphore issue 859). These tries do not lengthen the wait after the
+  `startTimeout` (10 s at most), each with jitter. semaphore v1.16.0 waits twice the polling interval or more, so with the
+  defaults one failed first read ends its process (semaphore issue 859; semaphore `main` now tries again too, doubling
+  from 1 s to 30 s and at most half of the time left). These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
   read: the copy is served and the next pass comes at the usual wait. So does a `flags` block of which only refused
   files (denied, too large, invalid) are left out.
@@ -641,6 +642,17 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered
   503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
   the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
+
+## Following semaphore `main`
+
+The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
+next release (semaphore 871 and 873). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
+
+- `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that were not read since.
+  Absent when zero.
+- The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
+  polling interval).
+- With `flagSets.jitter: 0` the backoff after a failed pass is exact too.
 
 ## Limits of a targeting rule
 
