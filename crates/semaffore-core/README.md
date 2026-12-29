@@ -70,7 +70,7 @@ flowchart TB
   - `rulefail.rs`: `Mutex` enforcing the 5/s global rule-failure log budget.
 - **Loader resilience & safety**:
   - Per-file slow-read bound is `pollInterval` clamped to 5s–30s (max 8 concurrent slow reads; 1 GiB ahead buffer without aborting the pass).
-  - Unread sources retry fast during startup (1s doubling up to `startTimeout / 8`, max 10s, jittered).
+  - Unread sources retry fast during startup (1s doubling up to 30s and at most half of what is left of `startTimeout`, not under 1s, jittered; counted from the start of the relay).
   - Never-served flag sets wait until every referenced file finishes its first read (or pass timeout: max 5 min / 5 poll intervals); already-served flag sets keep advancing.
   - `SIGHUP` guards ensure newly added API keys never observe content loaded under previous `sources`/`segments`, and removing all API keys from `flags` drops the keyed set immediately.
 - **Shared segments & answer-cache sizing**:
