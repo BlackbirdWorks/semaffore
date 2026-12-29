@@ -12,7 +12,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
 use semaffore_rules::SegmentStatus;
-use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, lookup_spec, wait_until};
 
 fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnError) -> LookupSpec {
     LookupSpec {
@@ -38,6 +38,11 @@ async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
         name,
         Some(&serde_json::Value::String(id.to_owned())),
     )
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let met = wait_until(Duration::from_millis(1), async || done()).await;
+    assert!(met, "{what}");
 }
 
 fn populated() -> Arc<MemoryStore> {
@@ -394,11 +399,13 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed(
 }
 
 /// A snapshot read that does not end is given up after the minute of the whole refresh (semaphore
-/// `DefaultPullTimeout`): the read fails and the last complete set stays. The clock is paused: it jumps to the bound.
-#[tokio::test(start_paused = true)]
+/// `DefaultPullTimeout`): the read fails and the last complete set stays. The bound is waited on the injected waiter.
+#[tokio::test]
 async fn a_snapshot_read_that_never_ends_fails_at_the_refresh_bound() {
     let store = populated();
     let (mut segments, _) = rig(&store);
+    let waiter = Arc::new(ManualWaiter::new());
+    segments.set_waiter(Arc::<ManualWaiter>::clone(&waiter));
     segments.add_snapshot(
         "snap",
         SnapshotSpec {
@@ -417,15 +424,18 @@ async fn a_snapshot_read_that_never_ends_fails_at_the_refresh_bound() {
     store.put_set("semaphore:segment:{s}", &["bob"]);
     store.put_version("ver", "2");
     store.hang();
-    let started = tokio::time::Instant::now();
+    let before = waiter.waits();
     let pass = watch_pass(&segments, "v", semaffore_core::Due::ALL, None);
-    let unread = tokio::time::timeout(Duration::from_secs(600), pass).await;
+    let (unread, ()) = tokio::join!(pass, async {
+        until("the read is bounded", || waiter.waits() > before).await;
+        waiter.tick();
+    });
     assert_eq!(
         (
             unread,
-            started.elapsed(),
+            waiter.delays().last().copied(),
             ask(&segments, "snap", "alice").await
         ),
-        (Ok(1), Duration::from_secs(60), Member)
+        (1, Some(Duration::from_secs(60)), Member)
     );
 }

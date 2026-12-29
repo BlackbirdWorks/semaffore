@@ -358,17 +358,21 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
 }
 
 /// A read of a held set that does not end is given up after the minute of the whole refresh (semaphore
-/// `DefaultPullTimeout`), as a failed read. The clock is paused: it jumps to the bound.
-#[tokio::test(start_paused = true)]
+/// `DefaultPullTimeout`), as a failed read. The bound is waited on the injected waiter.
+#[tokio::test]
 async fn a_read_of_a_held_set_that_never_ends_fails_at_the_refresh_bound() {
     let store = store_of(&["alice"]);
-    let (segments, _clock) = segments_on(DEFAULT, &store);
+    let (mut segments, _clock) = segments_on(DEFAULT, &store);
+    let waiter = Arc::new(ManualWaiter::new());
+    segments.set_waiter(Arc::<ManualWaiter>::clone(&waiter));
     store.hang();
-    let started = tokio::time::Instant::now();
-    let read = tokio::time::timeout(Duration::from_secs(600), refresh_held(&segments, None));
+    let (unread, ()) = tokio::join!(refresh_held(&segments, None), async {
+        until("the read is bounded", || waiter.waits() > 0).await;
+        waiter.tick();
+    });
     assert_eq!(
-        (read.await, started.elapsed(), ask(&segments, "alice").await),
-        (Ok(1), Duration::from_secs(60), Member)
+        (unread, waiter.delays(), ask(&segments, "alice").await),
+        (1, vec![Duration::from_secs(60)], Member)
     );
 }
 

@@ -3,8 +3,8 @@
 use crate::{META_DEFS, Rotation, Server, announce, connect, seg, segments, state, tls_server};
 use rstest::rstest;
 use semaffore_core::{
-    Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, SystemTicker, Trace,
-    default_key,
+    Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, StoreError,
+    SystemTicker, Trace, default_key,
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
@@ -798,18 +798,25 @@ fn held_big() -> ProbeSegment {
 }
 
 /// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
-/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`.
+/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`. A read of a
+/// whole set also needs one of `CLIENT ID` and `INFO`: with neither the check passes and the read is refused.
 #[rstest]
-#[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember"], probed_snapshot(), true)]
-#[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), false)]
-#[case::lookup_held("lookup-held", &["+smismember", "+sscan", "+scard"], held_big(), true)]
+#[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember", "+client|id"], probed_snapshot(), Some(Ok(())))]
+#[case::snapshot_unnamed(
+    "snapshot-unnamed",
+    &["+sscan", "+get", "+smismember"],
+    probed_snapshot(),
+    Some(Err(StoreError::Unproven))
+)]
+#[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), None)]
+#[case::lookup_held("lookup-held", &["+smismember", "+sscan", "+scard", "+info"], held_big(), Some(Ok(())))]
 #[tokio::test]
 async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
     #[case] user: &str,
     #[case] grants: &[&str],
     #[case] segment: ProbeSegment,
-    // the user may also read the set whole
-    #[case] reads: bool,
+    // what a read of the whole set gives, for the users that may scan it
+    #[case] read: Option<Result<(), StoreError>>,
 ) {
     let server = Server::start("probe-users").await;
     server.cli(&["SADD", "k:snap", "alice"]);
@@ -831,8 +838,8 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
         .await;
     store.declare(&ProbePlan::of(std::slice::from_ref(&segment)));
     assert_eq!(store.probe().await, Check::Passed);
-    if reads {
-        let read = store.members(&segment.key).await.unwrap().unwrap();
-        assert!(read.contains("alice"));
+    if let Some(want) = read {
+        let got = store.members(&segment.key).await;
+        assert_eq!(got.map(|set| assert!(set.unwrap().contains("alice"))), want);
     }
 }

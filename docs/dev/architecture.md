@@ -648,14 +648,16 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
 next release (semaphore 871, 873, 875 and 877). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
 
-- `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that were not read since.
+- `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that no later read has answered, with content or with an error (as by semaphore).
   Absent when zero.
 - The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
   polling interval).
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
 - One read of a whole segment set has one minute, however many pages it takes.
-- A Valkey connection is dialled once something uses it, or at once with `startup: wait`. One that only an exporter
-  uses has no segments check. `startup: skip` written is the same as no setting: the check asks for the commands too.
+- A Valkey connection of segments is dialled once something uses it, or at once with `startup: wait`. The client of a
+  `valkey` exporter is dialled at start (semaphore dials that connection at start too, for the exporter's start check;
+  its flush client dials at the first flush). A connection that only an exporter uses has no segments check.
+  `startup: skip` written is the same as no setting: the check asks for the commands too.
 
 Deliberate differences from semaphore `main`:
 

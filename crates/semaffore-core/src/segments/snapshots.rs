@@ -8,10 +8,10 @@ use super::Segments;
 use super::SettingMismatch;
 use super::SnapshotSegment;
 use super::SnapshotVersion;
-use super::Store;
 use super::StoreError;
 use super::bump;
 use super::lock;
+use crate::Waiter;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use std::collections::HashSet;
@@ -226,7 +226,7 @@ impl Segments {
             return Err(StoreError::Unavailable);
         };
         let format = snap.format_changes.load(Ordering::Acquire);
-        let read = members_within(store.as_ref(), &snap.spec.key).await;
+        let read = whole_read(self.waiter.as_ref(), store.members(&snap.spec.key)).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
         match &read {
@@ -291,9 +291,7 @@ impl Segments {
         &self,
         seg: &LookupSegment,
     ) -> Result<Option<HashSet<String>>, StoreError> {
-        tokio::time::timeout(WHOLE_READ_TIMEOUT, self.count_and_read(seg))
-            .await
-            .unwrap_or(Err(StoreError::Timeout))
+        whole_read(self.waiter.as_ref(), self.count_and_read(seg)).await
     }
 
     /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
@@ -334,11 +332,15 @@ impl Segments {
 /// `DefaultPullTimeout`): each page has its own bound, the number of pages has none that ends soon.
 const WHOLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-async fn members_within(
-    store: &dyn Store,
-    key: &str,
-) -> Result<Option<HashSet<String>>, StoreError> {
-    tokio::time::timeout(WHOLE_READ_TIMEOUT, store.members(key))
-        .await
-        .unwrap_or(Err(StoreError::Timeout))
+/// `read` within [`WHOLE_READ_TIMEOUT`], on the injected clock. The wait is asked for only by a read that does not
+/// answer at once.
+async fn whole_read<T>(
+    waiter: &dyn Waiter,
+    read: impl Future<Output = Result<T, StoreError>>,
+) -> Result<T, StoreError> {
+    tokio::select! {
+        biased;
+        read = read => read,
+        () = async { waiter.wait(WHOLE_READ_TIMEOUT).await } => Err(StoreError::Timeout),
+    }
 }

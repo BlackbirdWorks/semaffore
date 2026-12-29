@@ -1,5 +1,6 @@
 //! The loader and the poll loop.
 
+use rstest::rstest;
 use semaffore_testhelpers::FailingSource;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -528,19 +529,26 @@ fn the_delay_has_interval_jitter_and_backoff() {
         let got = settings.delay(failures, unit).as_millis();
         assert_eq!(got, millis, "{name}");
     }
-    // semaphore: with `jitter: 0` every wait is exact, the backoff after a failed pass too
-    let exact = PollSettings {
-        jitter: 0.0,
-        ..settings
-    };
-    for (failures, millis) in [(0, 60_000), (1, 120_000), (2, 240_000), (3, 300_000)] {
-        assert_eq!(exact.delay(failures, 0.0).as_millis(), millis, "{failures}");
-    }
     let defaults = PollSettings::from_bootstrap(None);
     assert_eq!(
         (defaults.interval, defaults.jitter),
         (Duration::from_secs(60), 0.1)
     );
+}
+
+/// semaphore: with `jitter: 0` every wait is exact, the backoff after a failed pass too.
+#[rstest]
+#[case::no_failure(0, 60_000)]
+#[case::first_failure(1, 120_000)]
+#[case::second_failure(2, 240_000)]
+#[case::capped(3, 300_000)]
+fn with_no_jitter_the_delay_is_exact(#[case] failures: u32, #[case] millis: u128) {
+    let exact = PollSettings {
+        interval: Duration::from_secs(60),
+        jitter: 0.0,
+        backoff_max: Duration::from_secs(300),
+    };
+    assert_eq!(exact.delay(failures, 0.0).as_millis(), millis);
 }
 
 /// A waiter that the test drives: each tick releases one wait.

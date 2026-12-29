@@ -7968,7 +7968,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
 }
 
 /// semaphore `Stats.SlowObjects`: a read that the start gave up and that then ends in a failure is no longer counted
-/// once the object is read again.
+/// once a later read of the object answers, also with an error (semaphore `noteRead`).
 #[tokio::test]
 async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     let a = Double::new(SET, ONE);
@@ -7997,6 +7997,7 @@ async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     a.slow_gate.add_permits(1);
     rig.tick_until("the late read and the next one fail", || {
         a.failed_reads.load(Ordering::SeqCst) >= 2
+            && slow_objects_of_info(&rig) == serde_json::Value::Null
     })
     .await;
     *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;

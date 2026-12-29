@@ -22,7 +22,7 @@ mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
 
-use crate::{ContentDigest, poll, trace::SharedTracer};
+use crate::{ContentDigest, TimerWaiter, Waiter, poll, trace::SharedTracer};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::ShardedLru;
@@ -553,6 +553,8 @@ pub struct Segments {
     hold_failing: Mutex<HashSet<String>>,
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
+    /// Ends a read of a whole set at its bound.
+    waiter: Arc<dyn Waiter>,
     stats: Stats,
     /// The key of the hashes by which the in-process providers' answers tell the same members again.
     pub(crate) identity: RandomState,
@@ -854,6 +856,7 @@ impl Segments {
             hold_failing: Mutex::default(),
             stores: HashMap::new(),
             clock,
+            waiter: Arc::new(TimerWaiter),
             stats: Stats::default(),
             identity: RandomState::new(),
             meta: Mutex::new(MetaTable::default()),
@@ -868,6 +871,11 @@ impl Segments {
                 max_id
             },
         }
+    }
+
+    /// Take the bound of a read of a whole set from `waiter`, not from a timer.
+    pub fn set_waiter(&mut self, waiter: Arc<dyn Waiter>) {
+        self.waiter = waiter;
     }
 
     /// Is `name` a static segment, one whose members are written in a segments file?
