@@ -567,10 +567,13 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
         Some(places) if places.never_read.is_empty() => {
             if let Some(read) = &places.block_waiting {
                 // semaphore cuts the read at the bound and reports the flag set as not usable: with what was restored
-                // for it kept, when there is a copy (semaphore `servingOf`)
+                // for it kept, when there is a copy (semaphore `servingOf`). semaphore restores before it times the start,
+                // so it has no words for a restore that still runs: the copy may arrive and is then served
                 let kept = places.block_restored > 0;
                 let serving = if kept {
                     "the flag set keeps serving its last good version"
+                } else if status.is_restoring() {
+                    "the cache directory is still being restored, its copy of the flag set is served if it holds one"
                 } else {
                     "the flag set is not served until the file is fixed"
                 };

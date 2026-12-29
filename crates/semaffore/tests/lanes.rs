@@ -6997,6 +6997,10 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         ("the read runs past its bound", AfterCut::RunsPastItsBound),
     ] {
         let (a, cache) = restored_block().await;
+        // what the cache directory holds: the restored copy until a save replaces it
+        let disk = cache.records.clone();
+        disk.send_replace(cache.restores.clone());
+        let names = cache.names.clone();
         a.gated.store(true, Ordering::SeqCst);
         let looks = a.lists().saturating_add(1);
         let rig = Rig::start_from(
@@ -7030,6 +7034,25 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
             assert_eq!(rig.status.report().tally.failures, 0, "{name}: failures");
         }
         rig.stopped().await;
+
+        // the next start, with a store that does not answer, serves the block from the saved copy
+        let saved = Saved {
+            names,
+            records: watch::channel(Vec::new()).0,
+            restores: disk.borrow().clone(),
+        };
+        a.fail.store(false, Ordering::SeqCst);
+        a.hang.store(true, Ordering::SeqCst);
+        let looks = a.lists().saturating_add(1);
+        let again = Rig::start_from(
+            &[Arc::clone(&a)],
+            &[],
+            Some(Box::new(saved)),
+            Some(block_of_one_file()),
+        );
+        a.listed(looks).await;
+        assert_eq!(again.serves("default"), Some(1), "{name}: after a restart");
+        again.stopped().await;
     }
 }
 
@@ -7563,7 +7586,9 @@ async fn a_restored_block_at_the_start_bound_in_every_order(
     let ended = u64::try_from(sources.len()).unwrap_or(u64::MAX);
     match order {
         Order::PassFirst => {
-            rig.bound.tick();
+            // the start deadline ends the requests of the first pass, with no tick of the pass bound; its result is
+            // merged before the bound's own step
+            rig.status.pass_start_deadline();
             rig.passes(ended).await;
             assert!(!start_bound_falls(&rig.status));
         }
@@ -7606,7 +7631,18 @@ async fn a_copy_restored_after_the_start_bound_is_served() {
         .await
         .is_ok_and(|asked| asked.is_ok());
     assert!(restoring, "no restore");
+    let logs = capture_logs();
     assert!(!start_bound_falls(&rig.status));
+    let told = logs.text();
+    let lines: Vec<&str> = told
+        .lines()
+        .filter_map(|line| Some(line.split_once("semaffore::app::shutdown: ")?.1))
+        .collect();
+    // the copy may still arrive: the line must not say that the flag set is not served
+    let want = format!(
+        "flag data: a flag set file is not usable file=\"the flags section of the bootstrap file\" reason=flags c0/{BLOCK_PLACE}: {START_CUT} keptPrevious=false serving=\"the cache directory is still being restored, its copy of the flag set is served if it holds one\" flagSet=\"default\""
+    );
+    assert_eq!(lines, [want]);
 
     ready.add_permits(1);
     a.listed(looks).await;
