@@ -15,6 +15,7 @@ use semaffore_config::gojson;
 use semaffore_core::FlagSetState;
 use semaffore_stream::limiter::Reason;
 use serde::Serialize;
+use utoipa::ToSchema;
 
 mod access;
 mod auth;
@@ -22,6 +23,7 @@ mod cleanpath;
 mod collect;
 mod config_info;
 mod configsync;
+mod docs;
 mod etag;
 mod flag_routes;
 mod listen;
@@ -40,10 +42,15 @@ mod ws;
 pub use access::{Line, Port};
 pub use auth::Refusal;
 pub use cleanpath::clean_path;
-pub use collect::{Admission, Batch, Budget, COLLECT, CollectError, CollectLimits, decode_events};
+pub use collect::{
+    Admission, Batch, Budget, COLLECT, CollectError, CollectEvent, CollectLimits, CollectRequest,
+    decode_events,
+};
 pub use config_info::{ConfigInfo, config_info};
 pub use configsync::{Target, behind};
+pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
+pub use flag_routes::{ConfigurationFailure, ConfiguredFlag, FlagConfigurationAnswer};
 pub use listen::{
     Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, Prefixed,
     READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, Streamed, TlsListener,
@@ -52,11 +59,14 @@ pub use listen::{
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
 pub use pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
-pub use request::{BodyError, decode_context, decode_flag_list};
+pub use request::{
+    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_context,
+    decode_flag_list,
+};
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
-    MainRoute, MainService, Settings, StoreWait, VERSION, ops_router, ops_service, route_template,
-    router,
+    MainRoute, MainService, Settings, StoreWait, VERSION, api_document, main_api, ops_api,
+    ops_router, ops_service, route_template, router,
 };
 pub use spanattr::SpanEntries;
 pub use sse::{Advertised, EventStream, SSE_PATH, SseSettings};
@@ -129,8 +139,26 @@ enum StreamRefusal {
     Limit { reason: Reason, retry_after: u64 },
 }
 
+/// The group of the OFREP routes, as semaphore names it.
+const OFREP_TAG: &str = "OpenFeature Remote Evaluation Protocol (OFREP)";
+/// The group of the routes of the in-process providers.
+const EVALUATION_TAG: &str = "Semaphore Evaluation API";
+/// The group of the streams of changes.
+const STREAM_TAG: &str = "Semaphore Evaluation Stream API";
+
+/// The body of a refused or failed request.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(as = errorMessage)]
+struct Refused {
+    message: String,
+}
+
+/// The route templates of the main port, the ones the router is built from: the span of a request names its route from
+/// this table (`http.route`).
+const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
+
 /// The change streams in `/info`: the limits (0 for none) and the counts.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct StreamInfo {
     max: u64,
@@ -172,7 +200,7 @@ fn bulk_response(status: StatusCode, body: Body) -> Response {
 }
 
 /// The counts of one transport in `/info`.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct TransportInfo {
     open: u64,
     /// The clients that a change published now reaches (semaphore `Stats.Registered`).
@@ -185,7 +213,7 @@ struct TransportInfo {
 const BULK_HEADERS: usize = 12;
 
 /// The refusals by reason, under the labels of the metrics.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct RefusedInfo {
     cap: u64,
     draining: u64,

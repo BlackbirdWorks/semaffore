@@ -69,6 +69,63 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
     })
 }
 
+/// The shape of the body of an OFREP evaluation request, for the `OpenAPI` document.
+///
+/// The relay reads the body with [`decode_context`], which also takes what this type does not say (other spellings of
+/// a name, `null`); a test holds the two together.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::EvaluationRequest;
+/// use utoipa::ToSchema as _;
+///
+/// assert_eq!(EvaluationRequest::name(), "evaluationRequest");
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = evaluationRequest, description = "The body of an evaluation request")]
+pub struct EvaluationRequest {
+    /// The evaluation context of the request.
+    pub context: EvaluationContext,
+}
+
+/// The evaluation context of a request: the targeting key and any other member.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::EvaluationContext;
+///
+/// let context = EvaluationContext { targeting_key: Some("user".to_owned()) };
+/// assert_eq!(context.targeting_key.as_deref(), Some("user"));
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(description = "The targeting key and any other member")]
+pub struct EvaluationContext {
+    /// Who the flags are evaluated for.
+    #[schema(rename = "targetingKey", nullable = false)]
+    pub targeting_key: Option<String>,
+}
+
+/// The shape of the body of a flag configuration request, for the `OpenAPI` document.
+///
+/// The relay reads it with [`decode_flag_list`].
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::{FlagConfigurationRequest, decode_flag_list};
+///
+/// let request = FlagConfigurationRequest { flags: Some(vec![Some("a".to_owned())]) };
+/// assert_eq!(decode_flag_list(br#"{"flags":["a"]}"#).ok(), request.flags.map(|flags| flags.into_iter().flatten().collect()));
+/// ```
+#[derive(utoipa::ToSchema)]
+#[schema(as = flagConfigurationRequest, description = "The flags that are asked for")]
+pub struct FlagConfigurationRequest {
+    /// The flags to give; every flag when empty.
+    pub flags: Option<Vec<Option<String>>>,
+}
+
 /// The body: an object or `null`.
 struct Top;
 

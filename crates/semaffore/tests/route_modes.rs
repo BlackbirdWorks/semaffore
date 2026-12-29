@@ -6,6 +6,8 @@
 
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "common/schema.rs"]
+pub mod schema;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +19,8 @@ use axum::http::{Method, Request, StatusCode};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
+use schema::assert_matches;
 use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, MainService, ops_router, router};
 use semaffore_testhelpers::{FixedClock, capture_logs, install_logs};
@@ -335,4 +339,62 @@ async fn stream_settings_with_no_stream_on_are_told_once() {
             "{name}: {text}"
         );
     }
+}
+
+const OPS: &str = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n    - {name: ops, address: \":1032\", role: ops}\n  ops: {swagger: ";
+
+// the wiring gives the document what the file says of the main listener (semaphore `locateOperations`)
+#[rstest]
+#[case::no_public_url(
+    "{enabled: true}}\n",
+    "null",
+    "Served by the main listener (port 1031), not by the ops listener."
+)]
+#[case::public_url(
+    "{enabled: true, publicUrl: \"https://flags.example.com\"}}\n",
+    r#"[{"url":"https://flags.example.com"}]"#,
+    ""
+)]
+#[case::empty_public_url(
+    "{enabled: true, publicUrl: \"\"}}\n",
+    "null",
+    "Served by the main listener (port 1031), not by the ops listener."
+)]
+#[tokio::test]
+async fn the_document_of_a_wired_relay_names_the_main_listener(
+    #[case] swagger: &str,
+    #[case] servers: &str,
+    #[case] description: &str,
+) {
+    let relay = relay(&format!("{OPS}{swagger}")).await;
+    let request = Request::get("/swagger/openapi.json")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = relay.ops.oneshot(request).await.unwrap();
+
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let operation = &document["paths"]["/ofrep/v1/evaluate/flags"]["post"];
+    assert_eq!(operation["servers"].to_string(), servers);
+    assert_eq!(
+        operation["description"].as_str().unwrap_or_default(),
+        description
+    );
+}
+
+// nothing is loaded yet: the document describes that `/info` too
+#[tokio::test]
+async fn info_of_an_empty_relay_matches_the_document() {
+    let relay = relay("").await;
+    let request = Request::get("/info").body(Body::empty()).unwrap();
+
+    let response = relay.ops.oneshot(request).await.unwrap();
+
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_matches("Info", &serde_json::from_slice(&bytes).unwrap());
 }

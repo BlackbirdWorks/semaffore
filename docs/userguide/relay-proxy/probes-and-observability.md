@@ -35,6 +35,41 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `publications`: `snapshots` and `setsRebuilt` counters.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
+## OpenAPI document
+
+The `ops` listener can serve an OpenAPI document of the relay and a Swagger page to read and try it. It is off by
+default. The main listener never serves them.
+
+The page shows the routes that this relay serves as it is configured: the probes and `/info` of the `ops` listener, the
+OFREP routes of the main listener, the streams of changes when they are on, and the routes for in-process providers when
+`server.inProcessEvaluation` is on. A route of the main listener takes an API key: set it with "Authorize".
+
+```yaml
+version: 2
+connections:
+  aws: {type: s3, bucket: my-flags, region: eu-west-1}
+flagSets:
+  sources:
+    - {connection: aws, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: ":1031"}
+    - {name: ops, address: "127.0.0.1:1032", role: ops}
+  ops:
+    swagger:
+      enabled: true
+      publicUrl: https://flags.example.com
+```
+
+- Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`. `/swagger` and `/swagger/` lead to the page.
+- `publicUrl` is where clients reach the main listener. With it, "Try it out" on a route of the main listener calls that
+  address. Without it, each such route says which port serves it, and "Try it out" on it sends the request, with the API
+  key you entered, to the `ops` listener, which answers `404`. Set `publicUrl` to try client routes.
+- The page may call `publicUrl` and its own address, no other.
+- `publicUrl` is `http` or `https`, a DNS name or an IPv4 address, an optional port and path. IPv6, `user:password@`,
+  a query and a fragment are refused.
+- Both need no key. Keep the `ops` listener on a private address.
+
 ## Logs
 
 Logs go to standard error, controlled by `observability.logging` or environment variables:
