@@ -315,7 +315,7 @@ struct LookupCache {
     breaker: BreakerInForce,
 }
 
-/// The settings of the breaker of a lookup segment, the override of its definition applied: an addition over semaphore.
+/// The settings of the breaker of a lookup segment, the override of its definition applied.
 #[derive(Serialize, ToSchema)]
 struct BreakerInForce {
     enabled: bool,

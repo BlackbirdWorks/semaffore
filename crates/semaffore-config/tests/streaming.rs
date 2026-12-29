@@ -626,3 +626,19 @@ fn a_server_block_tagged_null_is_unset() {
         .map(|err| err.to_string());
     assert_eq!(got, None);
 }
+
+/// A reload that writes a stream limit with its default reports no pending restart (semaphore compares the block after
+/// its defaults).
+#[rstest]
+#[case::the_cap("maxConnections: 10000")]
+#[case::the_lower_end_of_the_window("reconnectMin: 1s")]
+#[case::the_upper_end_of_the_window("reconnectMax: 15s")]
+fn a_default_written_out_compares_equal_to_an_omitted_one(#[case] written: &str) {
+    let streams = |extra: &str| {
+        let file = semaffore_testhelpers::bootstrap(&format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: flags}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  streams: {{sse: {{enabled: true}}{extra}}}\n"
+        ));
+        file.expect("the file loads").server.streams
+    };
+    assert!(streams("").same_settings(&streams(&format!(", {written}"))));
+}

@@ -82,7 +82,9 @@ Maximum shutdown time from the first signal, before the last log lines are writt
 server.shutdown.drainDelay + server.shutdown.timeout + exporter drainTimeout + 3s + 5s
 ```
 
-Sending a **second** stop signal forces an immediate shutdown (cutting OpenTelemetry flushing short if it is in progress).
+A **second** stop signal that arrives during steps 1 to 4 forces an immediate shutdown (cutting OpenTelemetry flushing
+short if it is in progress). The exit code is then 1, also when nothing was left to cut. A second signal that arrives
+later does not change the exit code. A clean shutdown after a single signal ends with exit code 0.
 
 The last log lines wait until whatever reads standard error has taken them. After one further stop signal the wait is at most `1s` more, and the lines still queued then are lost; after a forced shutdown the wait is at most `1s`.
 

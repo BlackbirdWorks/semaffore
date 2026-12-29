@@ -9,7 +9,7 @@ use std::time;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
-use url::{SyntaxViolation, Url};
+use url::{ParseError, SyntaxViolation, Url};
 
 use crate::bootstrap::{
     Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
@@ -302,7 +302,7 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
         errs.push(invalid(path, "expected an http or https URL"));
         return None;
     };
-    if has_user(&url) {
+    if names_a_user(value) {
         errs.push(invalid(
             path,
             "credentials in the URL are not allowed, use a secret reference",
@@ -310,6 +310,28 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
         return None;
     }
     Some(url)
+}
+
+/// Whether an http or https URL holds a user part, as semaphore asks with `User != nil`. The library reports one
+/// while it reads, also an empty one, which its URL then does not hold, and also one with no host after it, which is
+/// no URL to it.
+pub(crate) fn names_a_user(value: &str) -> bool {
+    let (at, other) = (Cell::new(false), Cell::new(false));
+    let note = |violation| match violation {
+        SyntaxViolation::EmbeddedCredentials => at.set(true),
+        SyntaxViolation::Backslash | SyntaxViolation::ExpectedDoubleSlash => other.set(true),
+        _ => {}
+    };
+    let read = Url::options()
+        .syntax_violation_callback(Some(&note))
+        .parse(value);
+    // Go reads no URL with a space or another letter in its user part, so of such a text with no host nothing more is
+    // said
+    at.get()
+        && (web_url(value).is_some()
+            || (read == Err(ParseError::EmptyHost)
+                && !other.get()
+                && value.bytes().all(|byte| byte.is_ascii_graphic())))
 }
 
 /// `value` as an http or https URL. One that the library reports a backslash in is none: it reads it as a slash, so
@@ -334,11 +356,6 @@ pub(crate) fn as_read(value: &mut Option<String>, form: fn(Url) -> String) {
     if let Some(url) = value.as_deref().and_then(web_url) {
         *value = Some(form(url));
     }
-}
-
-/// Whether the URL carries a user name or a password.
-pub(crate) fn has_user(url: &Url) -> bool {
-    !url.username().is_empty() || url.password().is_some()
 }
 
 pub(crate) fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {
@@ -899,13 +916,17 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             "invalid value: expected at least 0",
         ));
     }
+    // semaphore `BreakerSettings.Problems` words this one unlike its counts
+    let failures = tuning.and_then(|d| d.breaker).and_then(|b| b.failures);
+    if failures.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+        errs.push(invalid(
+            "segments.resolver.default.breaker.failures",
+            "invalid value: must be at least 1",
+        ));
+    }
     let counts = [
         ("maxOverdue", resolver.max_overdue),
         ("maxIdBytes", resolver.max_id_bytes),
-        (
-            "default.breaker.failures",
-            tuning.and_then(|d| d.breaker).and_then(|b| b.failures),
-        ),
     ];
     for (key, value) in counts {
         if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {

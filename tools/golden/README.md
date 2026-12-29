@@ -191,7 +191,7 @@ Usage, from `tools/golden/data_contract`:
 ## URLs
 
 `urls/` (its own module, pinned to a semaphore version) builds about 150 URLs and asks semaphore's bootstrap reader
-what it says of each one as `server.ofrepEventStream.baseUrl` and as an entry of `server.streams.allowedOrigins`. The
+what it says of each one as `server.streams.sse.publicUrl` and as an entry of `server.streams.allowedOrigins`. The
 module path lies under semaphore's so that the reader, an internal package, can be imported. The verdicts come from the
 `net/url` of the Go toolchain: the `go` line of its `go.mod` must name the version the Go relay is built with. Usage, from
 `tools/golden/urls`:

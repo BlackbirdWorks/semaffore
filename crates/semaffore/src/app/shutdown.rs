@@ -178,8 +178,8 @@ pub(super) async fn finish(
 /// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;
 /// `telemetry` stops OpenTelemetry within the bound it is given ([`TELEMETRY_BOUND`]).
 ///
-/// The second signal ends either stage at once. Cut in `tasks` it is an error of the shutdown (Go: the core stop
-/// returns the cancelled context); cut in the last stage it is not (Go `stopTelemetry` returns nothing).
+/// The second signal ends either stage at once, and the run is then a hard stop whatever it found left to cut (Go
+/// `errStoppedByRequest`).
 ///
 /// ```
 /// use std::time::Duration;
@@ -204,7 +204,7 @@ pub(super) async fn finish(
 /// ```
 ///
 /// # Errors
-/// [`RunError::HardStop`] when the second signal came before `tasks` ended, [`RunError::TasksNotStopped`] when a loop
+/// [`RunError::HardStop`] when the second signal came before the last stage ended, [`RunError::TasksNotStopped`] when a loop
 /// outlived its bound, else `outcome`.
 pub async fn end_run<T: Future<Output = ()>>(
     outcome: Result<(), RunError>,
@@ -218,20 +218,26 @@ pub async fn end_run<T: Future<Output = ()>>(
     }
     let Some(joined) = cut_by_hard_stop(tasks, &mut hard).await else {
         signal_task.abort();
-        tracing::error!(
-            "shutdown: stopped hard by a second signal, what was cut is not waited for"
-        );
-        return Err(RunError::HardStop);
+        return Err(stopped_hard());
     };
     // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
     tracing::info!("shutdown: OpenTelemetry is stopping, last");
     let _ = cut_by_hard_stop(telemetry(TELEMETRY_BOUND), &mut hard).await;
     signal_task.abort();
+    // with an idle relay every stage can end by itself after the signal: the exit code must not depend on which did
+    if *hard.borrow() {
+        return Err(stopped_hard());
+    }
     if !joined && outcome.is_ok() {
         // semaphore `errLoopsNotStopped`: a loop that outlived the bound is an error of the shutdown
         return Err(RunError::TasksNotStopped);
     }
     outcome
+}
+
+fn stopped_hard() -> RunError {
+    tracing::error!("shutdown: stopped hard by a second signal, what was cut is not waited for");
+    RunError::HardStop
 }
 
 /// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none. A second signal

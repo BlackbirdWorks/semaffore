@@ -27,6 +27,18 @@
         "members": 1
       }
     ],
+    "lookups": [
+      {
+        "connection": "v",
+        "name": "look",
+        "breaker": {
+          "cooldown": "10s",
+          "failures": 5,
+          "enabled": true
+        },
+        "entries": 0
+      }
+    ],
     "live": 1
   },
   "exporters": [
@@ -62,13 +74,13 @@
         "name": "always",
         "versionSource": "sdk",
         "sdk": {
-          "format": "1",
-          "formatUnsupported": false,
           "updatedAt": "2026-12-20T08:00:00.5Z",
           "members": 7,
+          "format": "1",
           "version": 4,
           "pending": false,
-          "stale": false
+          "stale": false,
+          "formatUnsupported": false
         }
       },
       {

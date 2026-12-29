@@ -21,7 +21,7 @@ fn gone(key: &str, new: &str) -> String {
 #[case::not_enabled("{breaker: {enabled: false}}", None)]
 #[case::an_empty_block("{breaker: {}}", None)]
 #[case::no_failures("{breaker: {failures: 0}}", Some(
-                "segments.resolver.default.breaker.failures: invalid value: expected at least 1"
+                "segments.resolver.default.breaker.failures: invalid value: must be at least 1"
                     .to_owned(),
             ))]
 #[case::an_unknown_key("{breaker: {open: 1}}", Some("unknown field `<name on line ".to_owned()))]

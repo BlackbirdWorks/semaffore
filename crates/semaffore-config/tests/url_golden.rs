@@ -1,5 +1,5 @@
 //! Every row of `golden/urls.jsonl`, recorded from semaphore by `tools/golden/urls`: a URL written as
-//! `server.ofrepEventStream.baseUrl` (here `server.streams.sse.publicUrl`) and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
+//! `server.streams.sse.publicUrl` and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
 //! same text, unless `KNOWN_DIFFERENCES` lists it. A listed row that changes side fails, as does an unlisted one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 const ROWS: &str = include_str!("golden/urls.jsonl");
 
-/// A URL, then what this relay says of it as `baseUrl` and as an origin.
+/// A URL, then what this relay says of it as `publicUrl` and as an origin.
 type Listed = (&'static str, &'static str, &'static str);
 
 /// The rows that this relay judges unlike semaphore, by reason. Whether a setting is a URL is the verdict of the `url` library (owner's decision). A URL with an
@@ -83,10 +83,6 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
         &[("http://h/\\", "bad", "path")],
     ),
     (
-        "an empty user part is none",
-        &[("base64:aHR0cDovL0Bo", "ok", "bad")],
-    ),
-    (
         "a user part that Go cannot read",
         &[
             ("base64:aHR0cDovL8OpQGg=", "cred", "bad"),
@@ -139,7 +135,7 @@ fn kind(said: &str) -> &'static str {
 struct Row {
     url: Option<String>,
     b64: Option<String>,
-    base_url: String,
+    public_url: String,
     origin: String,
 }
 
@@ -183,12 +179,12 @@ fn reason(path: &str, server: &str) -> Result<String, String> {
 fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
     let mut known = BTreeMap::new();
     for (why, rows) in KNOWN_DIFFERENCES {
-        for &(url, base_url, origin) in *rows {
+        for &(url, public_url, origin) in *rows {
             let url = url.strip_prefix("base64:").map_or_else(
                 || url.to_owned(),
                 |b64| String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap(),
             );
-            let twice = known.insert(url, (*why, [base_url, origin]));
+            let twice = known.insert(url, (*why, [public_url, origin]));
             assert!(twice.is_none(), "{why}: a row is listed twice");
         }
     }
@@ -201,7 +197,7 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
             let url = row.url.unwrap_or_else(|| {
                 String::from_utf8(STANDARD.decode(row.b64.unwrap()).unwrap()).unwrap()
             });
-            (url, [row.base_url, row.origin])
+            (url, [row.public_url, row.origin])
         })
         .collect();
     assert!(rows.len() > 150, "{} rows", rows.len());

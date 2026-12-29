@@ -63,29 +63,17 @@ fn the_object_form_is_taken(#[case] input: &str, #[case] want: Streams) {
 }
 
 const WHILE_OFF: &str = "server.streams.sse.publicUrl: must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl";
+const SSE_REFUSED: &str = "server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}";
+const WEBSOCKET_REFUSED: &str = "server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}";
 const REMOVED: &str = "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true";
 
 #[rstest]
-#[case::sse_true(
-    "  streams: {sse: true}",
-    "server.streams.sse: the boolean form is removed: write server.streams.sse.enabled: true"
-)]
-#[case::sse_false(
-    "  streams: {sse: false}",
-    "server.streams.sse: the boolean form is removed: write server.streams.sse.enabled: false, or remove the key"
-)]
-#[case::websocket_true(
-    "  streams: {websocket: true}",
-    "server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: true"
-)]
-#[case::websocket_false(
-    "  streams: {websocket: false}",
-    "server.streams.websocket: the boolean form is removed: write server.streams.websocket.enabled: false, or remove the key"
-)]
-#[case::a_text_for_a_stream(
-    "  streams: {sse: on please}",
-    "server.streams.sse: expected a mapping such as {enabled: true}"
-)]
+#[case::sse_true("  streams: {sse: true}", SSE_REFUSED)]
+#[case::sse_false("  streams: {sse: false}", SSE_REFUSED)]
+#[case::websocket_true("  streams: {websocket: true}", WEBSOCKET_REFUSED)]
+#[case::websocket_false("  streams: {websocket: false}", WEBSOCKET_REFUSED)]
+#[case::a_text_for_a_stream("  streams: {sse: on please}", SSE_REFUSED)]
+#[case::a_list_for_a_stream("  streams: {websocket: [true]}", WEBSOCKET_REFUSED)]
 #[case::the_removed_event_stream_block(
     "  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}",
     REMOVED
@@ -102,6 +90,31 @@ const REMOVED: &str = "server.ofrepEventStream: this key is removed: write serve
 #[case::another_scheme(
     "  streams: {sse: {enabled: true, publicUrl: \"ftp://h\"}}",
     "server.streams.sse.publicUrl: expected an http or https URL"
+)]
+#[case::an_empty_user_part_and_no_host(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::a_user_and_no_host(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://u@\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_empty_user_part(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@h\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_empty_user_part_with_a_port_and_a_path(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://@h:8080/p\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_empty_user_and_password(
+    "  streams: {sse: {enabled: true, publicUrl: \"https://:@h\"}}",
+    "server.streams.sse.publicUrl: credentials in the URL are not allowed"
+)]
+#[case::an_at_sign_in_the_path("  streams: {sse: {enabled: true, publicUrl: \"http://h/@x\"}}", "")]
+#[case::an_at_sign_in_the_query(
+    "  streams: {sse: {enabled: true, publicUrl: \"http://h/?a=@\"}}",
+    "server.streams.sse.publicUrl: a query or a fragment is not allowed"
 )]
 #[case::a_query(
     "  streams: {sse: {enabled: true, publicUrl: \"https://h?a=b\"}}",

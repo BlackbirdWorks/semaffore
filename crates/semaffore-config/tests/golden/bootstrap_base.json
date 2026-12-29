@@ -162,10 +162,15 @@
       "maxOverdue": 10,
       "maxIdBytes": 128,
       "default": {
-        "breakerCooldown": "1s",
-        "breakerFailures": 3,
-        "normalize": "trimLower",
-        "noBreaker": false
+        "breaker": {
+         "cooldown": "1s",
+         "enabled": true,
+         "failures": 3
+        },
+        "concurrency": {
+         "limit": 4
+        },
+        "normalize": "trimLower"
       }
     }
   },

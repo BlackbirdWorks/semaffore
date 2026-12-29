@@ -100,8 +100,8 @@ flowchart TB
 - `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
   out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
   shared one counted once; members written in files are not counted (left out at zero).
-  `config.segmentBindings.lookups` (`connection`, `name`, `entries`), the answers in the cache of each lookup segment,
-  a shared cache told once; an expired answer counts until it is asked for again or evicted.
+  `config.segmentBindings.lookups` (`connection`, `name`, `entries`, `breaker`), as on semaphore `main`: each lookup segment,
+  its cached answers and breaker, a shared cache told once; an expired answer counts until it is asked for or evicted.
 
 ### Sizing the answer cache
 
@@ -484,8 +484,11 @@ From the first stop signal the relay ends, at the latest, after
 The number of open change streams is in none of these: they end one by one inside `drainDelay`, which lasts as long with
 many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
 whatever its handler is doing. The 3 s are the stop of OpenTelemetry. The 5 s are the most the process then waits at
-its exit for a blocking call that still runs, a reload of a flag file for one. A second signal ends the shutdown at
-once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
+its exit for a blocking call that still runs, a reload of a flag file for one. A second signal that arrives before the
+stop of OpenTelemetry has ended ends the shutdown at once with exit code 1, also when it finds nothing left to cut, and
+there is no wait at exit. One that arrives later, in the wait at exit or while the last log lines are written, does not
+change the exit code (as in semaphore, which stops listening when its shutdown returns); it only bounds the wait for the
+lines to 1 s.
 
 ## Known differences
 
@@ -502,17 +505,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   or no flag set names it); semaphore remembers it. A file of that name that comes back is not told to be read "again",
   and one that is slow once more has the warning of the time bound written once more.
 - The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see [Logs](../userguide/relay-proxy/probes-and-observability.md#logs)).
-- The circuit breaker settings are a sub-object, `segments.resolver.default.breaker` (`enabled`, `failures`,
-  `cooldown`), in place of semaphore's `breakerFailures`, `breakerCooldown` and `noBreaker`. A file that uses one of the
-  old keys is refused, and the refusal names the replacement. Decided by the maintainer on 2026-12-26.
 - A flag with `disable: true` and no scheduled rollout does not ask its lookup segments: its evaluation has no
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
   is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
   maintainer on 2026-12-27.
-- `segments.resolver.default.concurrency` is an addition of this relay: `limit` caps the lookup calls that run at once
-  on one segment connection (0 or unset: no cap). A call over it does not wait: its lookups follow `onError` with
-  `STORE_ERROR`. Lookups that share a running call take no place, and a refusal does not count for the breaker.
-  One warn line says when refusals begin; one info line when a call is let through 10 s or more after the last one.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
@@ -527,18 +523,6 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   client's close, at most 500 ms; semaphore closes the socket right after the frame, which can reset a client that still
   writes, ahead of its read of the frame. The stream's place under the caps is free during the hold.
 - There is no manifest route, no pprof and no API that reads the usage counts.
-- `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
-  answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay
-  serves OFREP only (BlackbirdWorks/semaphore#862). A GO Feature Flag provider that reports events or polls for changes
-  needs the setting.
-- Both change streams are off unless `server.streams.sse.enabled` or `server.streams.websocket.enabled` is `true`;
-  semaphore has them on unless turned off. Accepted by the maintainer on 2026-12-26 (BlackbirdWorks/semaphore#862,
-  BlackbirdWorks/semaphore#864).
-- Each stream is an object: `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and
-  `server.streams.websocket: {enabled}`. semaphore keeps the boolean switches `server.streams.sse` and
-  `server.streams.websocket`, and `server.ofrepEventStream.baseUrl` with its delay; this relay refuses them with what to
-  write instead. A `publicUrl` with the stream off is refused too. Accepted by the maintainer on 2026-12-26;
-  BlackbirdWorks/semaphore#864 is the same shape on semaphore's side.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
 - A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line
@@ -673,6 +657,12 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
   its flush client dials at the first flush). A connection that only an exporter uses has no segments check: when its
   bound ends it is dialled and logged in, told in one check line and counted.
   `startup: skip` written is the same as no setting: the check asks for the commands too.
+
+semaphore 879 and 881 are on `main` only too, and semaphore now does as this relay did already: each change stream is
+an object that is off unless enabled, the GOFF routes are served only with `server.inProcessEvaluation`, and the flat
+breaker keys, the boolean stream switches and `server.ofrepEventStream` are refused. The `default/` entries of
+`KNOWN_DIFFERENCES` are differences from the released image alone: they stay until the image pin moves to a release
+with both, and are removed then. The golden rows and the URL rows are recorded from `main`.
 
 Deliberate differences from semaphore `main`:
 
