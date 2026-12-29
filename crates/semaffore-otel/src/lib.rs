@@ -108,6 +108,19 @@ pub fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<String, S
         .map_or_default(parse_headers)
 }
 
+/// Whether the exporter sends a header with this value of [`export_headers`]. It percent-decodes the value, keeps it
+/// as written where that is no UTF-8, and sends visible ASCII only.
+///
+/// ```
+/// assert!(semaffore_otel::sends_header_value("a%20b"));
+/// assert!(!semaffore_otel::sends_header_value("a%0Ab"));
+/// ```
+#[must_use]
+pub fn sends_header_value(value: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(value).decode_utf8();
+    http::HeaderValue::from_str(decoded.as_deref().unwrap_or(value)).is_ok()
+}
+
 /// The resource of the relay, built without reading process environment globals.
 pub(crate) fn resource(
     service_name: Option<&str>,
