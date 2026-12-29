@@ -1831,7 +1831,7 @@ async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluste
     } else {
         connected(store(fake.port, "").await).await
     };
-    let dynamic: Arc<dyn Store> = client.clone();
+    let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&client);
     let segments = unversioned(dynamic);
     segments.follow_meta().await;
     assert_eq!(segments.refresh().await, 0);

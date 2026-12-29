@@ -893,12 +893,7 @@ impl ValkeyStore {
                 self.endpoint.shards.doubt();
                 return Err(ScanEnd::Moved(StoreError::Protocol));
             }
-            if let ValkeyValue::ServerError(err) = &reply {
-                return Err(ScanEnd::Failed(match err.err_code() {
-                    "WRONGTYPE" => StoreError::WrongType,
-                    code => reply_error(code),
-                }));
-            }
+            refused_page(&reply)?;
             // a node client or one server: nothing else would tell that another server answers the next page
             if !unpinned && answered == (None, None) {
                 return Err(ScanEnd::Failed(StoreError::Unproven));
@@ -1116,6 +1111,17 @@ fn denied(value: &ValkeyValue) -> bool {
 /// read when one of those is refused.
 fn failed_reply(at: usize, value: &ValkeyValue, probes: usize) -> bool {
     matches!(value, ValkeyValue::ServerError(_)) && !(at < probes && denied(value))
+}
+
+/// An error reply ends the scan: it is the pass's.
+fn refused_page(reply: &ValkeyValue) -> Result<(), ScanEnd> {
+    let ValkeyValue::ServerError(err) = reply else {
+        return Ok(());
+    };
+    Err(ScanEnd::Failed(match err.err_code() {
+        "WRONGTYPE" => StoreError::WrongType,
+        code => reply_error(code),
+    }))
 }
 
 /// The node an `ASK` answer names, in the words of `CLUSTER SLOTS`.
