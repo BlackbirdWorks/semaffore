@@ -17,6 +17,7 @@ mod segments;
 mod setfile;
 mod spanattr;
 mod streaming;
+mod told;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
@@ -64,6 +65,7 @@ pub use segments::{
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
+pub use told::{Name, Place, Told};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
@@ -132,8 +134,69 @@ pub fn shown_name(name: &str) -> String {
         .collect()
 }
 
-/// An unknown or ignored key, as it may be told: up to its first `:`, and as [`shown_name`]. In a flow mapping,
-/// `password:value` written without the blank is one key, which holds the value.
-fn shown_key(key: &str) -> String {
-    shown_name(key.split_once(':').map_or(key, |(before, _)| before))
+use std::sync::Arc;
+
+/// Where the file writes its names: one that is not told is named by its line. No part of what a bootstrap file
+/// says: two files that differ only in where a name stands are equal.
+#[derive(Clone, Default)]
+struct Names {
+    /// The keys of the `connections` block, in the order of the file.
+    connections: Vec<(Arc<str>, Place)>,
+    /// The keys of the `exporters` block, in the order of the file.
+    exporters: Vec<(Arc<str>, Place)>,
+    /// The values that name a connection, and the `name` of a flag set file, with their places: by key path.
+    references: std::collections::BTreeMap<String, (Arc<str>, Place)>,
+    /// The keys of each `client` block, by connection.
+    clients: std::collections::BTreeMap<Arc<str>, Vec<(String, Place)>>,
+}
+
+/// It holds names as written, so it shows none.
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Names")
+    }
+}
+
+impl PartialEq for Names {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Names {
+    fn place_in(block: &[(Arc<str>, Place)], name: &str) -> Place {
+        let declared = block.iter().find(|(one, _)| **one == *name);
+        declared.map_or_default(|(_, place)| *place)
+    }
+
+    /// Where the value `name` at the key path `path`, its indexes those of the file, stands. No other value that
+    /// writes the name stands in for it: that could be another line than the one meant.
+    fn value_place(&self, path: &str, name: &str) -> Place {
+        let written = self
+            .references
+            .get(path)
+            .filter(|(text, _)| **text == *name);
+        written.map_or_default(|(_, place)| *place)
+    }
+
+    /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its
+    /// block are told alike. A name that no connection declares is unknown, whatever its shape: it is told by where
+    /// this value stands.
+    fn reference<'a>(&self, path: &str, name: &'a str) -> Told<'a> {
+        let declared = self.connections.iter().any(|(one, _)| **one == *name);
+        // the empty name and the one that stands in for a value that is not written are no user's text
+        if declared || name.is_empty() || name == UNWRITTEN {
+            self.connection(name)
+        } else {
+            Told::at(self.value_place(path, name))
+        }
+    }
+
+    fn connection<'a>(&self, name: &'a str) -> Told<'a> {
+        Told::chosen(name, Self::place_in(&self.connections, name))
+    }
+
+    fn exporter<'a>(&self, name: &'a str) -> Told<'a> {
+        Told::chosen(name, Self::place_in(&self.exporters, name))
+    }
 }

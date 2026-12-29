@@ -2,6 +2,7 @@
 //! gives (`modules/core/segment/resolver`: `options.go` defaults 30 s / 5 s / 10000, `held.go` hold period
 //! `min(ttl/2, negativeTtl)`, a held set answers for the ttl, the cache is emptied when a set is held).
 
+use rstest::rstest;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::segments_on;
 use std::collections::BTreeMap;
@@ -118,39 +119,36 @@ async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_d
     assert_eq!(store.calls(), 1);
 }
 
+// (yaml, members) -> the lookups go to the store one round trip each
+#[rstest]
+// hold turned off
+#[case::hold_turned_off(
+    "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
+    1
+)]
+// the set does not fit in maxEntries
+#[case::the_set_does_not_fit_in_max_entries(
+    "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 2}}\n",
+    3
+)]
+// the keys layout is never held
+#[case::the_keys_layout_is_never_held(
+    "segments:\n  - {name: s, connection: v, mode: lookup, layout: keys}\n",
+    1
+)]
+// missing set that means unknown is not held
+#[case::missing_set_that_means_unknown_is_not_held(
+    "segments:\n  - {name: s, connection: v, mode: lookup, missingKey: unknown}\n",
+    0
+)]
 #[tokio::test]
-async fn sets_that_are_not_held() {
-    // (yaml, members) -> the lookups go to the store one round trip each
-    let rows: [(&str, usize); 4] = [
-        // hold turned off
-        (
-            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
-            1,
-        ),
-        // the set does not fit in maxEntries
-        (
-            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 2}}\n",
-            3,
-        ),
-        // the keys layout is never held
-        (
-            "segments:\n  - {name: s, connection: v, mode: lookup, layout: keys}\n",
-            1,
-        ),
-        // missing set that means unknown is not held
-        (
-            "segments:\n  - {name: s, connection: v, mode: lookup, missingKey: unknown}\n",
-            0,
-        ),
-    ];
-    for (yaml, size) in rows {
-        let ids = ["a", "b", "c"];
-        let store = store_of(&ids[..size]);
-        let (segments, _) = segments_on(yaml, &store);
-        assert_eq!(refresh_held(&segments, None).await, 0, "{yaml}");
-        let _ = ask(&segments, "a").await;
-        assert_eq!(store.calls(), 1, "{yaml}");
-    }
+async fn sets_that_are_not_held(#[case] yaml: &str, #[case] size: usize) {
+    let ids = ["a", "b", "c"];
+    let store = store_of(&ids[..size]);
+    let (segments, _) = segments_on(yaml, &store);
+    assert_eq!(refresh_held(&segments, None).await, 0);
+    let _ = ask(&segments, "a").await;
+    assert_eq!(store.calls(), 1);
 }
 
 #[tokio::test]
@@ -301,16 +299,23 @@ fn announced(version: i64) -> MetaRead {
     })
 }
 
+#[rstest]
+#[case::a_set_that_turns_unsupported_while_another_is_read_is_not_read(
+    TWO,
+    MetaRead::Unsupported(Some(2), false),
+    false,
+    (0, 1)
+)]
+#[case::a_failed_read_of_an_older_version_is_counted(ONE, announced(2), true, (1, 1))]
 #[tokio::test]
-async fn a_set_that_turns_unsupported_while_another_is_read_is_not_read() {
-    let got = overtaken(TWO, MetaRead::Unsupported(Some(2), false), false).await;
-    assert_eq!(got, (0, 1), "failed sets, sets read");
-}
-
-#[tokio::test]
-async fn a_failed_read_of_an_older_version_is_counted() {
-    let got = overtaken(ONE, announced(2), true).await;
-    assert_eq!(got, (1, 1), "failed sets, sets read");
+async fn a_holder_step_that_the_metadata_overtakes(
+    #[case] yaml: &str,
+    #[case] then: MetaRead,
+    #[case] down: bool,
+    #[case] want: (usize, u64),
+) {
+    let got = overtaken(yaml, then, down).await;
+    assert_eq!(got, want, "failed sets, sets read");
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 //! The `file` connection: its settings and every rule of the bootstrap file about them.
 
+use crate::Told;
 use serde::Deserialize;
 
 use super::Serves;
@@ -25,7 +26,7 @@ impl FileConnection {
     /// Flag and segments files are read from a directory.
     pub(super) const SERVES: Serves = Serves { flags: true };
 
-    pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(super) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         let conn = self;
         require(
             format!("connections.{name}.path"),

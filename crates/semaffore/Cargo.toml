@@ -25,12 +25,13 @@ thiserror.workspace = true
 # the global allocator of the relay binary (not of the libraries): less CPU per request and less memory under load than
 # the system one. Default features: no `secure` mode
 mimalloc = "3.7"
-http = "1"
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 serde_json.workspace = true
 # the endpoint that `/info` and the start line show; already in the tree through the S3 client
 url = "2"
+# which header names and values the OTLP exporters send, for the start line; already in the tree through axum
+http = "1"
 # the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
 socket2 = "0.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std", "tracing-log"] }

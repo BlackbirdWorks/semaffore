@@ -194,24 +194,26 @@ const UNKNOWN_SET: &str =
 const UNKNOWN_F1: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n";
 const UNKNOWN_CLEAN: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const UNKNOWN_F2: &str = "g:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  zzz: 1\n";
-const UNKNOWN_F1_NAME: &str = "f-2afce97f4663-58304645";
+const UNKNOWN_F1_FILE: &str = "control/flags.yaml";
+const UNKNOWN_F2_FILE: &str = "control/a/flags2.yaml";
 
-/// The paths the Go relay logged for `UNKNOWN_F1`, with the name of its object.
+/// The paths the Go relay logged for `UNKNOWN_F1`, each with its file here.
 fn f1_paths() -> Vec<String> {
     [
-        "f.bogusFlag",
-        "f.defaultRule.bogusDefault",
-        "f.targeting[0].bogusRule",
-        "f.targeting[1].aa",
-        "f.targeting[1].zz",
+        "f.<name on line 4 column 3>",
+        "f.defaultRule.<name on line 3 column 31>",
+        "f.targeting[0].<name on line 6 column 48>",
+        "f.targeting[1].<name on line 7 column 56>",
+        "f.targeting[1].<name on line 7 column 49>",
     ]
-    .map(|path| format!("{UNKNOWN_F1_NAME}/{path}"))
+    .map(|path| format!("{UNKNOWN_F1_FILE}: {path}"))
     .to_vec()
 }
 
 /// What a WARN line of the unknown fields holds: the kind, the count and the paths.
-fn warned(count: usize, paths: &[String]) -> Vec<String> {
+fn warned(count: usize, files: &str, paths: &[String]) -> Vec<String> {
     vec![
+        format!("files={files}"),
         "unknown fields in flag files and segments files".to_owned(),
         "kind=\"flags\"".to_owned(),
         format!("count={count}"),
@@ -247,10 +249,15 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     ];
     let sink = crate::capture();
     let mut rig = Rig::start(&files, "").await;
-    let first = [f1_paths(), vec!["f-aace06e0943f-fee1e5a4/g.zzz".to_owned()]].concat();
+    let first = [
+        f1_paths(),
+        vec![format!("{UNKNOWN_F2_FILE}: g.<name on line 4 column 3>")],
+    ]
+    .concat();
     let lines = unknown_lines(&sink);
     assert_eq!(lines.len(), 1, "the first read: {lines:?}");
-    for piece in warned(6, &first) {
+    let both_files = format!("{UNKNOWN_F1_FILE}, {UNKNOWN_F2_FILE}");
+    for piece in warned(6, &both_files, &first) {
         assert!(lines[0].contains(&piece), "the first read: {piece}");
     }
     let many_file = format!(
@@ -260,11 +267,15 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     let capped = [
         f1_paths(),
         (0..5)
-            .map(|n| format!("f-aace06e0943f-efcb0e4a/g.x{n:02}"))
+            .map(|n| format!("{UNKNOWN_F2_FILE}: g.<name on line {} column 3>", n + 4))
             .collect(),
     ]
     .concat();
-    let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
+    let moved = [
+        f1_paths(),
+        vec![format!("{UNKNOWN_F2_FILE}: g.<name on line 4 column 3>")],
+    ]
+    .concat();
     // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
     let steps = [
         Case {
@@ -275,7 +286,7 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
         Case {
             name: "a path changes and the count stays",
             input: vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
-            want: warned(6, &moved),
+            want: warned(6, &both_files, &moved),
         },
         Case {
             name: "the flag files are clean",
@@ -291,7 +302,7 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
                 ("a/flags2.yaml", many_file),
                 ("flags.yaml", UNKNOWN_F1.to_owned()),
             ],
-            want: warned(19, &capped),
+            want: warned(19, &both_files, &capped),
         },
     ];
     let mut seen = 1;
@@ -341,9 +352,9 @@ async fn unknown_keys_of_two_sources_are_told_together() {
             |text, n| format!("{text}  x{n:02}: 1\n"),
         )
     };
-    let logged = |object: &str, key: &str, count: usize| -> Vec<String> {
+    let logged = |file: &str, key: &str, count: usize| -> Vec<String> {
         (0..count)
-            .map(|n| format!("{object}/{key}.x{n:02}"))
+            .map(|n| format!("control/{file}: {key}.<name on line {} column 3>", n + 4))
             .collect()
     };
     let dir = tempfile::tempdir().unwrap();
@@ -374,21 +385,17 @@ async fn unknown_keys_of_two_sources_are_told_together() {
     ));
     let sink = crate::capture();
 
-    let both = [
-        logged("f-329b7e76a061-9ff7195a", "g", 8),
-        logged("f-59bb97620fa8-a0417734", "f", 2),
-    ]
-    .concat();
+    let both = [logged("flags2.yaml", "g", 8), logged("flags1.yaml", "f", 2)].concat();
     let steps = [
         Case {
             name: "both sources have unknown keys",
             input: vec![],
-            want: warned(15, &both),
+            want: warned(15, "control/flags2.yaml, control/flags1.yaml", &both),
         },
         Case {
             name: "one source is fixed",
             input: vec![("flags1.yaml", flag("f", 0))],
-            want: warned(8, &logged("f-329b7e76a061-9ff7195a", "g", 8)),
+            want: warned(8, "control/flags2.yaml", &logged("flags2.yaml", "g", 8)),
         },
         Case {
             name: "both are fixed",

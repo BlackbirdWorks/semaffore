@@ -7,6 +7,7 @@
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,6 +46,12 @@ const ALWAYS: [(Method, &str); 6] = [
 struct Relay {
     main: MainService<Router>,
     ops: Router,
+}
+
+/// What the binary logs of the ignored keys of the file, beside its wiring.
+fn warn_ignored(server: &str) {
+    let bootstrap = semaffore_testhelpers::bootstrap(&format!("{HEAD}{server}")).unwrap();
+    semaffore::unapplied::warn(&bootstrap.ignored, Path::new("bootstrap.yaml"));
 }
 
 async fn relay(server: &str) -> Relay {
@@ -267,6 +274,7 @@ async fn collector_settings_that_are_not_applied_are_told_once() {
     for Case { name, input, want } in cases {
         let log = capture_logs();
         relay(input).await;
+        warn_ignored(input);
         let text = log.text();
         assert_eq!(text.matches(NOT_APPLIED).count(), want, "{name}: {text}");
         assert!(
@@ -319,6 +327,7 @@ async fn stream_settings_with_no_stream_on_are_told_once() {
     for Case { name, input, want } in cases {
         let log = capture_logs();
         relay(input).await;
+        warn_ignored(input);
         let text = log.text();
         assert_eq!(text.matches(LINE).count(), want, "{name}: {text}");
         assert!(

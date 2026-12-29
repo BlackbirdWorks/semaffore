@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use serde::Deserialize;
@@ -28,7 +29,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError, YamlFault};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, schema, shown_key};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, Names, Place, Told, UNWRITTEN, schema};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -38,6 +39,14 @@ const ALIAS_RATIO_HIGH: usize = 4_000_000;
 /// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
 const ALIAS_MIN_COUNT: usize = 100;
 const ALIAS_MIN_DECODES: usize = 1_000;
+/// The bytes of scalars that may be read through aliases. Each such read copies its text, and the alias ratio counts
+/// decodes, not bytes: a long text named by many aliases would be copied once for each.
+const MAX_ALIASED_BYTES: usize = 64 << 20;
+/// What [`NameReading`] may spend on one document: the nodes it steps over, and the bytes it copies.
+const MAX_NAME_VISITS: usize = ALIAS_RATIO_HIGH;
+const MAX_NAME_BYTES: usize = 1 << 20;
+/// How many mappings below a `client` block are walked for the places of their keys.
+const MAX_CLIENT_DEPTH: usize = 3;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
 /// The struct name that tells the deserializer the values of the map are variation values.
@@ -56,6 +65,15 @@ enum Values {
     Metadata,
     /// A value of the context enrichment: read as any other one, but its map takes a null key.
     Enrichment,
+}
+
+/// What a file holds beside its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// Nothing secret: its names are told.
+    Names,
+    /// API keys, as a flag set file does: a name there may be one of them.
+    ApiKeys,
 }
 
 /// Which scalars a mapping takes for a key.
@@ -116,6 +134,8 @@ impl PathStep {
 
 #[derive(Debug)]
 pub(super) struct Marked {
+    /// Where an unknown key stands.
+    key_at: Place,
     error: ReadError,
     at: Option<(usize, usize)>,
     /// The steps of the path, innermost first.
@@ -150,6 +170,7 @@ impl ReadError {
                 path: Vec::new(),
                 flag: None,
                 node: None,
+                key_at: Place::Unknown,
             },
         }
     }
@@ -165,6 +186,16 @@ impl ReadError {
     fn in_node(self, id: Id) -> Self {
         let mut marked = self.marked();
         marked.node = marked.node.or(Some(id));
+        Self::Marked(Box::new(marked))
+    }
+
+    /// The error of an unknown key, with where that key stands: it is not told by its name.
+    fn keyed(self, place: impl FnOnce() -> Place) -> Self {
+        if !self.is_unknown_field() {
+            return self;
+        }
+        let mut marked = self.marked();
+        marked.key_at = place();
         Self::Marked(Box::new(marked))
     }
 
@@ -240,6 +271,7 @@ impl From<ReadError> for ConfigError {
             path,
             flag,
             node: _,
+            key_at: _,
         } = error.marked();
         // a node of a JSON text has no line (`jsonTree` gives it none)
         let line = at.map(|(line, _)| line).filter(|line| *line > 0);
@@ -331,6 +363,8 @@ pub(super) struct Tree {
     cyclic: BTreeSet<Id>,
     decodes: Cell<usize>,
     aliased: Cell<usize>,
+    /// The bytes of the scalars read through aliases ([`MAX_ALIASED_BYTES`]).
+    copied: Cell<usize>,
     /// The nodes are walked, not decoded: nothing counts.
     walking: Cell<bool>,
     /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
@@ -345,6 +379,8 @@ pub(super) struct Tree {
     schema: Option<&'static schema::Node>,
     /// Values already told as faulty, read as if they were not written (see [`faults`]).
     skipped: BTreeSet<Id>,
+    /// The file holds API keys beside its names: a flag set file.
+    beside: Beside,
     /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
     repeats: bool,
 }
@@ -367,6 +403,44 @@ struct Notes {
     count: usize,
 }
 
+/// The one budget of all that reads names and their places from a document. Aliases can name one node any number of
+/// times over, so a text is copied once for each node that writes it ([`NameReading::text`]), and every step over a
+/// node and every copied byte is paid from here. Past it a walk stops, and the names that are left have no place.
+struct NameReading {
+    visits: usize,
+    bytes: usize,
+    texts: BTreeMap<Id, Arc<str>>,
+}
+
+impl NameReading {
+    const fn new() -> Self {
+        Self {
+            visits: MAX_NAME_VISITS,
+            bytes: MAX_NAME_BYTES,
+            texts: BTreeMap::new(),
+        }
+    }
+
+    /// Pay one step and `bytes`; `false` once the budget is spent, and from then on.
+    const fn pay(&mut self, bytes: usize) -> bool {
+        if let (Some(visits), Some(bytes)) =
+            (self.visits.checked_sub(1), self.bytes.checked_sub(bytes))
+        {
+            (self.visits, self.bytes) = (visits, bytes);
+            return true;
+        }
+        (self.visits, self.bytes) = (0, 0);
+        false
+    }
+
+    /// The text of the node `id`, empty for one that is no scalar. All that name one node share one copy, so the
+    /// copies of one document are never more than it writes.
+    fn text(&mut self, tree: &Tree, id: Id) -> Arc<str> {
+        let node = self.texts.entry(tree.target(id));
+        Arc::clone(node.or_insert_with(|| tree.scalar_text(id).unwrap_or_default().into()))
+    }
+}
+
 /// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
 /// copied once per key.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -381,6 +455,10 @@ const MAX_UNKNOWN_PATHS: usize = 10;
 /// How many of them a check is told: the bound of its other lists.
 const MAX_CHECKED_PATHS: usize = 2 * MAX_UNKNOWN_PATHS;
 const MAX_UNKNOWN_PATH_BYTES: usize = 128;
+
+/// What was read of a text that does not decode, and where in the file each element of a list stands that another one
+/// was taken out before ([`written_places`](crate::rules::written_places)).
+pub(super) type Partial<T> = (T, BTreeMap<String, Vec<usize>>);
 
 /// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
 ///
@@ -625,6 +703,7 @@ impl Tree {
             cyclic: BTreeSet::new(),
             decodes: Cell::new(0),
             aliased: Cell::new(0),
+            copied: Cell::new(0),
             walking: Cell::new(false),
             any_keys: Cell::new(false),
             notes: RefCell::default(),
@@ -633,6 +712,7 @@ impl Tree {
             schema: None,
             skipped: BTreeSet::new(),
             repeats: false,
+            beside: Beside::Names,
         }
     }
 
@@ -688,10 +768,238 @@ impl Tree {
         }
     }
 
+    /// The pairs of the mapping `id`, none for a node that is no mapping.
+    fn mapping(&self, id: Option<Id>) -> &[(Id, Id)] {
+        match id.and_then(|id| self.nodes.get(self.target(id))) {
+            Some(Node::Map(pairs, _)) => pairs,
+            Some(Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Alias(_)) | None => &[],
+        }
+    }
+
+    /// The value of the first key `name` of the mapping `id`.
+    fn field_in(&self, id: Id, name: &str, reading: &mut NameReading) -> Option<Id> {
+        let pairs = self.mapping(Some(id));
+        let found = pairs
+            .iter()
+            .take_while(|_| reading.pay(0))
+            .find(|(key, _)| self.scalar_text(*key) == Some(name));
+        found.map(|(_, value)| *value)
+    }
+
+    /// Every key of the mapping `block` of the root, a repeated one too, in the order of the file, with where it
+    /// stands. All are kept, as they are no more than the file writes; past the budget a key has no place.
+    fn written_keys(&self, block: &str, reading: &mut NameReading) -> Vec<(Arc<str>, Place)> {
+        let pairs = self.mapping(self.node_at(&[block]));
+        pairs
+            .iter()
+            .map(|(key, _)| {
+                let place = if reading.pay(0) {
+                    self.key_place(*key)
+                } else {
+                    Place::Unknown
+                };
+                (reading.text(self, *key), place)
+            })
+            .collect()
+    }
+
+    /// Of each mapping `block` of the root, the values of its entries by their names, the first of a name only.
+    fn entries_of(&self, block: &str, reading: &mut NameReading) -> Vec<(Arc<str>, Id, Place)> {
+        let (mut nodes, mut names) = (BTreeSet::new(), BTreeSet::new());
+        let mut found = Vec::new();
+        for (key, value) in self.mapping(self.node_at(&[block])) {
+            // by node first: a long name that many aliases name is then not compared once for each
+            if !reading.pay(0) {
+                break;
+            }
+            if nodes.insert(self.target(*key)) {
+                let name = reading.text(self, *key);
+                if names.insert(Arc::clone(&name)) {
+                    found.push((name, *value, self.key_place(*key)));
+                }
+            }
+        }
+        found
+    }
+
+    /// Of each list of the root that was read without some elements ([`judge`]), where in the file those that are
+    /// left stand.
+    fn places_left(&self) -> BTreeMap<String, Vec<usize>> {
+        let lists = ["flags", "segments"].into_iter().filter_map(|list| {
+            let Node::Seq(items, _) = self.nodes.get(self.target(self.node_at(&[list])?))? else {
+                return None;
+            };
+            let kept = items.iter().enumerate();
+            let kept = kept.filter(|(_, id)| !self.skipped.contains(*id));
+            let kept: Vec<usize> = kept.map(|(at, _)| at).collect();
+            (kept.len() < items.len()).then(|| (list.to_owned(), kept))
+        });
+        lists.collect()
+    }
+
+    /// The node at `path`: a step is a key of a mapping or the index of a list.
+    fn node_at(&self, path: &[&str]) -> Option<Id> {
+        path.iter().try_fold(self.root?, |id, wanted| {
+            match self.nodes.get(self.target(id))? {
+                Node::Map(pairs, _) => pairs
+                    .iter()
+                    .find(|(key, _)| self.scalar_text(*key) == Some(wanted))
+                    .map(|(_, value)| *value),
+                Node::Seq(items, _) => items.get(wanted.parse::<usize>().ok()?).copied(),
+                Node::Open | Node::Scalar(_) | Node::Alias(_) => None,
+            }
+        })
+    }
+
+    fn scalar_text(&self, id: Id) -> Option<&str> {
+        match self.nodes.get(self.target(id)) {
+            Some(Node::Scalar(scalar)) => Some(&scalar.text),
+            Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
+        }
+    }
+
+    /// The keys of the mapping `id` and of the mappings below it, `\0` between the steps of a nested one. No setting
+    /// is deeper than three steps.
+    fn keys_below(
+        &self,
+        id: Id,
+        (depth, prefix): (usize, &str),
+        keys: &mut Vec<(String, Place)>,
+        reading: &mut NameReading,
+    ) {
+        for (key, value) in self.mapping(Some(id)) {
+            let text = self.scalar_text(*key).unwrap_or_default();
+            if !reading.pay(prefix.len().saturating_add(text.len())) {
+                return;
+            }
+            let joined = format!("{prefix}{text}");
+            // an alias that names its own anchor ends here too
+            if depth < MAX_CLIENT_DEPTH {
+                let below = format!("{joined}\0");
+                self.keys_below(*value, (depth.saturating_add(1), &below), keys, reading);
+            }
+            keys.push((joined, self.key_place(*key)));
+        }
+    }
+
+    /// The values that name a connection, and the `name` of a flag set file: by key path, as written. `exporters` are
+    /// the entries of that block.
+    fn references(
+        &self,
+        exporters: &[(Arc<str>, Id, Place)],
+        reading: &mut NameReading,
+    ) -> BTreeMap<String, (Arc<str>, Place)> {
+        let mut found = BTreeMap::new();
+        let mut add = |value: Option<Id>, told: String, reading: &mut NameReading| {
+            if let Some(id) = value
+                && self.scalar_text(id).is_some()
+            {
+                found.insert(told, (reading.text(self, id), self.key_place(id)));
+            }
+        };
+        add(self.node_at(&["name"]), "name".to_owned(), reading);
+        let lists: [&[&str]; 5] = [
+            &["flags"],
+            &["segments"],
+            &["flags", "sources"],
+            &["flags", "segments"],
+            &["flagSets", "sources"],
+        ];
+        // each entry is looked through once, however many aliases name it
+        let mut connections: BTreeMap<Id, Option<Id>> = BTreeMap::new();
+        for list in lists {
+            let id = self.node_at(list).map(|id| self.target(id));
+            let Some(Node::Seq(items, _)) = id.and_then(|id| self.nodes.get(id)) else {
+                continue;
+            };
+            let name = list.join(".");
+            for (at, item) in items.iter().enumerate() {
+                if !reading.pay(0) {
+                    break;
+                }
+                let value = *connections
+                    .entry(self.target(*item))
+                    .or_insert_with(|| self.field_in(*item, "connection", reading));
+                add(value, format!("{name}[{at}].connection"), reading);
+            }
+        }
+        for (exporter, entry, place) in exporters {
+            // the path as a text tells it
+            let name = Told::chosen(exporter, *place);
+            for key in ["connection", "readConnection"] {
+                let value = self.field_in(*entry, key, reading);
+                add(value, format!("exporters.{name}.{key}"), reading);
+            }
+        }
+        found
+    }
+
+    /// Where the file writes its names; read it before the repeated keys are dropped. Nothing is read of a document
+    /// that a typed read refuses for its aliases.
+    fn names(&self) -> Names {
+        if self.refuses_aliases() {
+            return Names::default();
+        }
+        let mut reading = NameReading::new();
+        let connections = self.written_keys("connections", &mut reading);
+        let mut clients = BTreeMap::new();
+        for (name, connection, _) in self.entries_of("connections", &mut reading) {
+            let mut keys = Vec::new();
+            if let Some(block) = self.field_in(connection, "client", &mut reading) {
+                self.keys_below(block, (0, ""), &mut keys, &mut reading);
+            }
+            clients.insert(name, keys);
+        }
+        let exporters = self.entries_of("exporters", &mut reading);
+        Names {
+            connections,
+            references: self.references(&exporters, &mut reading),
+            exporters: self.written_keys("exporters", &mut reading),
+            clients,
+        }
+    }
+
+    /// Would a read of the whole document be refused for what its aliases expand to? Nothing is kept of the walk.
+    fn refuses_aliases(&self) -> bool {
+        if !self.nodes.iter().any(|node| matches!(node, Node::Alias(_))) {
+            return false;
+        }
+        let Some(reader) = self.deserializer() else {
+            return false;
+        };
+        let spent = (self.decodes.get(), self.aliased.get(), self.copied.get());
+        let any_keys = self.any_keys.replace(true);
+        let read = Walked::deserialize(reader);
+        self.any_keys.set(any_keys);
+        self.decodes.set(spent.0);
+        self.aliased.set(spent.1);
+        self.copied.set(spent.2);
+        // inside a mapping or a sequence the reason comes with where it was found
+        matches!(
+            read.map_err(|error| error.marked().error),
+            Err(ReadError::Reason(TOO_BIG))
+        )
+    }
+
+    /// Where the node `id` stands.
+    fn key_place(&self, id: Id) -> Place {
+        Place::from(Some(self.place(id)))
+    }
+
+    /// The path of an unknown key: the last step is that key, told by where it stands.
     fn path_text(&self, path: &[Step]) -> String {
         let mut text = String::new();
-        for step in path {
-            let whole = match self.named(*step) {
+        for (at, step) in path.iter().enumerate() {
+            let told = match *step {
+                Step::Key(id) if at.saturating_add(1) == path.len() => {
+                    Some(Told::at(self.key_place(id)).to_string())
+                }
+                Step::Key(_) | Step::Index(_) => None,
+            };
+            let named = told
+                .as_deref()
+                .map_or_else(|| self.named(*step), Named::Key);
+            let whole = match named {
                 Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
                 Named::Key(key) => {
                     (text.is_empty() || push_capped(&mut text, ".")) && push_capped(&mut text, key)
@@ -813,6 +1121,19 @@ impl Tree {
         Ok(())
     }
 
+    /// The text of a scalar that is read through an alias, held to [`MAX_ALIASED_BYTES`].
+    fn copy(&self, bytes: usize) -> Result<(), ReadError> {
+        if self.walking.get() {
+            return Ok(());
+        }
+        let copied = self.copied.get().saturating_add(bytes);
+        self.copied.set(copied);
+        if copied > MAX_ALIASED_BYTES {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        Ok(())
+    }
+
     /// The entries of the map `id`, merge keys expanded as the walker of semaphore does it (`walker.entries`). Each
     /// entry says whether it is read through an alias, so that its descendants count against the alias ratio.
     fn entries(
@@ -848,6 +1169,9 @@ impl Tree {
             let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
             };
+            if aliased || matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
+                self.copy(key.text.len())?;
+            }
             if !written.insert(key.text.as_str()) {
                 return Err(ReadError::Reason("a key is repeated").at(key_at));
             }
@@ -975,6 +1299,57 @@ fn is_merge_key(key: &Scalar, tag: &str) -> bool {
     key.text == "<<" && tag == "!!merge"
 }
 
+/// A value that is read through, as a typed read would, and dropped.
+struct Walked;
+
+impl<'de> Deserialize<'de> for Walked {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Walked {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        while items.next_element::<Self>()?.is_some() {}
+        Ok(Self)
+    }
+
+    fn visit_map<A: de::MapAccess<'de>>(self, mut pairs: A) -> Result<Self, A::Error> {
+        while pairs.next_entry::<Self, Self>()?.is_some() {}
+        Ok(Self)
+    }
+}
+
 /// The deserializer of one node of the tree.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Reader<'a> {
@@ -1022,6 +1397,11 @@ impl<'a> Reader<'a> {
         }
         let id = self.tree.target(self.id);
         let node = self.tree.nodes.get(id).ok_or(ReadError::Reason(NOT_YAML))?;
+        if let Node::Scalar(scalar) = node
+            && (self.aliased || alias)
+        {
+            self.tree.copy(scalar.text.len())?;
+        }
         Ok((id, node))
     }
 }
@@ -1434,9 +1814,12 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
-        seed.deserialize(key)
-            .map(Some)
-            .map_err(|error: ReadError| error.in_node(value).at(self.parent.tree.place(key_id)))
+        seed.deserialize(key).map(Some).map_err(|error: ReadError| {
+            error
+                .keyed(|| self.parent.tree.key_place(key_id))
+                .in_node(value)
+                .at(self.parent.tree.place(key_id))
+        })
     }
 
     fn next_value_seed<T: de::DeserializeSeed<'de>>(
@@ -1785,24 +2168,20 @@ impl Tree {
     }
 }
 
-/// Each key of `path` as [`shown_key`] allows.
-fn shown_keys(path: &mut [PathStep]) {
-    for step in path {
-        if let PathStep::Key(key) = step {
-            *key = shown_key(key);
-        }
-    }
-}
-
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
 fn told_fault(
+    tree: &Tree,
     mut marked: Marked,
     bootstrap: bool,
     schema: Option<&'static schema::Node>,
 ) -> ConfigError {
-    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
-    if bootstrap {
-        shown_keys(&mut marked.path);
+    // where the schema ends, judged on the keys as written
+    let kept = schema.map_or(marked.path.len(), |root| {
+        root.told(marked.path.iter().rev().map(PathStep::step))
+    });
+    // names of the bootstrap file and of a flag set file can hold a secret; flag keys keep their `:`
+    if bootstrap || tree.beside == Beside::ApiKeys {
+        tree.show_keys(&mut marked.path);
     }
     // a reason of the tree itself is about the document, not about a value that does not fit
     let fault = match &marked.error {
@@ -1810,11 +2189,9 @@ fn told_fault(
         ReadError::Decode(text) if !text.starts_with("duplicate field") => YamlFault::WrongType,
         ReadError::Decode(_) | ReadError::Reason(_) | ReadError::Marked(_) => YamlFault::Syntax,
     };
+    tree.find_unknown(&mut marked);
     let mut message = path_text(&marked.path);
-    let mut told = YamlError::told(&message, &marked.error.to_string());
-    let kept = schema.map_or(marked.path.len(), |root| {
-        root.told(marked.path.iter().rev().map(PathStep::step))
-    });
+    let mut told = YamlError::told(&message, &marked.error.to_string(), marked.key_at);
     if kept < marked.path.len() {
         // innermost first: what is kept is the tail
         message = path_text(
@@ -1838,6 +2215,111 @@ fn told_fault(
 }
 
 impl Tree {
+    /// Each key of the path of a fault, innermost first, as it may be told: a key the schema knows and a name it
+    /// accepts, whole, every other one by where it stands. For a text only: what is matched keeps the keys as written.
+    fn show_keys(&self, path: &mut [PathStep]) {
+        let Some(root) = self.schema else {
+            return;
+        };
+        let mut schema = Some(root);
+        let mut node = self.root;
+        let mut block = false;
+        for (depth, step) in path.iter_mut().rev().enumerate() {
+            let below = schema.and_then(|at| at.below(step.step()));
+            let found = node.and_then(|id| self.entry(id, step));
+            node = found.map(|(_, value)| value);
+            if let PathStep::Key(key) = step {
+                let place = found.map_or(Place::Unknown, |(at, _)| self.key_place(at));
+                let told = if self.bootstrap && block && depth == 1 {
+                    Some(Told::chosen(key, place).to_string())
+                } else if schema.is_some_and(|at| at.knows(key)) {
+                    None
+                } else {
+                    Some(Told::at(place).to_string())
+                };
+                block = block || (depth == 0 && is_named(key));
+                if let Some(told) = told {
+                    *key = told;
+                }
+            }
+            schema = below;
+        }
+    }
+
+    /// Where the key of an unknown field stands when the reading did not say: a mapping read by its `type` is taken
+    /// apart first, so its fields have no marks there. A place is given only when it is certain: when one key of that
+    /// name stands at or below the value the fault came through. The schema does not choose between two, as its
+    /// settings of a connection or of credentials are those of every type together. With two or none, no place.
+    pub(super) fn find_unknown(&self, marked: &mut Marked) {
+        const FIELD: &str = "unknown field `";
+        let message = marked.error.to_string();
+        let Some((_, rest)) = message.split_once(FIELD) else {
+            return;
+        };
+        if marked.key_at != Place::Unknown {
+            return;
+        }
+        // the name stands before what the reader says of the fields it knows, and may hold anything
+        let name = rest
+            .rsplit_once("`, expected ")
+            .or_else(|| rest.rsplit_once("`, there are no fields"))
+            .map_or(rest, |(name, _)| name);
+        // the whole document where the value holds no key of that name, as a value the tolerant reading put there does
+        let found = [marked.node, self.root]
+            .into_iter()
+            .flatten()
+            .map(|id| self.keys_named(id, name))
+            .find(|keys| !keys.is_empty());
+        let found = match found.as_deref() {
+            Some(&[only]) => Some(only),
+            _ => None,
+        };
+        marked.key_at = found.map_or(Place::Unknown, |key| self.key_place(key));
+        // the place of the value around the key is not that of the key
+        marked.at = found.map(|key| self.place(key));
+    }
+
+    /// The keys `name` of the mappings at and below the node `id`, two at most: more say no more. Each node is looked
+    /// at once, so aliases cost nothing.
+    fn keys_named(&self, id: Id, name: &str) -> Vec<Id> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![id];
+        let mut found = Vec::new();
+        while let Some(id) = open.pop() {
+            let id = self.target(id);
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.nodes.get(id) {
+                Some(Node::Map(pairs, _)) => {
+                    for (key, value) in pairs {
+                        let named = matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == name);
+                        if named && found.len() < 2 {
+                            found.push(*key);
+                        }
+                        open.push(*value);
+                    }
+                }
+                Some(Node::Seq(items, _)) => open.extend(items),
+                Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {}
+            }
+        }
+        found
+    }
+
+    /// The key and value nodes one `step` below the node `id`; of an element of a list both are the element.
+    fn entry(&self, id: Id, step: &PathStep) -> Option<(Id, Id)> {
+        match (self.nodes.get(self.target(id))?, step) {
+            (Node::Map(pairs, _), PathStep::Key(wanted)) => pairs.iter().copied().find(|(key, _)| {
+                matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == *wanted)
+            }),
+            (Node::Seq(items, _), PathStep::Index(at)) => items.get(*at).map(|item| (*item, *item)),
+            (Node::Map(..), PathStep::Index(_))
+            | (Node::Seq(..), PathStep::Key(_))
+            | (Node::Open | Node::Scalar(_) | Node::Alias(_), _) => None,
+        }
+    }
+
     /// The line of what each `(flag, path)` names (`targeting[2]`, `defaultRule`, `scheduledRollout[0]`): the deepest
     /// part of it that the file writes. A list item that is null is no rule, so it is not counted.
     pub(super) fn lines_of<'a>(
@@ -2070,7 +2552,7 @@ pub(super) fn after_repeats(
         let (from, under) = above
             .and_then(|at| reached.get(at).copied())
             .unwrap_or((Some(ignored), false));
-        let at = from.and_then(|from| from.below.get(&tree.step_name(step, repeats.hidden)));
+        let at = from.and_then(|from| from.below.get(&tree.step_name(step)));
         reached.push((at, under || at.is_some_and(|at| at.ends)));
     }
     repeats
@@ -2104,7 +2586,7 @@ impl Tree {
         let notes = self.notes.borrow();
         for below in &notes.all {
             let above = part.path.iter().rev().cloned();
-            ignored.add(above.chain(below.iter().map(|step| self.step_name(*step, false))));
+            ignored.add(above.chain(below.iter().map(|step| self.step_name(*step))));
         }
     }
 
@@ -2116,7 +2598,7 @@ impl Tree {
         lines
     }
 
-    /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
+    /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`Told`] allows, for a file
     /// that can hold a secret where a key name stands.
     fn take_repeated(&mut self, hidden: bool, cap: usize) -> Repeats {
         let mut found = Vec::new();
@@ -2202,19 +2684,15 @@ impl Tree {
         told
     }
 
-    /// A step of a path as it may be told.
-    fn step_name(&self, step: Step, hidden: bool) -> PathStep {
+    /// A step of a path as written.
+    fn step_name(&self, step: Step) -> PathStep {
         match step {
             Step::Index(at) => PathStep::Index(at),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
                     return PathStep::Key(String::new());
                 };
-                PathStep::Key(if hidden {
-                    shown_key(&scalar.text)
-                } else {
-                    scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
-                })
+                PathStep::Key(scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect())
             }
         }
     }
@@ -2224,38 +2702,80 @@ impl Tree {
         &self,
         steps: &[(Option<usize>, Step)],
         mut above: Option<usize>,
-        hidden: bool,
     ) -> Vec<PathStep> {
         let mut path = Vec::new();
         while let Some(&(parent, step)) = above.and_then(|at| steps.get(at)) {
-            path.push(self.step_name(step, hidden));
+            path.push(self.step_name(step));
             above = parent;
         }
         path
     }
 
     /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
-    /// that the schema of the document does not let be told, and whether one was cut.
+    /// that the schema of the document does not let be told, and whether one was cut. With `hidden`, for a file that
+    /// can hold a secret where a key stands, its keys are shown only as they may be.
     fn path_of(
         &self,
         steps: &[(Option<usize>, Step)],
         above: Option<usize>,
         (key, hidden): (Id, bool),
     ) -> (String, bool) {
-        let mut path = vec![self.step_name(Step::Key(key), hidden)];
-        path.extend(self.steps_above(steps, above, hidden));
+        let hidden = hidden || self.beside == Beside::ApiKeys;
+        let mut path = vec![self.step_name(Step::Key(key))];
+        path.extend(self.steps_above(steps, above));
+        // where the schema ends, judged on the keys as written
         let kept = self.schema.map_or(path.len(), |root| {
             root.told(path.iter().rev().map(PathStep::step))
         });
         let cut = kept < path.len();
+        self.show_repeated(&mut path, key, hidden);
         let kept = path.split_off(path.len().saturating_sub(kept));
         let mut shown = String::new();
         push_capped(&mut shown, &path_text(&kept));
         (shown, cut)
     }
+
+    /// The keys of the path of the repeated key `key`, innermost first, as they may be told: the repeated one by its
+    /// name where the schema knows it in that mapping, else by where it stands.
+    fn show_repeated(&self, path: &mut [PathStep], key: Id, hidden: bool) {
+        // judged on the keys as written: the mapping that holds the repeated one
+        let holder = self.schema.and_then(|root| {
+            let mut above = path.iter().skip(1).rev();
+            above.try_fold(root, |at, step| at.below(step.step()))
+        });
+        let entry_of_a_named_block =
+            self.bootstrap && matches!(path, [_, PathStep::Key(block)] if is_named(block));
+        let own = match path.first() {
+            Some(PathStep::Key(own)) => Some(if entry_of_a_named_block {
+                Told::chosen(own, self.key_place(key)).to_string()
+            } else if holder.is_some_and(|at| at.knows(own)) {
+                own.clone()
+            } else {
+                Told::at(self.key_place(key)).to_string()
+            }),
+            Some(PathStep::Index(_)) | None => None,
+        };
+        if hidden {
+            self.show_keys(path);
+        }
+        if let (Some(told), Some(PathStep::Key(first))) = (own, path.first_mut()) {
+            *first = told;
+        }
+    }
+}
+
+/// Is `block` one whose entries the owner names?
+fn is_named(block: &str) -> bool {
+    block == "connections" || block == "exporters"
 }
 
 impl ConfigError {
+    /// Where `text` writes its names; empty for a text that is not YAML.
+    pub(crate) fn read_names(text: &str) -> Names {
+        let tree = Tree::parse_as(text, false);
+        tree.map_or_else(|_| Names::default(), |tree| tree.names())
+    }
+
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
         Self::read_config(text, schema::BOOTSTRAP, false, true)
@@ -2290,11 +2810,16 @@ impl ConfigError {
         })?;
         tree.bootstrap = bootstrap;
         tree.schema = Some(schema);
+        // every file read here but the bootstrap file is a flag set file
+        if !bootstrap {
+            tree.beside = Beside::ApiKeys;
+        }
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader)
-                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, tree.schema))
+                T::deserialize(reader).map_err(|error| {
+                    told_fault(&tree, error.at(at).marked(), bootstrap, tree.schema)
+                })
             })
             .transpose()
     }
@@ -2306,6 +2831,7 @@ impl ConfigError {
             Err(error) => return vec![whole_fault(text, &error)],
         };
         tree.schema = Some(schema::SET_FILE);
+        tree.beside = Beside::ApiKeys;
         // a bootstrap file and a flag set file hold secrets
         let mut faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(whole) = tree.whole() else {
@@ -2317,7 +2843,7 @@ impl ConfigError {
             more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
         });
         let told = judged.faults.into_iter();
-        faults.extend(told.map(|marked| told_fault(marked, false, tree.schema).to_string()));
+        faults.extend(told.map(|marked| told_fault(&tree, marked, false, tree.schema).to_string()));
         faults.extend(more);
         faults
     }
@@ -2363,16 +2889,17 @@ impl ConfigError {
     }
 
     /// What `T` reads of a flag set file without the values it refuses.
-    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<T> {
+    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<Partial<T>> {
         let mut tree = Tree::parse_as(text, true).ok()?;
         tree.drop_repeated();
         let whole = tree.whole()?;
         let judged = judge::<T>(&mut tree, &whole);
         // past the cut of the faults the values are still read
         if judged.value.is_none() && !judged.stop {
-            return fields_of::<T>(&mut tree, &whole).value;
+            let fields = fields_of::<T>(&mut tree, &whole);
+            return fields.value.map(|value| (value, fields.places));
         }
-        judged.value
+        judged.value.map(|value| (value, tree.places_left()))
     }
 
     /// The line of the deepest part of each path (`flags[2].connection`) that a file writes, from one reading of it.

@@ -9,11 +9,12 @@ use serde::de;
 
 use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, PathStep, Reader, Scalar, ScalarStyle,
-    Tree, Values, shown_keys, told_fault, whole_fault,
+    Tree, Values, is_named, path_text, told_fault, whole_fault,
 };
+use crate::Names;
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
-use crate::{UNWRITTEN, schema, shown_key};
+use crate::{Told, UNWRITTEN, schema};
 
 /// The keys that say which kind a mapping of a document without a schema is: nothing else of it can be judged without
 /// them. A file with a schema names the one of each mapping there.
@@ -37,6 +38,15 @@ impl At {
         }
     }
 
+    /// Whether `key` of the mapping here is a setting or a name the schema accepts.
+    fn knows(self, key: &str) -> bool {
+        match self {
+            Self::Free => true,
+            Self::Known(node) => node.knows(key),
+            Self::Cut => false,
+        }
+    }
+
     /// The keys that say which kind the mapping here is.
     const fn kinds(self) -> &'static [&'static str] {
         match self {
@@ -44,6 +54,14 @@ impl At {
             Self::Known(schema::Node::Struct { tag: Some(tag), .. }) => std::slice::from_ref(tag),
             Self::Known(_) | Self::Cut => &[],
         }
+    }
+}
+
+fn below_key(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
     }
 }
 
@@ -77,6 +95,8 @@ struct Reading<'t> {
     lost: Vec<String>,
     places: BTreeMap<String, Vec<usize>>,
     probes: usize,
+    /// The text that was copied before this reading ([`Tree::copy`]): each decode starts from it.
+    copied: usize,
     /// The most probes, from the size of the file as it was written: the reading adds nodes of its own.
     bound: usize,
     cut: bool,
@@ -108,6 +128,7 @@ impl ConfigError {
             lost: Vec::new(),
             places: BTreeMap::new(),
             cut: false,
+            written: Names::default(),
         };
         let mut tree = match Tree::parse_as(text, false) {
             Ok(tree) => tree,
@@ -118,6 +139,8 @@ impl ConfigError {
         };
         tree.bootstrap = true;
         tree.schema = Some(schema::BOOTSTRAP);
+        // before a repeated key is dropped: every place that is shown counts the keys as written
+        answer.written = tree.names();
         answer.faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(root) = tree.root else {
             return (answer, None);
@@ -159,7 +182,10 @@ pub(in crate::flags) fn fields_of<T: de::DeserializeOwned>(
 ) -> Fields<T> {
     // the alias budget of the file is not given anew to each part
     let spent = (tree.decodes.get(), tree.aliased.get());
+    let copied = tree.copied.get();
     let mut reading = Reading::new(tree, part.id);
+    // what the value that is kept copies stays counted
+    reading.copied = copied;
     let value = reading.run::<T>();
     let (places, lost) = (reading.places, reading.lost);
     tree.decodes.set(spent.0);
@@ -175,6 +201,7 @@ impl Tree {
     fn reset(&mut self) {
         self.decodes.set(0);
         self.aliased.set(0);
+        self.copied.set(0);
         self.skipped.clear();
         *self.notes.borrow_mut() = Notes::default();
     }
@@ -226,6 +253,7 @@ impl<'t> Reading<'t> {
             lost: Vec::new(),
             places: BTreeMap::new(),
             probes: 0,
+            copied: 0,
             cut: false,
             stand_in: false,
             merged: BTreeSet::new(),
@@ -245,6 +273,7 @@ impl<'t> Reading<'t> {
         let mut undo: Vec<(Id, Node)> = Vec::new();
         loop {
             self.tree.reset();
+            self.tree.copied.set(self.copied);
             let at = self.tree.places.get(self.root).copied().unwrap_or_default();
             let error = match T::deserialize(self.tree.reader(self.root)) {
                 Ok(value) => {
@@ -307,12 +336,20 @@ impl<'t> Reading<'t> {
             self.fill_from::<T>(self.tree.target(original), self.root, ("", self.at), 0);
         }
         let last: Probe<T> = self.probe(true);
+        let mut absent = Vec::new();
         for missing in last.missing {
             let field = missing.error.to_string();
             let field = field
                 .split_once(LACKS)
                 .and_then(|(_, rest)| rest.split_once('`'))
                 .map_or_default(|(field, _)| field.to_owned());
+            // the reader places the list of a `sentinel` block at its connection, whose own list is written
+            if self.tree.bootstrap && !missing.path.is_empty() && field != "addresses" {
+                let mut told = missing.path.clone();
+                self.tree.show_keys(&mut told);
+                let above = written_places(&path_text(&told), &self.places);
+                absent.push(format!("{above}.{field}"));
+            }
             let fault = self.line_of(missing);
             // a field whose value was refused is not missing from the file
             let path = fault.strip_prefix("yaml: ").unwrap_or(&fault);
@@ -335,15 +372,17 @@ impl<'t> Reading<'t> {
                 self.push(fault);
             }
         }
+        self.lost.extend(absent);
         self.tell(last.refused);
         last.value
     }
 
-    fn line_of(&self, mut marked: Marked) -> String {
-        // names of the bootstrap file can hold a secret
-        shown_keys(&mut marked.path);
+    fn line_of(&self, marked: Marked) -> String {
         let schema = self.tree.schema;
-        written_places(&told_fault(marked, true, schema).to_string(), &self.places)
+        written_places(
+            &told_fault(self.tree, marked, true, schema).to_string(),
+            &self.places,
+        )
     }
 
     /// A line says its path and place, so only one told twice is left out.
@@ -405,18 +444,22 @@ impl<'t> Reading<'t> {
         {
             return (path.to_owned(), below);
         }
-        // names of the bootstrap file can hold a secret
         let here = match &item.key {
-            Some((key, _)) => {
-                let name = if self.tree.bootstrap {
-                    shown_key(key)
+            Some((key, id)) => {
+                // names of the bootstrap file can hold a secret: the path is built of what may be told, and that is
+                // also what is matched against the rules, which are built the same way
+                if self.tree.bootstrap {
+                    let place = self.tree.key_place(*id);
+                    let told = if is_named(path) {
+                        Told::chosen(key, place)
+                    } else if at.knows(key) {
+                        Told::accepted(key)
+                    } else {
+                        Told::at(place)
+                    };
+                    below_key(path, &told.to_string())
                 } else {
-                    key.clone()
-                };
-                if path.is_empty() {
-                    name
-                } else {
-                    format!("{path}.{name}")
+                    below_key(path, key)
                 }
             }
             None => format!("{path}[{}]", item.at),

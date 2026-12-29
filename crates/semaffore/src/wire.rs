@@ -103,6 +103,8 @@ pub struct Parts {
     pub max_objects: Option<usize>,
     /// `observability.tracing.spanAttributes.refusedHeaders`.
     pub refused_span_headers: Vec<String>,
+    /// Every connection of the file ([`Loader::with_declared_connections`]).
+    pub declared_connections: Vec<String>,
     /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
     pub config_sync_interval: Duration,
     /// The settings of the server.
@@ -480,7 +482,6 @@ pub async fn from_bootstrap(
 ) -> Result<Parts, WireError> {
     offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
-    crate::unapplied::warn(&bootstrap.ignored);
     let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());
@@ -549,6 +550,7 @@ pub async fn from_bootstrap(
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         refused_span_headers: span_entries(bootstrap).refused_headers,
+        declared_connections: bootstrap.connections.keys().cloned().collect(),
         max_objects: max_objects(bootstrap),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,

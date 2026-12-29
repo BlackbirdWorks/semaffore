@@ -706,15 +706,14 @@ serves the rest and only warns: the segment would be silently missing.
 The start stops at the first fault of a file; `check` goes on. Every flag set file is read, also one that is refused or
 loses its name, and so are the files that its sound entries name (an entry with exactly one usable `key` or `prefix`,
 on a connection that holds files). Each flag and each segment definition is judged on its own, a repeated key is told
-and the rest is still judged, and each broken rule has its key path and, where the file writes it, its line. In the
-bootstrap file and in a flag set file a key is named only where it stands directly among settings (a key that no
-setting has is named there, so do not write a secret where a setting name belongs) or is a name you choose, such as
-that of a connection. Below a setting that takes a value or a list, and below a key that no setting has, no key is
-named; neither is an unknown key of `auth` or of a secret reference. The one `client` block that is read further is
-that of a Valkey connection: a name there that is no option, or an option that is refused, is named up to its first `:`
-and without its value, directly in the block and below `dialer`, `dialer.resolver` and `dialer.keepAliveConfig`; below
-any other option no key is named. An `ignored:` line names the keys of a `client` block, as the start does. A
-connection or exporter name is shown up to its first `:`. Control characters from a file are shown escaped. The
+and the rest is still judged, and each broken rule has its key path and, where the file writes it, its line. A key or a
+name that the reader refuses or does not know is never shown, whatever its shape, since a secret can be written where a
+name stands: it is told by where it stands, `<name on line L column C>`, or `<name not shown>` when the reader cannot
+say where. That holds for unknown keys, refused `client` options and a reference to a connection that the file does not
+declare. A setting's own name, and a name the schema accepts (that of a connection or an exporter the file declares,
+say), are shown. An `ignored:` line names only keys that are options of the `client` block. Control characters from a
+file are shown escaped. All that reads names and places from a document shares one budget, and nothing is read of a
+document that is refused for its aliases, which are also held to a bound on the bytes they copy. The
 `SEMAPHORE_*` overrides apply as at a start.
 
 The bootstrap file is judged by the same rules as at a start, with the same words. A file the start refuses is read

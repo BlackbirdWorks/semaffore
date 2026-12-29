@@ -1043,8 +1043,14 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         // `heldMembers`, `lookups` and `usageDropped` are this relay's own: semaphore's `/info` has no such keys, so
         // the recording is made without them and they are asserted beside: the members of both snapshots, the shared
         // sets counted once, the cache of the lookup segment, which nothing has asked, and its breaker settings, and no dropped usage count
+        // the unknown fields are this relay's own too: semaphore's paths are `object/flag.key`, these name the file that
+        // holds the key and the place where it stands
         let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
         let mut with_held = want.clone();
+        with_held["unknownFields"][0]["fields"] =
+            serde_json::json!(["control/f.yaml: f.<name on line 2 column 3>"]);
+        with_held["unknownFields"][1]["fields"] =
+            serde_json::json!(["control/segs.yaml: <name on line 3 column 1>"]);
         with_held["segmentBindings"]["heldMembers"] = held;
         with_held["segmentBindings"]["lookups"] = serde_json::json!([{
             "connection": "v",

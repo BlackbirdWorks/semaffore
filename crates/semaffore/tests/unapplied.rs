@@ -9,6 +9,7 @@ pub mod from_bootstrap;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, ConfigError};
 use semaffore_testhelpers::{capture_logs, install_logs};
+use std::path::Path;
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const VALKEY: &str = "  v: {type: valkey, addresses: [\"127.0.0.1:1\"]";
@@ -154,33 +155,35 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     .await;
 }
 
+/// How the key that `written` starts is told, in the `client` block of the connection `s` of `input`.
+fn client_key_told(input: &str, written: &str) -> String {
+    let (before, _) = input.split_once(written).expect("written");
+    let line = before.matches('\n').count().saturating_add(1);
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, str::len)
+        .saturating_add(1);
+    format!("connections.s.client.<name on line {line} column {column}>")
+}
+
 #[tokio::test]
 async fn the_start_logs_one_warning_with_every_path_sorted() {
     struct Lines {
         name: &'static str,
         keys: usize,
-        parts: [&'static str; 4],
+        totals: &'static str,
     }
     let cases = [
         Lines {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
-            parts: [
-                "keys=connections.s.client.k100,",
-                "connections.s.client.k124",
-                "total=25",
-                "more=0",
-            ],
+            totals: " total=25 more=0",
         },
         Lines {
             name: "more than the bound",
             keys: 205,
-            parts: [
-                "connections.s.client.k100,",
-                "connections.s.client.k299 ",
-                "total=205",
-                "more=5",
-            ],
+            totals: " total=205 more=5",
         },
     ];
     for case in cases {
@@ -200,13 +203,27 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             "{}",
             case.name
         );
+        semaffore::unapplied::warn(&bootstrap.ignored, Path::new("bootstrap.yaml"));
         let text = log.text();
         let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
         assert_eq!(lines.len(), 1, "{}: {text}", case.name);
         let line = lines[0];
-        for part in case.parts.into_iter().chain(["WARN"]) {
-            assert!(line.contains(part), "{}: {part}: {line}", case.name);
-        }
+        let mut want: Vec<String> = (100..100 + case.keys)
+            .map(|n| client_key_told(&input, &format!("k{n}:")))
+            .collect();
+        want.sort_unstable();
+        want.truncate(200);
+        let listed = line
+            .split_once("keys=")
+            .and_then(|(_, rest)| rest.split_once(case.totals))
+            .map(|(keys, _)| keys);
+        assert_eq!(
+            listed,
+            Some(want.join(",").as_str()),
+            "{}: {line}",
+            case.name
+        );
+        assert!(line.contains("WARN"), "{}: {line}", case.name);
         assert!(!line.contains("value-"), "{}: {line}", case.name);
     }
 }
@@ -249,7 +266,7 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
             "  v: {type: valkey, sentinel: {addresses: [\"h:1\"], masterName: m}}\n",
             "connections.v.sentinel",
         ),
-        refusal("unknown key", "zzUnknown: 1\n", "unknown field `zzUnknown`"),
+        refusal("unknown key", "zzUnknown: 1\n", "unknown field `<name on line "),
         refusal(
             "unknown type",
             "  z: {type: zz}\n",
@@ -258,7 +275,7 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
         refusal(
             "unknown key of a served exporter",
             "exporters: {u: {kind: valkey, zzUnknown: 1}}\n",
-            "exporters.u: unknown field `zzUnknown`",
+            "exporters.u: unknown field `<name on line ",
         ),
         refusal("wrong type", "flagSets: {maxObjects: many}\n", "yaml"),
         refusal(

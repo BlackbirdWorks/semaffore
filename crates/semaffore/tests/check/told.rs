@@ -7,6 +7,7 @@ use super::marker;
 use super::one;
 use super::run;
 use super::set;
+use rstest::rstest;
 use semaffore_testhelpers::write_file;
 
 /// Faults by the thousand: the cut is counted, the rules beside them are told and no line says what is false.
@@ -29,7 +30,11 @@ fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
             format!(
                 "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: 7\n  sources:\n{sources}    - {{connection: nowhere, prefix: flagsets/}}\n"
             ),
-            vec!["980 more faults are not told", "flagSets.jitter", "nowhere"],
+            vec![
+                "980 more faults are not told",
+                "flagSets.jitter",
+                "\"<name on line 1007 column 20>\" is not a connection",
+            ],
         ),
         (
             "connections with an unknown key",
@@ -347,13 +352,14 @@ fn check_names_the_place_the_file_has() {
     let got = [
         "server.listeners[1].address: the address is not bound",
         "ignored: connections.v.client.Dialer",
-        "connections.v.client.Dialer.Timeout",
+        "connections.v.client.Dialer.Timeout: use timeouts.connect",
     ]
     .map(|words| ran.err.contains(words));
     assert_eq!(got, [true, false, true], "{}", ran.err);
 }
 
-/// Every key of one refusal is told as refused, and none of them as ignored too.
+/// Every key of one refusal is told as refused, and none of them as ignored too. Each is an option that the client
+/// library documents, so it is named.
 #[test]
 fn check_tells_no_refused_key_as_ignored() {
     let cases: [(&str, &str, &[&str]); 3] = [
@@ -381,13 +387,19 @@ fn check_tells_no_refused_key_as_ignored() {
         );
         write_file(dir.path(), "bootstrap.yaml", &text);
         let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let refused = ran
+            .err
+            .lines()
+            .filter(|line| line.contains("connections.v.client."))
+            .count();
+        assert!(refused >= keys.len(), "{name}: {}", ran.err);
+        assert!(
+            !ran.err.contains("ignored: connections.v.client"),
+            "{name}: {}",
+            ran.err
+        );
         for key in keys {
-            let key = format!("connections.v.client.{key}");
-            let got = [
-                ran.err.contains(&key),
-                ran.err.contains(&format!("ignored: {key}")),
-            ];
-            assert_eq!(got, [true, false], "{name}: {key}: {}", ran.err);
+            assert!(ran.err.contains(key), "{name}: {key}: {}", ran.err);
         }
     }
 }
@@ -494,4 +506,113 @@ fn check_reports_a_broken_segment_query_of_a_scheduled_step() {
         "{}",
         ran.err
     );
+}
+
+/// A value that the file does not write has no name: no line stands for one.
+#[rstest]
+#[case::a_source_without_a_connection("    - {prefix: b/}\n", "")]
+#[case::a_source_with_an_empty_connection("    - {connection: \"\", prefix: b/}\n", "")]
+#[case::a_set_file_entry_with_an_empty_connection(
+    "",
+    "  - {connection: \"\", key: flags/a.yaml}\n"
+)]
+#[case::a_set_file_entry_with_an_unknown_key("", "  - {key: flags/a.yaml, colour: 1}\n")]
+fn check_tells_no_name_for_a_value_that_is_not_written(#[case] source: &str, #[case] entry: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    // a refused value beside it, so that the reader also takes the file apart
+    let text = BOOTSTRAP.replacen("flagSets:\n", "flagSets:\n  jitter: 7\n", 1);
+    write_file(dir.path(), "bootstrap.yaml", &format!("{text}{source}"));
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let set = format!("public: maybe\nflags:\n  - key: flags/a.yaml\n{entry}");
+    write_file(dir.path(), "flagsets/a.yaml", &set);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert!(!ran.err.contains("<name not shown>"), "{}", ran.err);
+}
+
+/// A key written twice is named where the schema knows it, and told by its line where not.
+#[rstest]
+#[case::a_setting_of_the_file("version: 2\n", "bootstrap file: version: the key is written twice")]
+#[case::a_key_no_setting_has(
+    "colour: 1\ncolour: 2\n",
+    "bootstrap file: <name on line 8 column 1>: the key is written twice"
+)]
+fn check_names_a_repeated_key_the_schema_knows(#[case] more: &str, #[case] want: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", &format!("{BOOTSTRAP}{more}"));
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    assert!(ran.err.contains(want), "{}", ran.err);
+}
+
+/// A flag set without a `name` takes it from the file name, which no reader has refused: it is told escaped.
+#[rstest]
+#[case::quote("a\"b", r#""a\"b""#)]
+#[case::backslash("a\\b", r#""a\\b""#)]
+fn a_set_name_from_the_file_name_is_escaped(#[case] stem: &str, #[case] told: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let set = set(PUBLIC, "flags/a.yaml");
+    write_file(dir.path(), &format!("flagsets/{stem}.yaml"), &set);
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let bootstrap = dir.path().join("bootstrap.yaml");
+    let ran = run(&[bootstrap.to_str().unwrap(), dir.path().to_str().unwrap()]);
+    let wanted = format!("the flag set name {told} does not match");
+    assert!(ran.err.contains(&wanted), "{}", ran.err);
+}
+
+/// A connection that the file declares and that is not read is declared all the same: a set file may name it.
+#[test]
+fn check_tells_a_declared_connection_that_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = BOOTSTRAP.replacen("flagSets:\n", "  spare: 5\nflagSets:\n", 1);
+    write_file(dir.path(), "bootstrap.yaml", &text);
+    write_file(dir.path(), "flags/a.yaml", FLAG);
+    let set = "public: true\nflags:\n  - {connection: spare, key: flags/a.yaml}\n";
+    write_file(dir.path(), "flagsets/a.yaml", set);
+    let root = dir.path().to_str().unwrap();
+    let boot = format!("{root}/bootstrap.yaml");
+    let ran = run(&[&boot, "--connection-folder", &format!("control={root}")]);
+    assert!(
+        ran.err.contains("connection \"spare\"") && !ran.err.contains("<name on line"),
+        "{}",
+        ran.err
+    );
+}
+
+/// A JSON text has no lines, so no refused name has a place: two of them stay two connections.
+#[test]
+fn check_keeps_apart_two_refused_names_of_a_json_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"{"version": 2,
+        "connections": {"a b": {"type": "file", "path": "."}, "c d": {"type": "file", "path": "."}},
+        "flagSets": {"sources": [{"connection": "a b", "prefix": "one/"}, {"connection": "c d", "prefix": "two/"}]}}"#;
+    write_file(dir.path(), "bootstrap.json", text);
+    write_file(dir.path(), "a/one/first.yaml", "public: maybe\n");
+    write_file(dir.path(), "c/two/second.yaml", "public: maybe\n");
+    let root = dir.path().display().to_string();
+    let ran = run(&[
+        &format!("{root}/bootstrap.json"),
+        "--connection-folder",
+        &format!("a b={root}/a"),
+        "--connection-folder",
+        &format!("c d={root}/c"),
+    ]);
+    assert!(
+        ran.err.contains("first.yaml") && ran.err.contains("second.yaml"),
+        "{}",
+        ran.err
+    );
+}
+
+/// A bootstrap file in the JSON form has places too: an undeclared connection is told by its place and key path.
+#[test]
+fn check_tells_the_place_of_an_undeclared_connection_of_a_json_bootstrap_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"{"version": 2, "connections": {"control": {"type": "file", "path": "."}},
+        "flagSets": {"sources": [{"connection": "control"}, {"connection": "nowhere", "prefix": "a/"}]}}"#;
+    write_file(dir.path(), "bootstrap.json", text);
+    let root = dir.path().display().to_string();
+    let ran = run(&[&format!("{root}/bootstrap.json")]);
+    let told = "\"<name on line 2 column 76>\" is not a connection of the file (flagSets.sources[1].connection, line 2)";
+    assert!(ran.err.contains(told), "{}", ran.err);
 }

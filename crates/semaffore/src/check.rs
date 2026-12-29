@@ -11,7 +11,7 @@ use std::sync::Arc;
 use clap::Parser;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
-    Startup, printable,
+    Startup, printable, valid_name,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -39,16 +39,47 @@ struct Arguments {
     /// A folder laid out as the bucket or directory of the flag connection. One folder stands for one connection.
     folder: Option<PathBuf>,
     /// The folder of one flag connection, as NAME=FOLDER: give one for each when flags are read from several.
-    #[arg(long = "connection-folder", value_name = "NAME=FOLDER", value_parser = named_folder, conflicts_with = "folder")]
-    connection_folders: Vec<(String, PathBuf)>,
+    #[arg(
+        long = "connection-folder",
+        value_name = "NAME=FOLDER",
+        conflicts_with = "folder"
+    )]
+    connection_folders: Vec<String>,
 }
 
-fn named_folder(argument: &str) -> Result<(String, PathBuf), &'static str> {
+const TWICE: &str = "--connection-folder is given twice for one connection";
+
+/// How the `--connection-folder` argument at `index` is named: it is never echoed.
+fn folder_argument(index: usize) -> String {
+    let at = index.saturating_add(1);
+    let suffix = match (at % 10, at % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("the {at}{suffix} --connection-folder argument")
+}
+
+/// The two parts of a `NAME=FOLDER` argument.
+fn named_folder(argument: &str) -> Option<(&str, &str)> {
     argument
         .split_once('=')
         .filter(|(name, folder)| !name.is_empty() && !folder.is_empty())
+}
+
+/// The connection and folder of one `--connection-folder`, the connection by the name it is held under. A name the
+/// schema refuses may hold a `=` of its own, so each place the argument can be cut at is looked up, the longest first.
+fn resolved(argument: &str, checked: Option<&Checked>) -> Option<(String, PathBuf)> {
+    let renamed = argument.rmatch_indices('=').find_map(|(at, _)| {
+        let (name, folder) = argument.split_at(at);
+        let told = checked?.folder_name(name)?;
+        Some((told, folder.strip_prefix('=')?))
+    });
+    renamed
+        .or_else(|| named_folder(argument))
         .map(|(name, folder)| (name.to_owned(), PathBuf::from(folder)))
-        .ok_or("expected NAME=FOLDER")
 }
 
 /// A segment store that is never asked anything: a check reads files only.
@@ -96,16 +127,22 @@ pub fn command(
         }
     };
     let mut named = HashSet::new();
-    if !arguments
-        .connection_folders
-        .iter()
-        .all(|(name, _)| named.insert(name))
-    {
-        let _ = writeln!(
-            std::io::stderr(),
-            "error: --connection-folder is given twice for one connection"
-        );
-        return ExitCode::from(2);
+    for (at, argument) in arguments.connection_folders.iter().enumerate() {
+        let Some((name, _)) = named_folder(argument) else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "error: {}: expected NAME=FOLDER",
+                folder_argument(at)
+            );
+            return ExitCode::from(2);
+        };
+        // of a name the schema refuses, the file says where it ends, as of an argument with more than one `=`:
+        // `folders` looks at those
+        let one_cut = argument.matches('=').count() == 1;
+        if one_cut && valid_name(name) && !named.insert(name) {
+            let _ = writeln!(std::io::stderr(), "error: {TWICE}");
+            return ExitCode::from(2);
+        }
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -117,10 +154,13 @@ pub fn command(
             return ExitCode::FAILURE;
         }
     };
-    let Told {
+    let Answer {
         findings,
         wrong_arguments,
     } = runtime.block_on(findings(&arguments, overrides, telemetry));
+    let bootstrap = arguments.bootstrap.display().to_string();
+    let mut findings = findings;
+    name_the_files(&mut findings, &bootstrap);
     for finding in &findings {
         let level = match finding.severity {
             Severity::Problem => "error",
@@ -146,6 +186,24 @@ pub fn command(
     ExitCode::SUCCESS
 }
 
+/// What stands before the line of a name that is not told.
+const UNTOLD: &str = "<name on line ";
+
+/// A name that is not told stands for a line, so its own line of output names the file of that line, where it does not
+/// already: a connection by the bootstrap file.
+fn name_the_files(findings: &mut [Finding], bootstrap: &str) {
+    for finding in findings {
+        // a name of a connection leads the path of each file read through it
+        let through = [&finding.file, &finding.text]
+            .iter()
+            .any(|part| part.contains(UNTOLD) && part.contains(">/"));
+        // the finding of the bootstrap file has its path as its file, and no other has
+        if through && finding.file != bootstrap {
+            finding.text = format!("{} (the name is in {bootstrap})", finding.text);
+        }
+    }
+}
+
 fn finding(severity: Severity, file: &str, text: String) -> Finding {
     Finding {
         severity,
@@ -155,15 +213,15 @@ fn finding(severity: Severity, file: &str, text: String) -> Finding {
 }
 
 /// What a check has to tell.
-struct Told {
+struct Answer {
     findings: Vec<Finding>,
     /// An argument does not fit the file.
     wrong_arguments: bool,
 }
 
-async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Variables) -> Told {
+async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Variables) -> Answer {
     let file = arguments.bootstrap.display().to_string();
-    let refused = |error: RunError| Told {
+    let refused = |error: RunError| Answer {
         findings: vec![finding(Severity::Problem, &file, error.report())],
         wrong_arguments: false,
     };
@@ -174,10 +232,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     let bootstrap = match Bootstrap::from_yaml_with(&text, overrides) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            return Told {
-                findings: refused_findings(&text, error, arguments, overrides, telemetry).await,
-                wrong_arguments: false,
-            };
+            return refused_findings(&text, error, arguments, overrides, telemetry).await;
         }
     };
     // a rule of the wiring does not stop the check of the files
@@ -190,10 +245,10 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     // both keys are in this file, so no folder is needed to tell it
     found.extend(default_admin_key(&file, &bootstrap));
     let mut wrong_arguments = false;
-    match folders(&bootstrap, arguments, &[]) {
+    match folders(&bootstrap, arguments, &[], None) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for told in folder_findings(&file, &bootstrap, &folders).await {
+            for told in folder_findings(&file, &bootstrap, &folders, BTreeMap::new()).await {
                 if !found.contains(&told) {
                     found.push(told);
                 }
@@ -205,7 +260,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
             found.push(finding(severity, &file, text));
         }
     }
-    Told {
+    Answer {
         findings: found,
         wrong_arguments,
     }
@@ -223,6 +278,8 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
         .split('\n')
         .zip(lines)
         .map(|(fault, line)| {
+            // a name that is told by its line says the line itself
+            let line = line.filter(|_| !fault.contains("<name on line "));
             line.map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
         })
         .collect()
@@ -326,7 +383,7 @@ async fn refused_findings(
     arguments: &Arguments,
     overrides: &Overrides,
     telemetry: &Variables,
-) -> Vec<Finding> {
+) -> Answer {
     let file = arguments.bootstrap.display().to_string();
     let (faults, checked) = bootstrap_faults(text, error, overrides).await;
     let mut found: Vec<Finding> = faults
@@ -334,7 +391,10 @@ async fn refused_findings(
         .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
     let Some(part) = &checked.part else {
-        return found;
+        return Answer {
+            findings: found,
+            wrong_arguments: false,
+        };
     };
     let mut beside = warnings(&file, part, &checked.lost, telemetry).await;
     // what is not checked names the entry of the file, not the one of what is left of a list
@@ -357,10 +417,10 @@ async fn refused_findings(
         found.push(finding(Severity::Warning, &file, text));
     }
     // the files of the folders are judged by what reads of the bootstrap file
-    match folders(&part, arguments, &checked.lost) {
+    match folders(&part, arguments, &checked.lost, Some(&checked)) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
-            for told in folder_findings(&file, &part, &folders).await {
+            for told in folder_findings(&file, &part, &folders, checked.told_names()).await {
                 if !found.contains(&told) {
                     found.push(told);
                 }
@@ -368,7 +428,10 @@ async fn refused_findings(
         }
         Err((severity, text)) => found.push(finding(severity, &file, text)),
     }
-    found
+    Answer {
+        findings: found,
+        wrong_arguments: given_folders(arguments, Some(&checked)).is_err(),
+    }
 }
 
 /// Is the settings of the connection `name` not read, for a fault of its own?
@@ -531,13 +594,14 @@ fn on_unread_connection(fault: &wire::WireError, part: &Bootstrap, lost: &[Strin
     let wire::WireError::Exporter(name, _) = fault else {
         return false;
     };
-    let exporter = part.exporters.get(name.as_str());
+    let exporter = part.exporters.get(name);
     let connection = exporter.and_then(|one| one.connection.as_deref());
     connection.is_some_and(|connection| unread_connection(lost, connection))
 }
 
 /// Is a refusal of the wiring already told by a rule of the file, or of a value that does not decode? Only the field it
-/// is about counts: another fault of the same connection is no reason to leave it out.
+/// is about counts: another fault of the same connection is no reason to leave it out. A refused name stands in
+/// `fault`, `told` and `lost` alike as it may be told.
 fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
     let named = |place: String| told.iter().any(|line| line.contains(&place));
     let of = |name: &str, field: &str| {
@@ -583,6 +647,27 @@ fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
     }
 }
 
+/// The folder each `--connection-folder` gives, by its connection. An argument that is wrong whatever the file
+/// declares is told by what is wrong with it.
+fn given_folders(
+    arguments: &Arguments,
+    checked: Option<&Checked>,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut given = BTreeMap::new();
+    for (at, argument) in arguments.connection_folders.iter().enumerate() {
+        let Some((name, folder)) = resolved(argument, checked) else {
+            continue;
+        };
+        if folder.as_os_str().is_empty() {
+            return Err(format!("{}: expected NAME=FOLDER", folder_argument(at)));
+        }
+        if given.insert(name, folder).is_some() {
+            return Err(TWICE.to_owned());
+        }
+    }
+    Ok(given)
+}
+
 /// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands
 /// for, and every reader takes its folders from here. A folder is one bucket or directory: the positional one is that
 /// of the only flag connection the file declares, never of several, since a file may name any declared connection.
@@ -590,6 +675,7 @@ fn folders(
     bootstrap: &Bootstrap,
     arguments: &Arguments,
     lost: &[String],
+    checked: Option<&Checked>,
 ) -> Result<BTreeMap<String, PathBuf>, (Severity, String)> {
     let flag_connections: Vec<&String> = bootstrap
         .connections
@@ -626,8 +712,7 @@ fn folders(
             }
         };
     }
-    let mut given: BTreeMap<String, PathBuf> =
-        arguments.connection_folders.iter().cloned().collect();
+    let mut given = given_folders(arguments, checked).map_err(|text| (Severity::Problem, text))?;
     // a folder of a connection that is declared and not read is told with the connection
     given.retain(|name, _| !unread_connection(lost, name));
     // flag sources and not one folder for any of them: nothing of the flag files is looked at, which a check says
@@ -642,10 +727,18 @@ fn folders(
     if given.is_empty() {
         return Ok(given);
     }
-    if given.keys().any(|name| !flag_connections.contains(&name)) {
+    let unmatched = arguments.connection_folders.iter().position(|argument| {
+        resolved(argument, checked).is_some_and(|(name, _)| {
+            given.contains_key(&name) && !flag_connections.contains(&&name)
+        })
+    });
+    if let Some(at) = unmatched {
         return Err((
             Severity::Problem,
-            "--connection-folder names no flag connection of the file".to_owned(),
+            format!(
+                "{} names no flag connection of the file",
+                folder_argument(at)
+            ),
         ));
     }
     let missing: Vec<&str> = flag_connections
@@ -774,6 +867,7 @@ async fn folder_findings(
     file: &str,
     bootstrap: &Bootstrap,
     folders: &BTreeMap<String, PathBuf>,
+    told: BTreeMap<String, String>,
 ) -> Vec<Finding> {
     let mut sources = BTreeMap::new();
     let (mut unrooted, mut skipped) = (Vec::new(), Vec::new());
@@ -818,6 +912,16 @@ async fn folder_findings(
         loader,
         wire::max_objects(bootstrap),
         &wire::span_entries(bootstrap).refused_headers,
+    )
+    .with_told_connections(told)
+    .with_declared_connections(
+        // those that are not read are declared all the same
+        bootstrap
+            .connections
+            .keys()
+            .map(String::as_str)
+            .chain(bootstrap.declared_names())
+            .map(str::to_owned),
     );
     let mut found = loader.check().await;
     found.extend(

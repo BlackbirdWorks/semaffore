@@ -1,8 +1,11 @@
 //! The refusal of a wrong or missing API key: its answer, and everything it must not reach (the body, the log, the
 //! segment store, the usage ledger). The public surface is the router of the main port and its listener.
 
+pub mod common;
+
 #[cfg(test)]
 mod rows {
+    use crate::common::app_state;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +18,7 @@ mod rows {
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
     use proptest::prelude::*;
+    use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
     use semaffore_core::{InProcess, UsageLedger};
@@ -30,9 +34,6 @@ mod rows {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::task::JoinHandle;
     use tower::{Service, ServiceExt};
-
-    /// A refusal row: its name, the credential lines, the body and the refusal.
-    type Row<'a> = (&'a str, Vec<(&'a str, &'a [u8])>, &'a str, Refusal);
 
     /// The key of the one flag set.
     const KEY: &str = "cmVmdXNhbC1rZXk=";
@@ -112,16 +113,14 @@ mod rows {
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
-        let state = AppState {
+        let state = app_state(
             registry,
-            status: Arc::new(Status::new()),
-            clock: Arc::new(FixedClock::epoch()),
-            settings: Arc::new(Settings {
+            Settings {
                 usage: Some(Arc::clone(&ledger)),
                 in_process: Some(Arc::new(InProcess::default())),
                 ..Settings::default()
-            }),
-        };
+            },
+        );
         let app = router(state.clone());
         Relay {
             app,
@@ -158,95 +157,84 @@ mod rows {
         )
     }
 
+    /// What a client sends as its credential: nothing, or a header with the wrong key, after `Bearer ` or alone.
+    fn credential(header: Option<(&'static str, &str)>) -> Vec<(&'static str, Vec<u8>)> {
+        header
+            .map(|(name, scheme)| (name, format!("{scheme}{}", decoded(WRONG)).into_bytes()))
+            .into_iter()
+            .collect()
+    }
+
+    #[rstest]
+    #[case::wrong_x_api_key(Some(("x-api-key", "")), BODY_KEY, Refusal::Key)]
+    #[case::wrong_bearer(Some(("authorization", "Bearer ")), BODY_BEARER, Refusal::Bearer)]
+    #[case::no_key(None, BODY_MISSING, Refusal::Missing)]
+    #[case::no_scheme(Some(("authorization", "")), BODY_INVALID, Refusal::Invalid)]
     #[tokio::test]
-    async fn the_refusals_are_the_bytes_of_semaphore() {
-        let relay = relay();
-        let wrong = decoded(WRONG);
-        let bearer = format!("Bearer {wrong}");
-        let rows: [Row<'_>; 4] = [
-            (
-                "wrong x-api-key",
-                vec![("x-api-key", wrong.as_bytes())],
-                BODY_KEY,
-                Refusal::Key,
-            ),
-            (
-                "wrong bearer",
-                vec![("authorization", bearer.as_bytes())],
-                BODY_BEARER,
-                Refusal::Bearer,
-            ),
-            ("no key", vec![], BODY_MISSING, Refusal::Missing),
-            (
-                "no scheme",
-                vec![("authorization", wrong.as_bytes())],
-                BODY_INVALID,
-                Refusal::Invalid,
-            ),
-        ];
-        for (name, lines, body, refusal) in rows {
-            assert_eq!(refusal.body(), body, "{name}");
-            for path in [ONE, BULK, COLLECT] {
-                let response = match relay.app.clone().oneshot(post(path, &lines)).await {
-                    Ok(response) => response,
-                    Err(never) => match never {},
-                };
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name} {path}");
-                for (header, value) in [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::CACHE_CONTROL, "private, no-store"),
-                    (header::VARY, "Authorization, X-API-Key, Origin"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ] {
-                    assert_eq!(response.headers()[header], value, "{name} {path}");
-                }
-                let sent = response.into_body().collect().await.expect("body");
-                assert_eq!(sent.to_bytes(), body.as_bytes(), "{name} {path}");
-            }
+    async fn the_refusals_are_the_bytes_of_semaphore(
+        #[case] header: Option<(&'static str, &str)>,
+        #[case] body: &str,
+        #[case] refusal: Refusal,
+        #[values(ONE, BULK, COLLECT)] path: &str,
+    ) {
+        assert_eq!(refusal.body(), body);
+        let sent = credential(header);
+        let lines: Vec<(&str, &[u8])> = sent.iter().map(|(n, v)| (*n, v.as_slice())).collect();
+        let response = match relay().app.oneshot(post(path, &lines)).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        for (header, value) in [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::VARY, "Authorization, X-API-Key, Origin"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ] {
+            assert_eq!(response.headers()[&header], value, "{header}");
         }
+        let got = response.into_body().collect().await.expect("body");
+        assert_eq!(got.to_bytes(), body.as_bytes());
     }
 
     /// The early refusal covers the evaluation routes and nothing else.
+    #[rstest]
+    #[case::a_slash_after_the_bulk_route("POST", "/ofrep/v1/evaluate/flags/")]
+    #[case::a_segment_after_the_key("POST", "/ofrep/v1/evaluate/flags/a/b")]
+    #[case::above_the_flags("POST", "/ofrep/v1/evaluate")]
+    #[case::get_bulk("GET", BULK)]
+    #[case::get_one("GET", ONE)]
     #[tokio::test]
-    async fn what_is_no_evaluation_route_is_not_refused() {
-        let relay = relay();
-        let wrong = decoded(WRONG);
-        for (method, path) in [
-            ("POST", "/ofrep/v1/evaluate/flags/"),
-            ("POST", "/ofrep/v1/evaluate/flags/a/b"),
-            ("POST", "/ofrep/v1/evaluate"),
-            ("GET", BULK),
-            ("GET", ONE),
-        ] {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .header("x-api-key", &wrong)
-                .body(Body::empty())
-                .expect("request");
-            let (status, _) = answer(&relay.app, request).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
-        }
+    async fn what_is_no_evaluation_route_is_not_refused(#[case] method: &str, #[case] path: &str) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-api-key", decoded(WRONG))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _) = answer(&relay().app, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    #[rstest]
+    #[case::one(ONE)]
+    #[case::bulk(BULK)]
+    #[case::collect(COLLECT)]
     #[tokio::test]
-    async fn the_body_of_a_refused_request_is_never_asked_for() {
-        let relay = relay();
-        for path in [ONE, BULK, COLLECT] {
-            let asked = Arc::new(AtomicBool::new(false));
-            let seen = Arc::clone(&asked);
-            let body = Body::from_stream(futures_util::stream::poll_fn(move |_| {
-                seen.store(true, Ordering::SeqCst);
-                std::task::Poll::Ready(None::<Result<Bytes, std::io::Error>>)
-            }));
-            let request = Request::post(path)
-                .header("x-api-key", decoded(WRONG))
-                .body(body)
-                .expect("request");
-            let (status, _) = answer(&relay.app, request).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-            assert!(!asked.load(Ordering::SeqCst), "{path}");
-        }
+    async fn the_body_of_a_refused_request_is_never_asked_for(#[case] path: &str) {
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked);
+        let body = Body::from_stream(futures_util::stream::poll_fn(move |_| {
+            seen.store(true, Ordering::SeqCst);
+            std::task::Poll::Ready(None::<Result<Bytes, std::io::Error>>)
+        }));
+        let request = Request::post(path)
+            .header("x-api-key", decoded(WRONG))
+            .body(body)
+            .expect("request");
+        let (status, _) = answer(&relay().app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!asked.load(Ordering::SeqCst));
     }
 
     async fn listening(
@@ -271,73 +259,68 @@ mod rows {
         assert!(server.await.is_err_and(|end| end.is_cancelled()));
     }
 
+    /// What the server sent, to the end of the connection, after a client wrote `request`.
+    async fn exchanged(address: std::net::SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream.write_all(request.as_bytes()).await.expect("request");
+        let mut seen = Vec::new();
+        stream.read_to_end(&mut seen).await.expect("answer");
+        String::from_utf8_lossy(&seen).into_owned()
+    }
+
     /// HTTP/1.1: the client has sent its head and none of its body. It reads the 401, no `100 Continue` before it, and
     /// the connection ends.
+    #[rstest]
+    #[case::plain("")]
+    #[case::expect("Expect: 100-continue\r\n")]
     #[tokio::test]
-    async fn http1_answers_before_the_body_and_closes() {
+    async fn http1_answers_before_the_body_and_closes(#[case] expect: &str) {
         let (address, server) = listening(relay().app).await;
         let wrong = decoded(WRONG);
-        for (name, expect) in [("plain", ""), ("expect", "Expect: 100-continue\r\n")] {
-            let mut stream = TcpStream::connect(address).await.expect("connect");
-            let head = format!(
-                "POST {ONE} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {wrong}\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n{expect}\r\n"
-            );
-            stream.write_all(head.as_bytes()).await.expect("head");
-            let mut seen = Vec::new();
-            stream.read_to_end(&mut seen).await.expect("answer");
-            let seen = String::from_utf8_lossy(&seen);
-            assert!(seen.starts_with("HTTP/1.1 401 "), "{name}: {seen}");
-            assert!(seen.contains("\r\nconnection: close\r\n"), "{name}: {seen}");
-            assert!(seen.ends_with(BODY_KEY), "{name}: {seen}");
-        }
+        let head = format!(
+            "POST {ONE} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {wrong}\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n{expect}\r\n"
+        );
+        let seen = exchanged(address, &head).await;
+        assert!(seen.starts_with("HTTP/1.1 401 "), "{seen}");
+        assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
+        assert!(seen.ends_with(BODY_KEY), "{seen}");
         stop(server).await;
     }
 
+    const EVALUATION_ERROR: &str = r#""errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request","reason":"ERROR""#;
+
     /// A body that does not arrive within the read limit gets the answer semaphore gives it, then the connection ends.
     /// The clock is paused: the limit is crossed by waiting for the answer.
+    #[rstest]
+    #[case::one(ONE, 400, format!("{{{EVALUATION_ERROR},\"key\":\"gated\"}}\n"))]
+    #[case::bulk(BULK, 400, format!("{{{EVALUATION_ERROR}}}\n"))]
+    #[case::collect(COLLECT, 408, "{\"message\":\"Request Timeout\"}\n".to_owned())]
     #[tokio::test(start_paused = true)]
-    async fn a_body_that_is_late_gets_the_answer_of_semaphore() {
+    async fn a_body_that_is_late_gets_the_answer_of_semaphore(
+        #[case] path: &str,
+        #[case] status: u16,
+        #[case] body: String,
+        #[values(
+            "Content-Length: 40\r\n\r\n{\"con",
+            "Transfer-Encoding: chunked\r\n\r\n5\r\n{\"con\r\n"
+        )]
+        framing: &str,
+    ) {
         let (address, server) = listening(relay().app).await;
         let key = decoded(KEY);
-        let common = r#""errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request","reason":"ERROR""#;
-        for (path, status, body) in [
-            (ONE, 400, format!("{{{common},\"key\":\"gated\"}}\n")),
-            (BULK, 400, format!("{{{common}}}\n")),
-            (
-                COLLECT,
-                408,
-                "{\"message\":\"Request Timeout\"}\n".to_owned(),
-            ),
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
+        );
+        let seen = exchanged(address, &request).await;
+        assert!(seen.starts_with(&format!("HTTP/1.1 {status} ")), "{seen}");
+        for header in [
+            "connection: close",
+            "content-type: application/json",
+            "cache-control: private, no-store",
         ] {
-            for framing in [
-                "Content-Length: 40\r\n\r\n{\"con",
-                "Transfer-Encoding: chunked\r\n\r\n5\r\n{\"con\r\n",
-            ] {
-                let mut stream = TcpStream::connect(address).await.expect("connect");
-                let request = format!(
-                    "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
-                );
-                stream.write_all(request.as_bytes()).await.expect("request");
-                let mut seen = Vec::new();
-                stream.read_to_end(&mut seen).await.expect("answer");
-                let seen = String::from_utf8_lossy(&seen);
-                assert!(
-                    seen.starts_with(&format!("HTTP/1.1 {status} ")),
-                    "{path} {framing:?}: {seen}"
-                );
-                for header in [
-                    "connection: close",
-                    "content-type: application/json",
-                    "cache-control: private, no-store",
-                ] {
-                    assert!(
-                        seen.contains(&format!("\r\n{header}\r\n")),
-                        "{path} {framing:?}: {seen}"
-                    );
-                }
-                assert!(seen.ends_with(&body), "{path} {framing:?}: {seen}");
-            }
+            assert!(seen.contains(&format!("\r\n{header}\r\n")), "{seen}");
         }
+        assert!(seen.ends_with(&body), "{seen}");
         stop(server).await;
     }
 
@@ -424,59 +407,49 @@ mod rows {
         (app, registry)
     }
 
+    fn text(key: &str) -> String {
+        decoded(key)
+    }
+
+    fn cut(key: &str) -> String {
+        decoded(key).chars().skip(1).collect()
+    }
+
+    /// The reloads of the admin keys, in order.
+    const RELOADS: [&[&str]; 3] = [&[ADMIN, SHARED], &[], &[PLAIN]];
+
     /// semaphore `deriveRouting` and `userKeyAuth`: on a client route an admin key gets the answer of an unknown key,
     /// also when a flag set defines it too; a reload of the admin keys moves what is refused.
+    #[rstest]
+    #[case::flag_set_key(0, text(PLAIN), StatusCode::OK)]
+    #[case::admin_key(0, text(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::admin_and_flag_set_key(0, text(SHARED), StatusCode::UNAUTHORIZED)]
+    #[case::same_length(0, text(OTHER), StatusCode::UNAUTHORIZED)]
+    #[case::one_byte_short(0, cut(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::one_byte_long(0, format!("{}x", text(ADMIN)), StatusCode::UNAUTHORIZED)]
+    #[case::flag_set_key_cut(0, cut(PLAIN), StatusCode::UNAUTHORIZED)]
+    #[case::longer_than_any_key(0, text(PLAIN).repeat(2), StatusCode::UNAUTHORIZED)]
+    #[case::no_admin_keys_flag_set_key(1, text(PLAIN), StatusCode::OK)]
+    #[case::no_admin_keys_shared_key(1, text(SHARED), StatusCode::OK)]
+    #[case::no_admin_keys_former_admin_key(1, text(ADMIN), StatusCode::UNAUTHORIZED)]
+    #[case::new_admin_key_flag_set_key(2, text(PLAIN), StatusCode::UNAUTHORIZED)]
+    #[case::new_admin_key_shared_key(2, text(SHARED), StatusCode::OK)]
     #[tokio::test]
-    async fn an_admin_key_is_answered_as_an_unknown_key() {
-        struct Case {
-            name: &'static str,
-            key: String,
-            want: StatusCode,
-        }
-        let case = |name, key, want| Case { name, key, want };
-        let (ok, no) = (StatusCode::OK, StatusCode::UNAUTHORIZED);
-        let (plain, admin, shared) = (decoded(PLAIN), decoded(ADMIN), decoded(SHARED));
+    async fn an_admin_key_is_answered_as_an_unknown_key(
+        #[case] round: usize,
+        #[case] key: String,
+        #[case] want: StatusCode,
+    ) {
+        // the rows of a round are asked after its reload and every reload before it
         let (app, registry) = guarded(&[ADMIN, SHARED]);
-        let rounds: [(&[&str], Vec<Case>); 3] = [
-            (
-                &[ADMIN, SHARED],
-                vec![
-                    case("flag set key", plain.clone(), ok),
-                    case("admin key", admin.clone(), no),
-                    case("admin and flag set key", shared.clone(), no),
-                    case("same length", decoded(OTHER), no),
-                    case("one byte short", admin.chars().skip(1).collect(), no),
-                    case("one byte long", format!("{admin}x"), no),
-                    case("flag set key, cut", plain.chars().skip(1).collect(), no),
-                    case("longer than any key", plain.repeat(2), no),
-                ],
-            ),
-            (
-                &[],
-                vec![
-                    case("no admin keys: flag set key", plain.clone(), ok),
-                    case("no admin keys: shared key", shared.clone(), ok),
-                    case("no admin keys: former admin key", admin.clone(), no),
-                ],
-            ),
-            (
-                &[PLAIN],
-                vec![
-                    case("new admin key: flag set key", plain.clone(), no),
-                    case("new admin key: shared key", shared.clone(), ok),
-                ],
-            ),
-        ];
-        for (held, cases) in rounds {
+        for held in &RELOADS[..=round] {
             registry.set_admin_keys(held.iter().map(|k| ApiKey::from(decoded(k))).collect());
-            for Case { name, key, want } in cases {
-                let request = post(ONE, &[("x-api-key", key.as_bytes())]);
-                let (status, body) = answer(&app, request).await;
-                assert_eq!(status, want, "{name}");
-                if want == no {
-                    assert_eq!(body, BODY_KEY, "{name}");
-                }
-            }
+        }
+        let request = post(ONE, &[("x-api-key", key.as_bytes())]);
+        let (status, body) = answer(&app, request).await;
+        assert_eq!(status, want);
+        if want == StatusCode::UNAUTHORIZED {
+            assert_eq!(body, BODY_KEY);
         }
     }
 
@@ -539,27 +512,27 @@ mod rows {
 
     /// The key of an accepted request is looked up once, in one snapshot: a reload that lands after the check and
     /// before the handler runs does not change the answer of this request, and the next request sees it.
+    #[rstest]
+    #[case::one(ONE)]
+    #[case::bulk(BULK)]
     #[tokio::test]
-    async fn an_accepted_request_is_answered_from_the_snapshot_that_accepted_it() {
+    async fn an_accepted_request_is_answered_from_the_snapshot_that_accepted_it(
+        #[case] path: &str,
+    ) {
         let key = decoded(KEY);
         let lines: [(&str, &[u8]); 1] = [("x-api-key", key.as_bytes())];
-        for path in [ONE, BULK] {
-            let relay = relay();
-            let pending = relay.app.clone().call(post(path, &lines));
-            relay.state.registry.store(Snapshot::new(Vec::new()));
-            let response = match pending.await {
-                Ok(response) => response,
-                Err(never) => match never {},
-            };
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
-            let body = response.into_body().collect().await.expect("body");
-            assert!(
-                String::from_utf8_lossy(&body.to_bytes()).contains("gated"),
-                "{path}"
-            );
-            let (status, _) = answer(&relay.app, post(path, &lines)).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        }
+        let relay = relay();
+        let pending = relay.app.clone().call(post(path, &lines));
+        relay.state.registry.store(Snapshot::new(Vec::new()));
+        let response = match pending.await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.expect("body");
+        assert!(String::from_utf8_lossy(&body.to_bytes()).contains("gated"));
+        let (status, _) = answer(&relay.app, post(path, &lines)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     /// Any credential line: bytes a header may carry, the text of the key among them in places where it is no key.

@@ -24,7 +24,7 @@ fn gone(key: &str, new: &str) -> String {
                 "segments.resolver.default.breaker.failures: invalid value: expected at least 1"
                     .to_owned(),
             ))]
-#[case::an_unknown_key("{breaker: {open: 1}}", Some("unknown field `open`".to_owned()))]
+#[case::an_unknown_key("{breaker: {open: 1}}", Some("unknown field `<name on line ".to_owned()))]
 #[case::breaker_failures_is_gone(
     "{breakerFailures: 5}",
     Some(gone("breakerFailures", "breaker.failures"))

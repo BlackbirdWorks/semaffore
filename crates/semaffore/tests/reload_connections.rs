@@ -134,6 +134,29 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
     }
 }
 
+/// Go compares the `client` block as a map: a file that only writes its keys in another order asks for no restart.
+#[tokio::test]
+async fn a_reload_with_the_client_keys_in_another_order_is_unchanged() {
+    let text = |block: &str| {
+        format!(
+            "version: 2\nconnections:\n  fs: {{type: file, path: data}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], client: {{{block}}}}}\nflags:\n  sources: [{{connection: fs, key: a.yaml}}]\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bootstrap.yaml");
+    std::fs::write(&path, text("alwaysRESP2: true, clientName: a")).unwrap();
+    let running =
+        semaffore_testhelpers::bootstrap(&text("clientName: a, alwaysRESP2: true")).unwrap();
+    let got = read_again(&path, &Overrides::default(), &running, &|_| None).await;
+    assert!(
+        matches!(
+            got.as_ref().map(|read| &read.outcome),
+            Ok(Outcome::Unchanged)
+        ),
+        "{got:?}"
+    );
+}
+
 /// (name, the server block read again, what waits for a restart). semaphore compares the blocks after its defaults,
 /// which fill the cap and the reconnect window alone; a stream that is absent and one that is not enabled are the same.
 const SETTING_CASES: [(&str, &str, &[&str]); 18] = [

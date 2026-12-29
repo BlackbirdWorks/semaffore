@@ -42,13 +42,16 @@ fn a_printed_line_escapes_control_and_format_characters_only(
 }
 
 #[test]
-fn a_refusal_of_the_start_escapes_the_name_of_a_connection() {
+fn a_refusal_of_the_start_tells_a_connection_name_that_does_not_print_by_its_place() {
     let text = "version: 2\nconnections:\n  \"a\u{202e}b\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: none, prefix: src/}\n";
     let error = Bootstrap::from_yaml_with(text, &Overrides::default())
         .err()
         .map_or_else(String::new, |error| error.to_string());
     assert_eq!(
-        (error.contains('\u{202e}'), error.contains("a\\u{202e}b")),
+        (
+            error.contains('\u{202e}'),
+            error.contains("connections.<name on line 3 column 3>: ")
+        ),
         (false, true),
         "{error}"
     );

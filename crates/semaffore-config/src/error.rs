@@ -1,6 +1,6 @@
 //! Errors of the document model.
 
-use crate::shown_key;
+use crate::{Place, Told};
 
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
@@ -147,7 +147,10 @@ impl YamlError {
     pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
         Self {
             message: message.to_owned(),
-            location: at.map(|(line, column)| Location { line, column }),
+            // line 0 is no line (a JSON text has none)
+            location: at
+                .filter(|(line, _)| *line > 0)
+                .map(|(line, column)| Location { line, column }),
             fault: YamlFault::Syntax,
         }
     }
@@ -176,13 +179,13 @@ impl YamlError {
 
     /// [`YamlError::without_value`] for the value at `path`: the blocks of streams, in-process evaluation and the
     /// collector are held to semaphore's words for a value of another kind.
-    pub(crate) fn told(path: &str, message: &str) -> String {
+    pub(crate) fn told(path: &str, message: &str, at: Place) -> String {
         const BLOCKS: [&str; 3] = [
             "server.streams",
             "server.inProcessEvaluation",
             "server.collector",
         ];
-        let told = Self::without_value(message);
+        let told = Self::without_value(message, at);
         if !BLOCKS.iter().any(|block| path.starts_with(block)) {
             return told;
         }
@@ -196,9 +199,9 @@ impl YamlError {
         }
     }
 
-    /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: where an unknown field stands (`at`) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
-    pub(crate) fn without_value(message: &str) -> String {
+    pub(crate) fn without_value(message: &str, at: Place) -> String {
         let quoted = [
             "invalid type",
             "invalid value",
@@ -221,21 +224,18 @@ impl YamlError {
         // the last one: the value stands before what was expected and may hold the same words
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {
-            // a key is a name the author wrote and is told, but not where a secret may stand as that name
-            let (field, rest) = match parts {
+            // an unknown key is told by where it stands; beside secret settings not even that is said
+            let rest = match parts {
                 Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
                     return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
                 }
-                Some((field, expected)) => (field, format!(", expected {expected}")),
+                Some((_, expected)) => format!(", expected {expected}"),
                 None => match tail.rsplit_once(", there are no fields") {
-                    Some((field, _)) => (field, ", there are no fields".to_owned()),
+                    Some(_) => ", there are no fields".to_owned(),
                     None => return format!("{path}{UNKNOWN_FIELD}"),
                 },
             };
-            let name = field
-                .split_once('`')
-                .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", Told::at(at));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),

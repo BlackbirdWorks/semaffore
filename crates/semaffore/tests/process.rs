@@ -2499,8 +2499,11 @@ fn start_lines() -> [StartLine; 6] {
                 "x-team=@VALUE@,x-auth=@VALUE@",
             )],
             endpoint: true,
-            logged: &["\"otlp_header_names\":\"[\\\"x-auth\\\", \\\"x-team\\\"]\""],
-            absent: &["otlp_header_names_left_out"],
+            logged: &[
+                "\"otlp_headers\":2",
+                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+            ],
+            absent: &["otlp_header_names", "x-team"],
         },
     ]
 }
@@ -2513,16 +2516,16 @@ fn unnamed_header_lines() -> [StartLine; 3] {
             warns: false,
             env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@=")],
             endpoint: true,
-            logged: &["\"otlp_header_names_left_out\":1"],
-            absent: &["otlp_header_names\""],
+            logged: &["\"otlp_headers\":1"],
+            absent: &["otlp_header_names"],
         },
         StartLine {
             name: "a twice padded token without a header name",
             warns: false,
             env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@==")],
             endpoint: true,
-            logged: &["\"otlp_header_names_left_out\":1"],
-            absent: &["otlp_header_names\""],
+            logged: &["\"otlp_headers\":1"],
+            absent: &["otlp_header_names"],
         },
         StartLine {
             name: "a comma in a value before a padded piece, and a name that is no header name",
@@ -2532,11 +2535,8 @@ fn unnamed_header_lines() -> [StartLine; 3] {
                 "x-auth=abc,@VALUE@==,a/@VALUE@=b",
             )],
             endpoint: true,
-            logged: &[
-                "\"otlp_header_names\":\"[\\\"x-auth\\\"]\"",
-                "\"otlp_header_names_left_out\":2",
-            ],
-            absent: &[],
+            logged: &["\"otlp_headers\":2"],
+            absent: &["otlp_header_names", "x-auth"],
         },
     ]
 }
@@ -2614,7 +2614,7 @@ fn endpoint_lines() -> [StartLine; 5] {
     ]
 }
 
-/// The names of the headers are those of the signals that are on.
+/// The headers that are counted are those of the signals that are on.
 fn signal_header_lines() -> [StartLine; 3] {
     [
         StartLine {
@@ -2625,8 +2625,11 @@ fn signal_header_lines() -> [StartLine; 3] {
                 ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
             ],
             endpoint: true,
-            logged: &["\"otlp_header_names\":\"[\\\"x-metric\\\", \\\"x-trace\\\"]\""],
-            absent: &["otlp_header_names_left_out"],
+            logged: &[
+                "\"otlp_headers\":2",
+                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_METRICS_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS\"",
+            ],
+            absent: &["x-metric", "x-trace"],
         },
         StartLine {
             name: "metrics off names no metrics header",
@@ -2637,8 +2640,11 @@ fn signal_header_lines() -> [StartLine; 3] {
                 ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
             ],
             endpoint: true,
-            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
-            absent: &["x-metric"],
+            logged: &[
+                "\"otlp_headers\":1",
+                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+            ],
+            absent: &["x-all", "x-metric"],
         },
         StartLine {
             name: "traces off names no traces header",
@@ -2649,13 +2655,57 @@ fn signal_header_lines() -> [StartLine; 3] {
                 ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
             ],
             endpoint: true,
-            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
-            absent: &["x-trace"],
+            logged: &[
+                "\"otlp_headers\":1",
+                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+            ],
+            absent: &["x-all", "x-trace"],
         },
     ]
 }
 
-/// The one line at the start that says what telemetry is on (Go `LogStart`): the names of the OTLP headers, never a
+/// No header name is in the start line, a secret-looking one or a plain one, nor a piece of it: only how many are set
+/// and where (semaphore tells every name).
+#[rstest::rstest]
+#[case::a_uuid("M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm")]
+#[case::base64("a1E3K3pQeDJMZDlWdytSbTRZYw==")]
+#[case::a_long_hex_name("OWY4NmQwODE4ODRjN2Q2NTlhMmZlYWEwYzU1YWQwMTU=")]
+#[case::a_plain_name("eC1UaW1ldW90cXg=")]
+fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
+    let name = decoded(encoded);
+    let value = decoded(HEADER_VALUE_BASE64);
+    let port = free_port();
+    let site = Site::new(port, &shutdown("0s"));
+    let written = site.bootstrap(port, &shutdown("0s"));
+    site.write(&format!(
+        "{written}observability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"}}\n"
+    ));
+    let config = site.config();
+    let headers = format!("x-team={value},{name}={value}");
+    let env = [
+        ("OTEL_EXPORTER_OTLP_HEADERS", headers.as_str()),
+        ("SEMAPHORE_CONFIG", config.to_str().unwrap()),
+    ];
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    assert!(relay.has_logged("\"message\":\"OpenTelemetry\""));
+    let output = relay.output();
+    let characters: Vec<char> = name.chars().collect();
+    for piece in characters.windows(6) {
+        let piece: String = piece.iter().collect();
+        assert!(!output.contains(&piece), "{piece} in {output}");
+    }
+    assert!(!output.contains(&value), "{output}");
+    for want in [
+        "\"otlp_headers\":2",
+        "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+    ] {
+        assert!(output.contains(want), "{want} in {output}");
+    }
+    assert!(!output.contains("x-team"), "{output}");
+}
+
+/// The one line at the start that says what telemetry is on (Go `LogStart`): how many OTLP headers are set and where, never a name or a
 /// value.
 #[test]
 fn the_start_says_what_telemetry_is_on() {

@@ -1,9 +1,7 @@
 //! The `s3` connection: its settings and every rule of the bootstrap file about them.
 
-use std::collections::BTreeMap;
-
+use crate::Told;
 use serde::Deserialize;
-use yaml_serde::Value;
 
 use super::{ClientBlock, Serves};
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
@@ -52,6 +50,23 @@ impl S3Connection {
     /// Flag and segments files are read from a bucket.
     pub(super) const SERVES: Serves = Serves { flags: true };
 
+    /// Is `key` an option of the `client` block that semaphore documents for S3, however its letters are cased?
+    pub(super) fn documented_option(key: &str) -> bool {
+        [
+            "retryMode",
+            "useDualStackEndpoint",
+            "useFIPSEndpoint",
+            "disableRequestCompression",
+            "requestMinCompressSizeBytes",
+            "useAccelerate",
+            "useARNRegion",
+            "disableMultiRegionAccessPoints",
+            "http",
+        ]
+        .iter()
+        .any(|option| option.eq_ignore_ascii_case(key))
+    }
+
     /// The keys of the `client` block that are applied.
     const APPLIED_CLIENT: &'static [&'static str] = &["retryMode"];
 
@@ -62,7 +77,7 @@ impl S3Connection {
         }
     }
 
-    pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
+    pub(super) fn check(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         let conn = self;
         let base = format!("connections.{name}");
         if let Some(cred) = &conn.credentials {
@@ -96,13 +111,13 @@ impl S3Connection {
             } = *entry;
             errs.push(ConfigError::invalid(
                 format!("{base}.connection"),
-                format!("connection {connection:?} sets no bucket"),
+                format!("connection \"{connection}\" sets no bucket"),
             ));
         }
         entry.refuse_key(errs);
     }
 
-    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+    pub(super) const fn client_block(&self) -> (&ClientBlock, &'static [&'static str]) {
         (&self.client, Self::APPLIED_CLIENT)
     }
 }

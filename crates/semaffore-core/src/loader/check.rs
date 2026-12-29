@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use semaffore_config::{
     ConfigError, Entry, Flags, MAX_FAULTS, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, UnreadEntry, as_folder, check_span_header, require_yaml,
+    UnknownKeys, UnreadEntry, as_folder, check_span_header, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, every_flag_fault};
 
@@ -529,33 +529,38 @@ impl Loader {
             return Vec::new();
         };
         let file = label(set);
-        let (entries, unread_entries) = listed(&text);
+        let (mut entries, unread_entries) = listed(&text, &self.told_connections);
+        let each = entries
+            .iter_mut()
+            .map(|((list, at), entry)| (*list, *at, entry));
+        SetFile::tell_undeclared(&text, each, |name| self.declares(name));
         // each rule that is broken: its key path and what it says; the lines are found once, at the end
         let mut ruled: Vec<(String, String)> = Vec::new();
         let mut found = Vec::new();
-        let (fields, unread_keys, unread_flags) = match SetFile::from_yaml(&text) {
-            Ok(fields) => (Some(fields), None, false),
-            Err(error) => {
-                let mut faults = SetFile::read_faults(&text);
-                if faults.is_empty()
-                    && matches!(
-                        error,
-                        ConfigError::Yaml(_) | ConfigError::SetFileKeys { .. }
-                    )
-                {
-                    faults.push(error.to_string());
+        let (fields, unread_keys, unread_flags) =
+            match SetFile::from_yaml_told(&text, &self.told_connections) {
+                Ok(fields) => (Some(fields), None, false),
+                Err(error) => {
+                    let mut faults = SetFile::read_faults(&text);
+                    if faults.is_empty()
+                        && matches!(
+                            error,
+                            ConfigError::Yaml(_) | ConfigError::SetFileKeys { .. }
+                        )
+                    {
+                        faults.push(error.to_string());
+                    }
+                    // by the path a fault starts with: an unknown field lists every name there is
+                    let of = |field: &str| {
+                        let path = format!("yaml: {field}");
+                        faults.iter().any(|fault| fault.starts_with(&path))
+                    };
+                    let keys = [of("apiKeys"), of("public")];
+                    let (unread, flags) = (keys.contains(&true).then_some(keys), of("flags"));
+                    found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
+                    (SetFile::partial(&text), unread, flags)
                 }
-                // by the path a fault starts with: an unknown field lists every name there is
-                let of = |field: &str| {
-                    let path = format!("yaml: {field}");
-                    faults.iter().any(|fault| fault.starts_with(&path))
-                };
-                let keys = [of("apiKeys"), of("public")];
-                let (unread, flags) = (keys.contains(&true).then_some(keys), of("flags"));
-                found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
-                (SetFile::partial(&text), unread, flags)
-            }
-        };
+            };
         if let Some(fields) = fields {
             // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
             if fields.flags.is_empty() && !unread_flags {
@@ -686,10 +691,13 @@ impl Loader {
         // told of a set that is not built as well; one that is built says the same line, and each is told once
         if let Some(set) = set {
             let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
-            let name = SetFile::partial(&text)
-                .and_then(|fields| fields.name)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| crate::loader::stem(&set.1));
+            let written = SetFile::partial(&text).and_then(|fields| fields.name);
+            let name = match written.filter(|name| !name.is_empty()) {
+                Some(name) if valid_name(&name) => name,
+                // a refused name is the same text for every file that writes it at one place: the file goes with it
+                Some(told) => format!("{told} of {}", label(set)),
+                None => crate::loader::stem(&set.1),
+            };
             found.extend(defined_twice(&name, &definitions, &kept_in));
         }
         found
@@ -867,8 +875,11 @@ impl Loader {
 }
 
 /// The entries of a flag set file as far as they read, and what of each is written and not read.
-fn listed(text: &str) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
-    let [flags, segments] = SetFile::sound_entries(text);
+fn listed(
+    text: &str,
+    told: &BTreeMap<String, String>,
+) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
+    let [flags, segments] = SetFile::sound_entries_told(text, told);
     let mut unread_entries = BTreeMap::new();
     let lists = [("flags", flags), ("segments", segments)];
     let entries = lists

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, UsageError, UsageLedger,
     UsageRecord, UsageSink,
@@ -141,45 +142,32 @@ async fn a_hung_store_does_not_stop_the_other() {
 }
 
 /// A store that is down keeps its counts, drops only over its own bound, and counts that for itself only.
+#[rstest]
+#[case::kept_until_the_store_is_back(None, [(3, 0, 0), (3, 0, 3)])]
+#[case::the_oldest_dropped_over_its_own_bound(Some(1), [(3, 0, 0), (1, 2, 3)])]
 #[tokio::test]
-async fn the_bound_and_the_counters_are_per_exporter() {
-    struct Case {
-        name: &'static str,
-        max_queued: Option<usize>,
-        /// Uses written, dropped and failed flushes of the healthy exporter, then of the one that was down.
-        want: [(i64, i64, u64); 2],
-    }
-    let cases = [
-        Case {
-            name: "kept until the store is back",
-            max_queued: None,
-            want: [(3, 0, 0), (3, 0, 3)],
-        },
-        Case {
-            name: "the oldest dropped over its own bound",
-            max_queued: Some(1),
-            want: [(3, 0, 0), (1, 2, 3)],
-        },
-    ];
-    for case in cases {
-        let ledger = Arc::new(UsageLedger::new());
-        let counters = ledger.retain("set", std::iter::once("x"));
-        let [(a, _), (b, bt)] = pair(&ledger, case.max_queued);
-        bt.down.store(true, Ordering::SeqCst);
-        // an hour apart: three records, as the counts of one hour are one
-        for hour in 1..=3 {
-            counters.count("x", hour * 3600);
-            a.flush(&NoWait).await;
-            b.flush(&NoWait).await;
-        }
-        bt.down.store(false, Ordering::SeqCst);
+async fn the_bound_and_the_counters_are_per_exporter(
+    #[case] max_queued: Option<usize>,
+    // Uses written, dropped and failed flushes of the healthy exporter, then of the one that was down.
+    #[case] want: [(i64, i64, u64); 2],
+) {
+    let ledger = Arc::new(UsageLedger::new());
+    let counters = ledger.retain("set", std::iter::once("x"));
+    let [(a, _), (b, bt)] = pair(&ledger, max_queued);
+    bt.down.store(true, Ordering::SeqCst);
+    // an hour apart: three records, as the counts of one hour are one
+    for hour in 1..=3_i64 {
+        counters.count("x", hour.saturating_mul(3600));
+        a.flush(&NoWait).await;
         b.flush(&NoWait).await;
-        let got = [&a, &b].map(|one| {
-            let stats = one.stats();
-            (stats.written(), stats.dropped(), stats.failed_flushes())
-        });
-        assert_eq!(got, case.want, "{}", case.name);
     }
+    bt.down.store(false, Ordering::SeqCst);
+    b.flush(&NoWait).await;
+    let got = [&a, &b].map(|one| {
+        let stats = one.stats();
+        (stats.written(), stats.dropped(), stats.failed_flushes())
+    });
+    assert_eq!(got, want);
 }
 
 /// A healthy exporter that flushes rarely holds one record per flag and hour however often another one drains the

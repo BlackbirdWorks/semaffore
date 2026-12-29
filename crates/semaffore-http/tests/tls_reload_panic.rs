@@ -9,6 +9,7 @@ mod rows {
 
     use axum::Router;
     use jiff::Timestamp;
+    use rstest::rstest;
     use semaffore_core::{BoxFuture, Waiter};
     use semaffore_eval::Clock;
     use semaffore_http::{
@@ -64,72 +65,74 @@ mod rows {
         assert!(done, "{what}");
     }
 
+    #[rstest]
+    #[case::of_a_look(false)]
+    #[case::of_a_wait(true)]
     #[tokio::test]
-    async fn a_panic_of_a_look_or_a_wait_is_told_once_and_the_listener_goes_on() {
-        for panics_in_the_wait in [false, true] {
-            let log = capture_logs();
-            let (clock, asked) = (Arc::new(Fails::default()), Arc::new(Fails::default()));
-            let waiter = Arc::new(ManualWaiter::new());
-            asked.armed.store(panics_in_the_wait, Ordering::SeqCst);
-            let settings = TlsSettings {
-                name: "api".to_owned(),
-                source: CertSource::SelfSigned(SelfSignedSpec {
-                    bind_host: "127.0.0.1".to_owned(),
-                    hosts: Vec::new(),
-                    hostname: None,
-                }),
-                min_tls13: false,
-                http2: false,
-            };
-            let registry = Arc::default();
-            let identity =
-                Identity::load(settings, Arc::clone(&registry), Arc::<Fails>::clone(&clock))
-                    .await
-                    .expect("identity");
-            let tls = TlsListener::new(
-                identity,
-                Arc::new(FailingWaiter {
-                    fails: Arc::clone(&asked),
-                    inner: Arc::clone(&waiter),
-                }),
-            );
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let address = listener.local_addr().expect("address");
-            let task = tokio::spawn(serve_tls(
-                listener,
-                Router::new(),
-                tls,
-                ListenLimits::api(false, DEFAULT_DRAIN),
-                std::future::pending(),
-            ));
-            until("the loop waits", || asked.calls() == 1).await;
-            if panics_in_the_wait {
-                // the pause after a failed waiter is the runtime's timer
-                tokio::time::pause();
-                tokio::time::sleep(AN_INTERVAL).await;
-                tokio::time::resume();
-            } else {
-                clock.armed.store(true, Ordering::SeqCst);
-                waiter.tick();
-            }
-            until("the loop waits again", || asked.calls() == 2).await;
-            let looked = clock.calls();
+    async fn a_panic_of_a_look_or_a_wait_is_told_once_and_the_listener_goes_on(
+        #[case] panics_in_the_wait: bool,
+    ) {
+        let log = capture_logs();
+        let (clock, asked) = (Arc::new(Fails::default()), Arc::new(Fails::default()));
+        let waiter = Arc::new(ManualWaiter::new());
+        asked.armed.store(panics_in_the_wait, Ordering::SeqCst);
+        let settings = TlsSettings {
+            name: "api".to_owned(),
+            source: CertSource::SelfSigned(SelfSignedSpec {
+                bind_host: "127.0.0.1".to_owned(),
+                hosts: Vec::new(),
+                hostname: None,
+            }),
+            min_tls13: false,
+            http2: false,
+        };
+        let registry = Arc::default();
+        let identity = Identity::load(settings, Arc::clone(&registry), Arc::<Fails>::clone(&clock))
+            .await
+            .expect("identity");
+        let tls = TlsListener::new(
+            identity,
+            Arc::new(FailingWaiter {
+                fails: Arc::clone(&asked),
+                inner: Arc::clone(&waiter),
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let task = tokio::spawn(serve_tls(
+            listener,
+            Router::new(),
+            tls,
+            ListenLimits::api(false, DEFAULT_DRAIN),
+            std::future::pending(),
+        ));
+        until("the loop waits", || asked.calls() == 1).await;
+        if panics_in_the_wait {
+            // the pause after a failed waiter is the runtime's timer
+            tokio::time::pause();
+            tokio::time::sleep(AN_INTERVAL).await;
+            tokio::time::resume();
+        } else {
+            clock.armed.store(true, Ordering::SeqCst);
             waiter.tick();
-            until("the loop looks again", || clock.calls() > looked).await;
-
-            assert_eq!(log.lines_with(TOLD), 1, "wait {panics_in_the_wait}");
-            assert!(!task.is_finished(), "wait {panics_in_the_wait}");
-            let client = reqwest::Client::builder()
-                .danger_accept_invalid_certs(true)
-                .build()
-                .expect("client");
-            let answer = client
-                .get(format!("https://{address}/"))
-                .send()
-                .await
-                .expect("answer");
-            assert_eq!(answer.status(), 404, "wait {panics_in_the_wait}");
-            task.abort();
         }
+        until("the loop waits again", || asked.calls() == 2).await;
+        let looked = clock.calls();
+        waiter.tick();
+        until("the loop looks again", || clock.calls() > looked).await;
+
+        assert_eq!(log.lines_with(TOLD), 1);
+        assert!(!task.is_finished());
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("client");
+        let answer = client
+            .get(format!("https://{address}/"))
+            .send()
+            .await
+            .expect("answer");
+        assert_eq!(answer.status(), 404);
+        task.abort();
     }
 }

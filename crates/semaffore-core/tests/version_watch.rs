@@ -5,6 +5,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::announced;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -324,30 +325,33 @@ async fn a_pass_between_two_reads_does_not_move_the_due_time() {
     run.end().await;
 }
 
+#[rstest]
+#[case::no_version(NONE)]
+#[case::a_fixed_value(FIXED)]
 #[tokio::test]
-async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watcher() {
-    for (yaml, word) in [(NONE, "no version"), (FIXED, "a fixed value")] {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set(SET, &["alice"]);
-        let registry = Arc::new(Registry::new());
-        let segments = publish(&registry, &setup(&store), yaml).await;
-        assert_eq!(segments.refresh().await, 0);
-        assert_eq!(segments.stats().snapshot_loads, 1, "{word}");
-        let run = Run::start(&registry).await;
-        store.put_set(SET, &["alice", "bob"]);
-        run.advance(49).await;
-        assert_eq!(
-            segments.stats().snapshot_loads,
-            2,
-            "{word}: the first poll pulled, 5 s is not due"
-        );
-        run.advance(1).await;
-        assert_eq!(segments.stats().snapshot_loads, 3, "{word}: pulled at 5 s");
-        assert_eq!(ask(&segments, "s", "bob").await, Member, "{word}");
-        run.advance(50).await;
-        assert_eq!(segments.stats().snapshot_loads, 4, "{word}: and again");
-        run.end().await;
-    }
+async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watcher(
+    #[case] yaml: &str,
+) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let registry = Arc::new(Registry::new());
+    let segments = publish(&registry, &setup(&store), yaml).await;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().snapshot_loads, 1);
+    let run = Run::start(&registry).await;
+    store.put_set(SET, &["alice", "bob"]);
+    run.advance(49).await;
+    assert_eq!(
+        segments.stats().snapshot_loads,
+        2,
+        "the first poll pulled, 5 s is not due"
+    );
+    run.advance(1).await;
+    assert_eq!(segments.stats().snapshot_loads, 3, "pulled at 5 s");
+    assert_eq!(ask(&segments, "s", "bob").await, Member);
+    run.advance(50).await;
+    assert_eq!(segments.stats().snapshot_loads, 4, "and again");
+    run.end().await;
 }
 
 #[tokio::test]

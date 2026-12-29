@@ -3,11 +3,13 @@
 //! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/golden/valkey_client.jsonl` holds
 //! what semaphore says of every one of them.
 
+use crate::Place;
+use crate::connection::ClientBlock;
 use yaml_serde::{Mapping, Value};
 
+use crate::Told;
 use crate::error::ConfigError;
 use crate::scalar::Duration;
-use crate::shown_key;
 
 /// The number of names that an unknown key is offered (`maxSuggestions`).
 const SUGGESTIONS: usize = 3;
@@ -152,29 +154,37 @@ const KEEP_ALIVE: &[Field] = &[
     Field("Interval", "interval", Period(1, HOUR, "1s to 1h0m0s")),
 ];
 
+/// Is `key` a field of the client, under either spelling?
+pub(super) fn field(key: &str) -> bool {
+    CLIENT.iter().any(|field| field.0 == key || field.1 == key)
+}
+
 /// Refuses each key of the block at `path` that names no field.
 pub(super) fn check<'a>(
     path: &str,
-    block: impl Iterator<Item = (&'a str, &'a Value)>,
+    block: impl Iterator<Item = (Place, &'a str, &'a Value)>,
+    client: &ClientBlock,
     errs: &mut Vec<ConfigError>,
 ) {
-    walk(path, block, CLIENT, errs);
+    walk(path, block, CLIENT, (client, ""), errs);
 }
 
 fn walk<'a>(
     path: &str,
-    block: impl Iterator<Item = (&'a str, &'a Value)>,
+    block: impl Iterator<Item = (Place, &'a str, &'a Value)>,
     fields: &[Field],
+    below: (&ClientBlock, &str),
     errs: &mut Vec<ConfigError>,
 ) {
-    let mut block: Vec<(&str, &Value)> = block.collect();
-    block.sort_unstable_by_key(|(key, _)| *key);
+    let mut block: Vec<(Place, &str, &Value)> = block.collect();
+    block.sort_unstable_by_key(|(_, key, _)| *key);
     let mut named: Vec<(&str, &str)> = Vec::new();
-    for (key, value) in block {
-        let shown = shown_key(key);
-        let at = format!("{path}.{shown}");
+    for (position, key, value) in block {
         // `name:value` written without the blank is one name, which is none of the fields
         let found = fields.iter().find(|field| field.0 == key || field.1 == key);
+        // a field of the client is told by its name, any other key by where it stands
+        let shown = found.map_or_else(|| Told::at(position), |_| Told::accepted(key));
+        let at = format!("{path}.{shown}");
         match found {
             // refused by their own check, under each spelling that is written
             Some(Field(_, _, Elsewhere)) => {}
@@ -186,7 +196,8 @@ fn walk<'a>(
                     ));
                 } else {
                     named.push((field.0, key));
-                    check_value(at, value, &field.2, errs);
+                    let prefix = format!("{}{key}\0", below.1);
+                    check_value(at, value, &field.2, (below.0, &prefix), errs);
                 }
             }
             // the names that are refused by a check of their own are refused there in any case of the letters
@@ -206,7 +217,13 @@ fn walk<'a>(
 }
 
 /// Refuses a value of another kind than the field takes, in semaphore's words. The value is never quoted.
-fn check_value(at: String, value: &Value, kind: &Kind, errs: &mut Vec<ConfigError>) {
+fn check_value(
+    at: String,
+    value: &Value,
+    kind: &Kind,
+    below: (&ClientBlock, &str),
+    errs: &mut Vec<ConfigError>,
+) {
     let reason = match *kind {
         Elsewhere => None,
         Unsettable(why) => Some(format!("cannot be set from YAML ({why})")),
@@ -225,14 +242,14 @@ fn check_value(at: String, value: &Value, kind: &Kind, errs: &mut Vec<ConfigErro
             None => Some("expected a list".to_owned()),
             Some(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    check_value(format!("{at}[{index}]"), item, &Text, errs);
+                    check_value(format!("{at}[{index}]"), item, &Text, below, errs);
                 }
                 None
             }
         },
         Nested(inner) => match value.as_mapping() {
             Some(mapping) => {
-                walk(&at, entries(mapping), inner, errs);
+                walk(&at, entries(mapping, below), inner, below, errs);
                 None
             }
             None if value.is_null() => Some("expected struct, got null".to_owned()),
@@ -274,10 +291,14 @@ fn period(value: &Value, min: u64, max: u64, range: &str) -> Option<String> {
     (!within).then(|| format!("expected a duration from {range}"))
 }
 
-fn entries(mapping: &Mapping) -> impl Iterator<Item = (&str, &Value)> {
-    mapping
-        .iter()
-        .filter_map(|(key, value)| Some((key.as_str()?, value)))
+fn entries<'a>(
+    mapping: &'a Mapping,
+    (client, prefix): (&ClientBlock, &str),
+) -> impl Iterator<Item = (Place, &'a str, &'a Value)> {
+    mapping.iter().filter_map(move |(key, value)| {
+        let key = key.as_str()?;
+        Some((client.place(&format!("{prefix}{key}")), key, value))
+    })
 }
 
 /// The names closest to `key`, best first, of those that a block can set.

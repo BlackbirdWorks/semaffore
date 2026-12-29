@@ -14,6 +14,7 @@ use super::relay_accepts;
 use super::run;
 use super::run_with_variables;
 use super::set;
+use rstest::rstest;
 use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::write_file;
 use std::process::Command;
@@ -106,7 +107,7 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     assert!(
         unknown
             .err
-            .contains("--connection-folder names no flag connection"),
+            .contains("the 1st --connection-folder argument names no flag connection"),
         "{}",
         unknown.err
     );
@@ -344,21 +345,21 @@ fn a_key_of_the_flags_block_that_is_also_an_admin_key_is_told_once() {
     }
 }
 
-/// An argument is repeated in a refusal of the arguments, so what does not print in it is escaped.
+/// An argument without its folder is not repeated: it is named by its ordinal.
 #[test]
 fn a_refused_argument_cannot_forge_a_line() {
-    let ran = run(&[
-        "boot.yaml",
-        "--connection-folder",
-        "a\nerror: forged\u{1b}[2J",
-    ]);
+    let argument = "a\nerror: forged\u{1b}[2J";
+    let ran = run(&["boot.yaml", "--connection-folder", argument]);
     assert_eq!(ran.code, Some(2), "{}", ran.err);
+    let told = ran.err;
     assert!(
-        ran.err.contains("a\\nerror: forged\\u{1b}[2J"),
-        "{}",
-        ran.err
+        told.contains("the 1st --connection-folder argument"),
+        "{told}"
     );
-    assert!(!ran.err.contains('\u{1b}'), "{}", ran.err);
+    assert!(
+        !told.contains("forged") && !told.contains('\u{1b}'),
+        "{told}"
+    );
 }
 
 /// A set file that cannot be used was still found: it is not told as missing.
@@ -479,4 +480,55 @@ fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound(
         ["error: control/flagsets/a.yaml: line 4: flags[0]: a prefix holds more than 1000 keys"]
     );
     assert_eq!(ran.code, Some(1));
+}
+
+/// Connections whose refused names hold a `=` or a capital.
+const REFUSED_NAMES: &str = "version: 2\nconnections:\n  \"a=b\": {type: s3, region: r, bucket: a}\n  \"a=c\": {type: s3, region: r, bucket: b}\n  Bad: {type: s3, region: r, bucket: c}\nflagSets:\n  sources:\n    - {connection: \"a=b\", prefix: flagsets/}\n";
+
+/// A `--connection-folder` of a refused name is judged by the connection it names, and a wrong one ends with code 2.
+#[rstest]
+#[case::two_names_with_one_start(&["a=b=one", "a=c=two"], 1, "given twice", false)]
+#[case::no_folder(&["a=b="], 2, "the 1st --connection-folder argument: expected NAME=FOLDER", true)]
+#[case::a_refused_name_twice(&["Bad=one", "Bad=one"], 2, "--connection-folder is given twice", true)]
+#[case::a_name_with_equals_twice(&["a=b=one", "a=b=two"], 2, "--connection-folder is given twice", true)]
+fn a_folder_of_a_refused_name(
+    #[case] folders: &[&str],
+    #[case] code: i32,
+    #[case] line: &str,
+    #[case] told: bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "boot.yaml", REFUSED_NAMES);
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    let mut args = vec![boot.as_str()];
+    for folder in folders {
+        args.extend(["--connection-folder", folder]);
+    }
+    let ran = run(&args);
+    assert_eq!(
+        (ran.code, ran.err.contains(line)),
+        (Some(code), told),
+        "{}",
+        ran.err
+    );
+}
+
+/// The bootstrap file is named where a line of another file tells a name by it, a file of the same base name too.
+#[test]
+fn a_file_named_as_the_bootstrap_file_still_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = "version: 2\nconnections:\n  \"a=b\": {type: s3, region: r, bucket: a}\nflagSets:\n  sources:\n    - {connection: \"a=b\", prefix: flagsets/}\n";
+    write_file(dir.path(), "boot.yaml", one);
+    write_file(&dir.path().join("a"), "flagsets/boot.yaml", "");
+    let output = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
+        .current_dir(dir.path())
+        .args(["check", "boot.yaml", "--connection-folder", "a=b=a"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    let line = err.lines().find(|line| line.contains("flagsets/boot.yaml"));
+    assert!(
+        line.is_some_and(|line| line.ends_with("(the name is in boot.yaml)")),
+        "{err}"
+    );
 }
