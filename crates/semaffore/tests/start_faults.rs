@@ -242,14 +242,15 @@ impl Relay {
         cache: Option<Saved>,
     ) -> Self {
         // the byte budget of semaphore, the default of the loader
-        Self::start_with(source, timeout, places, (cache, 1 << 30))
+        let limits = (cache, 1 << 30, PollSettings::default());
+        Self::start_with(source, timeout, places, limits)
     }
 
     fn start_with(
         source: Arc<dyn Source>,
         timeout: Duration,
         (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
-        (cache, ahead_bytes): (Option<Saved>, u64),
+        (cache, ahead_bytes, settings): (Option<Saved>, u64, PollSettings),
     ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
@@ -257,7 +258,6 @@ impl Relay {
             set_sources,
             default_set,
         };
-        let settings = PollSettings::default();
         let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
         let mut loader = Loader::new(
             cfg,
@@ -490,6 +490,35 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
         "{wait:?}"
     );
     assert_eq!(relay.served(), 1);
+}
+
+/// With `jitter: 0` the retries of the start are exact too (semaphore `startWait`): 1 s doubling, up to an eighth of
+/// `startTimeout`.
+#[tokio::test(start_paused = true)]
+async fn with_no_jitter_the_retries_of_the_start_are_exact() {
+    let store = Store::with_sets(1);
+    store.down_for(Duration::from_secs(75));
+    let places = vec![SetSource {
+        connection: "s3".to_owned(),
+        prefix: "sets/".to_owned(),
+    }];
+    let settings = PollSettings {
+        jitter: 0.0,
+        ..PollSettings::default()
+    };
+    let source = Arc::<Store>::clone(&store);
+    let limits = (None, 1 << 30, settings);
+    let _relay = Relay::start_with(source, START, (places, None), limits);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let gaps: Vec<u128> = store
+        .listed()
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [first, second] => Some(second.duration_since(*first).as_millis()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gaps, [1000, 2000, 4000, 7500, 7500, 7500]);
 }
 
 fn entry(key: &str) -> Entry {
@@ -784,7 +813,12 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
         let source = Arc::<Store>::clone(&store);
         let places = places.into_iter().collect();
         let ahead_bytes = if case.ahead { 1 << 30 } else { 0 };
-        let relay = Relay::start_with(source, START, (places, block), (None, ahead_bytes));
+        let relay = Relay::start_with(
+            source,
+            START,
+            (places, block),
+            (None, ahead_bytes, PollSettings::default()),
+        );
         for &(at, flags, ready) in case.looks {
             let until = relay.began.checked_add(Duration::from_secs(at));
             tokio::time::sleep_until(until.unwrap_or_else(Instant::now)).await;

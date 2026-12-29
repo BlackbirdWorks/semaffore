@@ -346,7 +346,9 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
                 .saturating_sub(phase)
                 .max(MIN_POLL_INTERVAL.min(delay));
         }
-        let retry = lane.start_retry(passes, unit);
+        // with the jitter turned off the retries of the start are exact too
+        let exact = tools.env.settings.jitter <= 0.0;
+        let retry = lane.start_retry(passes, if exact { 1.0 } else { unit });
         retried = retry.is_some();
         let delay = retry.map_or(delay, |retry| retry.min(delay));
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
