@@ -87,7 +87,7 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Seconds since the last read that got everything. | After the first such read of that source |
 | `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets being served. | Always |
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that cannot be used. | Always |
-| `semaffore.reloads.rejected` | counter | `{reload}` | | Bootstrap reloads (`SIGHUP`) that were rejected. | Always |
+| `semaffore.reloads.rejected` | counter | `{reload}` | | Reloads (`SIGHUP`) rejected because an admin key could not be loaded, or ended by an internal fault. Other refused reloads are only in the error log. | Always |
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Rules that failed to evaluate. The first 100 flags are named; the rest share one series with `otel.metric.overflow`: `true`. | After the first failure |
 
 ### Segments
