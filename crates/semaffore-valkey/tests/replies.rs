@@ -1867,12 +1867,12 @@ enum Unnamed {
 /// A user that may run neither command that names the server reads sets of one page and of several, as before and as
 /// semaphore does, and is told once for the connection that the pages cannot be proven to come from one server.
 #[rstest]
-#[case::one_server_one_page(Unnamed::Server, false, "CLIENT ID or INFO")]
-#[case::one_server_two_pages(Unnamed::Server, true, "CLIENT ID or INFO")]
-#[case::node_client_one_page(Unnamed::Node, false, "CLIENT ID or INFO")]
-#[case::node_client_two_pages(Unnamed::Node, true, "CLIENT ID or INFO")]
-#[case::cluster_client_one_page(Unnamed::ClusterClient, false, "INFO")]
-#[case::cluster_client_two_pages(Unnamed::ClusterClient, true, "INFO")]
+#[case::one_server_one_page(Unnamed::Server, false, "INFO")]
+#[case::one_server_two_pages(Unnamed::Server, true, "INFO")]
+#[case::node_client_one_page(Unnamed::Node, false, "INFO")]
+#[case::node_client_two_pages(Unnamed::Node, true, "INFO")]
+#[case::cluster_client_one_page(Unnamed::ClusterClient, false, "INFO, MULTI and EXEC")]
+#[case::cluster_client_two_pages(Unnamed::ClusterClient, true, "INFO, MULTI and EXEC")]
 #[tokio::test]
 async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
     #[case] by: Unnamed,

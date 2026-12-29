@@ -803,15 +803,16 @@ impl ValkeyStore {
     }
 
     /// Says, once for a connection, that pages of a scan cannot be proven to come from one server. With `info_only`
-    /// the cluster client scans, so `CLIENT ID` names nothing.
+    /// the cluster client scans, so `CLIENT ID` names nothing and `INFO` goes in a transaction.
     pub(super) fn tell_unproven(&self, info_only: bool) {
         if !self.unproven_told.swap(true, Ordering::Relaxed) {
+            // only the run id of `INFO` names a server: two servers can give the same connection id
             let grant = if info_only {
-                "INFO"
+                "INFO, MULTI and EXEC"
             } else {
-                "CLIENT ID or INFO"
+                "INFO"
             };
-            tracing::warn!(connection = %self.name, grant, "segment store: the relay cannot tell whether every page of a large set came from one server: grant the user the command named in `grant` and restart the relay to make that certain");
+            tracing::warn!(connection = %self.name, grant, "segment store: the relay cannot tell whether every page of a large set came from one server: grant the user what `grant` names and restart the relay to make that certain");
         }
     }
 

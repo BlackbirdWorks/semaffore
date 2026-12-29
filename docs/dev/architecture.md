@@ -655,7 +655,9 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
 - One read of a whole segment set has one minute, however many pages it takes.
 - Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
-  pages starts the scan again, so a set whose server can be named is published only from one server. A user refused
+  pages starts the scan again. Only the `INFO` run id names a server process, so only with it is a set sure to be
+  published from one server; a connection id tells that the connection changed, and two servers can give the same
+  one. A user refused
   both is served as by semaphore, with one warning for the connection. On a cluster with replica reads, or for a node
   with no host in `CLUSTER SLOTS`, the cluster client scans: it follows redirects, only `INFO` in the transaction of
   each page names who answered (not asked with replica reads once refused), and the primary of the slot is compared
