@@ -44,9 +44,9 @@ mod served;
 mod slow;
 
 use crate::{
-    BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter, poll::Waiter,
-    refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
+    BOOTSTRAP_CONNECTION, ContentDigest, Elapsed, LaneLink, Parsed, cache::SetRecord,
+    cache::SnapshotCache, inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter,
+    poll::Waiter, refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
     segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
     source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
     state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
@@ -850,6 +850,8 @@ pub struct Loader {
     starting: cut::Starting,
     /// `startTimeout`, when the start is bounded by it.
     start_timeout: Option<Duration>,
+    /// The time since the start of the relay, for the retries of the start.
+    start_clock: Option<Arc<dyn Elapsed>>,
     /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
     read_once: bool,
     // when the pass that runs started, none without a clock
@@ -980,6 +982,7 @@ impl Loader {
             check_waiter: Arc::new(TimerWaiter),
             starting: cut::Starting::default(),
             start_timeout: None,
+            start_clock: None,
             read_once: false,
             unread: Box::default(),
             started: None,
@@ -1126,13 +1129,37 @@ impl Loader {
     /// # drop(loader);
     /// ```
     ///
-    /// The timeout only sizes the waits of the first passes: this loader keeps no clock of the start. The caller must
+    /// The timeout only sizes the waits of the first passes ([`Loader::with_start_clock`] says how much of it has
+    /// passed). The caller must
     /// end the start through the [`Status`] it gave [`Loader::new`]: [`Status::end_first_pull_at_bound`] when the time
     /// has passed, or, when something holds that back, [`Status::elapse_start_timeout`] and later
     /// [`Status::pass_start_deadline`]. Without it a read that hangs holds the first pass.
     #[must_use]
     pub const fn with_start_timeout(mut self, timeout: Duration) -> Self {
         self.start_timeout = Some(timeout);
+        self
+    }
+
+    /// The time since the start of the relay: what of [`Loader::with_start_timeout`] is used up, which sizes the
+    /// retries of the start. Without this call it is counted from when [`run_lanes`](crate::run_lanes) is called,
+    /// before the restore of the cache directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{Loader, LoaderConfig, Monotonic, Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_start_clock(Arc::new(Monotonic::start()));
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub fn with_start_clock(mut self, since_start: Arc<dyn Elapsed>) -> Self {
+        self.start_clock = Some(since_start);
         self
     }
 
@@ -1241,6 +1268,10 @@ impl Loader {
         self.cache = Some(cache);
         self.recording = true;
         self
+    }
+
+    pub(crate) fn take_start_clock(&mut self) -> Option<Arc<dyn Elapsed>> {
+        self.start_clock.take()
     }
 
     pub(crate) fn take_cache(&mut self) -> Option<Box<dyn SnapshotCache>> {

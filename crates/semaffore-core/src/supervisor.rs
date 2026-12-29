@@ -12,6 +12,7 @@
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
 use crate::{
+    Elapsed, Monotonic,
     guard::{guarded, guarded_call, pause},
     source::BoxFuture,
 };
@@ -49,6 +50,8 @@ struct Env {
     waiter: Arc<dyn Waiter>,
     bound: Arc<dyn Waiter>,
     places: Option<Arc<Places>>,
+    /// The time since the start of the relay: one origin for every lane, whenever it begins.
+    since_start: Arc<dyn Elapsed>,
 }
 
 /// What a lane delivers at the end of a pass, with the way back to tell the lane it was merged.
@@ -327,8 +330,6 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
     let slow_read_ended = lane.slow_read_ended();
-    // what the start has used, for the retries that must fit in what is left of it
-    let started = tokio::time::Instant::now();
     loop {
         let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
@@ -350,7 +351,7 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         }
         // with the jitter turned off the retries of the start are exact too
         let exact = tools.env.settings.jitter <= 0.0;
-        let spent = started.elapsed();
+        let spent = tools.env.since_start.elapsed();
         let retry = lane.start_retry(passes, if exact { 1.0 } else { unit }, spent);
         retried = retry.is_some();
         let delay = retry.map_or(delay, |retry| retry.min(delay));
@@ -725,11 +726,15 @@ pub async fn run_lanes(
     let reload = loader.take_reload();
     // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
     let next = loader.places();
+    let since_start = loader
+        .take_start_clock()
+        .unwrap_or_else(|| Arc::new(Monotonic::start()));
     let env = Arc::new(Env {
         settings,
         waiter,
         bound,
         places,
+        since_start,
     });
     retire_idle(&loader, &env);
     let (gather, mut lanes) = loader.into_lanes();

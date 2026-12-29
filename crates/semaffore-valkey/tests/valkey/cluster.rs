@@ -721,7 +721,16 @@ impl Parties {
             .unwrap();
         // a newer epoch, so that no node takes an old claim of the target over this one
         taker.cli(&["CLUSTER", "BUMPEPOCH"]);
-        assert_eq!(taker.cli(&["CLUSTER", "ADDSLOTSRANGE", low, high]), "OK");
+        // a ping the target sent before it gave the slots up can hand them back to the taker before it claims them
+        let claimed = wait_until(Duration::from_millis(200), async || {
+            let claimed = taker.cli(&["CLUSTER", "ADDSLOTSRANGE", low, high]) == "OK";
+            if !claimed {
+                taker.cli(&["CLUSTER", "DELSLOTSRANGE", low, high]);
+            }
+            claimed
+        })
+        .await;
+        assert!(claimed, "the slots of the target were never taken over");
         let slot: u16 = low.parse().unwrap();
         let empty = wait_until(Duration::from_millis(200), async || {
             nodes.iter().all(|(server, _)| {
@@ -902,7 +911,9 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
     assert!(store.wait_up(Duration::from_secs(30)).await);
 
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
-    *wire.hand_over.lock().unwrap() = Some((3, Box::new(move || hand.hand_over(&moved, change))));
+    // the page of the scan that meets the change
+    let at = 3;
+    *wire.hand_over.lock().unwrap() = Some((at, Box::new(move || hand.hand_over(&moved, change))));
 
     let read = if unnamed {
         let met = store.members(&key).await;
@@ -931,12 +942,16 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
     let missing = all.difference(&read.unwrap()).count();
     assert_eq!(missing, 0, "{tag}");
     if !unnamed && matches!(change, Change::Failover | Change::Migration | Change::Cut) {
-        // more pages than one read of the set takes: what was read before the change was thrown away
+        // the pages up to the change and then a whole read, not only the rest of one: what was read before the change
+        // was thrown away
         let order = std::sync::atomic::Ordering::SeqCst;
         let first = wire.scans.load(order);
         assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
         let pages = wire.scans.load(order).saturating_sub(first);
-        assert!(first > pages, "{tag}: {first} pages, {pages} a read");
+        assert!(
+            first >= pages.saturating_add(at),
+            "{tag}: {first} pages, {pages} a read"
+        );
     }
     if matches!(change, Change::Unfinished | Change::UnfinishedToEmpty) {
         parties.follows_to_the_end(&store, &key, all).await;
