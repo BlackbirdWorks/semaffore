@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
+use semaffore_config::Overrides;
 use semaffore_testhelpers::{clear_environment, free_port, signal_target, test_timeout};
 
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
@@ -191,121 +192,76 @@ fn ready(relay: &mut Relay, port: u16) -> bool {
     ready
 }
 
-/// One row of [`every_form_of_a_listen_address_serves`].
-struct ListenCase {
-    name: &'static str,
-    /// The host of the address, as written.
-    host: &'static str,
-    /// The address comes from the variables and not from the file.
-    variable: bool,
-    /// The hosts that answer and the hosts that do not.
-    answers: &'static [&'static str],
-    silent: &'static [&'static str],
-    needs_ipv6: bool,
-}
-
-fn listen_cases() -> Vec<ListenCase> {
-    let case = |name, host, variable| ListenCase {
-        name,
-        host,
-        variable,
-        answers: &["127.0.0.1", "::1"],
-        silent: &[],
-        needs_ipv6: false,
-    };
-    vec![
-        case("no host, in the file", "", false),
-        case("no host, in the variables", "", true),
-        case("the IPv6 wildcard", "[::]", false),
-        case(
-            "the IPv4 wildcard, which takes both families as in Go",
-            "0.0.0.0",
-            false,
-        ),
-        ListenCase {
-            answers: &["127.0.0.1"],
-            silent: &["::1"],
-            ..case("an IPv4 address", "127.0.0.1", false)
-        },
-        ListenCase {
-            answers: &["::1"],
-            silent: &["127.0.0.1"],
-            needs_ipv6: true,
-            ..case("an IPv6 address", "[::1]", false)
-        },
-        ListenCase {
-            answers: &["localhost"],
-            ..case("a name", "localhost", true)
-        },
-    ]
-}
+/// The hosts that answer a listener of both families.
+const BOTH: &[&str] = &["127.0.0.1", "::1"];
 
 /// Each accepted form of a listen address, from the file and from the variables, through a real start of the relay.
-#[test]
-fn every_form_of_a_listen_address_serves() {
-    // a machine without IPv6 has no `::1` to ask
+/// `host`: the host of the address, as written; `variable`: the address comes from the variables and not from the file;
+/// `answers` and `silent`: the hosts that answer and the hosts that do not.
+#[rstest]
+#[case::no_host_in_the_file("", false, BOTH, &[])]
+#[case::no_host_in_the_variables("", true, BOTH, &[])]
+#[case::the_ipv6_wildcard("[::]", false, BOTH, &[])]
+#[case::the_ipv4_wildcard_which_takes_both_families_as_in_go("0.0.0.0", false, BOTH, &[])]
+#[case::an_ipv4_address("127.0.0.1", false, &["127.0.0.1"], &["::1"])]
+#[case::an_ipv6_address("[::1]", false, &["::1"], &["127.0.0.1"])]
+#[case::a_name("localhost", true, &["localhost"], &[])]
+fn every_form_of_a_listen_address_serves(
+    #[case] host: &str,
+    #[case] variable: bool,
+    #[case] answers: &[&str],
+    #[case] silent: &[&str],
+) {
+    // a machine without IPv6 has no `::1` to ask, and no `[::1]` to listen on
     let ipv6 = TcpListener::bind("[::1]:0").is_ok();
-    for case in listen_cases() {
-        if case.needs_ipv6 && !ipv6 {
-            continue;
+    if host == "[::1]" && !ipv6 {
+        return;
+    }
+    let (api, ops) = (free_port(), free_port());
+    let listen = format!("{host}:{api}");
+    let listen_ops = format!("{host}:{ops}");
+    let file_address = |port, written: &str| {
+        if variable {
+            format!("127.0.0.1:{port}")
+        } else {
+            written.to_owned()
         }
-        let (api, ops) = (free_port(), free_port());
-        let listen = format!("{}:{api}", case.host);
-        let listen_ops = format!("{}:{ops}", case.host);
-        let file_address = |port, written: &str| {
-            if case.variable {
-                format!("127.0.0.1:{port}")
-            } else {
-                written.to_owned()
-            }
-        };
-        let site = Site::new(api, "");
-        let written = site
-            .bootstrap(api, "")
-            .replace(&format!("127.0.0.1:{api}"), &file_address(api, &listen));
-        site.write(&format!(
-            "{written}    - {{name: ops, role: ops, address: \"{}\"}}\n",
-            file_address(ops, &listen_ops)
-        ));
-        let config = site.config();
-        let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
-        if case.variable {
-            env.push(("SEMAPHORE_LISTEN", listen.as_str()));
-            env.push(("SEMAPHORE_OPS_LISTEN", listen_ops.as_str()));
+    };
+    let site = Site::new(api, "");
+    let written = site
+        .bootstrap(api, "")
+        .replace(&format!("127.0.0.1:{api}"), &file_address(api, &listen));
+    site.write(&format!(
+        "{written}    - {{name: ops, role: ops, address: \"{}\"}}\n",
+        file_address(ops, &listen_ops)
+    ));
+    let config = site.config();
+    let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    if variable {
+        env.push(("SEMAPHORE_LISTEN", listen.as_str()));
+        env.push(("SEMAPHORE_OPS_LISTEN", listen_ops.as_str()));
+    }
+    let relay = &mut Relay::start(site.dir.path(), &[], &env);
+    // the start line of each listener names its address
+    for address in [&listen, &listen_ops] {
+        assert!(
+            relay.has_logged(&format!("\"address\":\"{address}\"")),
+            "{}",
+            relay.output()
+        );
+    }
+    for port in [api, ops] {
+        for host in answers.iter().filter(|host| ipv6 || **host != "::1") {
+            // the api listener has no probes when there is an ops listener: any answer shows it serves
+            let mut answered = None;
+            until(|| {
+                answered = status_at(host, port, "/livez");
+                answered.is_some() || relay.child.try_wait().unwrap().is_some()
+            });
+            assert!(answered.is_some(), "{host} port {port}: {}", relay.output());
         }
-        let relay = &mut Relay::start(site.dir.path(), &[], &env);
-        // the start line of each listener names its address
-        for address in [&listen, &listen_ops] {
-            assert!(
-                relay.has_logged(&format!("\"address\":\"{address}\"")),
-                "{}: {}",
-                case.name,
-                relay.output()
-            );
-        }
-        for port in [api, ops] {
-            for host in case.answers.iter().filter(|host| ipv6 || **host != "::1") {
-                // the api listener has no probes when there is an ops listener: any answer shows it serves
-                let mut answered = None;
-                until(|| {
-                    answered = status_at(host, port, "/livez");
-                    answered.is_some() || relay.child.try_wait().unwrap().is_some()
-                });
-                assert!(
-                    answered.is_some(),
-                    "{}: {host} port {port}: {}",
-                    case.name,
-                    relay.output()
-                );
-            }
-            for host in case.silent.iter().filter(|host| ipv6 || **host != "::1") {
-                assert_eq!(
-                    status_at(host, port, "/livez"),
-                    None,
-                    "{}: {host}",
-                    case.name
-                );
-            }
+        for host in silent.iter().filter(|host| ipv6 || **host != "::1") {
+            assert_eq!(status_at(host, port, "/livez"), None, "{host}");
         }
     }
 }
@@ -383,14 +339,10 @@ fn assert_collector_counts(metrics: &[u8], served: bool, case: &str) {
 /// The running relay joins its tracer and its meter provider: a request is in the exported
 /// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay. The counts of the data
 /// collector are exported only with in-process evaluation, which the TLS row turns on.
-#[test]
-fn a_request_is_in_the_exported_request_duration_metric() {
-    for tls in [false, true] {
-        request_duration_over(tls);
-    }
-}
-
-fn request_duration_over(tls: bool) {
+#[rstest]
+#[case::cleartext(false)]
+#[case::tls(true)]
+fn a_request_is_in_the_exported_request_duration_metric(#[case] tls: bool) {
     let case = if tls { "TLS" } else { "cleartext" };
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
@@ -556,56 +508,36 @@ fn export(stream: &mut TcpStream) -> Vec<u8> {
     request
 }
 
-#[test]
-fn a_second_signal_ends_the_drain_at_once_with_code_1() {
-    struct Case {
-        name: &'static str,
-        signals: [&'static str; 2],
-    }
-    let cases = [
-        Case {
-            name: "term then term",
-            signals: ["TERM", "TERM"],
-        },
-        Case {
-            name: "term then int",
-            signals: ["TERM", "INT"],
-        },
-        Case {
-            name: "int then term",
-            signals: ["INT", "TERM"],
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, &shutdown("60s"));
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: not ready", case.name);
-        relay.signal(case.signals[0]);
-        assert!(
-            until(|| status(port, "/readyz") == Some(503)),
-            "{}: readiness did not turn off",
-            case.name
-        );
-        assert!(
-            relay.child.try_wait().unwrap().is_none(),
-            "{}: ended during the drain delay on one signal",
-            case.name
-        );
-        relay.signal(case.signals[1]);
-        assert_eq!(relay.code(), Some(1), "{}", case.name);
-        assert!(
-            relay.output().contains("the drain delay was cut short"),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-    }
+#[rstest]
+#[case::term_then_term(["TERM", "TERM"])]
+#[case::term_then_int(["TERM", "INT"])]
+#[case::int_then_term(["INT", "TERM"])]
+fn a_second_signal_ends_the_drain_at_once_with_code_1(#[case] signals: [&str; 2]) {
+    let port = free_port();
+    let site = Site::new(port, &shutdown("60s"));
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready");
+    relay.signal(signals[0]);
+    assert!(
+        until(|| status(port, "/readyz") == Some(503)),
+        "readiness did not turn off",
+    );
+    assert!(
+        relay.child.try_wait().unwrap().is_none(),
+        "ended during the drain delay on one signal",
+    );
+    relay.signal(signals[1]);
+    assert_eq!(relay.code(), Some(1));
+    assert!(
+        relay.output().contains("the drain delay was cut short"),
+        "{}",
+        relay.output()
+    );
 }
 
 /// A request whose body never ends. The `100 Continue` answer proves that the relay is reading it.
@@ -624,77 +556,55 @@ fn in_flight_request(port: u16) -> TcpStream {
 }
 
 /// semaphore `TestShutdownContextEndedDuringTheHTTPDrain`.
-#[test]
-fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
-    struct Case {
-        name: &'static str,
-        second: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "term again",
-            second: "TERM",
-        },
-        Case {
-            name: "int",
-            second: "INT",
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        // the longest timeout the relay takes; a stop that it ends exits 0 without the line below, so the row holds
-        // whatever the guard is
-        let site = Site::new(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
-        // the evaluation routes need a key: without one the body is never read
-        std::fs::write(
-            site.dir.path().join("flags.yaml"),
-            "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            site.dir.path().join("flagsets").join("s.yaml"),
-            "name: s\napiKeys: [k1]\nflags:\n  - key: flags.yaml\n",
-        )
-        .unwrap();
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        let mut request = in_flight_request(port);
-        relay.signal("TERM");
-        assert!(
-            until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
-            "{}: the listener stayed open: {}",
-            case.name,
-            relay.output()
-        );
-        assert!(
-            relay.child.try_wait().unwrap().is_none(),
-            "{}: did not wait for the request in flight: {}",
-            case.name,
-            relay.output()
-        );
-        relay.signal(case.second);
-        assert_eq!(relay.code(), Some(1), "{}: {}", case.name, relay.output());
-        assert!(
-            relay.output().contains("shutdown: stopped hard"),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        let mut answer = Vec::new();
-        // the end may be a close or a reset
-        let _ = request.read_to_end(&mut answer);
-        assert_eq!(
-            answer,
-            Vec::<u8>::new(),
-            "{}: nothing is answered",
-            case.name
-        );
-    }
+#[rstest]
+#[case::term_again("TERM")]
+#[case::int("INT")]
+fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1(#[case] second: &str) {
+    let port = free_port();
+    // the longest timeout the relay takes; a stop that it ends exits 0 without the line below, so the row holds
+    // whatever the guard is
+    let site = Site::new(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
+    // the evaluation routes need a key: without one the body is never read
+    std::fs::write(
+        site.dir.path().join("flags.yaml"),
+        "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        site.dir.path().join("flagsets").join("s.yaml"),
+        "name: s\napiKeys: [k1]\nflags:\n  - key: flags.yaml\n",
+    )
+    .unwrap();
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    let mut request = in_flight_request(port);
+    relay.signal("TERM");
+    assert!(
+        until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
+        "the listener stayed open: {}",
+        relay.output()
+    );
+    assert!(
+        relay.child.try_wait().unwrap().is_none(),
+        "did not wait for the request in flight: {}",
+        relay.output()
+    );
+    relay.signal(second);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert!(
+        relay.output().contains("shutdown: stopped hard"),
+        "{}",
+        relay.output()
+    );
+    let mut answer = Vec::new();
+    // the end may be a close or a reset
+    let _ = request.read_to_end(&mut answer);
+    assert_eq!(answer, Vec::<u8>::new(), "nothing is answered");
 }
 
 #[test]
@@ -718,81 +628,78 @@ fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
     );
 }
 
-#[test]
-fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
-    struct Case {
-        name: &'static str,
-        text: fn(&Site, u16) -> String,
-        logged: &'static str,
+fn same_file(site: &Site, port: u16) -> String {
+    site.bootstrap(port, "")
+}
+
+fn another_poll_interval(site: &Site, port: u16) -> String {
+    {
+        site.bootstrap(port, "")
+            .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
     }
-    let cases = [
-        Case {
-            name: "the same file",
-            text: |site, port| site.bootstrap(port, ""),
-            logged: "nothing that needs a restart changed",
-        },
-        Case {
-            name: "another poll interval",
-            text: |site, port| {
-                site.bootstrap(port, "")
-                    .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
-            },
-            logged: "bootstrap settings changed that need a restart",
-        },
-        Case {
-            name: "a file that does not load",
-            text: |_, _| "version: 2\nbogus: true\n".to_owned(),
-            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
-        },
-        Case {
-            name: "a file without flag sources",
-            text: |_, _| "version: 2\n".to_owned(),
-            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
-        },
-        Case {
-            name: "a source on a connection that does not run",
-            text: |site, port| {
-                site.bootstrap(port, "")
-                    .replace("connection: control", "connection: nope")
-            },
-            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, "");
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: not ready", case.name);
-        site.write(&(case.text)(&site, port));
-        relay.signal("HUP");
-        assert!(
-            relay.has_logged(case.logged),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
-        assert!(
-            relay.child.try_wait().unwrap().is_none(),
-            "{}: ended",
-            case.name
-        );
-        // a second reload works as well: the signal is not used up. A change that needs a restart is logged once for
-        // each change of the list, so the file changes again.
-        let again = (case.text)(&site, port);
-        site.write(&if case.logged.contains("need a restart") {
-            again.replace("jitter: 0", "jitter: 0.1")
-        } else {
-            again
-        });
-        relay.signal("HUP");
-        assert!(relay.has_logged_times(case.logged, 2), "{}", case.name);
+}
+
+fn does_not_load(_: &Site, _: u16) -> String {
+    "version: 2\nbogus: true\n".to_owned()
+}
+
+fn without_flag_sources(_: &Site, _: u16) -> String {
+    "version: 2\n".to_owned()
+}
+
+fn unknown_connection(site: &Site, port: u16) -> String {
+    {
+        site.bootstrap(port, "")
+            .replace("connection: control", "connection: nope")
     }
+}
+
+#[rstest]
+#[case::the_same_file(same_file, "nothing that needs a restart changed")]
+#[case::another_poll_interval(
+    another_poll_interval,
+    "bootstrap settings changed that need a restart"
+)]
+#[case::a_file_that_does_not_load(
+    does_not_load,
+    "the reload of the bootstrap file was refused, the relay keeps its settings"
+)]
+#[case::a_file_without_flag_sources(
+    without_flag_sources,
+    "the reload of the bootstrap file was refused, the relay keeps its settings"
+)]
+#[case::a_source_on_a_connection_that_does_not_run(
+    unknown_connection,
+    "the reload of the bootstrap file was refused, the relay keeps its settings"
+)]
+fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving(
+    #[case] text: fn(&Site, u16) -> String,
+    #[case] logged: &str,
+) {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready");
+    site.write(&text(&site, port));
+    relay.signal("HUP");
+    assert!(relay.has_logged(logged), "{}", relay.output());
+    assert_eq!(status(port, "/readyz"), Some(200));
+    assert!(relay.child.try_wait().unwrap().is_none(), "ended");
+    // a second reload works as well: the signal is not used up. A change that needs a restart is logged once for
+    // each change of the list, so the file changes again.
+    let again = text(&site, port);
+    site.write(&if logged.contains("need a restart") {
+        again.replace("jitter: 0", "jitter: 0.1")
+    } else {
+        again
+    });
+    relay.signal("HUP");
+    assert!(relay.has_logged_times(logged, 2));
 }
 
 /// The status of the evaluation of the flag `f` with `key`, none when nothing answers.
@@ -1221,92 +1128,83 @@ fn body(port: u16, path: &str) -> String {
     answer().unwrap_or_default()
 }
 
-#[test]
-fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
-    struct Case {
-        name: &'static str,
-        text: fn(&Site, u16) -> String,
-        settings: &'static str,
-        /// What the `server` block of the first file holds.
-        server: &'static str,
+fn moved_listener(site: &Site, port: u16) -> String {
+    {
+        let moved = port.wrapping_add(1).to_string();
+        site.bootstrap(port, "").replace(&port.to_string(), &moved)
     }
-    let cases = [
-        Case {
-            name: "a moved listener",
-            text: |site, port| {
-                let moved = port.wrapping_add(1).to_string();
-                site.bootstrap(port, "").replace(&port.to_string(), &moved)
-            },
-            settings: "\"settings\":\"server.listeners\"",
-            server: "",
-        },
-        Case {
-            name: "a poll interval and a listener",
-            text: |site, port| {
-                let moved = port.wrapping_add(1).to_string();
-                site.bootstrap(port, "")
-                    .replace(&port.to_string(), &moved)
-                    .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
-            },
-            settings: "\"settings\":\"flagSets.pollInterval,server.listeners\"",
-            server: "",
-        },
-        // semaphore compares the text of a URL setting, not what it names
-        Case {
-            name: "a base URL with a slash more",
-            text: |site, port| {
-                site.bootstrap(
-                    port,
-                    "  streams: {sse: {enabled: true, publicUrl: \"https://a.com/\"}}\n",
-                )
-            },
-            settings: "\"settings\":\"server.streams\"",
-            server: "  streams: {sse: {enabled: true, publicUrl: \"https://a.com\"}}\n",
-        },
-        Case {
-            name: "an origin in other letters",
-            text: |site, port| {
-                site.bootstrap(
-                    port,
-                    "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://a.com\"]}\n",
-                )
-            },
-            settings: "\"settings\":\"server.streams\"",
-            server: "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://A.com\"]}\n",
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, "");
-        let config = site.config();
-        site.write(&site.bootstrap(port, case.server));
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: not ready", case.name);
-        site.write(&(case.text)(&site, port));
-        relay.signal("HUP");
-        assert!(
-            relay.has_logged(case.settings),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        let output = relay.output();
-        let line = output.lines().find(|l| l.contains(case.settings)).unwrap();
-        assert!(
-            line.contains("WARN") || line.contains("\"warn\""),
-            "{}: {line}",
-            case.name
-        );
-        assert!(
-            !line.contains("other/") && !line.contains("127.0.0.1"),
-            "{}: {line}",
-            case.name
-        );
+}
+
+fn poll_interval_and_listener(site: &Site, port: u16) -> String {
+    {
+        let moved = port.wrapping_add(1).to_string();
+        site.bootstrap(port, "")
+            .replace(&port.to_string(), &moved)
+            .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
     }
+}
+
+fn url_with_a_slash(site: &Site, port: u16) -> String {
+    {
+        site.bootstrap(
+            port,
+            "  streams: {sse: {enabled: true, publicUrl: \"https://a.com/\"}}\n",
+        )
+    }
+}
+
+fn origin_in_small_letters(site: &Site, port: u16) -> String {
+    {
+        site.bootstrap(
+            port,
+            "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://a.com\"]}\n",
+        )
+    }
+}
+
+#[rstest]
+#[case::a_moved_listener(moved_listener, "\"settings\":\"server.listeners\"", "")]
+#[case::a_poll_interval_and_a_listener(
+    poll_interval_and_listener,
+    "\"settings\":\"flagSets.pollInterval,server.listeners\"",
+    ""
+)]
+// semaphore compares the text of a URL setting, not what it names
+#[case::a_base_url_with_a_slash_more(
+    url_with_a_slash,
+    "\"settings\":\"server.streams\"",
+    "  streams: {sse: {enabled: true, publicUrl: \"https://a.com\"}}\n"
+)]
+#[case::an_origin_in_other_letters(
+    origin_in_small_letters,
+    "\"settings\":\"server.streams\"",
+    "  streams: {sse: {enabled: true}, allowedOrigins: [\"https://A.com\"]}\n"
+)]
+fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else(
+    #[case] text: fn(&Site, u16) -> String,
+    #[case] settings: &str,
+    #[case] server: &str,
+) {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config();
+    site.write(&site.bootstrap(port, server));
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready");
+    site.write(&text(&site, port));
+    relay.signal("HUP");
+    assert!(relay.has_logged(settings), "{}", relay.output());
+    let output = relay.output();
+    let line = output.lines().find(|l| l.contains(settings)).unwrap();
+    assert!(line.contains("WARN") || line.contains("\"warn\""), "{line}");
+    assert!(
+        !line.contains("other/") && !line.contains("127.0.0.1"),
+        "{line}",
+    );
 }
 
 #[test]
@@ -1376,103 +1274,68 @@ fn given(g: &semaffore_config::Given) -> (&str, &str) {
     (g.value.as_str(), g.source.as_str())
 }
 
-#[test]
-fn the_variables_resolve_to_overrides_with_their_source() {
-    struct Case {
-        name: &'static str,
-        env: &'static [(&'static str, &'static str)],
-        config: Option<&'static str>,
-        listen: Option<(&'static str, &'static str)>,
-        cache_dir: Option<(&'static str, &'static str)>,
-    }
-    let cases = [
-        Case {
-            name: "nothing set",
-            env: &[],
-            config: None,
-            listen: None,
-            cache_dir: None,
-        },
-        Case {
-            name: "the config variable",
-            env: &[("SEMAPHORE_CONFIG", "v.yaml")],
-            config: Some("v.yaml"),
-            listen: None,
-            cache_dir: None,
-        },
-        Case {
-            name: "the listen variable",
-            env: &[("SEMAPHORE_LISTEN", "b:2")],
-            config: None,
-            listen: Some(("b:2", "environment variable SEMAPHORE_LISTEN")),
-            cache_dir: None,
-        },
-        Case {
-            name: "an empty variable is not set",
-            env: &[("SEMAPHORE_LISTEN", ""), ("SEMAPHORE_CONFIG", "")],
-            config: None,
-            listen: None,
-            cache_dir: None,
-        },
-        Case {
-            name: "the cache dir variable",
-            env: &[("SEMAPHORE_CACHE_DIR", "/c")],
-            config: None,
-            listen: None,
-            cache_dir: Some(("/c", "environment variable SEMAPHORE_CACHE_DIR")),
-        },
-    ];
-    for case in cases {
-        let got = resolve(&environment(case.env));
-        assert_eq!(got.config, case.config.map(PathBuf::from), "{}", case.name);
-        assert_eq!(
-            got.overrides.listen.as_ref().map(given),
-            case.listen,
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            got.overrides.cache_dir.as_ref().map(given),
-            case.cache_dir,
-            "{}",
-            case.name
-        );
-    }
+#[rstest]
+#[case::nothing_set(&[], None, None, None)]
+#[case::the_config_variable(&[("SEMAPHORE_CONFIG", "v.yaml")], Some("v.yaml"), None, None)]
+#[case::the_listen_variable(
+    &[("SEMAPHORE_LISTEN", "b:2")],
+    None,
+    Some(("b:2", "environment variable SEMAPHORE_LISTEN")),
+    None
+)]
+#[case::an_empty_variable_is_not_set(
+    &[("SEMAPHORE_LISTEN", ""), ("SEMAPHORE_CONFIG", "")],
+    None,
+    None,
+    None
+)]
+#[case::the_cache_dir_variable(
+    &[("SEMAPHORE_CACHE_DIR", "/c")],
+    None,
+    None,
+    Some(("/c", "environment variable SEMAPHORE_CACHE_DIR"))
+)]
+fn the_variables_resolve_to_overrides_with_their_source(
+    #[case] env: &'static [(&'static str, &'static str)],
+    #[case] config: Option<&str>,
+    #[case] listen: Option<(&str, &str)>,
+    #[case] cache_dir: Option<(&str, &str)>,
+) {
+    let got = resolve(&environment(env));
+    assert_eq!(got.config, config.map(PathBuf::from));
+    assert_eq!(got.overrides.listen.as_ref().map(given), listen);
+    assert_eq!(got.overrides.cache_dir.as_ref().map(given), cache_dir);
 }
 
-#[test]
-fn the_debug_form_of_the_environment_shows_names_only() {
-    struct Case {
-        name: &'static str,
-        input: &'static [(&'static str, &'static str)],
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "nothing set",
-            input: &[],
-            want: "{}",
-        },
-        Case {
-            name: "a collector URL and a path",
-            input: &[
+#[rstest]
+#[case::nothing_set(&[], "{}")]
+#[case::a_collector_url_and_a_path(&[
                 (
                     "OTEL_EXPORTER_OTLP_ENDPOINT",
                     "http://collector:4318/private",
                 ),
                 ("SEMAPHORE_CONFIG", "v.yaml"),
-            ],
-            want: r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "SEMAPHORE_CONFIG"}"#,
-        },
-    ];
-    for case in cases {
-        let got = format!("{:?}", environment(case.input));
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+            ], r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "SEMAPHORE_CONFIG"}"#)]
+fn the_debug_form_of_the_environment_shows_names_only(
+    #[case] input: &'static [(&'static str, &'static str)],
+    #[case] want: &str,
+) {
+    let got = format!("{:?}", environment(input));
+    assert_eq!(got, want);
 }
 
-#[test]
-fn the_other_variables_are_read_by_name() {
+/// With all five set, each variable is the override of its own setting.
+#[rstest]
+#[case::log_level(|o: Overrides| o.log_level, "debug", "SEMAPHORE_LOG_LEVEL")]
+#[case::log_format(|o: Overrides| o.log_format, "text", "SEMAPHORE_LOG_FORMAT")]
+#[case::ops_listen(|o: Overrides| o.ops_listen, "o:3", "SEMAPHORE_OPS_LISTEN")]
+#[case::drain_delay(|o: Overrides| o.drain_delay, "2s", "SEMAPHORE_SHUTDOWN_DRAIN_DELAY")]
+#[case::timeout(|o: Overrides| o.timeout, "3s", "SEMAPHORE_SHUTDOWN_TIMEOUT")]
+fn the_other_variables_are_read_by_name(
+    #[case] setting: fn(Overrides) -> Option<semaffore_config::Given>,
+    #[case] value: &str,
+    #[case] variable: &str,
+) {
     let env = Environment::read(|name| match name {
         "SEMAPHORE_LOG_LEVEL" => Some("debug".to_owned()),
         "SEMAPHORE_LOG_FORMAT" => Some("text".to_owned()),
@@ -1481,130 +1344,9 @@ fn the_other_variables_are_read_by_name() {
         "SEMAPHORE_SHUTDOWN_TIMEOUT" => Some("3s".to_owned()),
         _ => None,
     });
-    let got = resolve(&env).overrides;
-    let sources = [
-        (got.log_level, "debug", "SEMAPHORE_LOG_LEVEL"),
-        (got.log_format, "text", "SEMAPHORE_LOG_FORMAT"),
-        (got.ops_listen, "o:3", "SEMAPHORE_OPS_LISTEN"),
-        (got.drain_delay, "2s", "SEMAPHORE_SHUTDOWN_DRAIN_DELAY"),
-        (got.timeout, "3s", "SEMAPHORE_SHUTDOWN_TIMEOUT"),
-    ];
-    for (given, value, variable) in sources {
-        let given = given.unwrap();
-        assert_eq!(given.value, value, "{variable}");
-        assert_eq!(given.source, format!("environment variable {variable}"));
-    }
-}
-
-/// A row that starts the relay with arguments and variables and looks at where it serves and what it logs.
-struct Row {
-    name: &'static str,
-    env: Vec<(&'static str, String)>,
-    /// The port that must answer.
-    port: u16,
-    want_log: &'static str,
-    /// The log has no JSON line.
-    plain: bool,
-    /// Text that must not be in the log.
-    absent: &'static str,
-    args: Vec<&'static str>,
-}
-
-fn row(name: &'static str, port: u16) -> Row {
-    Row {
-        name,
-        env: Vec::new(),
-        port,
-        want_log: "",
-        plain: false,
-        absent: "",
-        args: Vec::new(),
-    }
-}
-
-fn run_rows(rows: Vec<Row>) {
-    for row in rows {
-        // a row that moves a listener serves somewhere else than the file says
-        let moved = row.env.iter().any(|(name, _)| name.contains("LISTEN"));
-        let site = Site::new(if moved { free_port() } else { row.port }, "");
-        let config = site.config().display().to_string();
-        let mut env: Vec<(&str, &str)> = vec![("SEMAPHORE_CONFIG", config.as_str())];
-        env.extend(row.env.iter().map(|(k, v)| (*k, v.as_str())));
-        let mut relay = Relay::start(site.dir.path(), &row.args, &env);
-        assert!(
-            ready(&mut relay, row.port),
-            "{}: {}",
-            row.name,
-            relay.output()
-        );
-        if !row.want_log.is_empty() {
-            assert!(
-                relay.has_logged(row.want_log),
-                "{}: {}",
-                row.name,
-                relay.output()
-            );
-        }
-        // the log has its own writer: only the log of a relay that ended shows that a line was never written
-        if !row.absent.is_empty() {
-            relay.signal("TERM");
-            assert_eq!(relay.code(), Some(0), "{}: {}", row.name, relay.output());
-        }
-        let output = relay.output();
-        if row.plain {
-            assert!(
-                !output.trim_start().starts_with('{'),
-                "{}: {output}",
-                row.name
-            );
-        }
-        if !row.absent.is_empty() {
-            assert!(!output.contains(row.absent), "{}: {output}", row.name);
-        }
-    }
-}
-
-#[test]
-fn the_listen_variables_move_the_listeners() {
-    let (p1, p2) = (free_port(), free_port());
-    run_rows(vec![
-        Row {
-            env: vec![("SEMAPHORE_LISTEN", format!("127.0.0.1:{p1}"))],
-            ..row("SEMAPHORE_LISTEN", p1)
-        },
-        Row {
-            env: vec![("SEMAPHORE_OPS_LISTEN", format!("127.0.0.1:{p2}"))],
-            want_log: "ops listening",
-            ..row("SEMAPHORE_OPS_LISTEN", p2)
-        },
-    ]);
-}
-
-#[test]
-fn the_log_and_cache_variables_are_applied() {
-    let (p1, p2, p3) = (free_port(), free_port(), free_port());
-    run_rows(vec![
-        Row {
-            env: vec![
-                ("SEMAPHORE_LOG_FORMAT", "text".into()),
-                ("SEMAPHORE_LOG_LEVEL", "info".into()),
-            ],
-            plain: true,
-            want_log: "listening",
-            ..row("SEMAPHORE_LOG_FORMAT", p1)
-        },
-        Row {
-            env: vec![("SEMAPHORE_LOG_LEVEL", "error".into())],
-            absent: "listening",
-            ..row("SEMAPHORE_LOG_LEVEL", p2)
-        },
-        Row {
-            // not a directory, so the refusal shows that the variable reached the cache directory
-            env: vec![("SEMAPHORE_CACHE_DIR", "/dev/null".into())],
-            want_log: "cache directory refused",
-            ..row("SEMAPHORE_CACHE_DIR", p3)
-        },
-    ]);
+    let got = setting(resolve(&env).overrides).unwrap();
+    let source = format!("environment variable {variable}");
+    assert_eq!(given(&got), (value, source.as_str()));
 }
 
 /// Which allocator the binary runs on; a sanitizer build keeps the system one.
@@ -1623,15 +1365,6 @@ fn the_start_log_names_the_allocator() {
     assert!(relay.has_logged(&want), "{want} in {}", relay.output());
     let output = relay.output();
     assert!(output.contains(&want), "{want} in {output}");
-}
-
-#[test]
-fn the_config_variable_starts_the_relay() {
-    let port = free_port();
-    let site = Site::new(port, "");
-    let config = site.config().display().to_string();
-    let mut relay = Relay::start(site.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
-    assert!(ready(&mut relay, port), "{}", relay.output());
 }
 
 #[test]
@@ -1659,123 +1392,92 @@ fn the_variables_of_the_shutdown_are_applied() {
     assert_eq!(relay.code(), Some(1));
 }
 
-#[test]
-fn a_bad_variable_is_refused_with_its_source() {
-    struct Case {
-        name: &'static str,
-        env: &'static [(&'static str, &'static str)],
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "SEMAPHORE_LISTEN",
-            env: &[("SEMAPHORE_LISTEN", "nonsense")],
-            want: "server.listeners[0].address: invalid value: set by environment variable SEMAPHORE_LISTEN: expected host:port such as :1031",
-        },
-        Case {
-            name: "SEMAPHORE_OPS_LISTEN",
-            env: &[("SEMAPHORE_OPS_LISTEN", "nonsense")],
-            want: "server.listeners[1].address: invalid value: set by environment variable SEMAPHORE_OPS_LISTEN: expected host:port such as :1031",
-        },
-        Case {
-            name: "SEMAPHORE_LOG_LEVEL",
-            env: &[("SEMAPHORE_LOG_LEVEL", "bogus")],
-            want: "observability.logging.level: invalid value: set by environment variable SEMAPHORE_LOG_LEVEL: allowed values: debug, info, warn or error",
-        },
-        Case {
-            name: "SEMAPHORE_LOG_FORMAT",
-            env: &[("SEMAPHORE_LOG_FORMAT", "bogus")],
-            want: "observability.logging.format: invalid value: set by environment variable SEMAPHORE_LOG_FORMAT: allowed values: json or text",
-        },
-        Case {
-            name: "SEMAPHORE_SHUTDOWN_TIMEOUT",
-            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "nonsense")],
-            want: "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT: expected a positive duration such as \"30s\"",
-        },
-        Case {
-            name: "SEMAPHORE_SHUTDOWN_TIMEOUT zero",
-            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "0ms")],
-            want: "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT",
-        },
-        Case {
-            name: "SEMAPHORE_SHUTDOWN_DRAIN_DELAY",
-            env: &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "-1s")],
-            want: "server.shutdown.drainDelay: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_DRAIN_DELAY: expected a duration such as \"10s\" (\"0s\" for none)",
-        },
-    ];
-    for case in cases {
-        let site = Site::new(free_port(), "");
-        let config = site.config().display().to_string();
-        let mut env = vec![("SEMAPHORE_CONFIG", config.as_str())];
-        env.extend(case.env);
-        let mut relay = Relay::start(site.dir.path(), &[], &env);
-        assert_eq!(relay.code(), Some(1), "{}: {}", case.name, relay.output());
+#[rstest]
+#[case::semaphore_listen(
+    &[("SEMAPHORE_LISTEN", "nonsense")],
+    "server.listeners[0].address: invalid value: set by environment variable SEMAPHORE_LISTEN: expected host:port such as :1031"
+)]
+#[case::semaphore_ops_listen(
+    &[("SEMAPHORE_OPS_LISTEN", "nonsense")],
+    "server.listeners[1].address: invalid value: set by environment variable SEMAPHORE_OPS_LISTEN: expected host:port such as :1031"
+)]
+#[case::semaphore_log_level(
+    &[("SEMAPHORE_LOG_LEVEL", "bogus")],
+    "observability.logging.level: invalid value: set by environment variable SEMAPHORE_LOG_LEVEL: allowed values: debug, info, warn or error"
+)]
+#[case::semaphore_log_format(
+    &[("SEMAPHORE_LOG_FORMAT", "bogus")],
+    "observability.logging.format: invalid value: set by environment variable SEMAPHORE_LOG_FORMAT: allowed values: json or text"
+)]
+#[case::semaphore_shutdown_timeout(
+    &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "nonsense")],
+    "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT: expected a positive duration such as \"30s\""
+)]
+#[case::semaphore_shutdown_timeout_zero(
+    &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "0ms")],
+    "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT"
+)]
+#[case::semaphore_shutdown_drain_delay(
+    &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "-1s")],
+    "server.shutdown.drainDelay: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_DRAIN_DELAY: expected a duration such as \"10s\" (\"0s\" for none)"
+)]
+fn a_bad_variable_is_refused_with_its_source(
+    #[case] variables: &[(&str, &str)],
+    #[case] want: &str,
+) {
+    let site = Site::new(free_port(), "");
+    let config = site.config().display().to_string();
+    let mut env = vec![("SEMAPHORE_CONFIG", config.as_str())];
+    env.extend(variables);
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert!(relay.output().contains(want), "{}", relay.output());
+    // the error names the variable and never gives its value back
+    for (_, value) in variables {
         assert!(
-            relay.output().contains(case.want),
-            "{}: {}",
-            case.name,
+            !relay.output().contains(value),
+            "the value is in the output: {}",
             relay.output()
         );
-        // the error names the variable and never gives its value back
-        for (_, value) in case.env {
-            assert!(
-                !relay.output().contains(value),
-                "{}: the value is in the output: {}",
-                case.name,
-                relay.output()
-            );
-        }
     }
 }
 
-#[test]
-fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
+#[rstest]
+#[case::log_level(
+    "SEMAPHORE_LOG_LEVEL",
+    "set by environment variable SEMAPHORE_LOG_LEVEL"
+)]
+#[case::listen_address("SEMAPHORE_LISTEN", "set by environment variable SEMAPHORE_LISTEN")]
+#[case::cache_directory(
+    "SEMAPHORE_CACHE_DIR",
+    "semaffore: environment variable SEMAPHORE_CACHE_DIR: value is not UTF-8\n"
+)]
+fn a_variable_that_is_not_utf8_is_refused_with_its_name(
+    #[case] variable: &str,
+    #[case] want: &str,
+) {
     use std::os::unix::ffi::OsStrExt;
-    struct Case {
-        name: &'static str,
-        variable: &'static str,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "log level",
-            variable: "SEMAPHORE_LOG_LEVEL",
-            want: "set by environment variable SEMAPHORE_LOG_LEVEL",
-        },
-        Case {
-            name: "listen address",
-            variable: "SEMAPHORE_LISTEN",
-            want: "set by environment variable SEMAPHORE_LISTEN",
-        },
-        Case {
-            name: "cache directory",
-            variable: "SEMAPHORE_CACHE_DIR",
-            want: "semaffore: environment variable SEMAPHORE_CACHE_DIR: value is not UTF-8\n",
-        },
-    ];
-    for case in cases {
-        let site = Site::new(free_port(), "");
-        let log = site.dir.path().join("relay.log");
-        let file = std::fs::File::create(&log).unwrap();
-        let mut child = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
-            .env("SEMAPHORE_CONFIG", site.config())
-            .env(case.variable, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
-            .stdout(Stdio::from(file.try_clone().unwrap()))
-            .stderr(Stdio::from(file))
-            .spawn()
-            .unwrap();
-        let mut code = None;
-        until(|| {
-            code = child.try_wait().unwrap().and_then(|status| status.code());
-            code.is_some()
-        });
-        // a relay that started instead of refusing is not left behind
-        let _ = child.kill();
-        let _ = child.wait();
-        let output = std::fs::read_to_string(&log).unwrap_or_default();
-        assert_eq!(code, Some(1), "{}: {output}", case.name);
-        assert!(output.contains(case.want), "{}: {output}", case.name);
-    }
+    let site = Site::new(free_port(), "");
+    let log = site.dir.path().join("relay.log");
+    let file = std::fs::File::create(&log).unwrap();
+    let mut child = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
+        .env("SEMAPHORE_CONFIG", site.config())
+        .env(variable, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .stdout(Stdio::from(file.try_clone().unwrap()))
+        .stderr(Stdio::from(file))
+        .spawn()
+        .unwrap();
+    let mut code = None;
+    until(|| {
+        code = child.try_wait().unwrap().and_then(|status| status.code());
+        code.is_some()
+    });
+    // a relay that started instead of refusing is not left behind
+    let _ = child.kill();
+    let _ = child.wait();
+    let output = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(code, Some(1), "{output}");
+    assert!(output.contains(want), "{output}");
 }
 
 #[test]
@@ -1876,50 +1578,108 @@ fn the_listen_flags_move_the_listeners(#[case] variables: bool) {
     );
 }
 
-/// The row of [`the_log_and_cache_flags_are_applied`] that `port` serves.
-fn flag_row(args: &[&'static str], port: u16) -> Row {
-    Row {
-        args: args.to_vec(),
-        ..row("flags", port)
-    }
+/// What a row of [`the_variables_and_flags_are_applied`] gives the relay and looks for.
+#[derive(Default)]
+struct Applied {
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+    /// The variable that moves a listener to the port that must answer.
+    moves: Option<&'static str>,
+    want_log: Option<&'static str>,
+    /// Text that must not be in the log.
+    absent: Option<&'static str>,
+    /// The log has no JSON line.
+    plain: bool,
 }
 
+/// A row starts the relay with arguments and variables and looks at where it serves and what it logs.
 #[rstest]
-#[case::log_format(&["--log-format=text"], &[], "listening", "", true)]
-#[case::log_level(&["--log-level", "error"], &[], "", "listening", false)]
-#[case::log_flags_over_the_variables(
-    &["--log-level=info", "--log-format=json"],
-    &[("SEMAPHORE_LOG_LEVEL", "error"), ("SEMAPHORE_LOG_FORMAT", "text")],
-    "\"message\":\"listening\"",
-    "",
-    false
-)]
+#[case::the_listen_variable(Applied { moves: Some("SEMAPHORE_LISTEN"), ..Applied::default() })]
+#[case::the_ops_listen_variable(Applied {
+    moves: Some("SEMAPHORE_OPS_LISTEN"),
+    want_log: Some("ops listening"),
+    ..Applied::default()
+})]
+#[case::the_log_format_variable(Applied {
+    env: &[("SEMAPHORE_LOG_FORMAT", "text"), ("SEMAPHORE_LOG_LEVEL", "info")],
+    plain: true,
+    want_log: Some("listening"),
+    ..Applied::default()
+})]
+#[case::the_log_level_variable(Applied {
+    env: &[("SEMAPHORE_LOG_LEVEL", "error")],
+    absent: Some("listening"),
+    ..Applied::default()
+})]
+// not a directory, so the refusal shows that the variable reached the cache directory
+#[case::the_cache_dir_variable(Applied {
+    env: &[("SEMAPHORE_CACHE_DIR", "/dev/null")],
+    want_log: Some("cache directory refused"),
+    ..Applied::default()
+})]
+#[case::the_log_format_flag(Applied {
+    args: &["--log-format=text"],
+    want_log: Some("listening"),
+    plain: true,
+    ..Applied::default()
+})]
+#[case::the_log_level_flag(Applied {
+    args: &["--log-level", "error"],
+    absent: Some("listening"),
+    ..Applied::default()
+})]
+#[case::the_log_flags_over_the_variables(Applied {
+    args: &["--log-level=info", "--log-format=json"],
+    env: &[("SEMAPHORE_LOG_LEVEL", "error"), ("SEMAPHORE_LOG_FORMAT", "text")],
+    want_log: Some("\"message\":\"listening\""),
+    ..Applied::default()
+})]
 // not a directory, so the refusal shows that the flag reached the cache directory
-#[case::cache_dir(&["--cache-dir=/dev/null"], &[], "cache directory refused", "", false)]
-#[case::an_empty_cache_dir_turns_the_variable_off(
-    &["--cache-dir="],
-    &[("SEMAPHORE_CACHE_DIR", "/dev/null")],
-    "",
-    "cache directory refused",
-    false
-)]
-fn the_log_and_cache_flags_are_applied(
-    #[case] args: &[&'static str],
-    #[case] env: &[(&'static str, &str)],
-    #[case] want_log: &'static str,
-    #[case] absent: &'static str,
-    #[case] plain: bool,
-) {
-    run_rows(vec![Row {
-        env: env
-            .iter()
-            .map(|(name, value)| (*name, (*value).to_owned()))
-            .collect(),
-        want_log,
-        absent,
-        plain,
-        ..flag_row(args, free_port())
-    }]);
+#[case::the_cache_dir_flag(Applied {
+    args: &["--cache-dir=/dev/null"],
+    want_log: Some("cache directory refused"),
+    ..Applied::default()
+})]
+#[case::an_empty_cache_dir_flag_turns_the_variable_off(Applied {
+    args: &["--cache-dir="],
+    env: &[("SEMAPHORE_CACHE_DIR", "/dev/null")],
+    absent: Some("cache directory refused"),
+    ..Applied::default()
+})]
+fn the_variables_and_flags_are_applied(#[case] row: Applied) {
+    // the port that must answer
+    let port = free_port();
+    // a row that moves a listener serves somewhere else than the file says
+    let site = Site::new(
+        if row.moves.is_some() {
+            free_port()
+        } else {
+            port
+        },
+        "",
+    );
+    let config = site.config().display().to_string();
+    let listen = format!("127.0.0.1:{port}");
+    let mut env = vec![("SEMAPHORE_CONFIG", config.as_str())];
+    env.extend(row.env);
+    env.extend(row.moves.map(|name| (name, listen.as_str())));
+    let mut relay = Relay::start(site.dir.path(), row.args, &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    if let Some(want) = row.want_log {
+        assert!(relay.has_logged(want), "{}", relay.output());
+    }
+    // the log has its own writer: only the log of a relay that ended shows that a line was never written
+    if row.absent.is_some() {
+        relay.signal("TERM");
+        assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    }
+    let output = relay.output();
+    if row.plain {
+        assert!(!output.trim_start().starts_with('{'), "{output}");
+    }
+    if let Some(absent) = row.absent {
+        assert!(!output.contains(absent), "{output}");
+    }
 }
 
 #[test]
@@ -2104,75 +1864,49 @@ impl Drop for Hung {
 /// it found left to cut (Go `errStoppedByRequest`). The collector never answers.
 #[test]
 fn a_second_signal_ends_the_telemetry_stage_and_the_exit_code_is_1() {
-    struct Case {
-        name: &'static str,
-        shutdown: &'static str,
-        want_code: Option<i32>,
-    }
-    let cases = [Case {
-        name: "a collector that never answers, a timeout of a minute",
-        shutdown: "drainDelay: 0s, timeout: 60s",
-        want_code: Some(1),
-    }];
-    for case in cases {
-        let port = free_port();
-        let collector = Hung::start();
-        let site = Site::new(
-            port,
-            &format!(
-                "  shutdown: {{{}}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
-                case.shutdown, collector.address
-            ),
-        );
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        relay.signal("TERM");
-        assert!(
-            relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        assert!(
-            collector.reached(),
-            "{}: the last spans were not sent",
-            case.name
-        );
-        assert!(
-            relay.child.try_wait().unwrap().is_none(),
-            "{}: the last stage ended without the second signal: {}",
-            case.name,
-            relay.output()
-        );
-        relay.signal("INT");
-        assert_eq!(
-            relay.code(),
-            case.want_code,
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        assert!(
-            relay.output().contains("stopped hard"),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-        // left to its own bound the stage ends with the same code, and says so
-        assert!(
-            !relay
-                .output()
-                .contains("did not stop within the shutdown bound"),
-            "{}: the second signal did not cut the stage: {}",
-            case.name,
-            relay.output()
-        );
-    }
+    let port = free_port();
+    let collector = Hung::start();
+    let site = Site::new(
+        port,
+        &format!(
+            "  shutdown: {{drainDelay: 0s, timeout: 60s}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
+            collector.address
+        ),
+    );
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    relay.signal("TERM");
+    assert!(
+        relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
+        "{}",
+        relay.output()
+    );
+    assert!(collector.reached(), "the last spans were not sent");
+    assert!(
+        relay.child.try_wait().unwrap().is_none(),
+        "the last stage ended without the second signal: {}",
+        relay.output()
+    );
+    relay.signal("INT");
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert!(
+        relay.output().contains("stopped hard"),
+        "{}",
+        relay.output()
+    );
+    // left to its own bound the stage ends with the same code, and says so
+    assert!(
+        !relay
+            .output()
+            .contains("did not stop within the shutdown bound"),
+        "the second signal did not cut the stage: {}",
+        relay.output()
+    );
 }
 
 /// The body of `GET /info` on `port`, none when nothing answers with 200.
@@ -2187,18 +1921,8 @@ fn info(port: u16) -> Option<serde_json::Value> {
     serde_json::from_str(body).ok()
 }
 
-/// The `openTelemetry` and `listeners` of the answer of a running relay, as the Go relay gives them for the same file
-/// (one difference: the default service name is this relay's own).
-#[test]
-fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
-    struct Case {
-        name: &'static str,
-        api: &'static str,
-        observability: &'static str,
-        want_open_telemetry: serde_json::Value,
-        /// The name, source and names of each TLS listener.
-        want_listeners: serde_json::Value,
-    }
+/// What `/info` says of OpenTelemetry with tracing and metrics on.
+fn telemetry_on() -> serde_json::Value {
     let signal = serde_json::json!({
         "exporter": "otlp",
         "protocol": "http/protobuf",
@@ -2208,72 +1932,70 @@ fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
     let mut traces = signal.clone();
     traces["sampler"] = "parentbased_always_on".into();
     traces["samplerSource"] = "default".into();
-    let cases = [
-        Case {
-            name: "tracing and metrics on",
-            api: "",
-            observability: "observability:\n  tracing: {otlpEndpoint: \"http://127.0.0.1:9\"}\n",
-            want_open_telemetry: serde_json::json!({
-                "traces": traces,
-                "metrics": signal,
-                "serviceName": "semaffore",
-                "serviceNameSource": "default",
-                "propagators": ["baggage", "traceparent", "tracestate"],
-                "enabled": true,
-            }),
-            want_listeners: serde_json::Value::Null,
-        },
-        Case {
-            name: "a TLS listener",
-            api: ", tls: {selfSigned: {hosts: [localhost]}}",
-            observability: "",
-            want_open_telemetry: serde_json::json!({
-                "reason": "no endpoint or exporter configured",
-                "enabled": false,
-            }),
-            want_listeners: serde_json::json!([["api", "selfSigned", true]]),
-        },
-    ];
-    for case in cases {
-        let (port, ops) = (free_port(), free_port());
-        let site = Site::new(port, "");
-        let text = site.bootstrap(port, "").replace(
-            &format!("address: \"127.0.0.1:{port}\"}}\n"),
-            &format!(
-                "address: \"127.0.0.1:{port}\"{}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n{}",
-                case.api, case.observability
-            ),
-        );
-        site.write(&text);
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
-        let got = info(ops).unwrap();
-        assert_eq!(
-            got["openTelemetry"], case.want_open_telemetry,
-            "{}",
-            case.name
-        );
-        let listeners = got
-            .get("listeners")
-            .and_then(serde_json::Value::as_array)
-            .map_or(serde_json::Value::Null, |listeners| {
-                listeners
-                    .iter()
-                    .map(|one| {
-                        let localhost = one["names"]
-                            .as_array()
-                            .is_some_and(|names| names.contains(&"localhost".into()));
-                        serde_json::json!([one["name"], one["source"], localhost])
-                    })
-                    .collect()
-            });
-        assert_eq!(listeners, case.want_listeners, "{}", case.name);
-    }
+    serde_json::json!({
+        "traces": traces,
+        "metrics": signal,
+        "serviceName": "semaffore",
+        "serviceNameSource": "default",
+        "propagators": ["baggage", "traceparent", "tracestate"],
+        "enabled": true,
+    })
+}
+
+/// The `openTelemetry` and `listeners` of the answer of a running relay, as the Go relay gives them for the same file
+/// (one difference: the default service name is this relay's own).
+#[rstest]
+#[case::tracing_and_metrics_on(
+    "",
+    "observability:\n  tracing: {otlpEndpoint: \"http://127.0.0.1:9\"}\n",
+    telemetry_on(),
+    serde_json::Value::Null
+)]
+#[case::a_tls_listener(
+    ", tls: {selfSigned: {hosts: [localhost]}}",
+    "",
+    serde_json::json!({"reason": "no endpoint or exporter configured", "enabled": false}),
+    serde_json::json!([["api", "selfSigned", true]])
+)]
+fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do(
+    #[case] api: &str,
+    #[case] observability: &str,
+    #[case] want_open_telemetry: serde_json::Value,
+    #[case] want_listeners: serde_json::Value,
+) {
+    let (port, ops) = (free_port(), free_port());
+    let site = Site::new(port, "");
+    let text = site.bootstrap(port, "").replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!(
+            "address: \"127.0.0.1:{port}\"{api}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n{observability}",
+        ),
+    );
+    site.write(&text);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, ops), "{}", relay.output());
+    let got = info(ops).unwrap();
+    assert_eq!(got["openTelemetry"], want_open_telemetry);
+    let listeners = got
+        .get("listeners")
+        .and_then(serde_json::Value::as_array)
+        .map_or(serde_json::Value::Null, |listeners| {
+            listeners
+                .iter()
+                .map(|one| {
+                    let localhost = one["names"]
+                        .as_array()
+                        .is_some_and(|names| names.contains(&"localhost".into()));
+                    serde_json::json!([one["name"], one["source"], localhost])
+                })
+                .collect()
+        });
+    assert_eq!(listeners, want_listeners);
 }
 
 #[test]
@@ -2446,98 +2168,62 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     }
 }
 
-#[test]
-fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
-    struct Case {
-        name: &'static str,
-        max_objects: usize,
-        // the line of the listing over the bound, waited for first: before it a 503 is only the start
-        told: Option<&'static str>,
-        readyz: u16,
+#[rstest]
+#[case::the_bound_below_the_flag_set_files(1, Some("2 flag set files, the limit is 1"), 503)]
+#[case::the_bound_at_the_flag_set_files(2, None, 200)]
+fn a_place_over_max_objects_is_not_read_as_in_semaphore(
+    #[case] max_objects: usize,
+    #[case] told: Option<&str>,
+    #[case] readyz: u16,
+) {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let root = site.dir.path();
+    std::fs::write(root.join("flagsets").join("t.yaml"), SET).unwrap();
+    let bound = format!("jitter: 0\n  maxObjects: {max_objects}");
+    site.write(&site.bootstrap(port, "").replace("jitter: 0", &bound));
+    let config = site.config();
+    let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+    if let Some(told) = told {
+        assert!(relay.has_logged(told), "{}", relay.output());
     }
-    let cases = [
-        Case {
-            name: "the bound below the flag set files",
-            max_objects: 1,
-            told: Some("2 flag set files, the limit is 1"),
-            readyz: 503,
-        },
-        Case {
-            name: "the bound at the flag set files",
-            max_objects: 2,
-            told: None,
-            readyz: 200,
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, "");
-        let root = site.dir.path();
-        std::fs::write(root.join("flagsets").join("t.yaml"), SET).unwrap();
-        let bound = format!("jitter: 0\n  maxObjects: {}", case.max_objects);
-        site.write(&site.bootstrap(port, "").replace("jitter: 0", &bound));
-        let config = site.config();
-        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
-        if let Some(told) = case.told {
-            assert!(relay.has_logged(told), "{}: {}", case.name, relay.output());
-        }
-        let mut got = None;
-        until(|| {
-            got = status(port, "/readyz");
-            got == Some(case.readyz)
-        });
-        assert_eq!(got, Some(case.readyz), "{}: {}", case.name, relay.output());
-        assert!(relay.child.try_wait().unwrap().is_none(), "{}", case.name);
-    }
+    let mut got = None;
+    until(|| {
+        got = status(port, "/readyz");
+        got == Some(readyz)
+    });
+    assert_eq!(got, Some(readyz), "{}", relay.output());
+    assert!(relay.child.try_wait().unwrap().is_none());
 }
 
 /// A flag set with no flag file to serve is not served by the running relay, however good its segments file is
 /// (semaphore answers 401 for its key and `degraded`).
-#[test]
-fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
-    struct Case {
-        name: &'static str,
-        flags: &'static str,
+#[rstest]
+#[case::does_not_parse("f: [")]
+#[case::does_not_pass_the_flag_check("f: {variations: {a: 1}}\n")]
+fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing(#[case] flags: &str) {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let root = site.dir.path();
+    for (file, text) in [
+        (
+            "flagsets/s.yaml",
+            "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+        ),
+        ("f.yaml", flags),
+        (
+            "segs.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
+        ),
+    ] {
+        std::fs::write(root.join(file), text).unwrap();
     }
-    let cases = [
-        Case {
-            name: "does not parse",
-            flags: "f: [",
-        },
-        Case {
-            name: "does not pass the flag check",
-            flags: "f: {variations: {a: 1}}\n",
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, "");
-        let root = site.dir.path();
-        for (file, text) in [
-            (
-                "flagsets/s.yaml",
-                "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
-            ),
-            ("f.yaml", case.flags),
-            (
-                "segs.yaml",
-                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
-            ),
-        ] {
-            std::fs::write(root.join(file), text).unwrap();
-        }
-        let config = site.config();
-        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
-        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        let state = body(port, "/readyz");
-        // semaphore, `Readiness.state`: a flag set file that is not usable is degraded, not empty
-        assert!(
-            state.contains("\"degraded\""),
-            "{}: {state} {}",
-            case.name,
-            relay.output()
-        );
-    }
+    let config = site.config();
+    let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    let state = body(port, "/readyz");
+    // semaphore, `Readiness.state`: a flag set file that is not usable is degraded, not empty
+    assert!(state.contains("\"degraded\""), "{state} {}", relay.output());
 }
 
 /// The admin key of the reload test, base64 so that scanners stay quiet.
@@ -2594,260 +2280,11 @@ fn info_shows_a_rejected_reload_as_semaphore_does() {
 
 /// A row of the start line: what is set, and what the log then says.
 struct StartLine {
-    name: &'static str,
     env: &'static [(&'static str, &'static str)],
     endpoint: bool,
     logged: &'static [&'static str],
     absent: &'static [&'static str],
     warns: bool,
-}
-
-fn start_lines() -> [StartLine; 6] {
-    [
-        StartLine {
-            name: "traces and metrics",
-            warns: false,
-            env: &[],
-            endpoint: true,
-            logged: &[
-                "\"enabled\":true",
-                "\"service_name\":\"semaffore\"",
-                "\"service_name_source\":\"default\"",
-                "\"propagators\":",
-                "\"traces.exporter\":\"otlp\"",
-                "\"traces.protocol\":\"http/protobuf\"",
-                "\"traces.endpoint\":\"127.0.0.1:1\"",
-                "\"traces.source\":\"bootstrap\"",
-                "\"traces.sampler\":\"parentbased_always_on\"",
-                "\"traces.sampler_source\":\"default\"",
-                "\"metrics.endpoint\":\"127.0.0.1:1\"",
-                "\"trusted_caller\":false",
-            ],
-            absent: &["otlp_header_names", "\"reason\"", "sampler_configured"],
-        },
-        StartLine {
-            name: "traces only",
-            warns: false,
-            env: &[("OTEL_METRICS_EXPORTER", "none")],
-            endpoint: true,
-            logged: &["\"traces.exporter\":\"otlp\"", "\"metrics\":\"off\""],
-            absent: &["metrics.exporter"],
-        },
-        StartLine {
-            name: "off",
-            warns: false,
-            env: &[],
-            endpoint: false,
-            logged: &[
-                "\"enabled\":false",
-                "\"reason\":\"no endpoint or exporter configured\"",
-                "\"trusted_caller\":false",
-            ],
-            absent: &["service_name", "traces", "metrics"],
-        },
-        StartLine {
-            name: "switched off with an endpoint set",
-            warns: true,
-            env: &[("OTEL_SDK_DISABLED", "true")],
-            endpoint: true,
-            logged: &[
-                "\"reason\":\"OTEL_SDK_DISABLED=true\"",
-                "tracing is configured but no span can leave the relay",
-                "an endpoint is set but OTEL_SDK_DISABLED=true: no span is exported",
-            ],
-            absent: &[],
-        },
-        StartLine {
-            name: "a sampler that keeps nothing",
-            warns: true,
-            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
-            endpoint: true,
-            logged: &["the sampler always_off keeps no trace"],
-            absent: &[],
-        },
-        StartLine {
-            name: "header names without their values",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_HEADERS",
-                "x-team=@VALUE@,x-auth=@VALUE@",
-            )],
-            endpoint: true,
-            logged: &[
-                "\"otlp_headers\":2",
-                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
-            ],
-            absent: &["otlp_header_names", "x-team"],
-        },
-    ]
-}
-
-/// Rows of the start line whose entries are not header names: what stands before their `=` is a secret.
-fn unnamed_header_lines() -> [StartLine; 4] {
-    [
-        StartLine {
-            name: "a padded token without a header name",
-            warns: false,
-            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@=")],
-            endpoint: true,
-            logged: &["\"otlp_headers\":1"],
-            absent: &["otlp_header_names"],
-        },
-        StartLine {
-            name: "a twice padded token without a header name",
-            warns: false,
-            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@==")],
-            endpoint: true,
-            logged: &["\"otlp_headers\":1"],
-            absent: &["otlp_header_names"],
-        },
-        StartLine {
-            name: "a comma in a value before a padded piece, and a name that is no header name",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_HEADERS",
-                "x-auth=abc,@VALUE@==,a/@VALUE@=b",
-            )],
-            endpoint: true,
-            logged: &["\"otlp_headers\":2"],
-            absent: &["otlp_header_names", "x-auth"],
-        },
-        // the exporter decodes a value and then refuses a line break or an accent; bytes that are no UTF-8 stay as written
-        StartLine {
-            name: "values that are refused only after percent decoding",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_HEADERS",
-                "x-team=@VALUE@,x-line=a%0Ab,x-accent=%C3%A9,x-bytes=%FF",
-            )],
-            endpoint: true,
-            logged: &["\"otlp_headers\":2"],
-            absent: &["otlp_header_names"],
-        },
-    ]
-}
-
-/// Rows of the logged endpoint: host and port, or a fixed text when they can not be told apart from user info.
-fn endpoint_lines() -> [StartLine; 5] {
-    [
-        StartLine {
-            name: "a slash in the password",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:12/@VALUE@@127.0.0.1:1",
-            )],
-            endpoint: false,
-            logged: &[
-                "\"traces.endpoint\":\"invalid\"",
-                "\"metrics.endpoint\":\"invalid\"",
-            ],
-            absent: &["user:12"],
-        },
-        StartLine {
-            name: "an at sign in the password",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:@VALUE@@@VALUE@@127.0.0.1:1",
-            )],
-            endpoint: false,
-            logged: &[
-                "\"traces.endpoint\":\"127.0.0.1:1\"",
-                "\"metrics.endpoint\":\"127.0.0.1:1\"",
-            ],
-            absent: &[],
-        },
-        StartLine {
-            name: "an endpoint that does not parse",
-            warns: false,
-            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:@VALUE@")],
-            endpoint: false,
-            logged: &[
-                "\"traces.endpoint\":\"invalid\"",
-                "\"metrics.endpoint\":\"invalid\"",
-            ],
-            absent: &[],
-        },
-        StartLine {
-            name: "an endpoint with a user and a password",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:@VALUE@@127.0.0.1:1/v1",
-            )],
-            endpoint: false,
-            logged: &[
-                "\"traces.endpoint\":\"127.0.0.1:1\"",
-                "\"metrics.endpoint\":\"127.0.0.1:1\"",
-            ],
-            absent: &[],
-        },
-        StartLine {
-            name: "an at sign in a path that dot segments remove",
-            warns: false,
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://@VALUE@/x@127.0.0.1:1/..",
-            )],
-            endpoint: false,
-            logged: &[
-                "\"traces.endpoint\":\"invalid\"",
-                "\"metrics.endpoint\":\"invalid\"",
-            ],
-            absent: &[],
-        },
-    ]
-}
-
-/// The headers that are counted are those of the signals that are on.
-fn signal_header_lines() -> [StartLine; 3] {
-    [
-        StartLine {
-            name: "metrics headers next to traces headers",
-            warns: false,
-            env: &[
-                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
-                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
-            ],
-            endpoint: true,
-            logged: &[
-                "\"otlp_headers\":2",
-                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_METRICS_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS\"",
-            ],
-            absent: &["x-metric", "x-trace"],
-        },
-        StartLine {
-            name: "metrics off names no metrics header",
-            warns: false,
-            env: &[
-                ("OTEL_METRICS_EXPORTER", "none"),
-                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
-                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
-            ],
-            endpoint: true,
-            logged: &[
-                "\"otlp_headers\":1",
-                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
-            ],
-            absent: &["x-all", "x-metric"],
-        },
-        StartLine {
-            name: "traces off names no traces header",
-            warns: false,
-            env: &[
-                ("OTEL_TRACES_EXPORTER", "none"),
-                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
-                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
-            ],
-            endpoint: true,
-            logged: &[
-                "\"otlp_headers\":1",
-                "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
-            ],
-            absent: &["x-all", "x-trace"],
-        },
-    ]
 }
 
 /// No header name is in the start line, a secret-looking one or a plain one, nor a piece of it: only how many are set
@@ -2891,10 +2328,218 @@ fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
     assert!(!output.contains("x-team"), "{output}");
 }
 
-/// The one line at the start that says what telemetry is on (Go `LogStart`): how many OTLP headers are set and where, never a name or a
-/// value.
-#[test]
-fn the_start_says_what_telemetry_is_on() {
+/// The one line at the start that says what telemetry is on (Go `LogStart`): how many OTLP headers are set and
+/// where, never a name or a value. The headers that are counted are those of the signals that are on; the logged
+/// endpoint is host and port, or a fixed text when they can not be told apart from user info.
+#[rstest]
+#[case::traces_and_metrics(StartLine {
+    warns: false,
+    env: &[],
+    endpoint: true,
+    logged: &[
+        "\"enabled\":true",
+        "\"service_name\":\"semaffore\"",
+        "\"service_name_source\":\"default\"",
+        "\"propagators\":",
+        "\"traces.exporter\":\"otlp\"",
+        "\"traces.protocol\":\"http/protobuf\"",
+        "\"traces.endpoint\":\"127.0.0.1:1\"",
+        "\"traces.source\":\"bootstrap\"",
+        "\"traces.sampler\":\"parentbased_always_on\"",
+        "\"traces.sampler_source\":\"default\"",
+        "\"metrics.endpoint\":\"127.0.0.1:1\"",
+        "\"trusted_caller\":false",
+    ],
+    absent: &["otlp_header_names", "\"reason\"", "sampler_configured"],
+})]
+#[case::traces_only(StartLine {
+    warns: false,
+    env: &[("OTEL_METRICS_EXPORTER", "none")],
+    endpoint: true,
+    logged: &["\"traces.exporter\":\"otlp\"", "\"metrics\":\"off\""],
+    absent: &["metrics.exporter"],
+})]
+#[case::off(StartLine {
+    warns: false,
+    env: &[],
+    endpoint: false,
+    logged: &[
+        "\"enabled\":false",
+        "\"reason\":\"no endpoint or exporter configured\"",
+        "\"trusted_caller\":false",
+    ],
+    absent: &["service_name", "traces", "metrics"],
+})]
+#[case::switched_off_with_an_endpoint_set(StartLine {
+    warns: true,
+    env: &[("OTEL_SDK_DISABLED", "true")],
+    endpoint: true,
+    logged: &[
+        "\"reason\":\"OTEL_SDK_DISABLED=true\"",
+        "tracing is configured but no span can leave the relay",
+        "an endpoint is set but OTEL_SDK_DISABLED=true: no span is exported",
+    ],
+    absent: &[],
+})]
+#[case::a_sampler_that_keeps_nothing(StartLine {
+    warns: true,
+    env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+    endpoint: true,
+    logged: &["the sampler always_off keeps no trace"],
+    absent: &[],
+})]
+#[case::header_names_without_their_values(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "x-team=@VALUE@,x-auth=@VALUE@",
+    )],
+    endpoint: true,
+    logged: &[
+        "\"otlp_headers\":2",
+        "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+    ],
+    absent: &["otlp_header_names", "x-team"],
+})]
+#[case::a_padded_token_without_a_header_name(StartLine {
+    warns: false,
+    env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@=")],
+    endpoint: true,
+    logged: &["\"otlp_headers\":1"],
+    absent: &["otlp_header_names"],
+})]
+#[case::a_twice_padded_token_without_a_header_name(StartLine {
+    warns: false,
+    env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@==")],
+    endpoint: true,
+    logged: &["\"otlp_headers\":1"],
+    absent: &["otlp_header_names"],
+})]
+#[case::a_comma_in_a_value_before_a_padded_piece_and_a_name_that_is_no_header_name(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "x-auth=abc,@VALUE@==,a/@VALUE@=b",
+    )],
+    endpoint: true,
+    logged: &["\"otlp_headers\":2"],
+    absent: &["otlp_header_names", "x-auth"],
+})]
+// the exporter decodes a value and then refuses a line break or an accent; bytes that are no UTF-8 stay as written
+#[case::values_that_are_refused_only_after_percent_decoding(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "x-team=@VALUE@,x-line=a%0Ab,x-accent=%C3%A9,x-bytes=%FF",
+    )],
+    endpoint: true,
+    logged: &["\"otlp_headers\":2"],
+    absent: &["otlp_header_names"],
+})]
+#[case::a_slash_in_the_password(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "http://user:12/@VALUE@@127.0.0.1:1",
+    )],
+    endpoint: false,
+    logged: &[
+        "\"traces.endpoint\":\"invalid\"",
+        "\"metrics.endpoint\":\"invalid\"",
+    ],
+    absent: &["user:12"],
+})]
+#[case::an_at_sign_in_the_password(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "http://user:@VALUE@@@VALUE@@127.0.0.1:1",
+    )],
+    endpoint: false,
+    logged: &[
+        "\"traces.endpoint\":\"127.0.0.1:1\"",
+        "\"metrics.endpoint\":\"127.0.0.1:1\"",
+    ],
+    absent: &[],
+})]
+#[case::an_endpoint_that_does_not_parse(StartLine {
+    warns: false,
+    env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:@VALUE@")],
+    endpoint: false,
+    logged: &[
+        "\"traces.endpoint\":\"invalid\"",
+        "\"metrics.endpoint\":\"invalid\"",
+    ],
+    absent: &[],
+})]
+#[case::an_endpoint_with_a_user_and_a_password(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "http://user:@VALUE@@127.0.0.1:1/v1",
+    )],
+    endpoint: false,
+    logged: &[
+        "\"traces.endpoint\":\"127.0.0.1:1\"",
+        "\"metrics.endpoint\":\"127.0.0.1:1\"",
+    ],
+    absent: &[],
+})]
+#[case::an_at_sign_in_a_path_that_dot_segments_remove(StartLine {
+    warns: false,
+    env: &[(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "http://@VALUE@/x@127.0.0.1:1/..",
+    )],
+    endpoint: false,
+    logged: &[
+        "\"traces.endpoint\":\"invalid\"",
+        "\"metrics.endpoint\":\"invalid\"",
+    ],
+    absent: &[],
+})]
+#[case::metrics_headers_next_to_traces_headers(StartLine {
+    warns: false,
+    env: &[
+        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+        ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+    ],
+    endpoint: true,
+    logged: &[
+        "\"otlp_headers\":2",
+        "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_METRICS_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS\"",
+    ],
+    absent: &["x-metric", "x-trace"],
+})]
+#[case::metrics_off_names_no_metrics_header(StartLine {
+    warns: false,
+    env: &[
+        ("OTEL_METRICS_EXPORTER", "none"),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+        ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+    ],
+    endpoint: true,
+    logged: &[
+        "\"otlp_headers\":1",
+        "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+    ],
+    absent: &["x-all", "x-metric"],
+})]
+#[case::traces_off_names_no_traces_header(StartLine {
+    warns: false,
+    env: &[
+        ("OTEL_TRACES_EXPORTER", "none"),
+        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+    ],
+    endpoint: true,
+    logged: &[
+        "\"otlp_headers\":1",
+        "\"otlp_headers_from\":\"OTEL_EXPORTER_OTLP_HEADERS\"",
+    ],
+    absent: &["x-all", "x-trace"],
+})]
+fn the_start_says_what_telemetry_is_on(#[case] case: StartLine) {
     let value = String::from_utf8(
         base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
@@ -2903,293 +2548,247 @@ fn the_start_says_what_telemetry_is_on() {
         .unwrap(),
     )
     .unwrap();
-    let cases = start_lines()
-        .into_iter()
-        .chain(unnamed_header_lines())
-        .chain(endpoint_lines())
-        .chain(signal_header_lines());
-    for case in cases {
-        let port = free_port();
-        let site = Site::new(port, &shutdown("0s"));
-        if case.endpoint {
-            let written = site.bootstrap(port, &shutdown("0s"));
-            site.write(&format!(
-                "{written}observability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"}}\n"
-            ));
-        }
-        let config = site.config();
-        let env: Vec<(&str, String)> = case
-            .env
-            .iter()
-            .map(|(name, text)| (*name, text.replace("@VALUE@", &value)))
-            .chain([("SEMAPHORE_CONFIG", config.to_str().unwrap().to_owned())])
-            .collect();
-        let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        let mut relay = Relay::start(site.dir.path(), &[], &env);
-        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        // the log is written by a thread of its own: wait for the line
-        assert!(
-            relay.has_logged("\"message\":\"OpenTelemetry\""),
-            "{}",
-            case.name
-        );
-        let output = relay.output();
-        let line = output
-            .lines()
-            .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
-            .unwrap_or_else(|| panic!("{}: no start line in {output}", case.name));
-        assert!(line.contains("\"level\":\"INFO\""), "{}: {line}", case.name);
-        for text in case.logged {
-            assert!(output.contains(text), "{}: {text} in {output}", case.name);
-        }
-        for text in case.absent {
-            assert!(!line.contains(text), "{}: {text} in {line}", case.name);
-        }
-        assert_eq!(
-            output.contains("no span can leave"),
-            case.warns,
-            "{}: {output}",
-            case.name
-        );
-        assert!(!output.contains(&value), "{}: {output}", case.name);
+    let port = free_port();
+    let site = Site::new(port, &shutdown("0s"));
+    if case.endpoint {
+        let written = site.bootstrap(port, &shutdown("0s"));
+        site.write(&format!(
+            "{written}observability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"}}\n"
+        ));
     }
+    let config = site.config();
+    let env: Vec<(&str, String)> = case
+        .env
+        .iter()
+        .map(|(name, text)| (*name, text.replace("@VALUE@", &value)))
+        .chain([("SEMAPHORE_CONFIG", config.to_str().unwrap().to_owned())])
+        .collect();
+    let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    // the log is written by a thread of its own: wait for the line
+    assert!(relay.has_logged("\"message\":\"OpenTelemetry\""));
+    let output = relay.output();
+    let line = output
+        .lines()
+        .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
+        .unwrap_or_else(|| panic!("no start line in {output}"));
+    assert!(line.contains("\"level\":\"INFO\""), "{line}");
+    for text in case.logged {
+        assert!(output.contains(text), "{text} in {output}");
+    }
+    for text in case.absent {
+        assert!(!line.contains(text), "{text} in {line}");
+    }
+    assert_eq!(output.contains("no span can leave"), case.warns, "{output}");
+    assert!(!output.contains(&value), "{output}");
 }
 
 /// A header value of the start line row.
 const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 /// `maxConnections` is a key of this relay alone; without it the answer has no `connections`, as that of semaphore.
-#[test]
-fn info_shows_the_open_connections_of_a_listener_with_a_limit() {
-    let cases = [
-        ("no limit", "", serde_json::Value::Null),
-        (
-            "a limit",
-            ", maxConnections: 2",
-            serde_json::json!([{"name": "api", "open": 1, "max": 2}]),
+#[rstest]
+#[case::no_limit("", serde_json::Value::Null)]
+#[case::a_limit(", maxConnections: 2", serde_json::json!([{"name": "api", "open": 1, "max": 2}]))]
+fn info_shows_the_open_connections_of_a_listener_with_a_limit(
+    #[case] key: &str,
+    #[case] want: serde_json::Value,
+) {
+    let (port, ops) = (free_port(), free_port());
+    let site = Site::new(port, "");
+    let text = site.bootstrap(port, "").replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!(
+            "address: \"127.0.0.1:{port}\"{key}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
         ),
-    ];
-    for (name, key, want) in cases {
-        let (port, ops) = (free_port(), free_port());
-        let site = Site::new(port, "");
-        let text = site.bootstrap(port, "").replace(
-            &format!("address: \"127.0.0.1:{port}\"}}\n"),
-            &format!(
-                "address: \"127.0.0.1:{port}\"{key}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
-            ),
-        );
-        site.write(&text);
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, ops), "{name}: {}", relay.output());
-        let _held = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let connections = || {
-            info(ops).map(|got| {
-                got.get("connections")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null)
-            })
-        };
-        assert!(
-            until(|| connections().as_ref() == Some(&want)),
-            "{name}: got {:?}",
-            connections()
-        );
-    }
+    );
+    site.write(&text);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, ops), "{}", relay.output());
+    let _held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let connections = || {
+        info(ops).map(|got| {
+            got.get("connections")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)
+        })
+    };
+    assert!(
+        until(|| connections().as_ref() == Some(&want)),
+        "got {:?}",
+        connections()
+    );
 }
 
 /// At the limit of the only listener the probes wait as well, so the start says it.
-#[test]
-fn the_start_warns_when_the_only_listener_has_a_connection_limit() {
-    let cases = [
-        ("the only listener", ", maxConnections: 2", false, true),
-        (
-            "an ops listener beside it",
-            ", maxConnections: 2",
-            true,
-            false,
-        ),
-        ("no limit", "", false, false),
-    ];
-    for (name, key, with_ops, want) in cases {
-        let (port, ops) = (free_port(), free_port());
-        let site = Site::new(port, "");
-        let ops_line = if with_ops {
-            format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n")
-        } else {
-            String::new()
-        };
-        let text = site.bootstrap(port, "").replace(
-            &format!("address: \"127.0.0.1:{port}\"}}\n"),
-            &format!("address: \"127.0.0.1:{port}\"{key}}}\n{ops_line}"),
-        );
-        site.write(&text);
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{name}: {}", relay.output());
-        let warned = relay
-            .output()
-            .contains("maxConnections is set on the only listener");
-        assert_eq!(warned, want, "{name}: {}", relay.output());
-    }
+#[rstest]
+#[case::the_only_listener(", maxConnections: 2", false, true)]
+#[case::an_ops_listener_beside_it(", maxConnections: 2", true, false)]
+#[case::no_limit("", false, false)]
+fn the_start_warns_when_the_only_listener_has_a_connection_limit(
+    #[case] key: &str,
+    #[case] with_ops: bool,
+    #[case] want: bool,
+) {
+    let (port, ops) = (free_port(), free_port());
+    let site = Site::new(port, "");
+    let ops_line = if with_ops {
+        format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n")
+    } else {
+        String::new()
+    };
+    let text = site.bootstrap(port, "").replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!("address: \"127.0.0.1:{port}\"{key}}}\n{ops_line}"),
+    );
+    site.write(&text);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    // the log is written by a thread of its own: only the log of a relay that ended shows that a line was never written
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    let warned = relay
+        .output()
+        .contains("maxConnections is set on the only listener");
+    assert_eq!(warned, want, "{}", relay.output());
 }
 
 /// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
 const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
 
-/// One row of [`info_says_which_exporters_run_and_holds_no_value_of_a_variable`].
-struct VariablesCase {
-    name: &'static str,
-    env: Vec<(&'static str, String)>,
-    /// Whether `/info` has the traces and the metrics.
-    running: (bool, bool),
-    reason: Option<&'static str>,
-    /// The signals of the one error line.
-    failed: Option<&'static str>,
-}
-
-fn variables_cases(token: &str) -> Vec<VariablesCase> {
-    let good = || "http://127.0.0.1:9".to_owned();
-    let bad = || "http://bad host".to_owned();
-    let both = |name, variables: &[(&'static str, &str)]| VariablesCase {
-        name,
-        env: std::iter::once(("OTEL_EXPORTER_OTLP_ENDPOINT", good()))
-            .chain(variables.iter().map(|(k, v)| (*k, (*v).to_owned())))
-            .collect(),
-        running: (true, true),
-        reason: None,
-        failed: None,
-    };
-    vec![
-        VariablesCase {
-            name: "the exporter of the metrics cannot be built",
-            env: vec![
-                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", good()),
-                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", bad()),
-            ],
-            running: (true, false),
-            reason: None,
-            failed: Some(r#""signals":"metrics""#),
-        },
-        VariablesCase {
-            name: "the exporter of the traces cannot be built",
-            env: vec![
-                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", bad()),
-                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", good()),
-            ],
-            running: (false, true),
-            reason: None,
-            failed: Some(r#""signals":"traces""#),
-        },
-        VariablesCase {
-            name: "no exporter can be built",
-            env: vec![("OTEL_EXPORTER_OTLP_ENDPOINT", bad())],
-            running: (false, false),
-            reason: Some("OpenTelemetry could not be started"),
-            failed: Some(r#""signals":"traces and metrics""#),
-        },
-        both(
-            "gzip and grpc are only warned about",
-            &[
-                ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
-                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
-            ],
-        ),
-        both(
-            "no compression",
-            &[("OTEL_EXPORTER_OTLP_COMPRESSION", "none")],
-        ),
-        both(
-            "a token in the variables",
-            &[
-                ("OTEL_EXPORTER_OTLP_PROTOCOL", token),
-                ("OTEL_EXPORTER_OTLP_COMPRESSION", token),
-                ("OTEL_TRACES_EXPORTER", token),
-                ("OTEL_TRACES_SAMPLER", token),
-                ("OTEL_PROPAGATORS", token),
-            ],
-        ),
-        both(
-            "a token as the ratio of the sampler",
-            &[
-                ("OTEL_TRACES_SAMPLER", "traceidratio"),
-                ("OTEL_TRACES_SAMPLER_ARG", token),
-            ],
-        ),
-    ]
-}
-
 /// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
 /// OpenTelemetry libraries read too: only what runs is told as running, and a value is never written as it is.
-#[test]
-fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
+/// `env`: `@GOOD@` is a collector endpoint, `@BAD@` one no exporter can be built for, `@TOKEN@` the credential.
+/// `running`: whether `/info` has the traces and the metrics; `failed`: the signals of the one error line.
+#[rstest]
+#[case::the_exporter_of_the_metrics_cannot_be_built(
+    &[
+        ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "@GOOD@"),
+        ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "@BAD@"),
+    ],
+    (true, false),
+    None,
+    Some(r#""signals":"metrics""#)
+)]
+#[case::the_exporter_of_the_traces_cannot_be_built(
+    &[
+        ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "@BAD@"),
+        ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "@GOOD@"),
+    ],
+    (false, true),
+    None,
+    Some(r#""signals":"traces""#)
+)]
+#[case::no_exporter_can_be_built(
+    &[("OTEL_EXPORTER_OTLP_ENDPOINT", "@BAD@")],
+    (false, false),
+    Some("OpenTelemetry could not be started"),
+    Some(r#""signals":"traces and metrics""#)
+)]
+#[case::gzip_and_grpc_are_only_warned_about(
+    &[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "@GOOD@"),
+        ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
+        ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+    ],
+    (true, true),
+    None,
+    None
+)]
+#[case::no_compression(
+    &[("OTEL_EXPORTER_OTLP_ENDPOINT", "@GOOD@"), ("OTEL_EXPORTER_OTLP_COMPRESSION", "none")],
+    (true, true),
+    None,
+    None
+)]
+#[case::a_token_in_the_variables(
+    &[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "@GOOD@"),
+        ("OTEL_EXPORTER_OTLP_PROTOCOL", "@TOKEN@"),
+        ("OTEL_EXPORTER_OTLP_COMPRESSION", "@TOKEN@"),
+        ("OTEL_TRACES_EXPORTER", "@TOKEN@"),
+        ("OTEL_TRACES_SAMPLER", "@TOKEN@"),
+        ("OTEL_PROPAGATORS", "@TOKEN@"),
+    ],
+    (true, true),
+    None,
+    None
+)]
+#[case::a_token_as_the_ratio_of_the_sampler(
+    &[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "@GOOD@"),
+        ("OTEL_TRACES_SAMPLER", "traceidratio"),
+        ("OTEL_TRACES_SAMPLER_ARG", "@TOKEN@"),
+    ],
+    (true, true),
+    None,
+    None
+)]
+fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
+    #[case] env: &[(&str, &str)],
+    #[case] running: (bool, bool),
+    #[case] reason: Option<&str>,
+    #[case] failed: Option<&str>,
+) {
     let token = decoded(COLLECTOR_TOKEN);
-    for case in variables_cases(&token) {
-        let (port, ops) = (free_port(), free_port());
-        // `/info` is on the operations listener
-        let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
-        let site = Site::new(port, &(listener + &shutdown("0s")));
-        let config = site.config();
-        let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
-        env.extend(case.env.iter().map(|(k, v)| (*k, v.as_str())));
-        let mut relay = Relay::start(site.dir.path(), &[], &env);
-        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
-        let answer = info(ops).unwrap();
-        let got = &answer["openTelemetry"];
-        assert_eq!(
-            (
-                got.get("traces").is_some(),
-                got.get("metrics").is_some(),
-                got["enabled"].as_bool(),
-                got["reason"].as_str()
-            ),
-            (
-                case.running.0,
-                case.running.1,
-                Some(case.running.0 || case.running.1),
-                case.reason
-            ),
-            "{}: {got}",
-            case.name
-        );
-        // the log is written by a thread of its own: wait for the line
-        if case.failed.is_some() {
-            assert!(
-                relay.has_logged("exporter cannot be built"),
-                "{}",
-                case.name
-            );
-        }
-        let output = relay.output();
-        let errors: Vec<&str> = output
-            .lines()
-            .filter(|line| line.contains("exporter cannot be built"))
-            .collect();
-        assert_eq!(
-            errors.len(),
-            usize::from(case.failed.is_some()),
-            "{}: {output}",
-            case.name
-        );
-        if let Some(signals) = case.failed {
-            assert!(errors[0].contains(signals), "{}: {output}", case.name);
-        }
-        for hidden in [token.as_str(), "bad host"] {
-            assert!(!output.contains(hidden), "{}: {output}", case.name);
-            assert!(
-                !answer.to_string().contains(hidden),
-                "{}: {answer}",
-                case.name
-            );
-        }
+    let variables: Vec<(&str, String)> = env
+        .iter()
+        .map(|(name, value)| {
+            let value = value
+                .replace("@GOOD@", "http://127.0.0.1:9")
+                .replace("@BAD@", "http://bad host")
+                .replace("@TOKEN@", &token);
+            (*name, value)
+        })
+        .collect();
+    let (port, ops) = (free_port(), free_port());
+    // `/info` is on the operations listener
+    let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+    let site = Site::new(port, &(listener + &shutdown("0s")));
+    let config = site.config();
+    let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    env.extend(variables.iter().map(|(k, v)| (*k, v.as_str())));
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, ops), "{}", relay.output());
+    let answer = info(ops).unwrap();
+    let got = &answer["openTelemetry"];
+    assert_eq!(
+        (
+            got.get("traces").is_some(),
+            got.get("metrics").is_some(),
+            got["enabled"].as_bool(),
+            got["reason"].as_str()
+        ),
+        (running.0, running.1, Some(running.0 || running.1), reason),
+        "{got}",
+    );
+    // the log is written by a thread of its own: wait for the line
+    if failed.is_some() {
+        assert!(relay.has_logged("exporter cannot be built"));
+    }
+    let output = relay.output();
+    let errors: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("exporter cannot be built"))
+        .collect();
+    assert_eq!(errors.len(), usize::from(failed.is_some()), "{output}");
+    if let Some(signals) = failed {
+        assert!(errors[0].contains(signals), "{output}");
+    }
+    for hidden in [token.as_str(), "bad host"] {
+        assert!(!output.contains(hidden), "{output}");
+        assert!(!answer.to_string().contains(hidden), "{answer}");
     }
 }
 

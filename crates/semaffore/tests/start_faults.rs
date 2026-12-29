@@ -659,7 +659,7 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served(
         let mut files = locked(&store.files);
         files.insert(hung.to_owned(), doc.to_owned());
         if let Some(set) = files.get_mut("sets/s000.yaml") {
-            *set = format!("{set}segments:\n  - key: {}\n", hung);
+            *set = format!("{set}segments:\n  - key: {hung}\n");
         }
     }
     store.hang(hung);
