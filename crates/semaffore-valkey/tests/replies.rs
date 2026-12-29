@@ -1818,8 +1818,33 @@ async fn a_scan_never_takes_a_cursor_to_another_server(#[case] row: ScanRow) {
     );
 }
 
+/// A user that may run neither command that names the server reads a set that one page holds: it cannot come from two
+/// servers.
+#[rstest]
+#[case::one_server(false)]
+#[case::the_client_of_a_cluster_node(true)]
+#[tokio::test]
+async fn a_set_of_one_page_needs_no_command_that_names_the_server(#[case] cluster: bool) {
+    let fake = Fake::start_as(cluster).await;
+    fake.set(Script {
+        scan: Some(one_page(&[b"$3\r\nada\r\n"])),
+        ids: Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8]))),
+        runs: Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8]))),
+        ..Script::default()
+    });
+    let client = if cluster {
+        connected(store_in_cluster(fake.port, "").await).await
+    } else {
+        connected(store(fake.port, "").await).await
+    };
+    assert_eq!(
+        client.members("k").await,
+        Ok(Some(HashSet::from(["ada".to_owned()])))
+    );
+}
+
 /// A user that may run neither command that names the server cannot prove that the pages of a scan came from one:
-/// the set is not published, the last one stays, and the next refresh asks again.
+/// a set of more than one page is not published, the last one stays, and the next refresh asks again.
 #[rstest]
 #[case::one_server(false)]
 #[case::the_client_of_a_cluster_node(true)]
@@ -1844,7 +1869,9 @@ async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluste
     fake.set(Script {
         ids: refused(),
         runs: refused(),
-        ..holding(b"$3\r\nbob\r\n")
+        // the first of two pages: the cursor asks for another
+        scan: Some(page("5", "bob").into_bytes()),
+        ..Script::default()
     });
     let read = client.members("k").await;
     let unread = watch_pass(&segments, "v", Due::ALL, None).await;
@@ -2079,6 +2106,28 @@ async fn a_connection_is_dialled_when_something_uses_it(
     assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
     let now = Awaited::used(client.as_ref()).now_or_never().is_some();
     assert_eq!((used, now), (at_once, true));
+}
+
+/// Lookups that run together on a connection that is up are all served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_lookups_at_once_on_a_connection_that_is_up_are_served() {
+    let fake = Fake::start().await;
+    let client = connected(store(fake.port, "").await).await;
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    let lookups = (0..64).map(|_| {
+        let (client, commands) = (Arc::clone(&client), commands.clone());
+        tokio::spawn(async move {
+            client
+                .round_trip(&commands)
+                .await
+                .map(|replies| replies.len())
+        })
+    });
+    for lookup in futures::future::join_all(lookups).await {
+        assert_eq!(lookup.unwrap(), Ok(1));
+    }
 }
 
 /// The first reads of a connection that nothing used before are what dial it. They wait for that dial within their

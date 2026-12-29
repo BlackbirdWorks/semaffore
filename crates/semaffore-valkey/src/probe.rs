@@ -348,6 +348,10 @@ impl semaffore_core::Awaited for ValkeyStore {
         Box::pin(self.phases.needed())
     }
 
+    fn used_by_segments(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.phases.declared())
+    }
+
     fn target(&self) -> semaffore_core::Target {
         self.target.clone()
     }

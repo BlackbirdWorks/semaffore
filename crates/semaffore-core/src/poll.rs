@@ -292,6 +292,12 @@ pub trait Awaited: Send + Sync {
         Box::pin(async {})
     }
 
+    /// Resolves once segments use the connection, where [`Awaited::used`] also resolves for another user of it (an
+    /// exporter).
+    fn used_by_segments(&self) -> BoxFuture<'_, ()> {
+        self.used()
+    }
+
     /// What the connection is, for the text of a failed start (`connectcheck.Target`).
     fn target(&self) -> Target;
 
@@ -1193,6 +1199,9 @@ pub struct Checked<'a> {
 /// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
 /// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
 /// the check with no line. The outcome is recorded in `tally` (the count of every connection of the start).
+///
+/// A connection that nothing uses within `bound` is recorded as skipped (or left out, for an exporter's) at once;
+/// this then waits for a use, checks and tells the line, and does not count the connection again.
 pub async fn run_check(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
@@ -1213,27 +1222,42 @@ pub async fn run_check(
         () = waiter.wait(bound) => false,
         _ = stop.changed() => return,
     };
-    let verdict = if used {
+    let mut began = began;
+    if !used {
+        // the count of the start does not wait for a use that may never come
+        let later = if used_elsewhere {
+            tracing::debug!(connection = %name, "no segment uses the connection: no segments check");
+            tally.leave_out();
+            store.used_by_segments()
+        } else {
+            let skipped = Verdict {
+                check: Check::Passed,
+                attempts: 1,
+                skipped: true,
+            };
+            tally.record(log_verdict(
+                name,
+                &store.target(),
+                &skipped,
+                began.elapsed(),
+            ));
+            store.used()
+        };
+        // a use that comes after the bound is still checked and told
         tokio::select! {
-            // its whole bound from here: the time nothing used the connection is not the store's
-            verdict = run_bounded(store, bound, false, waiter) => verdict,
+            () = later => {}
             _ = stop.changed() => return,
         }
-    } else if used_elsewhere {
-        tracing::debug!(connection = %name, "no segment uses the connection: no segments check");
-        tally.leave_out();
-        return;
-    } else {
-        Verdict {
-            check: Check::Passed,
-            attempts: 1,
-            skipped: true,
-        }
+        began = tokio::time::Instant::now();
+    }
+    // its whole bound from here: the time nothing used the connection is not the store's
+    let verdict = tokio::select! {
+        verdict = run_bounded(store, bound, false, waiter) => verdict,
+        _ = stop.changed() => return,
     };
-    tally.record(log_verdict(
-        name,
-        &store.target(),
-        &verdict,
-        began.elapsed(),
-    ));
+    let outcome = log_verdict(name, &store.target(), &verdict, began.elapsed());
+    // counted above already when the use came after the bound
+    if used {
+        tally.record(outcome);
+    }
 }

@@ -661,11 +661,13 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 
 Deliberate differences from semaphore `main`:
 
-- A snapshot scan that no command names the server of (`CLIENT ID` and `INFO` both refused, one server or a node
-  client) is not published; semaphore scans on one dedicated connection and needs neither.
+- A read of a whole set that does not fit one scan page, when no command names the server (`CLIENT ID` and `INFO`
+  both refused, one server or a node client), is not published; a set that one page holds is. semaphore scans on one
+  dedicated connection and needs neither.
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
   waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
-- A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read.
+- A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read. One
+  that is first used later is checked then and gets its own line; the count of the start keeps it as skipped.
 - An exporter's connection has no start check line of its own, and `readConnection` is ignored.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.

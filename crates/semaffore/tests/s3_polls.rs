@@ -364,8 +364,9 @@ async fn a_store_that_fails_after_a_good_start_is_told_once_and_the_content_stay
             relay.output().contains(FAILED)
         })
         .await;
-    // one more pass begins, so with the one already told at least two have failed: the wait after each failed pass
-    // doubles, so every further one would cost twice the last
+    // one more pass begins while the store fails. Told once across passes that all fail is pinned on completed passes
+    // by `a_failed_pass_and_its_recovery_are_told_once` of semaffore-core; here the wait after each failed pass
+    // doubles, so each further one would cost twice the last. The counts are read again after the recovery
     relay.passed(1).await;
     assert_eq!(
         relay.output().matches(FAILED).count(),

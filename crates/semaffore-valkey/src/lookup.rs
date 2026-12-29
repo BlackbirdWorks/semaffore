@@ -894,8 +894,10 @@ impl ValkeyStore {
                 return Err(ScanEnd::Moved(StoreError::Protocol));
             }
             refused_page(&reply)?;
-            // a node client or one server: nothing else would tell that another server answers the next page
-            if !unpinned && answered == (None, None) {
+            // a node client or one server: nothing else would tell that another server answers the next page. A set
+            // that one page holds cannot mix two servers, so it needs no name.
+            let unnamed = !unpinned && answered == (None, None);
+            if unnamed && !first {
                 return Err(ScanEnd::Failed(StoreError::Unproven));
             }
             if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
@@ -903,6 +905,9 @@ impl ValkeyStore {
             }
             server = Some(answered);
             match scan.page(reply).map_err(ScanEnd::Failed)? {
+                Step::More(_) if unnamed => {
+                    return Err(ScanEnd::Failed(StoreError::Unproven));
+                }
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
                     if (asking && !self.still_away(key, source.as_deref()).await)
@@ -1193,7 +1198,7 @@ impl Store for ValkeyStore {
 
     fn declare(&self, plan: &semaffore_core::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
-        self.phases.need();
+        self.phases.declare();
     }
 
     fn checks_after_start(&self) -> bool {

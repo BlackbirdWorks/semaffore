@@ -38,6 +38,7 @@ const SEGMENTS: &str =
 /// API keys, in base64.
 const SERVED_KEY: &str = "b2xkLWtleQ==";
 const OTHER_KEY: &str = "bmV3LWtleQ==";
+const Y_KEY: &str = "a3k=";
 
 /// A flag source that the test steers.
 struct Double {
@@ -7973,10 +7974,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
 async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     let a = Double::new(SET, ONE);
     a.put("g.yaml", ONE);
-    a.put(
-        "sets/y.yaml",
-        "name: y\npublic: false\napiKeys: [ky]\nflags:\n  - key: g.yaml\n",
-    );
+    a.put("sets/y.yaml", &with_key("y", Y_KEY, "g.yaml"));
     *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_timed(&a, &reads);
