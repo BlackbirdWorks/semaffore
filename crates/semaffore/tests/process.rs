@@ -2509,7 +2509,7 @@ fn start_lines() -> [StartLine; 6] {
 }
 
 /// Rows of the start line whose entries are not header names: what stands before their `=` is a secret.
-fn unnamed_header_lines() -> [StartLine; 3] {
+fn unnamed_header_lines() -> [StartLine; 4] {
     [
         StartLine {
             name: "a padded token without a header name",
@@ -2537,6 +2537,18 @@ fn unnamed_header_lines() -> [StartLine; 3] {
             endpoint: true,
             logged: &["\"otlp_headers\":2"],
             absent: &["otlp_header_names", "x-auth"],
+        },
+        // the exporter decodes a value and then refuses a line break or an accent; bytes that are no UTF-8 stay as written
+        StartLine {
+            name: "values that are refused only after percent decoding",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-team=@VALUE@,x-line=a%0Ab,x-accent=%C3%A9,x-bytes=%FF",
+            )],
+            endpoint: true,
+            logged: &["\"otlp_headers\":2"],
+            absent: &["otlp_header_names"],
         },
     ]
 }

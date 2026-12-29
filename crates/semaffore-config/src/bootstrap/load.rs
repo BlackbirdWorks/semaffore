@@ -690,13 +690,16 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
             let mut all = entries.into_iter().flatten();
             all.any(|(one, _)| one.as_str() == Some(name))
         };
-        let mut seen = BTreeSet::new();
+        // semaphore `validate` walks the names of a block sorted
+        let mut sorted = BTreeMap::new();
         let mut copies = BTreeSet::new();
         for (name, place) in written {
             let name = &**name;
-            if !copies.insert(name.as_ptr()) || !entry(name) || !seen.insert(name) {
-                continue;
+            if copies.insert(name.as_ptr()) && entry(name) {
+                sorted.entry(name).or_insert(*place);
             }
+        }
+        for (name, place) in sorted {
             let why = if name == "default" {
                 "name \"default\" is reserved"
             } else if !valid_name(name) {
@@ -705,7 +708,7 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
                 continue;
             };
             errs.push(ConfigError::invalid(
-                format!("{block}.{}", Told::chosen(name, *place)),
+                format!("{block}.{}", Told::chosen(name, place)),
                 why,
             ));
         }
