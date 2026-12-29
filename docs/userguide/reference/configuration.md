@@ -420,7 +420,8 @@ The start fails and says so.
 A flag wins over its variable, and a variable that is set and not empty wins over the file. A variable that is empty
 counts as not set, and so is an empty flag, except `--cache-dir=`, which turns the cache directory off. A value that
 cannot be used fails the start, with one exception: a cache directory that cannot be used is logged and the relay
-runs without one. The running relay reads no `SEMAFFORE_*` variable.
+runs without one. A cache directory that is not UTF-8, from `--cache-dir` or from `SEMAPHORE_CACHE_DIR` without that
+flag, does fail the start. The running relay reads no `SEMAFFORE_*` variable.
 
 | Variable | Flag | Wins over | Values |
 |---|---|---|---|

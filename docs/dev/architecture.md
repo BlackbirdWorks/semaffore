@@ -516,9 +516,11 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
 
-- The command line flags are those of semaphore, with three differences: a refusal never repeats a value (an unexpected
+- The command line flags are those of semaphore, with four differences: a refusal never repeats a value (an unexpected
   argument and a bad `--version=` or `--help=` value are not named), there is no `did you mean` hint, and `-v=false` and
-  `-h=false` are read as false where semaphore refuses them. As in semaphore, a flag given twice takes the last value.
+  `-h=false` are read as false where semaphore refuses them, and a cache directory that is not UTF-8 (`--cache-dir`, or
+  `SEMAPHORE_CACHE_DIR` without that flag) is refused where semaphore takes any bytes. As in semaphore, a flag given
+  twice takes the last value.
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
   answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay

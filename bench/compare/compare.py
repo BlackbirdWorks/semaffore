@@ -286,7 +286,7 @@ def write_config(run, st, kind, binary):
 
 
 def start_container(run, kind):
-    # the Rust relay takes no arguments: its bootstrap file comes from the environment
+    # the Go relay gets its bootstrap file by flag, the Rust relay by variable, so a Rust build without flags starts too
     relay_args = ["--config", "/cfg/bootstrap.yaml"] if kind == "go" else []
     relay_env = [] if kind == "go" else ["-e", "SEMAPHORE_CONFIG=/cfg/bootstrap.yaml"]
     return sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host", *relay_env,

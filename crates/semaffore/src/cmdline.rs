@@ -97,6 +97,22 @@ pub struct Flags {
 impl Flags {
     /// Lay the flags over what the variables say: a flag wins over its variable, which wins over the file. An empty
     /// flag counts as not given, but for `--cache-dir`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore::cmdline::Flags;
+    /// use semaffore::environment::{Environment, resolve};
+    ///
+    /// let variables = resolve(&Environment::read(|name| {
+    ///     (name == "SEMAPHORE_CONFIG").then(|| "/etc/relay.yaml".to_owned())
+    /// }));
+    /// let flags = Flags {
+    ///     config: Some("/srv/relay.yaml".into()),
+    ///     ..Flags::default()
+    /// };
+    /// assert_eq!(flags.over(variables).config, Some("/srv/relay.yaml".into()));
+    /// ```
     #[must_use]
     pub fn over(self, mut resolved: Resolved) -> Resolved {
         let given =
@@ -236,6 +252,15 @@ fn refusal(error: &clap::Error) -> UsageError {
 }
 
 /// What `--help` prints: every flag with its variable. It is not wrapped to the width of a terminal.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore::cmdline::usage;
+///
+/// assert!(usage().starts_with("Usage: semaffore [flags]\n"));
+/// assert!(usage().contains("--config=FILE"));
+/// ```
 #[must_use]
 pub fn usage() -> String {
     let command = Arguments::command();

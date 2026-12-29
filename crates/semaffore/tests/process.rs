@@ -1545,6 +1545,11 @@ fn run_rows(rows: Vec<Row>) {
                 relay.output()
             );
         }
+        // the log has its own writer: only the log of a relay that ended shows that a line was never written
+        if !row.absent.is_empty() {
+            relay.signal("TERM");
+            assert_eq!(relay.code(), Some(0), "{}: {}", row.name, relay.output());
+        }
         let output = relay.output();
         if row.plain {
             assert!(

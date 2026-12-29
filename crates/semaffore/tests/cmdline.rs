@@ -126,20 +126,27 @@ fn overrides(#[case] args: &[&str], #[case] want: Result<Flags, UsageError>) {
     assert_eq!(got, want);
 }
 
-#[test]
-fn a_cache_dir_that_is_not_utf8_is_refused() {
+/// A path that is no text, after `prefix`.
+fn not_utf8(prefix: &str) -> OsString {
     use std::os::unix::ffi::OsStringExt;
-    let value = OsString::from_vec(b"/data/\xff".to_vec());
-    for args in [
-        vec![os("--cache-dir"), value.clone()],
-        vec![OsString::from_vec(b"--cache-dir=/data/\xff".to_vec())],
-    ] {
-        assert_eq!(
-            parse(args),
-            Err(UsageError::NotUtf8("--cache-dir".to_owned()))
-        );
-    }
-    // the bootstrap path is kept byte for byte
+    let mut bytes = prefix.as_bytes().to_vec();
+    bytes.extend_from_slice(b"/data/\xff");
+    OsString::from_vec(bytes)
+}
+
+#[rstest]
+#[case::as_two_arguments(vec![os("--cache-dir"), not_utf8("")])]
+#[case::with_an_equals_sign(vec![not_utf8("--cache-dir=")])]
+fn a_cache_dir_that_is_not_utf8_is_refused(#[case] args: Vec<OsString>) {
+    assert_eq!(
+        parse(args),
+        Err(UsageError::NotUtf8("--cache-dir".to_owned()))
+    );
+}
+
+#[test]
+fn a_config_path_that_is_not_utf8_is_kept_byte_for_byte() {
+    let value = not_utf8("");
     assert_eq!(
         parse([os("--config"), value.clone()]).map(|line| line.flags.config),
         Ok(Some(value))
