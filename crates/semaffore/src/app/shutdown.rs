@@ -560,6 +560,8 @@ pub fn tell_bounds(bounds: Bounds) {
 
 /// semaphore `Consumer.expire`: the start bound is over with the first pull still open.
 fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
+    // read before the places: a restore that ends between the two reads has then already published its copy
+    let restoring = status.is_restoring();
     let places = status.start_places();
     status.time_out_start();
     match places.as_deref() {
@@ -572,7 +574,7 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
                 let kept = places.block_restored > 0;
                 let serving = if kept {
                     "the flag set keeps serving its last good version"
-                } else if status.is_restoring() {
+                } else if restoring {
                     "the cache directory is still being restored, its copy of the flag set is served if it holds one"
                 } else {
                     "the flag set is not served until the file is fixed"
