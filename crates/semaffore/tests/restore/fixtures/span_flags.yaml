@@ -1,0 +1,8 @@
+f:
+  variations: {a: 1}
+  defaultRule: {name: d, variation: a}
+g:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  spanAttributes:
+    requestHeaders: [x-tenant]
