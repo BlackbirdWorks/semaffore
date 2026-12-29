@@ -1074,7 +1074,8 @@ struct Ran {
     stream: usize,
 }
 
-async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -> Vec<String> {
+async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<String>) {
+    let mut ran = Ran::default();
     let not_served = NOT_SERVED.contains(&sequence.name.as_str());
     let client = http_client();
     let mut store = LiveStore::new();
@@ -1096,7 +1097,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
     let mut stream_steps = 0_usize;
     for (index, step) in sequence.steps.iter().enumerate() {
         let at = format!("{} [step {index}]", sequence.name);
-        // shown only when the test fails: the last such line names the step of a panic
+        // shown only when the test fails: the sequences run side by side, so the last line of one names its step
         eprintln!("{at}: {:?}", step.r#do);
         match step.r#do {
             Do::Publish => {
@@ -1159,7 +1160,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
     for relay in relays.into_values() {
         relay.stop().await;
     }
-    failures
+    (ran, failures)
 }
 
 #[tokio::test]
@@ -1171,10 +1172,21 @@ async fn every_sequence_step() {
             "NOT_SERVED names no sequence: {name}"
         );
     }
+    // side by side, each with its own store and relays: a publish is seen at the next poll, a second of real time, so
+    // one after another the sequences add up those waits
+    let results = futures_util::future::join_all(
+        file.sequences
+            .iter()
+            .map(|sequence| run_sequence(sequence, &file)),
+    )
+    .await;
     let mut ran = Ran::default();
     let mut failures = Vec::new();
-    for sequence in &file.sequences {
-        failures.extend(run_sequence(sequence, &file, &mut ran).await);
+    for (one, wrong) in results {
+        ran.requests = ran.requests.saturating_add(one.requests);
+        ran.publishes = ran.publishes.saturating_add(one.publishes);
+        ran.stream = ran.stream.saturating_add(one.stream);
+        failures.extend(wrong);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(file.sequences.len(), SEQUENCES, "sequences");
