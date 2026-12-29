@@ -325,8 +325,8 @@ pub(crate) fn unsupported(
 /// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no
 /// span can leave (semaphore `OtelService.LogStart`).
 ///
-/// `info` is what `/info` says, so the two agree. Of the OTLP headers only the names are told, never a value. The
-/// attribute names are those of semaphore; a list is told as its debug text.
+/// `info` is what `/info` says, so the two agree. Of the OTLP headers only a count and where they are set is told,
+/// never a name or a value. The attribute names are those of semaphore; a list is told as its debug text.
 ///
 /// ```
 /// use semaffore::describe::{describe, log_start};
