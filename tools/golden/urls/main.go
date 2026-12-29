@@ -50,10 +50,10 @@ type source struct {
 }
 
 type row struct {
-	URL     *string `json:"url,omitempty"`
-	B64     string  `json:"b64,omitempty"`
+	URL       *string `json:"url,omitempty"`
+	B64       string  `json:"b64,omitempty"`
 	PublicURL string  `json:"publicUrl"`
-	Origin  string  `json:"origin"`
+	Origin    string  `json:"origin"`
 }
 
 // urls gives the URLs to judge, each once, in a fixed order.
