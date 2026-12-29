@@ -513,6 +513,16 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     );
     let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
     healthy_stay_answered("cold", (&store, segments), &hung, &only_healthy).await;
+    // the lookup of the hung node ends at its bound as one that was not answered, not as "not a member"
+    let short = semaffore_core::CallBound::new(
+        Some(Duration::from_millis(500)),
+        Arc::new(semaffore_core::TimerWaiter),
+    );
+    let bounded = Arc::new(segments_bounded(Arc::clone(&store), &defs, short));
+    assert_eq!(
+        state(&bounded, &hung, "alice").await,
+        (SegmentState::Unknown, true)
+    );
     servers.get(1).unwrap().signal("unpause");
 }
 
