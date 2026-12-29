@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{FlagSetState, Readiness};
 
 use crate::{Prepared, Rig, decode};
@@ -34,112 +35,110 @@ fn set_of(rig: &Rig, key: &str) -> Arc<FlagSetState> {
     rig.registry.load().resolve(&decode(key)).unwrap()
 }
 
+/// What a pass over the two sets of `files()` leaves as it was.
+#[derive(Debug, PartialEq)]
+struct Kept {
+    parsed: usize,
+    snapshot: bool,
+    /// The flags, queries, failure log and version of the set of `one.yaml`, which has one flag.
+    one: [bool; 4],
+    one_flags: usize,
+    /// The state object, flags and failure log of the other set.
+    two: [bool; 3],
+}
+
+const NOTHING_CHANGED: Kept = Kept {
+    parsed: 0,
+    snapshot: true,
+    one: [true; 4],
+    one_flags: 1,
+    two: [true; 3],
+};
+
+const ONE_CHANGED: Kept = Kept {
+    parsed: 1,
+    snapshot: false,
+    one: [false, false, true, false],
+    one_flags: 1,
+    two: [true; 3],
+};
+
+#[rstest]
+#[case::nothing_changed_over_three_passes(None, 3, NOTHING_CHANGED)]
+#[case::a_changed_file_rebuilds_only_the_set_that_names_it(Some("11"), 1, ONE_CHANGED)]
 #[tokio::test]
-async fn a_pass_with_nothing_changed_serves_the_same_flags_and_parses_nothing() {
+async fn loader_pass_keeps_what_did_not_change(
+    #[case] value: Option<&str>,
+    #[case] passes: usize,
+    #[case] want: Kept,
+) {
     let mut rig = Rig::start(&files(), "").await;
-    let before = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    let snapshot = rig.registry.load();
+    let (one, two) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
     let parsed = rig.loader.stats().queries_parsed;
-    for _ in 0..3 {
+    if let Some(value) = value {
+        std::fs::write(rig.dir.path().join("one.yaml"), flag_file(value)).unwrap();
+    }
+    for _ in 0..passes {
         rig.loader.pass().await;
     }
-    let after = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
-    assert_eq!(rig.loader.stats().queries_parsed, parsed);
-    assert!(Arc::ptr_eq(&before.0.flags, &after.0.flags));
-    assert!(Arc::ptr_eq(&before.1.flags, &after.1.flags));
-    assert!(Arc::ptr_eq(&before.0.queries, &after.0.queries));
-    assert!(Arc::ptr_eq(&before.0.failures, &after.0.failures));
-    assert_eq!(before.0.version, after.0.version);
+    let (one_now, two_now) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    let got = Kept {
+        parsed: rig.loader.stats().queries_parsed - parsed,
+        snapshot: Arc::ptr_eq(&snapshot, &rig.registry.load()),
+        one: [
+            Arc::ptr_eq(&one.flags, &one_now.flags),
+            Arc::ptr_eq(&one.queries, &one_now.queries),
+            Arc::ptr_eq(&one.failures, &one_now.failures),
+            one.version == one_now.version,
+        ],
+        one_flags: one_now.flags.len(),
+        two: [
+            Arc::ptr_eq(&two, &two_now),
+            Arc::ptr_eq(&two.flags, &two_now.flags),
+            Arc::ptr_eq(&two.failures, &two_now.failures),
+        ],
+    };
+    assert_eq!(got, want);
     rig.stop().await;
 }
 
+#[rstest]
+#[case::of_one_keyless_set_shares_its_flags(&["one"], true, &["f"])]
+#[case::of_two_keyless_sets_merges_them(&["one", "other"], false, &["f", "g"])]
 #[tokio::test]
-async fn a_changed_file_rebuilds_only_the_flag_set_that_names_it() {
-    let mut rig = Rig::start(&files(), "").await;
-    let before = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
-    let parsed = rig.loader.stats().queries_parsed;
-    std::fs::write(rig.dir.path().join("one.yaml"), flag_file("11")).unwrap();
-    rig.loader.pass().await;
-    let after = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
-    assert_eq!(rig.loader.stats().queries_parsed, parsed + 1);
-    assert!(!Arc::ptr_eq(&before.0.flags, &after.0.flags));
-    assert_ne!(before.0.version, after.0.version);
-    assert!(Arc::ptr_eq(&before.1.flags, &after.1.flags));
-    assert!(Arc::ptr_eq(&before.1.failures, &after.1.failures));
-    rig.stop().await;
-}
-
-#[tokio::test]
-async fn the_flags_of_a_single_file_flag_set_are_the_flags_of_the_file() {
-    let rig = Rig::start(&files(), "").await;
-    let one = set_of(&rig, KEY_ONE);
-    let again = set_of(&rig, KEY_ONE);
-    assert!(Arc::ptr_eq(&one.flags, &again.flags));
-    assert_eq!(one.flags.len(), 1);
-    rig.stop().await;
-}
-
-#[tokio::test]
-async fn the_public_set_of_one_keyless_set_shares_its_flags() {
-    struct Case {
-        name: &'static str,
-        keyless: &'static [&'static str],
-        shared: bool,
-        want: &'static [&'static str],
-    }
-    let cases = [
-        Case {
-            name: "one keyless set",
-            keyless: &["one"],
-            shared: true,
-            want: &["f"],
-        },
-        Case {
-            name: "two keyless sets are merged",
-            keyless: &["one", "other"],
-            shared: false,
-            want: &["f", "g"],
-        },
+async fn public_set(#[case] keyless: &[&str], #[case] shared: bool, #[case] want: &[&str]) {
+    let sets: Vec<(String, String)> = keyless
+        .iter()
+        .map(|set| {
+            (
+                format!("flagsets/{set}.yaml"),
+                format!("public: true\nflags:\n  - key: {set}.yaml\n"),
+            )
+        })
+        .collect();
+    // two sets cannot both serve a public flag key, so the second file has a key of its own
+    let mut all = vec![
+        ("one.yaml", flag_file("1")),
+        ("other.yaml", flag_file("2").replacen("f:", "g:", 1)),
     ];
-    for case in cases {
-        let sets: Vec<(String, String)> = case
-            .keyless
-            .iter()
-            .map(|set| {
-                (
-                    format!("flagsets/{set}.yaml"),
-                    format!("public: true\nflags:\n  - key: {set}.yaml\n"),
-                )
-            })
-            .collect();
-        // two sets cannot both serve a public flag key, so the second file has a key of its own
-        let mut all = vec![
-            ("one.yaml", flag_file("1")),
-            ("other.yaml", flag_file("2").replacen("f:", "g:", 1)),
-        ];
-        all.extend(
-            sets.iter()
-                .map(|(path, text)| (path.as_str(), text.clone())),
-        );
-        let rig = Rig::start(&all, "").await;
-        let snapshot = rig.registry.load();
-        let public = snapshot.public().unwrap();
-        let first = snapshot.sets().next().unwrap();
-        assert_eq!(
-            Arc::ptr_eq(&public.flags, &first.flags),
-            case.shared,
-            "{}",
-            case.name
-        );
-        let keys: Vec<&str> = public.flags.keys().map(String::as_str).collect();
-        assert_eq!(keys, case.want, "{}", case.name);
-        assert_eq!(public.flags.get("f"), first.flags.get("f"), "{}", case.name);
-        assert!(
-            Arc::ptr_eq(&public.flags["f"].prepared, &first.flags["f"].prepared),
-            "{}: the flag is not copied",
-            case.name
-        );
-        rig.stop().await;
-    }
+    all.extend(
+        sets.iter()
+            .map(|(path, text)| (path.as_str(), text.clone())),
+    );
+    let rig = Rig::start(&all, "").await;
+    let snapshot = rig.registry.load();
+    let public = snapshot.public().unwrap();
+    let first = snapshot.sets().next().unwrap();
+    assert_eq!(Arc::ptr_eq(&public.flags, &first.flags), shared);
+    let keys: Vec<&str> = public.flags.keys().map(String::as_str).collect();
+    assert_eq!(keys, want);
+    assert_eq!(public.flags.get("f"), first.flags.get("f"));
+    assert!(
+        Arc::ptr_eq(&public.flags["f"].prepared, &first.flags["f"].prepared),
+        "the flag is not copied"
+    );
+    rig.stop().await;
 }
 
 /// A flag file with the flag `flag` that answers `value` by its default rule.
@@ -155,13 +154,14 @@ fn set_of_files(key: &str, files: &[&str]) -> String {
     format!("apiKeys: [{}]\nflags:\n{}", decode(key), entries.concat())
 }
 
+#[rstest]
+#[case::the_second_file_wins(KEY_ONE, [("f", 2), ("g", 3)])]
+#[case::the_other_order(KEY_TWO, [("f", 1), ("g", 3)])]
 #[tokio::test]
-async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_defines_it() {
-    struct Case {
-        name: &'static str,
-        key: &'static str,
-        want: &'static [(&'static str, u64)],
-    }
+async fn a_flag_set_of_several_files_serves_each_key_from_the_last_that_defines_it(
+    #[case] key: &str,
+    #[case] want: [(&str, u64); 2],
+) {
     let files = [
         (
             "flagsets/one.yaml",
@@ -174,31 +174,17 @@ async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_def
         ("a.yaml", file_of("f", "1") + &file_of("g", "3")),
         ("b.yaml", file_of("f", "2")),
     ];
-    let cases = [
-        Case {
-            name: "the second file wins",
-            key: KEY_ONE,
-            want: &[("f", 2), ("g", 3)],
-        },
-        Case {
-            name: "the other order",
-            key: KEY_TWO,
-            want: &[("f", 1), ("g", 3)],
-        },
-    ];
     let rig = Rig::start(&files, "").await;
-    for case in cases {
-        let set = set_of(&rig, case.key);
-        let got: Vec<(&str, u64)> = set
-            .flags
-            .iter()
-            .map(|(key, flag)| {
-                let value = flag.variations().and_then(|all| all.get("a"));
-                (key.as_str(), serde_json::json!(value).as_u64().unwrap())
-            })
-            .collect();
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+    let set = set_of(&rig, key);
+    let got: Vec<(&str, u64)> = set
+        .flags
+        .iter()
+        .map(|(key, flag)| {
+            let value = flag.variations().and_then(|all| all.get("a"));
+            (key.as_str(), serde_json::json!(value).as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(got, want);
     // a flag file named by two sets is held once: both point at the same flag
     let (one, two) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
     assert!(Arc::ptr_eq(
@@ -261,32 +247,17 @@ async fn a_flag_file_is_held_while_a_flag_set_names_it() {
     rig.stop().await;
 }
 
+// semaphore `flagruntime/public.go` `buildPublic`: the same source sets, the same public view
+#[rstest]
+#[case::is_kept_when_a_keyed_set_changes("c.yaml", "h", true, 1)]
+#[case::is_made_again_when_a_keyless_set_changes("a.yaml", "f", false, 11)]
 #[tokio::test]
-async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
-    struct Case {
-        name: &'static str,
-        file: &'static str,
-        flag: &'static str,
-        kept: bool,
-        want: u64,
-    }
-    // semaphore `flagruntime/public.go` `buildPublic`: the same source sets, the same public view
-    let cases = [
-        Case {
-            name: "a keyed set changes",
-            file: "c.yaml",
-            flag: "h",
-            kept: true,
-            want: 1,
-        },
-        Case {
-            name: "a keyless set changes",
-            file: "a.yaml",
-            flag: "f",
-            kept: false,
-            want: 11,
-        },
-    ];
+async fn public_set_after_a_pass(
+    #[case] file: &str,
+    #[case] flag: &str,
+    #[case] kept: bool,
+    #[case] want: u64,
+) {
     let files = [
         (
             "flagsets/one.yaml",
@@ -302,36 +273,27 @@ async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
         ("c.yaml", file_of("h", "3")),
     ];
     let mut rig = Rig::start(&files, "").await;
-    for case in cases {
-        let before = rig.registry.load().public().unwrap();
-        std::fs::write(rig.dir.path().join(case.file), file_of(case.flag, "11")).unwrap();
-        rig.loader.pass().await;
-        let after = rig.registry.load().public().unwrap();
-        assert_eq!(
-            Arc::ptr_eq(&before.flags, &after.flags),
-            case.kept,
-            "{}",
-            case.name
-        );
-        assert_eq!(before.version == after.version, case.kept, "{}", case.name);
-        let keys: Vec<&str> = after.flags.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["f", "g"], "{}", case.name);
-        let value = after.flags["f"].variations().and_then(|all| all.get("a"));
-        let got = serde_json::json!(value).as_u64().unwrap();
-        assert_eq!(got, case.want, "{}", case.name);
-        // every publication tells into the one log of the relay, with its one budget
-        assert!(
-            Arc::ptr_eq(&before.failures, &after.failures),
-            "{}",
-            case.name
-        );
-    }
+    let before = rig.registry.load().public().unwrap();
+    std::fs::write(rig.dir.path().join(file), file_of(flag, "11")).unwrap();
+    rig.loader.pass().await;
+    let after = rig.registry.load().public().unwrap();
+    assert_eq!(Arc::ptr_eq(&before.flags, &after.flags), kept);
+    assert_eq!(before.version == after.version, kept);
+    let keys: Vec<&str> = after.flags.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["f", "g"]);
+    let value = after.flags["f"].variations().and_then(|all| all.get("a"));
+    assert_eq!(serde_json::json!(value).as_u64().unwrap(), want);
+    // every publication tells into the one log of the relay, with its one budget
+    assert!(Arc::ptr_eq(&before.failures, &after.failures));
     rig.stop().await;
 }
 
+// semaphore `relaycore` builds one `flagdef.Service`, so one `failureBudget`, for the whole relay
+#[rstest]
+#[case::at_the_first_load(None)]
+#[case::after_a_change(Some("11"))]
 #[tokio::test]
-async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
-    // semaphore `relaycore` builds one `flagdef.Service`, so one `failureBudget`, for the whole relay
+async fn one_rule_failure_log_serves_every_flag_set(#[case] value: Option<&str>) {
     let files = [
         ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
         ("flagsets/two.yaml", set_file(KEY_TWO, "a.yaml")),
@@ -343,15 +305,13 @@ async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
     ];
     let mut rig = Rig::start(&files, "").await;
     let log = rig.registry.rule_failure_log();
-    for (name, value) in [("first load", None), ("after a change", Some("11"))] {
-        if let Some(value) = value {
-            std::fs::write(rig.dir.path().join("a.yaml"), flag_file(value)).unwrap();
-            rig.loader.pass().await;
-        }
-        let public = rig.registry.load().public().unwrap();
-        for set in [set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO), public] {
-            assert!(Arc::ptr_eq(&set.failures, &log), "{name}: {}", set.name);
-        }
+    if let Some(value) = value {
+        std::fs::write(rig.dir.path().join("a.yaml"), flag_file(value)).unwrap();
+        rig.loader.pass().await;
+    }
+    let public = rig.registry.load().public().unwrap();
+    for set in [set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO), public] {
+        assert!(Arc::ptr_eq(&set.failures, &log), "{}", set.name);
     }
     rig.stop().await;
 }
@@ -463,170 +423,109 @@ async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
     rig.stop().await;
 }
 
+/// `change`: written before the passes, removed when there is no text. `want`: snapshots published and flag sets given
+/// a new state object.
+#[rstest]
+#[case::nothing_changed(None, (0, 0))]
+#[case::a_flag_file_of_one_set_changed(Some(("one.yaml", Some(flag_file("11")))), (1, 1))]
+#[case::one_set_has_another_api_key(Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))), (1, 1))]
+#[case::a_set_left(Some(("flagsets/two.yaml", None)), (1, 0))]
+#[case::a_set_that_lost_its_key_to_another_one_changed(Some(("loser.yaml", Some(flag_file("33")))), (0, 0))]
 #[tokio::test]
-async fn a_pass_publishes_only_what_changed() {
-    struct Case {
-        name: &'static str,
-        // written before the pass, or removed when there is no text
-        change: Option<(&'static str, Option<String>)>,
-        // snapshots published and flag sets given a new state object
-        want: (u64, u64),
-    }
-    let cases = [
-        Case {
-            name: "nothing changed",
-            change: None,
-            want: (0, 0),
-        },
-        Case {
-            name: "a flag file of one set changed",
-            change: Some(("one.yaml", Some(flag_file("11")))),
-            want: (1, 1),
-        },
-        Case {
-            name: "one set has another API key",
-            change: Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))),
-            want: (1, 1),
-        },
-        Case {
-            name: "a set left",
-            change: Some(("flagsets/two.yaml", None)),
-            want: (1, 0),
-        },
-        Case {
-            name: "a set that lost its key to another one changed",
-            change: Some(("loser.yaml", Some(flag_file("33")))),
-            want: (0, 0),
-        },
-    ];
-    for case in cases {
-        let mut all = files();
-        all.push(("flagsets/zz.yaml", set_file(KEY_ONE, "loser.yaml")));
-        all.push(("loser.yaml", flag_file("3")));
-        // a public flag set in every row: a pass that changes nothing of the keyless sets must publish nothing for them
-        all.push((
-            "flagsets/open.yaml",
-            "public: true\nflags:\n  - key: open.yaml\n".to_owned(),
-        ));
-        all.push(("open.yaml", file_of("open", "4")));
-        let mut rig = Rig::prepare(&all, "").await;
-        rig.loader.pass().await;
-        // the builds of the first pass are kept by now, so the passes below start from a quiet state
-        rig.loader.pass().await;
-        if let Some((file, text)) = &case.change {
-            let path = rig.dir.path().join(file);
-            match text {
-                Some(text) => std::fs::write(path, text).unwrap(),
-                None => std::fs::remove_file(path).unwrap(),
-            }
-        }
-        let before = rig.registry.publications();
-        let passes = rig.status.report().tally.passes;
-        for _ in 0..3 {
-            rig.loader.pass().await;
-        }
-        let after = rig.registry.publications();
-        assert_eq!(
-            (
-                after.snapshots - before.snapshots,
-                after.sets_rebuilt - before.sets_rebuilt
-            ),
-            case.want,
-            "{}",
-            case.name
-        );
-        assert!(after.sets_reused > before.sets_reused, "{}", case.name);
-        let counted = rig.status.report().tally.passes;
-        assert!(counted >= passes + 3, "/info counts: {}", case.name);
-    }
-}
-
-// a pass that publishes nothing still tells what it found beside the flags
-#[tokio::test]
-async fn a_pass_that_publishes_nothing_still_tells_of_an_unusable_file() {
-    struct Case {
-        name: &'static str,
-        file: &'static str,
-        text: String,
-        // the text that makes all well again, none when the file is removed
-        back: Option<String>,
-        // snapshots published by the pass that finds the file, and by the one that finds all well again
-        published: (u64, u64),
-    }
-    let cases = [
-        Case {
-            name: "a new flag set file claims a taken API key",
-            file: "flagsets/zz.yaml",
-            text: set_file(KEY_ONE, "two.yaml"),
-            back: None,
-            published: (0, 0),
-        },
-        // the file that is written back has a new date, which alone publishes
-        Case {
-            name: "a flag file is broken and its last good content stays",
-            file: "one.yaml",
-            text: "f: [".to_owned(),
-            back: Some(flag_file("1")),
-            published: (0, 1),
-        },
-    ];
-    for case in cases {
-        let mut rig = Rig::prepare(&files(), "").await;
-        rig.loader.pass().await;
-        rig.loader.pass().await;
-        let path = rig.dir.path().join(case.file);
-        let seen = |rig: &Prepared| {
-            (
-                rig.status.report().place.invalid.len(),
-                rig.status.readiness(),
-                rig.registry.publications().snapshots,
-            )
-        };
-        let start = rig.registry.publications().snapshots;
-        let mut passes = rig.status.subscribe();
-        passes.mark_unchanged();
-
-        std::fs::write(&path, &case.text).unwrap();
-        rig.loader.pass().await;
-        let found = seen(&rig);
-        rig.loader.pass().await;
-        let stays = seen(&rig);
-        match &case.back {
-            Some(text) => std::fs::write(&path, text).unwrap(),
-            None => std::fs::remove_file(&path).unwrap(),
-        }
-        rig.loader.pass().await;
-
-        let (broke, mended) = (start + case.published.0, case.published.1);
-        let degraded = (1, Readiness::Ready("degraded"), broke);
-        assert_eq!(
-            [found, stays, seen(&rig)],
-            [
-                degraded,
-                degraded,
-                (0, Readiness::Ready("serving"), broke + mended)
-            ],
-            "{}",
-            case.name
-        );
-        assert!(passes.has_changed().unwrap(), "{}", case.name);
-    }
-}
-
-#[tokio::test]
-async fn an_unchanged_flag_set_keeps_its_state_object() {
-    let mut rig = Rig::start(&files(), "").await;
-    let before = (rig.registry.load(), set_of(&rig, KEY_TWO));
+async fn loader_pass_publishes_only_what_changed(
+    #[case] change: Option<(&str, Option<String>)>,
+    #[case] want: (u64, u64),
+) {
+    let mut all = files();
+    all.push(("flagsets/zz.yaml", set_file(KEY_ONE, "loser.yaml")));
+    all.push(("loser.yaml", flag_file("3")));
+    // a public flag set in every row: a pass that changes nothing of the keyless sets must publish nothing for them
+    all.push((
+        "flagsets/open.yaml",
+        "public: true\nflags:\n  - key: open.yaml\n".to_owned(),
+    ));
+    all.push(("open.yaml", file_of("open", "4")));
+    let mut rig = Rig::prepare(&all, "").await;
     rig.loader.pass().await;
-    assert!(Arc::ptr_eq(&before.0, &rig.registry.load()), "quiet pass");
-    std::fs::write(rig.dir.path().join("one.yaml"), flag_file("11")).unwrap();
+    // the builds of the first pass are kept by now, so the passes below start from a quiet state
     rig.loader.pass().await;
-    assert!(!Arc::ptr_eq(&before.0, &rig.registry.load()), "changed");
-    assert!(
-        Arc::ptr_eq(&before.1, &set_of(&rig, KEY_TWO)),
-        "the other set"
+    if let Some((file, text)) = change {
+        let path = rig.dir.path().join(file);
+        match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => std::fs::remove_file(path).unwrap(),
+        }
+    }
+    let before = rig.registry.publications();
+    let passes = rig.status.report().tally.passes;
+    for _ in 0..3 {
+        rig.loader.pass().await;
+    }
+    let after = rig.registry.publications();
+    let got = (
+        after.snapshots - before.snapshots,
+        after.sets_rebuilt - before.sets_rebuilt,
     );
-    rig.stop().await;
+    assert_eq!(got, want);
+    assert!(after.sets_reused > before.sets_reused);
+    let counted = rig.status.report().tally.passes;
+    assert!(counted >= passes + 3, "/info counts");
+}
+
+/// A pass that publishes nothing still tells what it found beside the flags. `back` makes all well again (none: the
+/// file is removed); `published` are the snapshots of the pass that finds the file and of the one that finds all well.
+#[rstest]
+#[case::a_new_flag_set_file_claims_a_taken_api_key(
+    "flagsets/zz.yaml",
+    set_file(KEY_ONE, "two.yaml"),
+    None,
+    (0, 0)
+)]
+// the file that is written back has a new date, which alone publishes
+#[case::a_flag_file_is_broken_and_its_last_good_content_stays(
+    "one.yaml",
+    "f: [".to_owned(),
+    Some(flag_file("1")),
+    (0, 1)
+)]
+#[tokio::test]
+async fn loader_pass_tells_of_an_unusable_file_also_when_it_publishes_nothing(
+    #[case] file: &str,
+    #[case] text: String,
+    #[case] back: Option<String>,
+    #[case] published: (u64, u64),
+) {
+    let mut rig = Rig::prepare(&files(), "").await;
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    let path = rig.dir.path().join(file);
+    let seen = |rig: &Prepared| {
+        (
+            rig.status.report().place.invalid.len(),
+            rig.status.readiness(),
+            rig.registry.publications().snapshots,
+        )
+    };
+    let start = rig.registry.publications().snapshots;
+    let mut passes = rig.status.subscribe();
+    passes.mark_unchanged();
+
+    std::fs::write(&path, &text).unwrap();
+    rig.loader.pass().await;
+    let found = seen(&rig);
+    rig.loader.pass().await;
+    let stays = seen(&rig);
+    match &back {
+        Some(text) => std::fs::write(&path, text).unwrap(),
+        None => std::fs::remove_file(&path).unwrap(),
+    }
+    rig.loader.pass().await;
+
+    let (broke, mended) = (start + published.0, published.1);
+    let degraded = (1, Readiness::Ready("degraded"), broke);
+    let well = (0, Readiness::Ready("serving"), broke + mended);
+    assert_eq!([found, stays, seen(&rig)], [degraded, degraded, well]);
+    assert!(passes.has_changed().unwrap());
 }
 
 // Go `pass.go`: the status lists the 256 names that were withdrawn last.
