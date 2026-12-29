@@ -184,8 +184,16 @@ fn wired_rig(mem: &Arc<Mem>) -> (Loader, Arc<Registry>, Arc<Status>) {
 /// The start gate against the first pass (semaphore: `Readiness.Ready` and `firstPullWait`, `TestStartup_GatedConnection`
 /// row "before: waiting", `connectcheck.Gate`): the passes run while a `startup: wait` store is down, flags are loaded
 /// meanwhile, and `/readyz` says `waiting-for-connections` until the store answers.
+#[rstest]
+#[case::readyz("/readyz", Some("serving"))]
+#[case::livez("/livez", None)]
+#[case::startupz("/startupz", None)]
 #[tokio::test]
-async fn a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_loaded() {
+async fn a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_loaded(
+    #[case] path: &'static str,
+    // the word of the probe once the store is up, where the row pins it
+    #[case] up_word: Option<&'static str>,
+) {
     let mem = Arc::new(Mem::default());
     mem.put("sets/s.yaml", SET);
     mem.put("f.yaml", &flag_file(1));
@@ -197,18 +205,11 @@ async fn a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_l
         Some(1),
         "the flags are loaded while the store is down"
     );
-    for (path, want) in [
-        ("/readyz", (503, "waiting-for-connections")),
-        ("/livez", (503, "waiting-for-connections")),
-        ("/startupz", (503, "waiting-for-connections")),
-    ] {
-        let (code, word) = wired.probe(path).await;
-        assert_eq!((code, word.as_str()), want, "{path}");
-    }
+    let (code, word) = wired.probe(path).await;
+    assert_eq!((code, word.as_str()), (503, "waiting-for-connections"));
     wired.bring_up().await;
-    assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));
-    assert_eq!(wired.probe("/livez").await.0, 200);
-    assert_eq!(wired.probe("/startupz").await.0, 200);
+    let (code, word) = wired.probe(path).await;
+    assert_eq!((code, up_word.map(|_| word.as_str())), (200, up_word));
     wired.end().await;
 }
 

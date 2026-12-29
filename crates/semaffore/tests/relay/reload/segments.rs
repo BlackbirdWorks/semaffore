@@ -19,7 +19,7 @@ fn flag(value: Option<i64>) -> Step {
 /// does not drop the documents it showed. A removed or renamed flag set, and one that names no segments file any more,
 /// leaves nothing behind (semaphore keeps only what the last listing named).
 #[rstest]
-#[case::a_deleted_segments_file_keeps_its_last_good_document(segments_files(), vec![
+#[case::a_deleted_segments_file_keeps_its_last_good_document(Start::Segments, segments_files(), vec![
     Pass,
     See(vec![Beta(true)]),
     Delete("segs.yaml"),
@@ -27,7 +27,7 @@ fn flag(value: Option<i64>) -> Step {
     Pass,
     See(vec![Beta(true), Flag("f", Some(2)), Ready(Readiness::Ready("degraded"))]),
 ])]
-#[case::a_refused_segments_file_leaves_the_readiness_degraded_on_every_pass(segments_files(), vec![
+#[case::a_refused_segments_file_leaves_the_readiness_degraded_on_every_pass(Start::Segments, segments_files(), vec![
     Pass,
     put("segs.yaml", "segments: [not, a, document]"),
     Pass,
@@ -37,7 +37,7 @@ fn flag(value: Option<i64>) -> Step {
     Pass,
     See(vec![Beta(true), Ready(Readiness::Ready("degraded"))]),
 ])]
-#[case::a_failed_segments_listing_keeps_the_known_documents(segments_files(), vec![
+#[case::a_failed_segments_listing_keeps_the_known_documents(Start::Segments, segments_files(), vec![
     Pass,
     FailList(Some("segs.yaml")),
     Pass,
@@ -47,8 +47,7 @@ fn flag(value: Option<i64>) -> Step {
     Pass,
     See(vec![Flag("f", Some(2)), Beta(true)]),
 ])]
-#[case::a_flag_set_that_left_is_not_held(
-    vec![
+#[case::a_flag_set_that_left_is_not_held(Start::Segments, vec![
         ("f.yaml", flag_file(1)),
         ("segs.yaml", STATIC_SEGMENTS.to_owned()),
         ("sets/a.yaml", unnamed()),
@@ -77,8 +76,7 @@ fn flag(value: Option<i64>) -> Step {
         See(vec![Held(0, 0, 0)]),
     ],
 )]
-#[case::the_listing_of_a_removed_entry_is_not_held(
-    vec![
+#[case::the_listing_of_a_removed_entry_is_not_held(Start::Plain, vec![
         ("a/f.yaml", named("a", 1)),
         ("b/f.yaml", named("b", 1)),
         ("c/f.yaml", named("c", 1)),
@@ -94,10 +92,11 @@ fn flag(value: Option<i64>) -> Step {
 )]
 #[tokio::test]
 async fn a_pass_holds_what_the_last_listing_named(
+    #[case] start: Start,
     #[case] files: Vec<(&'static str, String)>,
     #[case] steps: Vec<Step>,
 ) {
-    run(Start::Segments, files, steps).await;
+    run(start, files, steps).await;
 }
 
 const PLAIN: &str = "apiKeys: [reload-key]\nflags:\n  - key: f.yaml\n";
@@ -140,10 +139,9 @@ const EXTRA: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  
 /// listing of a prefix, so this holds also when the prefix held nothing, or when its last listing named files. New
 /// flags are not published over the old segments either.
 #[rstest]
-#[case::the_prefix_moves(prefixes(), new_prefix("b/\n", None))]
-#[case::a_prefix_is_added(prefixes(), new_prefix("a/\n  - prefix: b/\n", Some(2)))]
-#[case::an_empty_prefix(
-    vec![("sets/s.yaml", EXTRA.to_owned()), ("f.yaml", flag_file(1))],
+#[case::the_prefix_moves(Start::Plain, prefixes(), new_prefix("b/\n", None))]
+#[case::a_prefix_is_added(Start::Plain, prefixes(), new_prefix("a/\n  - prefix: b/\n", Some(2)))]
+#[case::an_empty_prefix(Start::Plain, vec![("sets/s.yaml", EXTRA.to_owned()), ("f.yaml", flag_file(1))],
     vec![
         Pass,
         flag(Some(1)),
@@ -156,8 +154,7 @@ const EXTRA: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  
         flag(Some(2)),
     ],
 )]
-#[case::a_listed_prefix(
-    vec![
+#[case::a_listed_prefix(Start::Plain, vec![
         ("sets/s.yaml", EXTRA.to_owned()),
         ("f.yaml", flag_file(1)),
         ("extra/g.yaml", named("g", 1)),
@@ -176,7 +173,7 @@ const EXTRA: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  
         flag(Some(2)),
     ],
 )]
-#[case::a_new_segments_prefix(segments_files(), vec![
+#[case::a_new_segments_prefix(Start::Segments, segments_files(), vec![
     Pass,
     flag(Some(1)),
     put("sets/s.yaml", format!("{SEGMENTS_SET}  - prefix: more/\n")),
@@ -190,8 +187,7 @@ const EXTRA: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  
     Pass,
     flag(Some(2)),
 ])]
-#[case::a_served_set_with_an_empty_segments_prefix(
-    {
+#[case::a_served_set_with_an_empty_segments_prefix(Start::Segments, {
         let mut files = segments_files();
         files.push(("sets/s.yaml", format!("{SET}segments:\n  - prefix: seg/\n")));
         files
@@ -210,10 +206,11 @@ const EXTRA: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  
 )]
 #[tokio::test]
 async fn a_pass_keeps_what_was_served_while_a_place_cannot_be_listed(
+    #[case] start: Start,
     #[case] files: Vec<(&'static str, String)>,
     #[case] steps: Vec<Step>,
 ) {
-    run(Start::Segments, files, steps).await;
+    run(start, files, steps).await;
 }
 
 /// Refuse one build of the flag set `s` with the edit, then take the edit back and let the listing of `failing` fail in
@@ -260,11 +257,7 @@ fn keeps_the_provider(flags: &str, cut: Option<&'static str>) -> Vec<Step> {
 
 fn ruled() -> Vec<(&'static str, String)> {
     let mut files = segments_files();
-    files.extend([
-        ("f.yaml", RULED.to_owned()),
-        ("segs.yaml", members("user")),
-        ("other.yaml", members("someone-else")),
-    ]);
+    files.extend([("f.yaml", RULED.to_owned()), ("segs.yaml", members("user"))]);
     files
 }
 
@@ -398,16 +391,25 @@ fn shared_file() -> Vec<Step> {
 /// and nothing of it stands in for a flag set that was never served.
 #[rstest]
 #[case::the_provider_is_kept_when_the_flags_are_not_usable(
+    Start::Segments,
     segments_files(),
     keeps_the_provider("gone.yaml", None)
 )]
 #[case::the_provider_is_kept_when_the_request_limit_cuts_the_build(
+    Start::Segments,
     segments_files(),
     keeps_the_provider("cut.yaml", Some("cut.yaml"))
 )]
-#[case::the_segment_provider_is_not_replaced(ruled(), kept_provider_answer())]
-#[case::the_listing_of_an_entry_is_not_replaced(
-    vec![
+#[case::the_segment_provider_is_not_replaced(
+    Start::Segments,
+    {
+        let mut files = ruled();
+        files.push(("other.yaml", members("someone-else")));
+        files
+    },
+    kept_provider_answer(),
+)]
+#[case::the_listing_of_an_entry_is_not_replaced(Start::Plain, vec![
         ("sets/s.yaml", format!("{ENTRY_SET}a/\n")),
         ("a/f.yaml", flag_file(1)),
         ("b/f.yaml", BROKEN.to_owned()),
@@ -415,19 +417,21 @@ fn shared_file() -> Vec<Step> {
     kept_listing(),
 )]
 #[case::its_content_never_stands_in_when_the_read_fails(
+    Start::Segments,
     both_files(),
     never_stands_in(Down("f.yaml"))
 )]
 #[case::its_content_never_stands_in_when_the_file_is_invalid(
+    Start::Segments,
     both_files(),
     never_stands_in(put("f.yaml", BROKEN))
 )]
 #[case::its_content_never_stands_in_when_the_file_is_deleted(
+    Start::Segments,
     both_files(),
     never_stands_in(Delete("f.yaml"))
 )]
-#[case::its_segments_never_stand_in(
-    ruled(),
+#[case::its_segments_never_stand_in(Start::Segments, ruled(),
     vec![
         Pass,
         flag(Some(2)),
@@ -442,7 +446,7 @@ fn shared_file() -> Vec<Step> {
         flag(Some(2)),
     ],
 )]
-#[case::a_set_never_served_takes_no_flag_file_of_it(segments_files(), vec![
+#[case::a_set_never_served_takes_no_flag_file_of_it(Start::Segments, segments_files(), vec![
     put("sets/s.yaml", format!("{SET}segments:\n  - key: gone.yaml\n")),
     Pass,
     flag(None),
@@ -453,26 +457,27 @@ fn shared_file() -> Vec<Step> {
     // the flag file cannot be read
     flag(None),
 ])]
-#[case::a_set_never_served_takes_no_segments_of_it(
-    {
+#[case::a_set_never_served_takes_no_segments_of_it(Start::Segments, {
         let mut files = segments_files();
         files.extend([("f.yaml", RULED.to_owned()), ("other.yaml", members("user"))]);
         files
     },
     never_served_keys(),
 )]
-#[case::a_set_never_served_takes_no_listing_of_it(vec![("a/f.yaml", flag_file(1))], never_served_listing())]
-#[case::a_cut_build_keeps_the_served_segments_file(segments_files(), cut_build())]
+#[case::a_set_never_served_takes_no_listing_of_it(Start::Segments, vec![("a/f.yaml", flag_file(1))], never_served_listing())]
+#[case::a_cut_build_keeps_the_served_segments_file(Start::Segments, segments_files(), cut_build())]
 #[case::a_shared_flag_file_stands_in_for_each_set_with_what_it_served(
+    Start::Segments,
     one_flag_file(),
     shared_file()
 )]
 #[tokio::test]
 async fn a_pass_takes_nothing_of_a_build_that_is_not_served(
+    #[case] start: Start,
     #[case] files: Vec<(&'static str, String)>,
     #[case] steps: Vec<Step>,
 ) {
-    run(Start::Segments, files, steps).await;
+    run(start, files, steps).await;
 }
 
 /// A flag set that holds nothing is not served from a part of its files (semaphore `resolveLoc`: an entry that cannot
