@@ -523,6 +523,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `-h=false` are read as false where semaphore refuses them, and a cache directory that is not UTF-8 (`--cache-dir`, or
   `SEMAPHORE_CACHE_DIR` without that flag) is refused where semaphore takes any bytes. As in semaphore, a flag given
   twice takes the last value.
+- After the close frame 1001 of a WebSocket (a stop, or an access that ended) the relay holds the socket until the
+  client's close, at most 500 ms; semaphore closes the socket right after the frame, which can reset a client that still
+  writes, ahead of its read of the frame. The stream's place under the caps is free during the hold.
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - `POST /v1/data/collector` and `GET /v1/flag/change` are served only with `server.inProcessEvaluation: true`, and
   answer 404 otherwise; semaphore serves both always. Accepted by the maintainer on 2026-12-26: by default the relay

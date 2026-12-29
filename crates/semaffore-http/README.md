@@ -53,6 +53,7 @@ flowchart TB
 - **Removed routes**: no `/v1/allflags`, deprecated `/ws/v1/flag/change`, Prometheus `/metrics`, admin API, or `pprof`.
 - **Collector backpressure & JSON depth**: returns `503` based on bounded read buffers (`maxInFlightSize` ignored) and rejects JSON nested deeper than ~125 levels (vs. 10,000 in Semaphore).
 - **Listener cap & HTTP/2 stalls**: adds `maxConnections`; resets stalled HTTP/2 streams with `CANCEL` (vs. `INTERNAL_ERROR`) and closes HTTP/2 connections carrying a change stream after a 10s write stall.
+- **WebSocket close**: after the close frame `1001` the socket is held for the client's close, at most 500 ms, with the stream's place already free (Semaphore closes right after the frame).
 - **Access log**: omits `remote_ip`, `host`, raw `request`, `user_agent`, and `request_id`; non-standard methods log as `_OTHER`.
 
 ## Testing & links
