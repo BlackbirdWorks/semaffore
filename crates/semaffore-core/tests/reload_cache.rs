@@ -281,41 +281,41 @@ const SNAPSHOT: &str = "snapshot, version: {value: \"1\"}";
 
 /// semaphore #857: what a flag set keeps serving asks the keys of its own content, also after the file changed them for
 /// the others, and after the definition was removed.
+#[rstest::rstest]
+#[case::lookup_key_changes("lookup", Some("other"))]
+#[case::snapshot_key_changes(SNAPSHOT, Some("other"))]
+#[case::lookup_definition_removed("lookup", None)]
+#[case::snapshot_definition_removed(SNAPSHOT, None)]
 #[tokio::test]
-async fn an_earlier_content_keeps_its_own_key_after_the_file_changes() {
+async fn an_earlier_content_keeps_its_own_key_after_the_file_changes(
+    #[case] mode: &str,
+    #[case] later: Option<&str>,
+) {
     let gamma = "  - {name: gamma, connection: c, mode: lookup}\n";
-    let rows = [
-        ("lookup, the key changes", "lookup", Some("other")),
-        ("snapshot, the key changes", SNAPSHOT, Some("other")),
-        ("lookup, the definition is removed", "lookup", None),
-        ("snapshot, the definition is removed", SNAPSHOT, None),
-    ];
-    for (name, mode, later) in rows {
-        let rig = Rig::new();
-        rig.store.put_set(BETA, &["alice", "bob"]);
-        rig.store.put_set("other", &["cyd"]);
-        let load = |beta: String| {
-            let body = semaffore_testhelpers::segments_file(&format!("segments:\n{beta}{gamma}"));
-            let file = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
-            let files = [(
-                FileId::new("audiences", "beta.yaml", body.as_bytes()),
-                Arc::clone(&file),
-            )];
-            rig.setup
-                .build(&file.segments)
-                .checked_by_object(&rig.setup, &files)
-        };
-        let beta = format!("  - {{name: beta, connection: c, mode: {mode}");
-        let first = load(format!("{beta}}}\n"));
-        assert_eq!(first.refresh().await, 0, "{name}");
-        let second = load(later.map_or_else(String::new, |key| format!("{beta}, key: {key}}}\n")));
-        assert_eq!(second.refresh().await, 0, "{name}");
-        if later.is_some() {
-            assert_eq!(ask(&second, "cyd").await, Member, "{name}: the new key");
-            assert_eq!(ask(&second, "bob").await, NotMember, "{name}: the new key");
-        }
-        // neither id was asked before: no cached answer stands in for the key
-        assert_eq!(ask(&first, "bob").await, Member, "{name}: the own key");
-        assert_eq!(ask(&first, "cyd").await, NotMember, "{name}: the own key");
+    let rig = Rig::new();
+    rig.store.put_set(BETA, &["alice", "bob"]);
+    rig.store.put_set("other", &["cyd"]);
+    let load = |beta: String| {
+        let body = semaffore_testhelpers::segments_file(&format!("segments:\n{beta}{gamma}"));
+        let file = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+        let files = [(
+            FileId::new("audiences", "beta.yaml", body.as_bytes()),
+            Arc::clone(&file),
+        )];
+        rig.setup
+            .build(&file.segments)
+            .checked_by_object(&rig.setup, &files)
+    };
+    let beta = format!("  - {{name: beta, connection: c, mode: {mode}");
+    let first = load(format!("{beta}}}\n"));
+    assert_eq!(first.refresh().await, 0);
+    let second = load(later.map_or_else(String::new, |key| format!("{beta}, key: {key}}}\n")));
+    assert_eq!(second.refresh().await, 0);
+    if later.is_some() {
+        assert_eq!(ask(&second, "cyd").await, Member, "the new key");
+        assert_eq!(ask(&second, "bob").await, NotMember, "the new key");
     }
+    // neither id was asked before: no cached answer stands in for the key
+    assert_eq!(ask(&first, "bob").await, Member, "the own key");
+    assert_eq!(ask(&first, "cyd").await, NotMember, "the own key");
 }

@@ -1,7 +1,7 @@
 //! The start check through the real wiring (`app::run_with`, `from_bootstrap`) against a Valkey whose user may not run
 //! `MULTI`. Feature `emulator`; the container is started by the test, bounded by `PING` loops, and removed on drop.
-//! Semaphore `connectcheck` and `segBinding.probe`: a connection that writes `startup` is checked by its dial and the
-//! commands are checked after the start; with no `startup` the check is the first of those, and only reports.
+//! Semaphore `connectcheck` and `segBinding.probe`: a `startup: wait` connection is checked by its dial and the
+//! commands are checked after the start; else (`skip`, written or not) the check asks for them too, and only reports.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
@@ -165,16 +165,15 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         told = told => assert!(told, "{}: {}", case.name, new()),
     }
     let text = new();
-    assert!(
-        text.contains("connection check passed"),
-        "{}: {text}",
-        case.name
-    );
-    assert!(
-        !text.contains("connection check failed"),
-        "{}: {text}",
-        case.name
-    );
+    // `startup: wait` ends its check with the dial; a written `skip` is the same as no setting, so its check asks for
+    // the commands too and reports the refusal
+    let (told, not_told) = if case.startup.ends_with("skip") {
+        ("connection check failed", "connection check passed")
+    } else {
+        ("connection check passed", "connection check failed")
+    };
+    assert!(text.contains(told), "{}: {text}", case.name);
+    assert!(!text.contains(not_told), "{}: {text}", case.name);
     assert!(!text.contains(password), "{}", case.name);
     let Some(want) = case.want else {
         return;
@@ -189,8 +188,8 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     assert!(line.contains(want), "{}: {line}", case.name);
 }
 
-/// Semaphore ends the check of a connection that writes `startup` with the dial, usually before any flag set is bound,
-/// so a refused command does not stop the start; the check of each flag set after the start tells it, once.
+/// Semaphore ends the check of a connection that writes `startup: wait` with the dial, usually before any flag set is
+/// bound, so a refused command does not stop the start; the check of each flag set after the start tells it, once.
 #[test]
 fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once() {
     let case = |name, rules, startup, atomic, want| Refused {

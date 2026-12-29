@@ -77,6 +77,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// While it holds `false` no command is answered: the handshake of a dial does not end.
+    gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -360,6 +362,9 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             let name = words
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
+            if let Some(mut gate) = script.gate.clone() {
+                drop(gate.wait_for(|open| *open).await);
+            }
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
@@ -2064,10 +2069,62 @@ async fn a_connection_is_dialled_when_something_uses_it(
     let other = Fake::start().await;
     connected(store(other.port, "").await).await;
     let dialled = || fake.accepted.load(Ordering::SeqCst) > 0;
+    // the dial made at once is waited for; with none the other connection shows that there was time for one
+    if at_once {
+        assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
+    }
     assert_eq!(dialled(), at_once);
     let used = Awaited::used(client.as_ref()).now_or_never().is_some();
     client.declare(&semaffore_core::ProbePlan::of(&[]));
     assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
     let now = Awaited::used(client.as_ref()).now_or_never().is_some();
     assert_eq!((used, now), (at_once, true));
+}
+
+/// The first reads of a connection that nothing used before are what dial it. They wait for that dial within their
+/// own bound, not within the one short wait of the requests, and they share it.
+#[tokio::test]
+async fn the_first_reads_wait_for_the_dial_that_they_start() {
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1ms, timeouts: {connect: 1m, io: 1m}";
+    let script = || Script {
+        get: Some("$1\r\n7\r\n".to_owned()),
+        raw: Some(("SCARD", b":3\r\n".to_vec())),
+        ..Script::default()
+    };
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let fake = Fake::start().await;
+    fake.set(Script {
+        gate: Some(gate),
+        ..script()
+    });
+    let client = store_at_with(&[fake.port], timeouts, "", &options).await;
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    // polled in this order: both reads begin, then a request gives up after its whole wait, then the dial may end
+    let (version, size, ()) = tokio::join!(
+        Store::version(client.as_ref(), "v"),
+        Store::size(client.as_ref(), "s"),
+        async {
+            assert!(client.round_trip(&commands).await.is_err());
+            open.send_replace(true);
+        }
+    );
+    assert_eq!(
+        (version.map(|v| v.is_some()), size),
+        (Ok(true), Ok(Some(3)))
+    );
+    // as many connections as one reader makes: the two shared the dial
+    let single = Fake::start().await;
+    single.set(script());
+    let other = store_at_with(&[single.port], timeouts, "", &options).await;
+    assert_eq!(Store::size(other.as_ref(), "s").await, Ok(Some(3)));
+    assert_eq!(
+        fake.accepted.load(Ordering::SeqCst),
+        single.accepted.load(Ordering::SeqCst)
+    );
 }

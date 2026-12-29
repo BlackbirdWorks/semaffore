@@ -420,3 +420,35 @@ async fn a_connection_no_segment_uses_is_asked_nothing(
         log.text()
     );
 }
+
+/// The bound of a check beside the start is its own, from the first use on: a connection first used just before the
+/// bound of the wait for a use has ended is not reported as timed out for the time it was not used.
+#[tokio::test(start_paused = true)]
+async fn a_check_has_its_whole_bound_from_the_first_use() {
+    struct Late(Scripted);
+    impl Awaited for Late {
+        fn check(&self) -> BoxFuture<'_, Check> {
+            self.0.check()
+        }
+        fn used(&self) -> BoxFuture<'_, ()> {
+            Box::pin(tokio::time::advance(CHECK_BOUND))
+        }
+        fn target(&self) -> semaffore_core::Target {
+            self.0.target()
+        }
+    }
+    let store = Late(Scripted::new(vec![Check::Passed]));
+    let timer = semaffore_testhelpers::ManualWaiter::new();
+    let log = capture_logs();
+    let (_stopper, stop) = watch::channel(false);
+    check_one("v", &store, CHECK_BOUND, &timer, stop).await;
+    assert_eq!(
+        (
+            timer.delays().last(),
+            log.lines_with("connection check passed")
+        ),
+        (Some(&CHECK_BOUND), 1),
+        "{}",
+        log.text()
+    );
+}

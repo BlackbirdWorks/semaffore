@@ -188,7 +188,7 @@ impl ValkeyStore {
         via: Via<'_>,
         probes: usize,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        self.phases.ready().await?;
+        self.phases.ready(self.io_timeout).await?;
         let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
             timer,
             started: timer.now(),
@@ -296,7 +296,7 @@ impl ValkeyStore {
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         // until the first dial is over the client may stand in for the cluster it turns out to be
         if !self.reads_primary() {
-            self.phases.ready().await?;
+            self.phases.ready(self.io_timeout).await?;
         }
         let routed =
             !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
@@ -818,7 +818,7 @@ impl ValkeyStore {
     /// named node, with `ASKING` in front of each page; with no client of that node the cluster client scans.
     async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
         self.phases
-            .ready()
+            .ready(self.io_timeout)
             .await
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();

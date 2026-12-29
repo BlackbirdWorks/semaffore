@@ -1215,7 +1215,8 @@ pub async fn run_check(
     };
     let verdict = if used {
         tokio::select! {
-            verdict = run_bounded(store, bound.saturating_sub(began.elapsed()), false, waiter) => verdict,
+            // its whole bound from here: the time nothing used the connection is not the store's
+            verdict = run_bounded(store, bound, false, waiter) => verdict,
             _ = stop.changed() => return,
         }
     } else if used_elsewhere {

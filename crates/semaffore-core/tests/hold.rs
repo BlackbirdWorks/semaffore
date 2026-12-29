@@ -371,3 +371,16 @@ async fn a_read_of_a_held_set_that_never_ends_fails_at_the_refresh_bound() {
         (Ok(1), Duration::from_secs(60), Member)
     );
 }
+
+/// The count and the scan of a held set share the one minute: 50 s each is past it. The clock is paused.
+#[tokio::test(start_paused = true)]
+async fn the_count_and_the_scan_of_a_held_set_share_the_refresh_bound() {
+    let store = store_of(&["alice"]);
+    let (segments, _clock) = segments_on(DEFAULT, &store);
+    store.lag(Duration::from_secs(50));
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        (refresh_held(&segments, None).await, started.elapsed()),
+        (1, Duration::from_secs(60))
+    );
+}

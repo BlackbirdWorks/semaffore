@@ -7851,6 +7851,27 @@ async fn the_wait_after_the_first_good_pass_is_shortened_by_the_start_phase() {
     rig.stopped().await;
 }
 
+/// semaphore `poller.pause`: the start phase is for the wait after the very first pass. A first pass that failed uses
+/// it up, so no later wait is shortened.
+#[tokio::test]
+async fn a_failed_first_pass_leaves_no_start_phase() {
+    let a = Double::new(SET, ONE);
+    a.fail.store(true, Ordering::SeqCst);
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.passes(1).await;
+    a.fail.store(false, Ordering::SeqCst);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    rig.schedule.tick();
+    rig.passes(3).await;
+
+    let mut spread = Spread::new(7).fork();
+    let _failed = spread.next_unit();
+    let good = PollSettings::default().delay(0, spread.next_unit());
+    assert_eq!(rig.schedule.delays().get(1), Some(&good));
+    rig.stopped().await;
+}
+
 /// The `slowObjects` of `/info`, `null` while no object is remembered as slow.
 fn slow_objects_of_info(rig: &Rig) -> serde_json::Value {
     let served = rig.registry.load();
@@ -7942,6 +7963,45 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     rig.passes(passes.saturating_add(1)).await;
     assert_eq!(rig.flags_of_x(), Some(2), "without a tick of the schedule");
     assert_eq!(slow_of_info(&rig), serde_json::json!([null, []]));
+    assert_eq!(slow_objects_of_info(&rig), serde_json::Value::Null);
+    rig.stopped().await;
+}
+
+/// semaphore `Stats.SlowObjects`: a read that the start gave up and that then ends in a failure is no longer counted
+/// once the object is read again.
+#[tokio::test]
+async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
+    let a = Double::new(SET, ONE);
+    a.put("g.yaml", ONE);
+    a.put(
+        "sets/y.yaml",
+        "name: y\npublic: false\napiKeys: [ky]\nflags:\n  - key: g.yaml\n",
+    );
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_timed(&a, &reads);
+    rig.status.bootstrapped();
+    a.parked().await;
+    // another flag file has answered, so the start need not wait for this one once it is past its bound
+    let others = wait_until(Duration::from_millis(1), async || {
+        answered_under(&a, "g.yaml") == 1 && !reads.delays().is_empty()
+    });
+    assert!(others.await, "the other flag file answers");
+    run_until_idle().await;
+    reads.tick();
+    rig.passes(1).await;
+    assert_eq!(slow_objects_of_info(&rig), serde_json::json!(1));
+    // the left read ends in a failure, and the object is asked for again
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("broken"));
+    a.slow_gate.add_permits(1);
+    rig.tick_until("the late read and the next one fail", || {
+        a.failed_reads.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    rig.tick_until("the file is read", || rig.flags_of_x() == Some(1))
+        .await;
     assert_eq!(slow_objects_of_info(&rig), serde_json::Value::Null);
     rig.stopped().await;
 }

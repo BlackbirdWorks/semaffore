@@ -286,8 +286,18 @@ impl Segments {
         Ok(())
     }
 
-    /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
+    /// [`Self::count_and_read`] within the one bound of a read of a whole set.
     pub(super) async fn read_whole(
+        &self,
+        seg: &LookupSegment,
+    ) -> Result<Option<HashSet<String>>, StoreError> {
+        tokio::time::timeout(WHOLE_READ_TIMEOUT, self.count_and_read(seg))
+            .await
+            .unwrap_or(Err(StoreError::Timeout))
+    }
+
+    /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
+    async fn count_and_read(
         &self,
         seg: &LookupSegment,
     ) -> Result<Option<HashSet<String>>, StoreError> {
@@ -304,7 +314,7 @@ impl Segments {
         if size == 0 {
             return Ok(empty());
         }
-        let Some(mut set) = members_within(store.as_ref(), &seg.spec.key).await? else {
+        let Some(mut set) = store.members(&seg.spec.key).await? else {
             return Ok(empty());
         };
         set.retain(|id| id.len() <= self.max_id);

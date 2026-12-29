@@ -141,10 +141,15 @@ impl Phases {
             .is_ok_and(|res| res.is_ok())
     }
 
-    /// The rule of a request: `Ok` when the connection is made. While the first dial runs the request waits for it, one
-    /// lookup timeout at most; a request that finds the wait spent, or the first dial failed, is refused at once.
-    pub(super) async fn ready(&self) -> Result<(), GlideError> {
-        self.ready_from(Instant::now()).await
+    /// The rule of a read or a write beside the requests: it waits for the first dial, at most `limit` (its own
+    /// bound), and leaves the one wait of the requests unspent. A connection that nothing used before is dialled by
+    /// this very call, so it must not fail only because the dial has not ended.
+    pub(super) async fn ready(&self, limit: Duration) -> Result<(), GlideError> {
+        if self.settled(limit).await == Phase::Up {
+            Ok(())
+        } else {
+            Err(self.why())
+        }
     }
 
     /// Would a request made at `now` be refused with no wait: the first dial failed, or the one wait for it is spent?
@@ -159,8 +164,10 @@ impl Phases {
         }
     }
 
-    /// [`Self::ready`] of a request that began at `now`: the one wait counts from there, so it is not later than the
-    /// deadline the request has from the same instant.
+    /// The rule of a request that began at `now`: `Ok` when the connection is made. While the first dial runs the
+    /// request waits for it, one lookup timeout at most, counted from `now` so it is not later than the deadline the
+    /// request has from the same instant; a request that finds the wait spent, or the first dial failed, is refused at
+    /// once.
     pub(super) async fn ready_from(&self, now: Instant) -> Result<(), GlideError> {
         self.need();
         let phase = match self.now() {

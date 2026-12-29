@@ -655,12 +655,14 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
 - One read of a whole segment set has one minute, however many pages it takes.
 - A Valkey connection is dialled once something uses it, or at once with `startup: wait`. One that only an exporter
-  uses has no segments check.
+  uses has no segments check. `startup: skip` written is the same as no setting: the check asks for the commands too.
 
 Deliberate differences from semaphore `main`:
 
 - A snapshot scan that no command names the server of (`CLIENT ID` and `INFO` both refused, one server or a node
   client) is not published; semaphore scans on one dedicated connection and needs neither.
+- A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
+  waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
 - A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read.
 - An exporter's connection has no start check line of its own, and `readConnection` is ignored.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
