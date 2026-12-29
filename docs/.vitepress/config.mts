@@ -200,6 +200,7 @@ export default withMermaid({
           { text: 'Security', link: '/relay-proxy/security' },
           { text: 'Run, reload and stop', link: '/relay-proxy/run-reload-stop' },
           { text: 'Probes, logs and telemetry', link: '/relay-proxy/probes-and-observability' },
+          { text: 'Metrics', link: '/relay-proxy/metrics' },
           { text: 'Deploy on Kubernetes', link: '/relay-proxy/deployment' },
           { text: 'Troubleshooting', link: '/relay-proxy/troubleshooting' },
         ],
