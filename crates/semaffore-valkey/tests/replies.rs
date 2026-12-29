@@ -4,6 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
+use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
@@ -92,6 +93,8 @@ fn next_of(queue: &Queue) -> Option<String> {
 struct Fake {
     port: u16,
     script: Shared,
+    /// The connections made to the fake.
+    accepted: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -112,12 +115,20 @@ impl Fake {
         let port = listener.local_addr().unwrap().port();
         let script = Shared::default();
         let shared = Arc::clone(&script);
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(serve(socket, Arc::clone(&shared), cluster.then_some(port)));
             }
         });
-        Self { port, script, task }
+        Self {
+            port,
+            script,
+            accepted,
+            task,
+        }
     }
 
     fn set(&self, script: Script) {
@@ -2030,4 +2041,33 @@ async fn a_panic_while_a_client_is_made_again_is_logged(#[case] cluster: bool) {
         }
     }
     assert!(logged > 0, "{}", log.text());
+}
+
+/// Only `startup: wait` dials at once (semaphore pull request 875): any other connection is dialled when something
+/// first uses it, so one that nothing uses is never dialled.
+#[rstest]
+#[case::no_startup("", false)]
+#[case::startup_skip(", startup: skip", false)]
+#[case::startup_wait(", startup: wait", true)]
+#[tokio::test]
+async fn a_connection_is_dialled_when_something_uses_it(
+    #[case] startup: &str,
+    #[case] at_once: bool,
+) {
+    let fake = Fake::start().await;
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], TIMEOUTS, startup, &options).await;
+    // another connection of this process is made meanwhile: a dial of `client` would have been made by then
+    let other = Fake::start().await;
+    connected(store(other.port, "").await).await;
+    let dialled = || fake.accepted.load(Ordering::SeqCst) > 0;
+    assert_eq!(dialled(), at_once);
+    let used = Awaited::used(client.as_ref()).now_or_never().is_some();
+    client.declare(&semaffore_core::ProbePlan::of(&[]));
+    assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
+    let now = Awaited::used(client.as_ref()).now_or_never().is_some();
+    assert_eq!((used, now), (at_once, true));
 }

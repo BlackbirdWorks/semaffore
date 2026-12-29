@@ -421,7 +421,11 @@ async fn a_snapshot_read_that_never_ends_fails_at_the_refresh_bound() {
     let pass = watch_pass(&segments, "v", semaffore_core::Due::ALL, None);
     let unread = tokio::time::timeout(Duration::from_secs(600), pass).await;
     assert_eq!(
-        (unread, started.elapsed(), ask(&segments, "snap", "alice").await),
+        (
+            unread,
+            started.elapsed(),
+            ask(&segments, "snap", "alice").await
+        ),
         (Ok(1), Duration::from_secs(60), Member)
     );
 }

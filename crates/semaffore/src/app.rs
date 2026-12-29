@@ -410,7 +410,7 @@ async fn run_logged(
         stopped,
         failed_tx,
     );
-    let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
+    let mut checkers = spawn_checkers(parts.checks, &parts.exporter_connections, &stop, &tally);
     checkers.extend(streams.into_iter().chain([checks_end]));
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
     let flushers = start_flushers(parts.flushers, &stop);

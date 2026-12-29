@@ -28,6 +28,7 @@ impl ValkeyStore {
 
     /// Wait until the server answers, for at most `limit`.
     pub async fn wait_up(&self, limit: Duration) -> bool {
+        self.phases.need();
         let wait = async {
             while !self.ping().await {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -341,6 +342,10 @@ impl semaffore_core::Awaited for ValkeyStore {
                 self.probe().await
             }
         })
+    }
+
+    fn used(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.phases.needed())
     }
 
     fn target(&self) -> semaffore_core::Target {

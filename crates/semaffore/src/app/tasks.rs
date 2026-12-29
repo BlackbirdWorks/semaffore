@@ -8,6 +8,7 @@ use semaffore_core::{
     run_holder_traced, run_meta_watch,
 };
 use semaffore_http::AppState;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -159,6 +160,7 @@ fn spawn_meta_watchers(
 /// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
 pub(super) fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
+    exporters: &BTreeSet<String>,
     stop: &watch::Sender<bool>,
     tally: &Arc<CheckTally>,
 ) -> Vec<JoinHandle<()>> {
@@ -167,6 +169,7 @@ pub(super) fn spawn_checkers(
         .map(|(name, store)| {
             let stopped = stop.subscribe();
             let tally = Arc::clone(tally);
+            let used_elsewhere = exporters.contains(&name);
             // the bound of a check that does not wait: the dial bound of the connection and the default bound
             // (`storecheck.go`: `Bound: conn.dialBound + connectcheck.DefaultBound`)
             let bound = store.target().dial_bound.saturating_add(CHECK_BOUND);
@@ -175,6 +178,7 @@ pub(super) fn spawn_checkers(
                     name: &name,
                     store: store.as_ref(),
                     bound,
+                    used_elsewhere,
                 };
                 run_check(checked, &TimerWaiter, stopped, &tally).await;
             })

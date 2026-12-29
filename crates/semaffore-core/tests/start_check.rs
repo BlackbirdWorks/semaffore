@@ -96,7 +96,12 @@ async fn check_one(
     waiter: &dyn Waiter,
     stop: watch::Receiver<bool>,
 ) {
-    let checked = Checked { name, store, bound };
+    let checked = Checked {
+        name,
+        store,
+        bound,
+        used_elsewhere: false,
+    };
     run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
@@ -368,4 +373,50 @@ async fn a_check_that_panics_is_told_and_tried_again() {
     );
     assert_eq!(log.lines_with("a background task panicked; it goes on"), 1);
     assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY);
+}
+
+/// A connection that no segment uses (semaphore `ErrNotUsed`): it is asked nothing. At the bound it counts as skipped,
+/// or, when an exporter uses it, it is not counted and has no line of its own.
+#[rstest::rstest]
+#[case::nothing_uses_it(false, "passed=1 failed=0 skipped=1")]
+#[case::only_an_exporter_uses_it(true, "passed=1 failed=0 skipped=0")]
+#[tokio::test(start_paused = true)]
+async fn a_connection_no_segment_uses_is_asked_nothing(
+    #[case] used_elsewhere: bool,
+    #[case] counts: &str,
+) {
+    struct Unused(Scripted);
+    impl Awaited for Unused {
+        fn check(&self) -> BoxFuture<'_, Check> {
+            self.0.check()
+        }
+        fn used(&self) -> BoxFuture<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn target(&self) -> semaffore_core::Target {
+            self.0.target()
+        }
+    }
+    let log = capture_logs();
+    let store = Unused(Scripted::new(vec![AUTH]));
+    let tally = CheckTally::new(2);
+    tally.record(semaffore_core::CheckOutcome::Passed);
+    let (_stopper, stop) = watch::channel(false);
+    let checked = Checked {
+        name: "v",
+        store: &store,
+        bound: CHECK_BOUND,
+        used_elsewhere,
+    };
+    run_check(checked, &semaffore_core::TimerWaiter, stop, &tally).await;
+    assert_eq!(
+        (
+            store.0.tries(),
+            log.lines_with(counts),
+            log.lines_with("connection check failed")
+        ),
+        (0, 1, 0),
+        "{}",
+        log.text()
+    );
 }

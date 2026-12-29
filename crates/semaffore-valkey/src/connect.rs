@@ -97,6 +97,9 @@ pub struct GlideOptions {
     pub retry_waiter: Option<RetryWaiter>,
     /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
     pub dial_tracer: Option<DialTracer>,
+    /// Dial a connection only once something uses it, unless it writes `startup: wait` (semaphore dials no connection
+    /// that nothing uses). The relay sets it; without it the connection is dialled at once.
+    pub dial_when_used: bool,
 }
 
 impl GlideOptions {
@@ -523,6 +526,10 @@ impl ValkeyStore {
             node_remakes: std::sync::atomic::AtomicUsize::new(0),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
+        let waited = conn.startup == Some(semaffore_config::Startup::Wait);
+        if waited || !options.dial_when_used {
+            phases.need();
+        }
         // with several seeds the client tries each of them: a look at the first address alone would call a live
         // store down
         let probe = if dialing.addresses.len() == 1 {
@@ -570,7 +577,7 @@ impl ValkeyStore {
             }),
             dial,
             plan: arc_swap::ArcSwapOption::empty(),
-            eager: conn.startup.is_some(),
+            eager: waited,
             meta_denied: AtomicBool::new(false),
             hold_warned: AtomicBool::new(false),
             retry: Owned::default(),

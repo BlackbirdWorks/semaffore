@@ -1187,6 +1187,7 @@ impl Store for ValkeyStore {
 
     fn declare(&self, plan: &semaffore_core::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
+        self.phases.need();
     }
 
     fn checks_after_start(&self) -> bool {

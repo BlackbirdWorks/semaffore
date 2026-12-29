@@ -148,7 +148,9 @@ pub enum StoreError {
     CursorLoop,
     /// Neither the connection id nor the run id of the server that answered a page of a scan is known, so the pages may
     /// be of two servers.
-    #[error("the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO")]
+    #[error(
+        "the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO"
+    )]
     Unproven,
 }
 

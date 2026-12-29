@@ -42,6 +42,8 @@ pub(super) enum Phase {
 )]
 pub(super) struct Phases {
     tx: watch::Sender<Phase>,
+    /// Set once something uses the connection, or it writes `startup: wait`: no dial is made before.
+    needed: watch::Sender<bool>,
     /// When the first request began to wait: the one wait of semaphore (`gaveUp`) is spent at `began + wait`, whatever
     /// deadline of its own cut a request short before.
     began: OnceLock<Instant>,
@@ -57,11 +59,26 @@ impl Phases {
     pub(super) fn new(wait: Duration) -> Self {
         Self {
             tx: watch::Sender::new(Phase::Dialing),
+            needed: watch::Sender::new(false),
             began: OnceLock::new(),
             wait,
             last: arc_swap::ArcSwapOption::empty(),
             class: arc_swap::ArcSwapOption::empty(),
         }
+    }
+
+    /// Something uses the connection: it is dialled from now on.
+    pub(super) fn need(&self) {
+        self.needed
+            .send_if_modified(|needed| !std::mem::replace(needed, true));
+    }
+
+    /// Resolves once something uses the connection.
+    pub(super) async fn needed(&self) {
+        // the sender is in `self`, so the wait cannot end with an error
+        let mut needed = self.needed.subscribe();
+        let used = needed.wait_for(|needed| *needed).await;
+        drop(used);
     }
 
     /// Why the connection is not made: the error of the last dial, a timeout when none ended.
@@ -106,6 +123,7 @@ impl Phases {
 
     /// Waits for the first dial to end, at most `limit`; the phase it is in then.
     pub(super) async fn settled(&self, limit: Duration) -> Phase {
+        self.need();
         let mut rx = self.tx.subscribe();
         match tokio::time::timeout(limit, rx.wait_for(|p| *p != Phase::Dialing)).await {
             Ok(Ok(phase)) => *phase,
@@ -116,6 +134,7 @@ impl Phases {
     /// Waits until the connection reaches [`Phase::Up`], for at most `limit`.
     #[cfg(feature = "emulator")]
     pub(super) async fn wait_up(&self, limit: Duration) -> bool {
+        self.need();
         let mut rx = self.tx.subscribe();
         tokio::time::timeout(limit, rx.wait_for(|p| *p == Phase::Up))
             .await
@@ -143,6 +162,7 @@ impl Phases {
     /// [`Self::ready`] of a request that began at `now`: the one wait counts from there, so it is not later than the
     /// deadline the request has from the same instant.
     pub(super) async fn ready_from(&self, now: Instant) -> Result<(), GlideError> {
+        self.need();
         let phase = match self.now() {
             Phase::Dialing => {
                 let spent = self.began.get_or_init(|| now).elapsed();
@@ -357,6 +377,7 @@ impl Dial {
     /// A panic in a try is logged and counts as a failed dial; the task goes on (semaphore: `panicguard.Call` in
     /// `connect`, the loop dials again on the next tick).
     async fn run(self) {
+        self.phases.needed().await;
         loop {
             match Box::pin(AssertUnwindSafe(self.step()).catch_unwind()).await {
                 Ok(true) => return,

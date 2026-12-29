@@ -1,6 +1,6 @@
 //! From the bootstrap file to the parts of a running relay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -129,6 +129,8 @@ pub struct Parts {
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
     pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The connections that an exporter writes to.
+    pub exporter_connections: BTreeSet<String>,
     /// The stores of the `startup: skip` connections: each is checked once the relay runs and only reported.
     pub checks: Vec<(String, Arc<dyn Awaited>)>,
     /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
@@ -570,6 +572,11 @@ pub async fn from_bootstrap(
         segment_setup: segment_setup(bootstrap, stores, prefixes),
         waits: gates.waits,
         checks: gates.checks,
+        exporter_connections: bootstrap
+            .exporters
+            .values()
+            .filter_map(|exporter| exporter.connection.clone())
+            .collect(),
         read_only,
         flushers: usage.map_or_else(Vec::new, |(_, flushers)| flushers),
         admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
@@ -1122,6 +1129,7 @@ fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions)
     let options = GlideOptions {
         dial_tracer,
         pass_trace: pass_trace.clone(),
+        dial_when_used: true,
         ..GlideOptions::default()
     };
     (pass_trace, options)

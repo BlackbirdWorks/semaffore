@@ -287,6 +287,11 @@ pub trait Awaited: Send + Sync {
     /// One try of the check: the store is asked once, bounded by its own timeouts.
     fn check(&self) -> BoxFuture<'_, Check>;
 
+    /// Resolves once something uses the connection: a check beside the start asks it nothing before.
+    fn used(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// What the connection is, for the text of a failed start (`connectcheck.Target`).
     fn target(&self) -> Target;
 
@@ -1057,7 +1062,8 @@ pub enum CheckOutcome {
 #[derive(Debug)]
 pub struct CheckTally {
     total: u32,
-    counts: std::sync::Mutex<(u32, u32, u32)>,
+    /// Passed, failed, skipped, and those that are not counted.
+    counts: std::sync::Mutex<(u32, u32, u32, u32)>,
 }
 
 impl CheckTally {
@@ -1066,25 +1072,39 @@ impl CheckTally {
     pub const fn new(total: u32) -> Self {
         Self {
             total,
-            counts: std::sync::Mutex::new((0, 0, 0)),
+            counts: std::sync::Mutex::new((0, 0, 0, 0)),
         }
     }
 
     /// Record one connection; the last one logs `connections checked`.
     pub fn record(&self, outcome: CheckOutcome) {
-        let (passed, failed, skipped) = {
+        self.count(Some(outcome));
+    }
+
+    /// One of the connections has no check to count.
+    pub fn leave_out(&self) {
+        self.count(None);
+    }
+
+    fn count(&self, outcome: Option<CheckOutcome>) {
+        let (passed, failed, skipped, left_out) = {
             let mut counts = self
                 .counts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
-                CheckOutcome::Passed => counts.0 = counts.0.saturating_add(1),
-                CheckOutcome::Failed => counts.1 = counts.1.saturating_add(1),
-                CheckOutcome::Skipped => counts.2 = counts.2.saturating_add(1),
+                Some(CheckOutcome::Passed) => counts.0 = counts.0.saturating_add(1),
+                Some(CheckOutcome::Failed) => counts.1 = counts.1.saturating_add(1),
+                Some(CheckOutcome::Skipped) => counts.2 = counts.2.saturating_add(1),
+                None => counts.3 = counts.3.saturating_add(1),
             }
             *counts
         };
-        if passed.saturating_add(failed).saturating_add(skipped) == self.total {
+        let done = passed
+            .saturating_add(failed)
+            .saturating_add(skipped)
+            .saturating_add(left_out);
+        if done == self.total && left_out < self.total {
             tracing::info!(passed, failed, skipped, "connections checked");
         }
     }
@@ -1147,6 +1167,7 @@ fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
 /// let checked = Checked {
+///     used_elsewhere: false,
 ///     name: "segments",
 ///     store: &Up,
 ///     bound: Duration::from_secs(5),
@@ -1162,6 +1183,8 @@ pub struct Checked<'a> {
     pub store: &'a dyn Awaited,
     /// The bound of the check.
     pub bound: Duration,
+    /// Something else than segments uses it (an exporter): with no segment on it there is no line and no count.
+    pub used_elsewhere: bool,
 }
 
 /// The check of a `startup: skip` connection: it never holds the start, it only reports.
@@ -1176,11 +1199,35 @@ pub async fn run_check(
     mut stop: watch::Receiver<bool>,
     tally: &CheckTally,
 ) {
-    let Checked { name, store, bound } = checked;
+    let Checked {
+        name,
+        store,
+        bound,
+        used_elsewhere,
+    } = checked;
     let began = tokio::time::Instant::now();
-    let verdict = tokio::select! {
-        verdict = run_bounded(store, bound, false, waiter) => verdict,
+    // nothing is asked of a connection before something uses it
+    let used = tokio::select! {
+        biased;
+        () = store.used() => true,
+        () = waiter.wait(bound) => false,
         _ = stop.changed() => return,
+    };
+    let verdict = if used {
+        tokio::select! {
+            verdict = run_bounded(store, bound.saturating_sub(began.elapsed()), false, waiter) => verdict,
+            _ = stop.changed() => return,
+        }
+    } else if used_elsewhere {
+        tracing::debug!(connection = %name, "no segment uses the connection: no segments check");
+        tally.leave_out();
+        return;
+    } else {
+        Verdict {
+            check: Check::Passed,
+            attempts: 1,
+            skipped: true,
+        }
     };
     tally.record(log_verdict(
         name,

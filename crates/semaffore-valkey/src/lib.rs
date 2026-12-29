@@ -202,7 +202,7 @@ pub struct ValkeyStore {
     dial: Option<Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: ArcSwapOption<semaffore_core::ProbePlan>,
-    /// The connection writes `startup`: its start check ends with the dial.
+    /// The connection writes `startup: wait`: it is dialled at once, and its start check ends with the dial.
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
