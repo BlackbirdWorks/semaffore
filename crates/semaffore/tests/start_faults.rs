@@ -475,14 +475,14 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
     assert_eq!((relay.ready(), relay.served()), (true, 0));
     tokio::time::sleep(Duration::from_secs(400)).await;
     let asked = locked(&store.named).clone();
-    // the retries are at most 7.5 s apart: the first longer gap is the wait of the schedule
+    // a retry is at most half of the start apart: the first longer gap is the wait of the schedule
     let wait = asked
         .windows(2)
         .filter_map(|pair| match pair {
             [first, second] => Some(second.duration_since(*first)),
             _ => None,
         })
-        .find(|gap| *gap > Duration::from_secs(10));
+        .find(|gap| *gap > Duration::from_secs(30));
     assert!(
         wait.is_some_and(|wait| {
             (Duration::from_secs(60)..=Duration::from_secs(120)).contains(&wait)
@@ -492,8 +492,8 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
     assert_eq!(relay.served(), 1);
 }
 
-/// With `jitter: 0` the retries of the start are exact too (semaphore `startWait`): 1 s doubling, up to an eighth of
-/// `startTimeout`.
+/// With `jitter: 0` the retries of the start are exact too (semaphore `startWait`): 1 s doubling, up to 30 s
+/// and at most half of what is left of `startTimeout`.
 #[tokio::test(start_paused = true)]
 async fn with_no_jitter_the_retries_of_the_start_are_exact() {
     let store = Store::with_sets(1);
@@ -509,7 +509,7 @@ async fn with_no_jitter_the_retries_of_the_start_are_exact() {
     let source = Arc::<Store>::clone(&store);
     let limits = (None, 1 << 30, settings);
     let _relay = Relay::start_with(source, START, (places, None), limits);
-    tokio::time::sleep(Duration::from_secs(30)).await;
+    tokio::time::sleep(Duration::from_secs(55)).await;
     let gaps: Vec<u128> = store
         .listed()
         .windows(2)
@@ -518,7 +518,15 @@ async fn with_no_jitter_the_retries_of_the_start_are_exact() {
             _ => None,
         })
         .collect();
-    assert_eq!(gaps, [1000, 2000, 4000, 7500, 7500, 7500]);
+    // the timer counts whole milliseconds, so half of what is left may be off by one or two
+    let want = [1000, 2000, 4000, 8000, 16_000, 14_500, 7250];
+    assert_eq!(gaps.len(), want.len(), "{gaps:?}");
+    assert!(
+        gaps.iter()
+            .zip(want)
+            .all(|(gap, want)| gap.abs_diff(want) <= 5),
+        "{gaps:?}"
+    );
 }
 
 fn entry(key: &str) -> Entry {

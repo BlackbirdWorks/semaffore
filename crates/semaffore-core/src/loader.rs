@@ -35,7 +35,7 @@ mod set_file;
 
 /// The first wait of the start retry, and its cap.
 const START_RETRY_FIRST: Duration = Duration::from_secs(1);
-const START_RETRY_CAP: Duration = Duration::from_secs(10);
+const START_RETRY_CAP: Duration = Duration::from_secs(30);
 mod problems;
 mod providers;
 mod publish;
@@ -1146,15 +1146,20 @@ impl Loader {
         self.start_timeout.is_some() && unread && !self.status.start_deadline_passed()
     }
 
-    /// The longest wait before the pass after `passes` of them while the start waits: it doubles from one second up to
-    /// an eighth of `startTimeout` (10 s at most), so that several attempts fit before the start ends. `None` after
-    /// the first read, and once `startTimeout` has elapsed: the schedule is then the only wait.
-    pub(crate) fn start_retry(&self, passes: u32, unit: f64) -> Option<Duration> {
+    /// The longest wait before the pass after `passes` of them while the start waits, `spent` of it gone (semaphore
+    /// `startWait`): it doubles from one second up to 30 s and is at most half of what is left of `startTimeout`, so
+    /// that a try remains before the start ends, but not under one second. `None` after the first read, and once
+    /// `startTimeout` has elapsed: the schedule is then the only wait.
+    pub(crate) fn start_retry(&self, passes: u32, unit: f64, spent: Duration) -> Option<Duration> {
         // `startTimeout` alone ends the retry: a connection that is waited for holds the start deadline back, and the
         // passes until then are still those of the start
         let waits = self.start_waits() && !self.status.start_timeout_elapsed();
         let timeout = self.start_timeout.filter(|_| waits)?;
-        let cap = timeout.checked_div(8)?.min(START_RETRY_CAP);
+        let left = timeout.checked_sub(spent).filter(|left| !left.is_zero())?;
+        let cap = left
+            .checked_div(2)?
+            .max(START_RETRY_FIRST)
+            .min(START_RETRY_CAP);
         let doubled = START_RETRY_FIRST.saturating_mul(1 << passes.saturating_sub(1).min(16));
         Some(
             doubled

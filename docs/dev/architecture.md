@@ -552,10 +552,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   relay has no such limit, and at 1 GiB of answers not yet taken it only reads no further ahead of the pass.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
-- A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to an eighth of
-  `startTimeout` (10 s at most), each with jitter. semaphore v1.16.0 waits twice the polling interval or more, so with the
-  defaults one failed first read ends its process (semaphore issue 859; semaphore `main` now tries again too, doubling
-  from 1 s to 30 s and at most half of the time left). These tries do not lengthen the wait after the
+- A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to 30 s and at most
+  half of what is left of `startTimeout` (not under 1 s), each with jitter, as on semaphore `main`. semaphore v1.16.0 waits twice the polling interval or more, so with the
+  defaults one failed first read ends its process (semaphore issue 859). These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
   read: the copy is served and the next pass comes at the usual wait. So does a `flags` block of which only refused
   files (denied, too large, invalid) are left out.
@@ -652,6 +651,8 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
   Absent when zero.
 - The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
   polling interval).
+- A failed first read is tried again after 1 s, doubling up to 30 s and at most half of what is left of
+  `startTimeout`.
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
 - One read of a whole segment set has one minute, however many pages it takes.
 - Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
@@ -678,8 +679,6 @@ Deliberate differences from semaphore `main`:
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
 - With `cacheDir`, restored flags whose read is cut at the start bound are not served; semaphore keeps them.
-- A failed first read is tried again after 1 s, doubling up to 10 s or an eighth of `startTimeout`; semaphore goes up
-  to 30 s.
 
 ## Limits of a targeting rule
 

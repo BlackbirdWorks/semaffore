@@ -327,6 +327,8 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
     let slow_read_ended = lane.slow_read_ended();
+    // what the start has used, for the retries that must fit in what is left of it
+    let started = tokio::time::Instant::now();
     loop {
         let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
@@ -348,7 +350,8 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         }
         // with the jitter turned off the retries of the start are exact too
         let exact = tools.env.settings.jitter <= 0.0;
-        let retry = lane.start_retry(passes, if exact { 1.0 } else { unit });
+        let spent = started.elapsed();
+        let retry = lane.start_retry(passes, if exact { 1.0 } else { unit }, spent);
         retried = retry.is_some();
         let delay = retry.map_or(delay, |retry| retry.min(delay));
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
