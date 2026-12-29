@@ -56,3 +56,15 @@ fn a_refusal_of_the_start_tells_a_connection_name_that_does_not_print_by_its_pla
         "{error}"
     );
 }
+
+/// semaphore `validate` walks the names of a block sorted, so that is the order they are told in.
+#[test]
+fn refused_names_are_told_in_the_order_of_the_names() {
+    let text = "version: 2\nconnections:\n  Zed: {type: file, path: .}\n  Abc: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: Zed, prefix: flagsets/}\n";
+    let told = Bootstrap::from_yaml_with(text, &Overrides::default())
+        .unwrap_err()
+        .to_string();
+    let second = told.find("<name on line 4 column 3>");
+    let first = told.find("<name on line 3 column 3>");
+    assert!(second.is_some() && second < first, "{told}");
+}
