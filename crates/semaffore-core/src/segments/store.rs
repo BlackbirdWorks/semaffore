@@ -146,12 +146,6 @@ pub enum StoreError {
     /// `ErrCursorLoop`).
     #[error("the segment store returned a scan cursor that it had returned before")]
     CursorLoop,
-    /// Neither the connection id nor the run id of the server that answered a page of a scan is known, so the pages may
-    /// be of two servers.
-    #[error(
-        "the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO"
-    )]
-    Unproven,
 }
 
 impl StoreError {
@@ -166,8 +160,7 @@ impl StoreError {
             | Self::ReadOnly
             | Self::Protocol
             | Self::WrongType
-            | Self::CursorLoop
-            | Self::Unproven => Class::Other,
+            | Self::CursorLoop => Class::Other,
         }
     }
 }
@@ -249,11 +242,6 @@ pub trait Store: Send + Sync {
     /// for a primary goes on beside it.
     fn read_only(&self) -> bool {
         false
-    }
-
-    /// Why reads of this store are refused until its user is granted a command, `None` while none is.
-    fn refused_read(&self) -> Option<StoreError> {
-        None
     }
 
     /// The kind of the store, as the log lines name it (`valkey`).

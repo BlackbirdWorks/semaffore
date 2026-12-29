@@ -1771,10 +1771,10 @@ fn two_pages() -> Vec<String> {
     runs: &['a', 'a'],
     ..scan_of(&[], two_pages(), both(&["0", "5"]))
 })]
-#[case::the_cluster_client_with_no_run_id_publishes_no_second_page(ScanRow {
+#[case::the_cluster_client_with_no_run_id_reads_every_page(ScanRow {
     cluster: true,
     unnamed: true,
-    ..scan_of(&[], two_pages(), (Err(StoreError::Unproven), &["0"]))
+    ..scan_of(&[], two_pages(), both(&["0", "5"]))
 })]
 #[case::the_slot_has_another_primary_after_the_last_page(ScanRow {
     cluster: true,
@@ -1855,70 +1855,110 @@ async fn a_set_of_one_page_needs_no_command_that_names_the_server(#[case] cluste
     );
 }
 
-/// A user that may run neither command that names the server cannot prove that the pages of a scan came from one:
-/// a set of more than one page is not published, the last one stays, and the next refresh asks again.
+/// Who a user refused both commands that name the server reads with.
+#[derive(Clone, Copy)]
+enum Unnamed {
+    Server,
+    Node,
+    /// The cluster client, for a node `CLUSTER SLOTS` names no host for.
+    ClusterClient,
+}
+
+/// A user that may run neither command that names the server reads sets of one page and of several, as before and as
+/// semaphore does, and is told once for the connection that the pages cannot be proven to come from one server.
 #[rstest]
-#[case::one_server(false)]
-#[case::the_client_of_a_cluster_node(true)]
+#[case::one_server_one_page(Unnamed::Server, false, "CLIENT ID or INFO")]
+#[case::one_server_two_pages(Unnamed::Server, true, "CLIENT ID or INFO")]
+#[case::node_client_one_page(Unnamed::Node, false, "CLIENT ID or INFO")]
+#[case::node_client_two_pages(Unnamed::Node, true, "CLIENT ID or INFO")]
+#[case::cluster_client_one_page(Unnamed::ClusterClient, false, "INFO")]
+#[case::cluster_client_two_pages(Unnamed::ClusterClient, true, "INFO")]
 #[tokio::test]
-async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluster: bool) {
+async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
+    #[case] by: Unnamed,
+    #[case] several: bool,
+    #[case] grant: &str,
+) {
     let log = capture_logs();
+    let cluster = !matches!(by, Unnamed::Server);
     let fake = Fake::start_as(cluster).await;
-    let holding = |member: &[u8]| Script {
-        scan: Some(one_page(&[member])),
+    let slots = format!(
+        "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+        fake.port,
+        "0".repeat(40)
+    );
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let pages = if several {
+        two_pages()
+    } else {
+        vec![page("0", "ada")]
+    };
+    let script = |pages: &[String]| Script {
+        slots: matches!(by, Unnamed::ClusterClient).then(|| slots.clone()),
+        ids: refused(),
+        runs: refused(),
+        pages: Arc::new(Mutex::new(VecDeque::from(pages.to_vec()))),
         ..Script::default()
     };
-    fake.set(holding(b"$3\r\nada\r\n"));
+    fake.set(script(&pages));
     let client = if cluster {
         connected(store_in_cluster(fake.port, "").await).await
     } else {
         connected(store(fake.port, "").await).await
     };
-    let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&client);
-    let segments = unversioned(dynamic);
-    segments.follow_meta().await;
-    assert_eq!(segments.refresh().await, 0);
-    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
-    fake.set(Script {
-        ids: refused(),
-        runs: refused(),
-        // the first of two pages: the cursor asks for another
-        scan: Some(page("5", "bob").into_bytes()),
-        ..Script::default()
-    });
-    let read = client.members("k").await;
-    let unread = watch_pass(&segments, "v", Due::ALL, None).await;
-    let held = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
-    fake.set(holding(b"$3\r\nbob\r\n"));
+    let want: &[&str] = if several { &["ada", "bob"] } else { &["ada"] };
+    for _ in 0..3 {
+        fake.set(script(&pages));
+        assert_eq!(client.members("k").await, Ok(Some(found(want))));
+    }
     assert_eq!(
         (
-            client.refused_read(),
-            log.lines_with("grant the user CLIENT ID or INFO")
+            log.lines_with("cannot tell whether every page"),
+            log.lines_with(&format!("grant=\"{grant}\""))
         ),
-        (Some(StoreError::Unproven), 1),
+        (1, 1),
         "{}",
         log.text()
     );
-    let again = watch_pass(&segments, "v", Due::ALL, None).await;
-    let now = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
-    let states = |seen: Vec<(_, (SegmentState, _))>| -> Vec<SegmentState> {
-        seen.into_iter().map(|(_, (state, _))| state).collect()
-    };
+}
+
+/// A connection that is opened again is asked the naming commands once more, so a grant made meanwhile is used.
+#[tokio::test]
+async fn a_connection_opened_again_is_asked_who_answers_again() {
+    let fake = Fake::start().await;
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let one = || Some(one_page(&[b"$3\r\nada\r\n"]));
+    fake.set(Script {
+        ids: refused(),
+        runs: refused(),
+        scan: one(),
+        ..Script::default()
+    });
+    let client = connected(store(fake.port, ", atomic: true").await).await;
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    fake.set(Script {
+        drop_at_exec: true,
+        ..Script::default()
+    });
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    for _ in 0..2 {
+        drop(client.round_trip(&commands).await);
+    }
+    let ids = refused();
+    fake.set(Script {
+        ids: Arc::clone(&ids),
+        scan: one(),
+        ..Script::default()
+    });
+    let again = wait_until(Duration::from_millis(10), async || client.reconnects() > 0);
+    assert!(again.await, "the connection was never opened again");
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
     assert_eq!(
-        (
-            read.map_err(|error| error.to_string()),
-            unread,
-            states(held),
-            again,
-            states(now)
-        ),
-        (
-            Err("the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO".to_owned()),
-            1,
-            vec![SegmentState::Member, SegmentState::NotMember],
-            0,
-            vec![SegmentState::NotMember, SegmentState::Member]
-        )
+        ids.lock().unwrap_or_else(PoisonError::into_inner).len(),
+        7,
+        "`CLIENT ID` was not asked again"
     );
 }
 
@@ -2259,66 +2299,6 @@ async fn an_exporter_only_connection_is_dialled_and_told(
         (1, 1, 0, 0),
         "{}",
         log.text()
-    );
-}
-
-/// Where `CLUSTER SLOTS` names no host the cluster client scans, and only `INFO` names who answered. A user that is
-/// refused it reads no set of more than one page, and a grant is seen at the next read of that set.
-#[tokio::test]
-async fn the_cluster_client_asks_info_again_for_a_set_it_refused() {
-    let fake = Fake::start_as(true).await;
-    let slots = format!(
-        "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
-        fake.port,
-        "0".repeat(40)
-    );
-    let script = |runs: Vec<String>| Script {
-        slots: Some(slots.clone()),
-        runs: Arc::new(Mutex::new(VecDeque::from(runs))),
-        pages: Arc::new(Mutex::new(VecDeque::from(two_pages()))),
-        ..Script::default()
-    };
-    fake.set(script(vec![NO.to_owned(); 8]));
-    let client = connected(store_in_cluster(fake.port, "").await).await;
-    assert_eq!(client.members("k").await, Err(StoreError::Unproven));
-    let body = "# Server\r\nrun_id:a\r\n";
-    let run = format!("${}\r\n{body}\r\n", body.len());
-    fake.set(script(vec![run; 2]));
-    assert_eq!(
-        (client.members("k").await, client.refused_read()),
-        (Ok(Some(found(&["ada", "bob"]))), None)
-    );
-}
-
-/// The refused state of a store is that of its sets: it ends with the next whole read of the set that was refused,
-/// not with a read of another set of the connection.
-#[rstest]
-#[case::the_refused_set_reads_again("k", None)]
-#[case::another_set_reads("other", Some(StoreError::Unproven))]
-#[tokio::test]
-async fn a_refused_set_is_told_until_it_is_read(
-    #[case] read: &str,
-    #[case] want: Option<StoreError>,
-) {
-    let fake = Fake::start_as(false).await;
-    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
-    fake.set(Script {
-        ids: refused(),
-        runs: refused(),
-        scan: Some(page("5", "ada").into_bytes()),
-        ..Script::default()
-    });
-    let client = connected(store(fake.port, "").await).await;
-    assert_eq!(client.members("k").await, Err(StoreError::Unproven));
-    fake.set(Script {
-        ids: refused(),
-        runs: refused(),
-        scan: Some(one_page(&[b"$3\r\nada\r\n"])),
-        ..Script::default()
-    });
-    assert_eq!(
-        (client.members(read).await, client.refused_read()),
-        (Ok(Some(found(&["ada"]))), want)
     );
 }
 

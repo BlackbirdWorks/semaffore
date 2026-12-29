@@ -99,6 +99,10 @@ pub struct GlideOptions {
     pub dial_tracer: Option<DialTracer>,
     /// Dial a connection only once something uses it, unless it writes `startup: wait` (semaphore dials no connection
     /// that nothing uses). The relay sets it; without it the connection is dialled at once.
+    ///
+    /// ```
+    /// assert!(!semaffore_valkey::GlideOptions::default().dial_when_used);
+    /// ```
     pub dial_when_used: bool,
 }
 
@@ -580,8 +584,8 @@ impl ValkeyStore {
             eager: waited,
             meta_denied: AtomicBool::new(false),
             hold_warned: AtomicBool::new(false),
-            unnamed_warned: AtomicBool::new(false),
-            refused_scans: Mutex::default(),
+            unproven_told: AtomicBool::new(false),
+            asked_on: Mutex::default(),
             retry: Owned::default(),
             tracer: options.dial_tracer.clone(),
             reload: Owned::default(),

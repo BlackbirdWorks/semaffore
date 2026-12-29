@@ -260,9 +260,6 @@ struct SegmentStore {
         skip_serializing_if = "Option::is_none"
     )]
     refused_while_dialing: Option<u64>,
-    /// Why reads of the store are refused; an addition of this relay, left out while none is.
-    #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
-    last_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -421,7 +418,6 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
                 "idle"
             },
             refused_while_dialing: Some(store.refused_while_dialing()).filter(|count| *count > 0),
-            last_error: store.refused_read().map(|error| error.to_string()),
         })
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {

@@ -874,6 +874,16 @@ impl Segments {
     }
 
     /// Take the bound of a read of a whole set from `waiter`, not from a timer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker, TimerWaiter};
+    ///
+    /// let mut segments = Segments::new(Arc::new(SystemTicker::start()), 100);
+    /// segments.set_waiter(Arc::new(TimerWaiter));
+    /// ```
     pub fn set_waiter(&mut self, waiter: Arc<dyn Waiter>) {
         self.waiter = waiter;
     }

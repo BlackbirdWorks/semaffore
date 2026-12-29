@@ -289,17 +289,88 @@ pub trait Awaited: Send + Sync {
 
     /// Dials and logs in, with no command of a segment: the check of a connection that only something else than
     /// segments uses (an exporter).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert_eq!(Up.check_dial().await, Check::Passed);
+    /// # });
+    /// ```
     fn check_dial(&self) -> BoxFuture<'_, Check> {
         self.check()
     }
 
     /// Resolves once something uses the connection: a check beside the start asks it nothing before.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// // by default a connection counts as used at once
+    /// Up.used().await;
+    /// # });
+    /// ```
     fn used(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
     /// Resolves once segments use the connection, where [`Awaited::used`] also resolves for another user of it (an
     /// exporter).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// // by default as `used`
+    /// Up.used_by_segments().await;
+    /// # });
+    /// ```
     fn used_by_segments(&self) -> BoxFuture<'_, ()> {
         self.used()
     }

@@ -208,6 +208,11 @@ impl MemoryStore {
     }
 
     /// Every following count and read of a whole set takes `lag`, on the clock of the runtime (a test pauses it).
+    ///
+    /// ```
+    /// let store = semaffore_testhelpers::MemoryStore::default();
+    /// store.lag(std::time::Duration::from_secs(1));
+    /// ```
     pub fn lag(&self, lag: Duration) {
         *lock(&self.lag) = lag;
     }

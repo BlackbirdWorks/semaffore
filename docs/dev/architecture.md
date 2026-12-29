@@ -654,6 +654,12 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
   polling interval).
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
 - One read of a whole segment set has one minute, however many pages it takes.
+- Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
+  pages starts the scan again, so a set whose server can be named is published only from one server. A user refused
+  both is served as by semaphore, with one warning for the connection. On a cluster with replica reads, or for a node
+  with no host in `CLUSTER SLOTS`, the cluster client scans: it follows redirects, only `INFO` in the transaction of
+  each page names who answered (not asked with replica reads once refused), and the primary of the slot is compared
+  before and after, which misses a key that moved and came back, or an unfinished migration.
 - A Valkey connection of segments is dialled once something uses it, or at once with `startup: wait`. The client of a
   `valkey` exporter is dialled at start (semaphore dials that connection at start too, for the exporter's start check;
   its flush client dials at the first flush). A connection that only an exporter uses has no segments check: when its
@@ -662,14 +668,6 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 
 Deliberate differences from semaphore `main`:
 
-- A read of a whole set that does not fit one scan page, when no command names the server (`CLIENT ID` and `INFO`
-  both refused, one server or a node client), is not published; a set that one page holds is. semaphore scans on one
-  dedicated connection and needs neither. The start check of a connection with snapshot segments or held sets warns of
-  such a user. So too on a
-  primary-read cluster where `CLUSTER SLOTS` names no host for the node: the cluster client scans there, it follows
-  redirects, and only `INFO` in the transaction of each page names who answered. With replica reads the cluster client
-  scans in the same way and a set of more pages is published all the same, checked only by the primary of the slot
-  before and after: an exception, which misses a key that moved and came back, or an unfinished migration.
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
   waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
 - A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read. One

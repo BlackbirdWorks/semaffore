@@ -18,7 +18,7 @@ mod dial;
 mod reply;
 mod usage;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -208,10 +208,10 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The one warning about a held set that the user may not read whole was written; the check asks no more.
     hold_warned: AtomicBool,
-    /// The start check told that the user may run no command that names the server.
-    unnamed_warned: AtomicBool,
-    /// The keys of the whole sets whose last read was refused for want of a command that names the server.
-    refused_scans: Mutex<HashSet<String>>,
+    /// The one warning that pages of a scan cannot be proven to come from one server was written.
+    unproven_told: AtomicBool,
+    /// The client and the count of reconnects the naming commands were last asked on.
+    asked_on: Mutex<Option<(usize, u64)>>,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.
@@ -419,8 +419,7 @@ const fn unanswered(error: &StoreError) -> bool {
         StoreError::ReadOnly
         | StoreError::Protocol
         | StoreError::WrongType
-        | StoreError::CursorLoop
-        | StoreError::Unproven => false,
+        | StoreError::CursorLoop => false,
     }
 }
 

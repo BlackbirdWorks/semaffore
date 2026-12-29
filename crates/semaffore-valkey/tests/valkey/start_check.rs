@@ -803,9 +803,9 @@ fn held_big() -> ProbeSegment {
 }
 
 /// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
-/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`. A read of a
-/// whole set of more than one scan page also needs one of `CLIENT ID` and `INFO`: with neither the check passes with a
-/// warning that says so, and that read is refused.
+/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`. With neither
+/// `CLIENT ID` nor `INFO` the check passes, a set of more than one scan page is read, and one warning says that its
+/// pages cannot be proven to come from one server.
 #[rstest]
 #[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember"], probed_snapshot(), Some(Ok(())), false)]
 #[case::snapshot_named_by_client_id("snapshot-client-id", &["+sscan", "+get", "+smismember", "+client|id"], wide_snapshot(), Some(Ok(())), true)]
@@ -813,7 +813,7 @@ fn held_big() -> ProbeSegment {
     "snapshot-unnamed",
     &["+sscan", "+get", "+smismember"],
     wide_snapshot(),
-    Some(Err(StoreError::Unproven)),
+    Some(Ok(())),
     false
 )]
 #[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), None, false)]
@@ -855,10 +855,13 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
         .await;
     store.declare(&ProbePlan::of(std::slice::from_ref(&segment)));
     assert_eq!(store.probe().await, Check::Passed);
-    let told = log.lines_with("sets that do not fit one scan page will not load");
+    let told = log.lines_with("cannot tell whether every page");
     assert_eq!(told, usize::from(!named), "{}", log.text());
     if let Some(want) = read {
         let got = store.members(&segment.key).await;
         assert_eq!(got.map(|set| assert!(set.unwrap().contains("alice"))), want);
     }
+    // once for the connection, at the check or at a read
+    let told = log.lines_with("cannot tell whether every page");
+    assert_eq!(told, usize::from(!named), "{}", log.text());
 }

@@ -190,18 +190,22 @@ impl ValkeyStore {
         }
     }
 
-    /// A read of a whole set of more than one scan page needs the server named, by the `CLIENT ID` or the `INFO` of the
-    /// scan. For a connection with snapshot segments or held sets, a user refused both is warned about once; the check
-    /// does not fail, sets that fit one page load. Only a refusal counts. On a cluster with replica reads neither is
-    /// needed.
+    /// A user refused both `CLIENT ID` and `INFO` reads a set of several scan pages without proof that they came from
+    /// one server. For a connection with snapshot segments or held sets that is warned about once; the check does not
+    /// fail. Only a refusal counts. With replica reads of a cluster the cluster client scans, so only `INFO` counts.
     async fn warn_unnamed(&self, plan: Option<&semaffore_core::ProbePlan>) {
         let whole = plan.is_some_and(|plan| plan.held.is_some() || !plan.snapshots.is_empty());
-        let replica_reads =
-            !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
-        if !whole || replica_reads || self.unnamed_warned.load(Ordering::Relaxed) {
+        if !whole || self.unproven_told.load(Ordering::Relaxed) {
             return;
         }
-        for words in [["CLIENT", "ID"], ["INFO", "server"]] {
+        let replica_reads =
+            !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        let naming: &[[&str; 2]] = if replica_reads {
+            &[["INFO", "server"]]
+        } else {
+            &[["CLIENT", "ID"], ["INFO", "server"]]
+        };
+        for words in naming {
             let owned = words.iter().map(|word| (*word).to_owned()).collect();
             let pipeline = pipeline_of(&[owned]);
             let listed = [words.to_vec()];
@@ -211,9 +215,7 @@ impl ValkeyStore {
                 _ => return,
             }
         }
-        if !self.unnamed_warned.swap(true, Ordering::Relaxed) {
-            tracing::warn!(connection = %self.name, "connection check: sets that do not fit one scan page will not load until the user is granted CLIENT ID or INFO");
-        }
+        self.tell_unproven(replica_reads);
     }
 
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a

@@ -8,8 +8,8 @@ use semaffore_core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
@@ -463,8 +463,7 @@ impl ValkeyStore {
                         StoreError::ReadOnly
                         | StoreError::Protocol
                         | StoreError::WrongType
-                        | StoreError::CursorLoop
-                        | StoreError::Unproven,
+                        | StoreError::CursorLoop,
                     )),
                 ) => return Err(err),
             }
@@ -794,34 +793,40 @@ impl ValkeyStore {
         let mut attempts = 1;
         loop {
             match self.scan_once(key, attempts > 1).await {
-                Ok(members) => {
-                    self.refused_scans().remove(key);
-                    return Ok(members);
-                }
+                Ok(members) => return Ok(members),
                 Err(ScanEnd::Moved(_)) if attempts < SCAN_ATTEMPTS => {
                     attempts = attempts.saturating_add(1);
                 }
-                Err(ScanEnd::Moved(err) | ScanEnd::Failed(err)) => {
-                    if err == StoreError::Unproven {
-                        let mut refused = self.refused_scans();
-                        let first = refused.is_empty();
-                        refused.insert(key.to_owned());
-                        drop(refused);
-                        if first {
-                            tracing::warn!(connection = %self.name, error = %err, "segment store: a set of more than one scan page was not read: grant the user CLIENT ID or INFO (only INFO counts where CLUSTER SLOTS names no host for the node)");
-                        }
-                    }
-                    return Err(err);
-                }
+                Err(ScanEnd::Moved(err) | ScanEnd::Failed(err)) => return Err(err),
             }
         }
     }
 
-    /// The keys of the whole sets whose last read was refused for want of a command that names the server.
-    fn refused_scans(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.refused_scans
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Says, once for a connection, that pages of a scan cannot be proven to come from one server. With `info_only`
+    /// the cluster client scans, so `CLIENT ID` names nothing.
+    pub(super) fn tell_unproven(&self, info_only: bool) {
+        if !self.unproven_told.swap(true, Ordering::Relaxed) {
+            let grant = if info_only {
+                "INFO"
+            } else {
+                "CLIENT ID or INFO"
+            };
+            tracing::warn!(connection = %self.name, grant, "segment store: the relay cannot tell whether every page of a large set came from one server: grant the user the command named in `grant` and restart the relay to make that certain");
+        }
+    }
+
+    /// A new client, or a connection that was opened again, may be of a user with other permissions: the commands
+    /// that name the server are asked once more.
+    fn ask_naming_again(&self, client: &Arc<Client>) {
+        let now = (
+            Arc::as_ptr(client).addr(),
+            self.revival.succeeded.load(Ordering::Acquire),
+        );
+        let mut asked = self.asked_on.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.replace(now).is_some_and(|before| before != now) {
+            self.client_id_refused.store(false, Ordering::Relaxed);
+            self.run_id_refused.store(false, Ordering::Relaxed);
+        }
     }
 
     /// One scan on one server. In a cluster it runs on the client of the node that owns the slot, which follows no
@@ -831,10 +836,8 @@ impl ValkeyStore {
     /// With no client for the owner (a node with no host in `CLUSTER SLOTS`, a client that could not be made, no slot
     /// table) the cluster client scans. It follows redirects, so: each page goes in one transaction with `INFO
     /// server`, whose run id names the server that answered; and the primary of the slot is read before the first
-    /// page and after the last, and a change throws the scan away. That second check misses a key moved by a migration
-    /// that has not ended, or one that went and came back, so where the transaction or `INFO` is refused only a set of
-    /// one page is read; a set refused this way asks for them again at its next read. With replica reads a set of more
-    /// pages is read all the same, with the second check only (a documented exception). The transaction is used
+    /// page and after the last, and a change throws the scan away. Where the transaction or `INFO` is refused there is
+    /// the second check only, which misses a key moved by a migration that has not ended. The transaction is used
     /// whatever `atomic` says: it is also how the cluster client learns of a redirect here (a pipeline without one
     /// gets `MOVED` back until the client's own slot check).
     ///
@@ -846,6 +849,7 @@ impl ValkeyStore {
             .await
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();
+        self.ask_naming_again(&client);
         let cluster = matches!(*client, Client::Cluster(_));
         // the clients of the nodes are made for reads from primaries only
         let mut owner = if cluster && self.reads_primary() {
@@ -918,20 +922,15 @@ impl ValkeyStore {
                 return Err(ScanEnd::Moved(StoreError::Protocol));
             }
             refused_page(&reply)?;
-            // nothing else would tell that another server answers the next page (the cluster client follows redirects).
-            // A set that one page holds cannot mix two servers, so it needs no name.
-            let unnamed = (!unpinned || self.reads_primary()) && answered == (None, None);
-            if unnamed && !first {
-                return Err(ScanEnd::Failed(StoreError::Unproven));
+            // a user refused every command that names the server is served, as by semaphore, and told of it
+            if answered == (None, None) {
+                self.tell_unproven(unpinned);
             }
             if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
                 return Err(ScanEnd::Moved(StoreError::Unavailable));
             }
             server = Some(answered);
             match scan.page(reply).map_err(ScanEnd::Failed)? {
-                Step::More(_) if unnamed => {
-                    return Err(ScanEnd::Failed(StoreError::Unproven));
-                }
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
                     if (asking && !self.still_away(key, source.as_deref()).await)
@@ -1001,22 +1000,11 @@ impl ValkeyStore {
         unpinned: bool,
         asking: bool,
     ) -> Result<Result<Page, GlideError>, Elapsed> {
-        // a refused command is asked again only for a set that could not be read without it: each try is one more
-        // refusal on the server
-        let key = words.first().and_then(|words| words.get(1));
-        let mut ask_again = key.is_some_and(|key| self.refused_scans().contains(*key));
         loop {
             let run_allowed = !self.run_id_refused.load(Ordering::Relaxed);
-            let id_allowed = !self.client_id_refused.load(Ordering::Relaxed);
-            // with both refused such a set cannot be published: the user may have been granted one since
-            let neither = !run_allowed && !id_allowed && ask_again;
-            let atomic = unpinned && (run_allowed || (ask_again && self.reads_primary()));
-            let ask_id = !unpinned && (id_allowed || neither);
-            let ask_run = if unpinned {
-                atomic
-            } else {
-                run_allowed || neither
-            };
+            let atomic = unpinned && run_allowed;
+            let ask_id = !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
+            let ask_run = run_allowed && (atomic || !unpinned);
             let mut pipeline = pipe();
             if atomic {
                 pipeline.atomic();
@@ -1045,7 +1033,6 @@ impl ValkeyStore {
                 // the transaction, or `INFO` in it, is refused: the page is asked again without
                 Ok(Err(err)) if atomic && Failure::is_check_denied(&err) => {
                     self.refuse(&self.run_id_refused, "INFO or MULTI");
-                    ask_again = false;
                     continue;
                 }
                 Ok(Err(err)) => return Ok(Err(err)),
@@ -1074,7 +1061,7 @@ impl ValkeyStore {
     /// Stops a command that only names the server from being asked, and says so the first time.
     fn refuse(&self, refused: &AtomicBool, command: &'static str) {
         if !refused.swap(true, Ordering::Relaxed) {
-            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is asked again only for a set that could not be read without it");
+            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is not asked again on this connection");
         }
     }
 
@@ -1219,10 +1206,6 @@ impl Store for ValkeyStore {
 
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
-    }
-
-    fn refused_read(&self) -> Option<StoreError> {
-        (!self.refused_scans().is_empty()).then_some(StoreError::Unproven)
     }
 
     fn reconnects(&self) -> u64 {
