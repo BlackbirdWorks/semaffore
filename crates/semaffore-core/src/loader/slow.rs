@@ -147,6 +147,52 @@ impl AnsweredAtStart {
     }
 }
 
+/// The objects that were told to be slow. Each is counted in the status for as long as it is kept here, also when the
+/// lane that told it goes.
+#[derive(Default)]
+struct Told {
+    ids: BTreeSet<ObjectId>,
+    // none until the first object is told
+    status: Option<Arc<Status>>,
+}
+
+impl Told {
+    /// True for an object that was not told yet.
+    fn insert(&mut self, id: &ObjectId, status: &Arc<Status>) -> bool {
+        let new = self.ids.insert(id.clone());
+        if new {
+            status.slow_object_told();
+            self.status = Some(Arc::clone(status));
+        }
+        new
+    }
+
+    /// True for an object that was told.
+    fn remove(&mut self, id: &ObjectId) -> bool {
+        let told = self.ids.remove(id);
+        self.forgotten(usize::from(told));
+        told
+    }
+
+    fn retain(&mut self, keep: impl Fn(&ObjectId) -> bool) {
+        let before = self.ids.len();
+        self.ids.retain(|id| keep(id));
+        self.forgotten(before.saturating_sub(self.ids.len()));
+    }
+
+    fn forgotten(&self, count: usize) {
+        if let Some(status) = &self.status {
+            status.slow_objects_forgotten(count);
+        }
+    }
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.forgotten(self.ids.len());
+    }
+}
+
 /// The reads of one loader that run on tasks of their own.
 #[derive(Default)]
 pub(super) struct Reads {
@@ -170,8 +216,7 @@ pub(super) struct Reads {
     freed: Arc<Notify>,
     // the pass left a read unstarted: every reader was busy
     starved: Arc<AtomicBool>,
-    // the objects that were told to be slow
-    told: BTreeSet<ObjectId>,
+    told: Told,
     /// Which of the objects' reads have not given content (see [`History`]).
     pub(super) history: History,
 }
@@ -269,8 +314,8 @@ impl Reads {
         false
     }
 
-    fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
-        if self.told.insert(id.clone()) {
+    fn tell_slow(&mut self, id: &ObjectId, bound: Duration, status: &Arc<Status>) {
+        if self.told.insert(id, status) {
             tracing::warn!(
                 object = %label(id),
                 bound = ?bound,
@@ -585,7 +630,7 @@ impl Reads {
                     let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
                     let start = self.start_bound(ask.set_file);
                     let bound = start.map_or(bound, |start| bound.min(start));
-                    self.tell_slow(&ask.id, bound);
+                    self.tell_slow(&ask.id, bound, status);
                     return Some((Err(SourceError::StillRunning(bound)), under_keys));
                 }
                 Err(cut) => Some(Err(cut)),
@@ -669,7 +714,7 @@ impl Reads {
         let answer = match answer {
             Some(answer) => Some(answer),
             None if self.flights.get(&ask.id).is_some_and(|f| f.abandon(status)) => {
-                self.tell_slow(&ask.id, bound);
+                self.tell_slow(&ask.id, bound, status);
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             None => self.wait_for(&ask.id, status).await,

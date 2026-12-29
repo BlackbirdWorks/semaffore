@@ -246,10 +246,11 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     state.status.publish_report(report);
     let (_, info) = get(&state, "/info").await;
 
-    // left out while no read runs past its bound; a count takes a loader, so the name is compared where one is made
+    // left out while no read runs past its bound; the counts take a loader, so the names are compared where one is made
     // (`semaffore/tests/lanes.rs`)
     let mut want = model["FlagSourceInfo"].clone();
     assert!(want.remove("slowReads"));
+    assert!(want.remove("slowObjects"));
     assert_eq!(keys(&info["config"]["flagSources"]), want);
 
     // every key of this relay is one of semaphore, and every other key of semaphore is named here

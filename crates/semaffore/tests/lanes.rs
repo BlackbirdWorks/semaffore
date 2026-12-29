@@ -7829,6 +7829,15 @@ fn slow_of_info(rig: &Rig) -> serde_json::Value {
     serde_json::json!([info.pointer("/flagSources/slowReads"), reasons])
 }
 
+/// The `slowObjects` of `/info`, `null` while no object is remembered as slow.
+fn slow_objects_of_info(rig: &Rig) -> serde_json::Value {
+    let served = rig.registry.load();
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap_or_default();
+    let count = info.pointer("/flagSources/slowObjects");
+    count.cloned().unwrap_or_default()
+}
+
 fn asked(double: &Double, key: &str) -> usize {
     let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
     asked.iter().filter(|name| *name == key).count()
@@ -7871,6 +7880,8 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
         ),
         (1, vec![silent.to_owned()])
     );
+    // semaphore `Stats.SlowObjects`: the object is counted until it is read
+    assert_eq!(slow_objects_of_info(&rig), serde_json::json!(1));
     // every key that is served now, `slowReads` among them, is one of semaphore's model
     let model: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
         "../../semaffore-http/tests/golden/info_model.json"
@@ -7881,6 +7892,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     let info = serde_json::to_value(&info).unwrap();
     let sources = info["flagSources"].as_object().unwrap();
     assert!(sources.contains_key("slowReads"));
+    assert!(sources.contains_key("slowObjects"));
     assert!(
         sources
             .keys()
@@ -7908,6 +7920,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     rig.passes(passes.saturating_add(1)).await;
     assert_eq!(rig.flags_of_x(), Some(2), "without a tick of the schedule");
     assert_eq!(slow_of_info(&rig), serde_json::json!([null, []]));
+    assert_eq!(slow_objects_of_info(&rig), serde_json::Value::Null);
     rig.stopped().await;
 }
 
@@ -10730,6 +10743,7 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
         logs.lines_with("the read of an object reached its time bound"),
         1
     );
+    assert_eq!(slow_objects_of_info(&rig), serde_json::json!(1));
 
     a.files().remove("sets/y.yaml");
     rig.tick_until("y left", || rig.serves("y").is_none()).await;
@@ -10740,6 +10754,8 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
         rig.schedule.tick();
         rig.passes(passes.saturating_add(1)).await;
     }
+
+    assert_eq!(slow_objects_of_info(&rig), serde_json::Value::Null);
 
     a.put("sets/y.yaml", &set);
     rig.tick_until("y is back", || rig.serves("y") == Some(2))

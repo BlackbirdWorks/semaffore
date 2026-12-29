@@ -143,6 +143,7 @@ pub struct Status {
     deadline_over: AtomicBool,
     timeout_elapsed: AtomicBool,
     slow_reads: AtomicUsize,
+    slow_objects: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
     bound_hook: OnceLock<BoundHook>,
     first_pass: AtomicBool,
@@ -224,6 +225,7 @@ impl Default for Status {
             deadline_over: AtomicBool::new(false),
             timeout_elapsed: AtomicBool::new(false),
             slow_reads: AtomicUsize::new(0),
+            slow_objects: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
             bound_hook: OnceLock::new(),
             first_pass: AtomicBool::new(false),
@@ -590,6 +592,27 @@ impl Status {
     #[must_use]
     pub fn slow_reads(&self) -> usize {
         self.slow_reads.load(Ordering::Acquire)
+    }
+
+    /// The objects whose read passed its time bound and that have not been read since, nor forgotten as named by no
+    /// flag set or held by no store (semaphore `Stats.SlowObjects`).
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// assert_eq!(Status::new().slow_objects(), 0);
+    /// ```
+    #[must_use]
+    pub fn slow_objects(&self) -> usize {
+        self.slow_objects.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn slow_object_told(&self) {
+        self.slow_objects.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn slow_objects_forgotten(&self, count: usize) {
+        self.slow_objects.fetch_sub(count, Ordering::AcqRel);
     }
 
     pub(crate) fn slow_read_started(&self) {
