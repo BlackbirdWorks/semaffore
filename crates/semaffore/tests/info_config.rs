@@ -3,6 +3,11 @@
 
 #![cfg(test)]
 use semaffore_testhelpers::write_file;
+
+#[path = "common/schema.rs"]
+pub mod schema;
+
+use schema::assert_matches;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,6 +17,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, Elapsed, Limit, Limited, Loader, LoaderConfig, Object,
@@ -282,7 +288,10 @@ impl Relay {
 
     async fn config(&self) -> Value {
         let response = reqwest::get(format!("{}/info", self.base)).await.unwrap();
-        read_json::<Info>(response).await.unwrap().config
+        // every state that the tests of this file reach is one the document has to describe
+        let answer = read_json::<Value>(response).await.unwrap();
+        assert_matches("Info", &answer);
+        answer["config"].clone()
     }
 
     /// The status of an evaluation of the flag `on` asked with `key`.
@@ -306,12 +315,6 @@ impl Relay {
             .unwrap()
             .unwrap();
     }
-}
-
-/// What the tests read of `GET /info`: the `config` object, whose keys they compare one by one.
-#[derive(serde::Deserialize)]
-struct Info {
-    config: Value,
 }
 
 fn source(connection: &str, prefix: &str) -> SetSource {
@@ -998,7 +1001,9 @@ async fn config_over_http(registry: Arc<Registry>, status: Arc<Status>) -> Value
         },
     ));
     let response = reqwest::get(format!("{base}/info")).await.unwrap();
-    read_json::<Info>(response).await.unwrap().config
+    let answer = read_json::<Value>(response).await.unwrap();
+    assert_matches("Info", &answer);
+    answer["config"].clone()
 }
 
 // Go keeps one binding for each segments object (connection, key and content of the file) and connection
@@ -1634,5 +1639,92 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     // full from the third round on: what is left to change is the digits of counts and times
     let (third, last) = (sizes[2], sizes[ROUNDS - 1]);
     assert!(last < third + 1024, "{sizes:?}");
+    relay.stop().await;
+}
+
+/// The key of the flag set of these rows, and one of no flag set, in base64.
+const KEY_ONE: &str = "a2V5LW9uZQ==";
+const KEY_NONE: &str = "a2V5LW5vbmU=";
+
+/// What an evaluation request of these tests asks with.
+const CONTEXT: &str = r#"{"context":{"targetingKey":"u"}}"#;
+
+#[rstest]
+#[case::health("/health", None, None, 200, "Initialized")]
+#[case::one(
+    "/ofrep/v1/evaluate/flags/on",
+    Some(CONTEXT),
+    Some(KEY_ONE),
+    200,
+    "serverEvaluationSuccess"
+)]
+#[case::bulk(
+    "/ofrep/v1/evaluate/flags",
+    Some(CONTEXT),
+    Some(KEY_ONE),
+    200,
+    "bulkEvaluationSuccess"
+)]
+#[case::unknown_flag(
+    "/ofrep/v1/evaluate/flags/absent",
+    Some(CONTEXT),
+    Some(KEY_ONE),
+    404,
+    "flagNotFound"
+)]
+#[case::no_context(
+    "/ofrep/v1/evaluate/flags/on",
+    Some("{}"),
+    Some(KEY_ONE),
+    400,
+    "evaluationFailure"
+)]
+#[case::no_bulk_context(
+    "/ofrep/v1/evaluate/flags",
+    Some("{}"),
+    Some(KEY_ONE),
+    400,
+    "bulkEvaluationFailure"
+)]
+#[case::refused_key(
+    "/ofrep/v1/evaluate/flags",
+    Some(CONTEXT),
+    Some(KEY_NONE),
+    401,
+    "errorMessage"
+)]
+#[tokio::test]
+async fn the_answers_of_a_running_relay_match_its_document(
+    #[case] path: &str,
+    #[case] body: Option<&str>,
+    #[case] key: Option<&str>,
+    #[case] status: u16,
+    #[case] schema: &str,
+) {
+    let relay = Relay::start(Setup {
+        segments: None,
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    let url = format!("{}{path}", relay.api);
+    let client = reqwest::Client::new();
+    let mut request = match body {
+        Some(body) => client
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_owned()),
+        None => client.get(url),
+    };
+    if let Some(key) = key {
+        let key = String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+        request = request.bearer_auth(key);
+    }
+
+    let response = request.send().await.unwrap();
+
+    assert_eq!(response.status().as_u16(), status);
+    assert_matches(schema, &read_json::<Value>(response).await.unwrap());
     relay.stop().await;
 }

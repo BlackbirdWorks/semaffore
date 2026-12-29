@@ -2,6 +2,8 @@
 
 mod cors;
 
+use crate::EVALUATE_ONE;
+use crate::docs::ApiDocs;
 use crate::{
     Admitted, Message, Panicked, StreamInfo, StreamRefusal, cleanpath::clean_path, json_body,
 };
@@ -27,13 +29,16 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
 use futures_util::FutureExt;
 use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
 use tracing::Instrument as _;
+use utoipa::ToSchema;
+use utoipa::openapi::{InfoBuilder, LicenseBuilder};
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
+use utoipa_axum::routes;
 
 use crate::{
     access::{Line, Port},
@@ -227,6 +232,8 @@ pub struct Settings {
     pub builds: Builds,
     /// The clock of the `latency` of the access log.
     pub access_clock: AccessClock,
+    /// The `OpenAPI` document and its page on the ops port (`server.ops.swagger`); none: not served.
+    pub api_docs: Option<ApiDocs>,
 }
 
 /// The connections of the listeners, by role.
@@ -255,10 +262,11 @@ impl ListenerConnections {
 }
 
 /// One listener in `connections` of `/info`.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct ConnectionsInfo {
     name: &'static str,
     open: usize,
+    #[schema(value_type = usize, minimum = 1)]
     max: NonZeroUsize,
 }
 
@@ -297,6 +305,7 @@ impl Default for Settings {
             in_process: None,
             builds: Builds::default(),
             access_clock: AccessClock::default(),
+            api_docs: None,
         }
     }
 }
@@ -724,19 +733,19 @@ where
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Initialized {
     initialized: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Live {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     live: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct ProbeBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'a str>,
@@ -760,6 +769,8 @@ fn probe(status: StatusCode, body: &impl Serialize) -> Response {
     response
 }
 
+/// Whether the relay is up.
+#[utoipa::path(get, path = "/health", responses((status = 200, description = "Up", body = Initialized)))]
 async fn health() -> Response {
     let mut bytes = serde_json::to_vec(&Initialized { initialized: true }).unwrap_or_default();
     bytes.push(b'\n');
@@ -771,6 +782,11 @@ async fn health() -> Response {
     response
 }
 
+/// The liveness probe.
+#[utoipa::path(get, path = "/livez", responses(
+    (status = 200, description = "Alive", body = Live),
+    (status = 503, description = "Not alive", body = Live),
+))]
 async fn livez(State(state): State<AppState>) -> Response {
     if state.status.is_waiting() {
         return probe(
@@ -790,6 +806,11 @@ async fn livez(State(state): State<AppState>) -> Response {
     )
 }
 
+/// The readiness probe.
+#[utoipa::path(get, path = "/readyz", responses(
+    (status = 200, description = "Ready", body = ProbeBody),
+    (status = 503, description = "Not ready", body = ProbeBody),
+))]
 async fn readyz(State(state): State<AppState>) -> Response {
     let snapshot = state.registry.load();
     let (stores, snapshots) = (&state.settings.store_wait, &state.settings.snapshot_wait);
@@ -822,6 +843,11 @@ async fn readyz(State(state): State<AppState>) -> Response {
     }
 }
 
+/// The startup probe.
+#[utoipa::path(get, path = "/startupz", responses(
+    (status = 200, description = "Started", body = ProbeBody),
+    (status = 503, description = "Starting", body = ProbeBody),
+))]
 async fn startupz(State(state): State<AppState>) -> Response {
     if state.status.started() {
         probe(
@@ -856,9 +882,6 @@ async fn fallback(method: Method) -> Response {
     not_found()
 }
 
-/// The route templates of the main port, the ones the router is built from: the span of a request names its route from
-/// this table (`http.route`).
-const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 /// The route of the hashes that tell a client that a flag changed.
@@ -954,17 +977,18 @@ impl MainRoute {
         route_template(method, &plain_segments(&clean_path(path)))
     }
 
-    fn handler(self) -> MethodRouter<AppState> {
+    /// The handler of the route, with what the `OpenAPI` document says of it.
+    fn handler(self) -> UtoipaMethodRouter<AppState> {
         match self {
-            Self::EvaluateOne => post(ofrep::evaluate_one),
-            Self::EvaluateBulk => post(ofrep::evaluate_bulk),
-            Self::Collect => post(AppState::collect),
-            Self::FlagChange => get(AppState::flag_change),
-            Self::FlagConfiguration => post(AppState::flag_configuration),
-            Self::Health => get(health),
-            Self::Livez => get(livez),
-            Self::Readyz => get(readyz),
-            Self::Startupz => get(startupz),
+            Self::EvaluateOne => routes!(ofrep::evaluate_one),
+            Self::EvaluateBulk => routes!(ofrep::evaluate_bulk),
+            Self::Collect => Self::collect_route(),
+            Self::FlagChange => Self::flag_change_route(),
+            Self::FlagConfiguration => Self::flag_configuration_route(),
+            Self::Health => routes!(health),
+            Self::Livez => routes!(livez),
+            Self::Readyz => routes!(readyz),
+            Self::Startupz => routes!(startupz),
         }
     }
 }
@@ -1001,6 +1025,64 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
         })
 }
 
+/// The routes of the main port in one configuration, and what the `OpenAPI` document says of them: a route is added with
+/// its `#[utoipa::path]` alone.
+///
+/// # Examples
+///
+/// ```
+/// let (_router, document) = semaffore_http::main_api(true, false, false);
+///
+/// assert!(document.paths.paths.contains_key("/v1/flag/configuration"));
+/// assert!(!document.paths.paths.contains_key("/stream/v1/sse/flag/change"));
+/// ```
+pub fn main_api(
+    in_process: bool,
+    sse: bool,
+    websocket: bool,
+) -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    let streams = [
+        sse.then(MainRoute::sse_route),
+        websocket.then(MainRoute::websocket_route),
+    ];
+    MainRoute::ALL
+        .into_iter()
+        .filter(|route| in_process || !route.is_in_process())
+        .map(MainRoute::handler)
+        .chain(streams.into_iter().flatten())
+        .fold(OpenApiRouter::new(), |api, (schemas, paths, route)| {
+            api.routes((schemas, paths, route.fallback(fallback)))
+        })
+        .split_for_parts()
+}
+
+/// The document of the ops port: its own routes, and the routes of the main port as `settings` turns them on.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::{Settings, api_document};
+///
+/// let document = api_document(&Settings::default());
+///
+/// assert!(document.paths.paths.contains_key("/info"));
+/// assert!(document.paths.paths.contains_key("/ofrep/v1/evaluate/flags"));
+/// ```
+#[must_use]
+pub fn api_document(settings: &Settings) -> utoipa::openapi::OpenApi {
+    let mut document = ops_api(&settings.version).1;
+    let streams = settings.streams.is_some();
+    let client = main_api(
+        settings.in_process.is_some(),
+        streams && settings.sse.is_some(),
+        streams && settings.ws.is_some(),
+    )
+    .1;
+    let docs = settings.api_docs.clone().unwrap_or_default();
+    docs.add_client_routes(&mut document, client);
+    document
+}
+
 /// The service of the main port.
 pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
@@ -1012,26 +1094,18 @@ pub fn router(state: AppState) -> MainService<Router> {
     let sse = settings.sse.clone().filter(|_| limiter.is_some());
     let ws = settings.ws.clone().filter(|_| limiter.is_some());
     let in_process = state.settings.in_process.is_some();
-    let routes = MainRoute::ALL
-        .into_iter()
-        .filter(|route| in_process || !route.is_in_process())
-        .fold(Router::new(), |routes, route| {
-            routes.route(route.path(), route.handler().fallback(fallback))
-        });
+    let (routes, _) = main_api(in_process, sse.is_some(), ws.is_some());
     // a stream that is off has no route, and the gate does not know its path
     let mut streams = Vec::new();
-    let mut routes = routes;
     let debug = ws
         .as_ref()
         .map(|ws| ws.debug)
         .or_else(|| sse.as_ref().map(|sse| sse.debug))
         .unwrap_or_default();
     if sse.is_some() {
-        routes = routes.route(sse::SSE_PATH, get(AppState::sse_events).fallback(fallback));
         streams.push((sse::SSE_PATH, Transport::Sse));
     }
     if ws.is_some() {
-        routes = routes.route(ws::WS_PATH, get(AppState::ws_events).fallback(fallback));
         streams.push((ws::WS_PATH, Transport::WebSocket));
     }
     let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
@@ -1106,7 +1180,7 @@ async fn ops_headers_layer(
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
 /// `listeners`; and, of this relay alone, the counts of the change streams, `connections` and `modes`.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
     cache_refresh: String,
@@ -1132,7 +1206,7 @@ struct Info<'a> {
 }
 
 /// The modes that are on; OFREP, the health and the probes are served whatever these say.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ModesInfo {
     in_process_evaluation: bool,
@@ -1140,25 +1214,25 @@ struct ModesInfo {
 }
 
 /// The two change streams, in the shape of `server.streams`.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct StreamModes {
     sse: StreamMode,
     websocket: StreamMode,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct StreamMode {
     enabled: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct PublicationsInfo {
     snapshots: u64,
     sets_rebuilt: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct RulesInfo {
     failures: u64,
@@ -1179,7 +1253,9 @@ fn rules_info(stats: RuleStats) -> Option<RulesInfo> {
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
 const NEVER: &str = "0001-01-01T00:00:00Z";
 
-/// `GET /info` of the ops port; unlike the probes it sends no `Cache-Control`, as semaphore does not.
+/// What the relay has loaded and how it runs.
+// unlike the probes it sends no `Cache-Control`, as semaphore does not
+#[utoipa::path(get, path = "/info", responses((status = 200, description = "What the relay serves", body = Info)))]
 async fn info(State(state): State<AppState>) -> Response {
     let snapshot = state.registry.load();
     let publications = state.registry.publications();
@@ -1233,14 +1309,47 @@ async fn info(State(state): State<AppState>) -> Response {
     response
 }
 
-/// The router of the ops port: the probes and `/info`, no key, no CORS, cross-site requests refused.
+/// The routes of the ops port and the `OpenAPI` document of them: a route is added with its `#[utoipa::path]` alone, so
+/// that the document lists what is served.
+///
+/// # Examples
+///
+/// ```
+/// let (_router, document) = semaffore_http::ops_api("v1");
+///
+/// assert_eq!(document.info.version, "v1");
+/// assert!(!document.paths.paths.contains_key("/ofrep/v1/evaluate/flags"));
+/// ```
+pub fn ops_api(version: &str) -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    let (schemas, paths, route) = routes!(info);
+    let mut api = OpenApiRouter::new().routes((schemas, paths, route.fallback(fallback)));
+    for (schemas, paths, route) in [
+        routes!(health),
+        routes!(livez),
+        routes!(readyz),
+        routes!(startupz),
+    ] {
+        api = api.routes((schemas, paths, route.fallback(fallback)));
+    }
+    let (routes, mut document) = api.split_for_parts();
+    document.info = InfoBuilder::new()
+        .title("Semaffore relay proxy endpoints")
+        .version(version)
+        .license(Some(LicenseBuilder::new().name("MIT").build()))
+        .build();
+    (routes, document)
+}
+
+/// The router of the ops port: the probes, `/info` and, with [`Settings::api_docs`], the `OpenAPI` document and its page;
+/// no key, no CORS, cross-site requests refused.
 pub fn ops_router(state: AppState) -> Router {
-    let inner = Router::new()
-        .route("/info", get(info).fallback(fallback))
-        .route("/health", get(health).fallback(fallback))
-        .route("/livez", get(livez).fallback(fallback))
-        .route("/readyz", get(readyz).fallback(fallback))
-        .route("/startupz", get(startupz).fallback(fallback))
+    let mut inner = ops_api(&state.settings.version).0;
+    if let Some(api_docs) = &state.settings.api_docs {
+        for (path, route) in api_docs.routes(&api_document(&state.settings)) {
+            inner = inner.route(path, route.fallback(fallback));
+        }
+    }
+    let inner = inner
         .fallback(fallback)
         .layer(middleware::from_fn(refuse_cross_site))
         .with_state(state.clone());

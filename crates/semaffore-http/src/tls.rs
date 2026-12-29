@@ -112,7 +112,7 @@ impl fmt::Display for PairFault {
 }
 
 /// Where the certificate of a listener comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub enum CertOrigin {
     /// A pair of PEM files, looked at again at an interval.
     #[serde(rename = "files")]
@@ -210,7 +210,7 @@ pub struct TlsSettings {
 }
 
 /// What `/info` says of the certificate of a TLS listener: `model.ListenerInfo`. It never holds a private key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ListenerInfo {
     /// The start of the validity, UTC.
     #[serde(rename = "notBefore")]

@@ -1,11 +1,15 @@
 //! The change stream over server-sent events and what bulk answers say of it: port of semaphore
 //! `handler/semaphore/sse_flag_change.go`, `service/stream/sse.go` and `buildEventStreams`.
 
+use crate::STREAM_TAG;
 use crate::StreamRefusal;
+use crate::server::MainRoute;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::ready;
 use std::sync::Arc;
+use utoipa_axum::router::UtoipaMethodRouter;
+use utoipa_axum::routes;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Version, header};
@@ -103,10 +107,12 @@ impl Advertised {
 }
 
 /// One entry of `eventStreams`.
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = eventStream)]
 pub struct EventStream<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
+    #[schema(value_type = String)]
     url: std::borrow::Cow<'a, str>,
     #[serde(rename = "inactivityDelaySec", skip_serializing_if = "Option::is_none")]
     inactivity_delay_sec: Option<u64>,
@@ -199,12 +205,25 @@ fn frame(id: &str, data: &str) -> Event {
     Event::default().id(id).data(data).event("message")
 }
 
-impl AppState {
-    /// The handler of the stream. The key and the slot were checked ahead of the router.
-    pub(crate) async fn sse_events(State(state): State<Self>, request: Request) -> Response {
-        ready(Self::sse_response(&state, &request)).await
-    }
+/// The stream of the changes of the flags, as server-sent events.
+// the key and the slot were checked ahead of the router
+#[utoipa::path(
+    get,
+    path = SSE_PATH,
+    tag = STREAM_TAG,
+    params(("Last-Event-ID" = Option<String>, Header, description = "The last event that the client has seen")),
+    responses(
+        (status = 200, description = "The events", content_type = "text/event-stream", body = String),
+        (status = 401, description = "No key, or a wrong one"),
+        (status = 503, description = "Too many open streams, or the relay is stopping"),
+    ),
+    security(("XApiKeyAuth" = []), ("BearerAuth" = []), ("ApiKeyQueryAuth" = []), ()),
+)]
+async fn sse_events(State(state): State<AppState>, request: Request) -> Response {
+    ready(AppState::sse_response(&state, &request)).await
+}
 
+impl AppState {
     fn sse_response(state: &Self, request: &Request) -> Response {
         let (Some(stream), Some(sse)) = (
             request.extensions().get::<OpenStream>().cloned(),
@@ -265,5 +284,12 @@ impl AppState {
                 .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
         }
         response
+    }
+}
+
+impl MainRoute {
+    /// The route of the stream of server-sent events.
+    pub(crate) fn sse_route() -> UtoipaMethodRouter<AppState> {
+        routes!(sse_events)
     }
 }

@@ -38,7 +38,7 @@ pub use segments::{
 };
 pub use server::{
     ConfigSync, EvaluationEndpoints, Listener, Ops, Pprof, Protocol, Role, SelfSigned, Server,
-    Shutdown, Tls,
+    Shutdown, Swagger, Tls,
 };
 
 /// The only schema version of the bootstrap file.

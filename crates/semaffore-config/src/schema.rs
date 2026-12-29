@@ -344,7 +344,16 @@ const SERVER: Node = open(&[
         "shutdown",
         &open(&[("drainDelay", &VALUE), ("timeout", &VALUE)]),
     ),
-    ("ops", &open(&[("pprof", &open(&[("enabled", &VALUE)]))])),
+    (
+        "ops",
+        &open(&[
+            ("pprof", &open(&[("enabled", &VALUE)])),
+            (
+                "swagger",
+                &open(&[("enabled", &VALUE), ("publicUrl", &VALUE)]),
+            ),
+        ]),
+    ),
     ("evaluation", &open(&[("maxBodySize", &VALUE)])),
     ("configSync", &open(&[("minInterval", &VALUE)])),
     ("allowContextDateTime", &VALUE),
