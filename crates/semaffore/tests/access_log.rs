@@ -17,13 +17,14 @@ use axum::http::request::Builder;
 use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
+use rstest::rstest;
 use semaffore::logs;
 use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
 use semaffore_core::{Elapsed, Registry, Snapshot, Status};
 use semaffore_http::Traced;
 use semaffore_http::{
-    AccessClock, AppState, MainService, Settings, ops_router, ops_service, router,
+    AccessClock, ApiDocs, AppState, MainService, Settings, ops_router, ops_service, router,
 };
 use semaffore_http::{Line, Port};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
@@ -551,6 +552,52 @@ async fn info_is_logged_at_debug_only() {
     }
 }
 
+/// The routes of the `OpenAPI` document and its page have names of their own, one for every file of the page.
+#[rstest]
+#[case::document(true, "GET", "/swagger/openapi.json", "/swagger/openapi.json", 200)]
+#[case::without_slash(true, "GET", "/swagger", "/swagger", 307)]
+#[case::with_slash(true, "GET", "/swagger/", "/swagger/", 302)]
+#[case::page(true, "GET", "/swagger/index.html", "/swagger/{name}", 200)]
+#[case::asset(true, "HEAD", "/swagger/swagger-ui.css", "/swagger/{name}", 200)]
+#[case::no_such_asset(true, "GET", "/swagger/nothing.js", "/swagger/{name}", 404)]
+#[case::no_route(true, "GET", "/swagger/a/b", "/", 404)]
+#[case::other_method(true, "POST", "/swagger/openapi.json", "/", 404)]
+#[case::documents_off(false, "GET", "/swagger/openapi.json", "/", 404)]
+#[tokio::test]
+async fn the_line_of_a_documentation_request_names_its_route(
+    #[case] enabled: bool,
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] route: &str,
+    #[case] status: u16,
+) {
+    let sink = LogBuffer::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+    let app = ops_router(AppState {
+        settings: Arc::new(Settings {
+            api_docs: enabled.then(ApiDocs::default),
+            ..Settings::default()
+        }),
+        ..state()
+    });
+    let asked = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+
+    let answer = app.oneshot(asked).await.unwrap();
+
+    assert_eq!(answer.status(), status);
+    let got: Vec<Value> = parsed(&sink)
+        .iter()
+        .filter(|line| line.get("route").is_some())
+        .map(|line| json!([line["level"], line["route"], line["status"]]))
+        .collect();
+    // a file that is not there is at debug, as a path with no route: a caller without a key picks it
+    assert_eq!(got, [json!(["DEBUG", route, status])]);
+}
+
 /// A clock of the access log that counts its reads.
 #[derive(Default)]
 struct Reads(AtomicUsize);
@@ -798,7 +845,12 @@ fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
     let request = asked("GET", "/metrics").body(Body::empty()).unwrap();
-    Line::of(&request, Duration::ZERO, Port::Ops).write(Duration::ZERO, 404, 0, None);
+    Line::of(&request, Duration::ZERO, Port::Ops { docs: false }).write(
+        Duration::ZERO,
+        404,
+        0,
+        None,
+    );
     let lines = parsed(&sink);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["level"], "DEBUG", "{lines:?}");

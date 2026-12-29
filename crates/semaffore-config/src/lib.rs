@@ -68,7 +68,7 @@ pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
 use unicode_general_category::{GeneralCategory, get_general_category};
-pub use weborigin::{OriginError, web_origin};
+pub use weborigin::{OriginError, PublicUrl, web_origin};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///

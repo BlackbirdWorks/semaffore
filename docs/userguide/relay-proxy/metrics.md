@@ -34,22 +34,22 @@ otlp_config:
   receiver:
     protocols:
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: localhost:4318
 ```
 
-Or on the Agent container:
+This fits an Agent and a relay on the same host: only that host can send to it. If the relay is in another container or pod, the Agent must listen on `0.0.0.0:4318`. Do not let that port be reached from outside your network. On the Agent container:
 
 ```text
 DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT=0.0.0.0:4318
 ```
 
-Then point the relay at the Agent on the same host or node:
+Then point the relay at the Agent. On the same host:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
 
-In Kubernetes, use the node address instead of `localhost`. See [OTLP ingestion in the Datadog Agent](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/) for Helm and Operator settings.
+With containers, use the name or address of the Agent instead of `localhost`; in Kubernetes, the node address. See [OTLP ingestion in the Datadog Agent](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/) for Helm and Operator settings.
 
 With an OpenTelemetry Collector, enable the `http` protocol of its `otlp` receiver (port `4318`) and set the endpoint to the Collector.
 
@@ -69,7 +69,15 @@ A counter only goes up while the process runs. It starts again at zero after a r
 | `tokio.runtime.alive_tasks` | gauge | `{task}` | | Tasks started and not yet finished. | Always |
 | `tokio.runtime.global_queue_depth` | gauge | `{task}` | | Tasks waiting in the shared queue for a worker. | Always |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the log reader was too slow. | Always |
-| `http.server.request.duration` | histogram | `s` | `http.request.method` (`_OTHER` for an unusual method), `url.scheme`: `http`, `https`, `network.protocol.name`: `http`, `network.protocol.version`, `http.route`, `http.response.status_code` | Time to serve each request. `http.route` is the route pattern, never the path. | Traces are on too |
+| `http.server.request.duration` | histogram | `s` | `http.request.method` (`_OTHER` for an unusual method), `url.scheme`: `http`, `https`, `network.protocol.name`: `http`, `network.protocol.version`, `http.route`, `http.response.status_code` | Time to serve each request of the main listener, but not of the health probes or `skipPaths`. `http.route` is the route pattern, never the path. | Traces are on too, after the first such request |
+
+`http.server.request.duration` does not time:
+
+- `/health`, `/livez`, `/readyz` and `/startupz`;
+- paths that match `observability.tracing.skipPaths`, so a path that you leave out of traces is also left out of latency and request counts;
+- anything on the ops listener, such as `/info`.
+
+It times every other request of the main listener, also the ones that traces sampling drops.
 
 ### Flag sources and flag sets
 
@@ -94,7 +102,7 @@ A counter only goes up while the process runs. It starts again at zero after a r
 | `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose data is in a format this relay cannot read. | A served flag set uses segments |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Lookup segments in each circuit breaker state. `open` means the store is not being asked. | A served flag set uses segments |
 | `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Times a breaker moved into that state. | After the first change |
-| `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason`: `store` (the call failed), `circuit_open` (not asked), `timeout`, `unsupported_format`, `unanswered` (no answer for this id) | Lookups that could not say whether the id is a member. A missing set under `missingKey: unknown`, and snapshot segments, are not counted. | After the first one |
+| `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason`: `store` (the call failed), `circuit_open` (not asked), `timeout`, `unsupported_format`, `unanswered` (no answer for this id) | Lookups that could not say whether the id is a member. Not counted: a missing set under `missingKey: unknown`, snapshot segments, and lookups refused at the concurrency limit (see `semaffore.segment.concurrency.refused`). | After the first one |
 | `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups not sent because the connection was at its limit of calls in flight. | After the first one |
 | `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome`: `ok`, `error`, `timeout` | Time of each store call for a lookup. Answers from memory are not timed. | After the first call |
 | `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused while the store connection was still being opened. An open breaker refuses without counting here. | A segment store is configured |
@@ -152,8 +160,9 @@ For a relay behind a load balancer, start with these:
 - `process.memory.usage`: steady growth, or close to the container limit.
 - `tokio.runtime.alive_tasks` and `tokio.runtime.global_queue_depth`: both rising means the relay is falling behind.
 - `semaffore.flagsource.last_pass.age`: much longer than your polling interval means flags are stale.
+- `semaffore.flagsource.passes` with `semaphore.flagsource.result`: `failed`: rising means reads fail. A source that has had no complete read since the start has no `last_pass.age`, so only this one shows it.
 - `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
-- `semaffore.segment.store_errors`, `semaffore.segment.unknown` and `semaffore.segment.breakers` in state `open`.
+- `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.
 - `semaffore.usage.dropped` and `semaffore.usage.lost`: above `0` means usage counts are incomplete.
 
 ## Not exported
