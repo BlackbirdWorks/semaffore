@@ -512,6 +512,7 @@ async fn what_the_last_holder_of_a_segment_leaves_is_released_by_the_watcher() {
 #[test]
 fn holders_that_go_at_the_same_time_leave_nothing_behind() {
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .unwrap();
     let rig = rig();

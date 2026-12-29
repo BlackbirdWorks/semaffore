@@ -28,6 +28,7 @@ impl ValkeyStore {
 
     /// Wait until the server answers, for at most `limit`.
     pub async fn wait_up(&self, limit: Duration) -> bool {
+        self.phases.need();
         let wait = async {
             while !self.ping().await {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -90,6 +91,7 @@ impl ValkeyStore {
         match self.probe_commands_check(plan.as_deref()).await {
             Check::Passed => {
                 self.warn_unheld(plan.as_deref()).await;
+                self.warn_unnamed(plan.as_deref()).await;
                 self.probe_meta(plan.as_deref()).await
             }
             other @ Check::Failed(..) => other,
@@ -136,6 +138,7 @@ impl ValkeyStore {
         let checked = match self.probe_commands_check(Some(plan)).await {
             Check::Passed => {
                 self.warn_unheld(Some(plan)).await;
+                self.warn_unnamed(Some(plan)).await;
                 self.probe_meta(Some(plan)).await
             }
             other @ Check::Failed(..) => other,
@@ -185,6 +188,34 @@ impl ValkeyStore {
                 Check::Failed(self.unreached().await, "")
             }
         }
+    }
+
+    /// A user refused both `CLIENT ID` and `INFO` reads a set of several scan pages without proof that they came from
+    /// one server. For a connection with snapshot segments or held sets that is warned about once; the check does not
+    /// fail. Only a refusal counts. With replica reads of a cluster the cluster client scans, so only `INFO` counts.
+    async fn warn_unnamed(&self, plan: Option<&semaffore_core::ProbePlan>) {
+        let whole = plan.is_some_and(|plan| plan.held.is_some() || !plan.snapshots.is_empty());
+        if !whole || self.unproven_told.load(Ordering::Relaxed) {
+            return;
+        }
+        let replica_reads =
+            !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        let naming: &[[&str; 2]] = if replica_reads {
+            &[["INFO", "server"]]
+        } else {
+            &[["CLIENT", "ID"], ["INFO", "server"]]
+        };
+        for words in naming {
+            let owned = words.iter().map(|word| (*word).to_owned()).collect();
+            let pipeline = pipeline_of(&[owned]);
+            let listed = [words.to_vec()];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&listed, false, 0, send).await {
+                Ok(Err(err)) if Failure::is_denied(&err) => {}
+                _ => return,
+            }
+        }
+        self.tell_unproven(replica_reads);
     }
 
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
@@ -341,6 +372,21 @@ impl semaffore_core::Awaited for ValkeyStore {
                 self.probe().await
             }
         })
+    }
+
+    fn check_dial(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async move {
+            self.phases.need();
+            self.dialed().await
+        })
+    }
+
+    fn used(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.phases.needed())
+    }
+
+    fn used_by_segments(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.phases.declared())
     }
 
     fn target(&self) -> semaffore_core::Target {

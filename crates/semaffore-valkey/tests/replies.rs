@@ -4,6 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
+use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
@@ -14,9 +15,10 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, Class, Command, Component, Due, FlushSettings, Flusher, MetaRead, OnExhausted,
-    Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd, SpanKind, Store,
-    StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
+    Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, FlushSettings, Flusher,
+    MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span,
+    SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger,
+    UsageRecord, UsageSink, run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -76,6 +78,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// While it holds `false` no command is answered: the handshake of a dial does not end.
+    gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -92,6 +96,8 @@ fn next_of(queue: &Queue) -> Option<String> {
 struct Fake {
     port: u16,
     script: Shared,
+    /// The connections made to the fake.
+    accepted: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -112,12 +118,20 @@ impl Fake {
         let port = listener.local_addr().unwrap().port();
         let script = Shared::default();
         let shared = Arc::clone(&script);
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(serve(socket, Arc::clone(&shared), cluster.then_some(port)));
             }
         });
-        Self { port, script, task }
+        Self {
+            port,
+            script,
+            accepted,
+            task,
+        }
     }
 
     fn set(&self, script: Script) {
@@ -349,6 +363,9 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             let name = words
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
+            if let Some(mut gate) = script.gate.clone() {
+                drop(gate.wait_for(|open| *open).await);
+            }
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
                 silent |= script.mute_note;
@@ -432,6 +449,9 @@ const TIMEOUTS: &str = "lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
 /// For the rows with a node that never answers, where the lookup timeout is what ends the wait: still far above what a
 /// loaded machine needs to answer the other node, and below `io`, so the client library waits longer than the lookup.
 const SILENT_TIMEOUTS: &str = "lookupTimeout: 10s, timeouts: {connect: 1m, io: 1m}";
+
+/// A refused login is told when the connect timeout ends.
+const QUICK_DIAL: &str = "lookupTimeout: 1s, timeouts: {connect: 2s, io: 1m}";
 
 async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
     store_at(&[port], extra).await
@@ -1706,23 +1726,26 @@ fn two_pages() -> Vec<String> {
     vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
     (Err(StoreError::WrongType), &["0", "5"])
 ))]
-#[case::a_user_that_may_not_ask_the_connection_id(scan_of(
-    &["-NOPERM no\r\n"],
-    two_pages(),
-    both(&["0", "5"])
-))]
+#[case::a_user_that_may_not_ask_the_connection_id(ScanRow {
+    runs: &['a', 'a'],
+    ..scan_of(&["-NOPERM no\r\n"], two_pages(), both(&["0", "5"]))
+})]
 // Who answered, and a slot whose owner has no client.
-#[case::a_passing_error_to_the_connection_id_keeps_the_check(scan_of(
-    &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
-    lost_then_again(),
-    started_again()
-))]
+#[case::a_passing_error_to_the_connection_id_keeps_the_check(ScanRow {
+    runs: &['a'],
+    ..scan_of(
+        &["-BUSY running a script\r\n", ":7\r\n", ":8\r\n", ":8\r\n"],
+        lost_then_again(),
+        started_again()
+    )
+})]
 #[case::the_same_connection_id_on_another_server(ScanRow {
     runs: &['a', 'b', 'b', 'b'],
     ..scan_of(SAME_ID, lost_then_again(), started_again())
 })]
 #[case::asked_at_the_first_page_for_a_node_with_no_client(ScanRow {
     cluster: true,
+    runs: &['a', 'a', 'a'],
     ..scan_of(
         SAME_ID,
         vec![ASK.to_owned(), page("5", "ada"), page("0", "bob")],
@@ -1745,12 +1768,19 @@ fn two_pages() -> Vec<String> {
 #[case::a_slot_range_with_no_host_is_scanned_by_the_cluster_client(ScanRow {
     cluster: true,
     unnamed: true,
+    runs: &['a', 'a'],
+    ..scan_of(&[], two_pages(), both(&["0", "5"]))
+})]
+#[case::the_cluster_client_with_no_run_id_reads_every_page(ScanRow {
+    cluster: true,
+    unnamed: true,
     ..scan_of(&[], two_pages(), both(&["0", "5"]))
 })]
 #[case::the_slot_has_another_primary_after_the_last_page(ScanRow {
     cluster: true,
     unnamed: true,
     handed_over: true,
+    runs: &['a', 'a', 'a', 'a'],
     ..scan_of(&[], lost_then_again(), started_again())
 })]
 #[case::another_server_answers_the_cluster_client(ScanRow {
@@ -1797,6 +1827,138 @@ async fn a_scan_never_takes_a_cursor_to_another_server(#[case] row: ScanRow) {
     assert_eq!(
         (got, sent.iter().map(String::as_str).collect::<Vec<_>>()),
         (row.want.0, row.want.1.to_vec())
+    );
+}
+
+/// A user that may run neither command that names the server reads a set that one page holds: it cannot come from two
+/// servers.
+#[rstest]
+#[case::one_server(false)]
+#[case::the_client_of_a_cluster_node(true)]
+#[tokio::test]
+async fn a_set_of_one_page_needs_no_command_that_names_the_server(#[case] cluster: bool) {
+    let fake = Fake::start_as(cluster).await;
+    fake.set(Script {
+        scan: Some(one_page(&[b"$3\r\nada\r\n"])),
+        ids: Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8]))),
+        runs: Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8]))),
+        ..Script::default()
+    });
+    let client = if cluster {
+        connected(store_in_cluster(fake.port, "").await).await
+    } else {
+        connected(store(fake.port, "").await).await
+    };
+    assert_eq!(
+        client.members("k").await,
+        Ok(Some(HashSet::from(["ada".to_owned()])))
+    );
+}
+
+/// Who a user refused both commands that name the server reads with.
+#[derive(Clone, Copy)]
+enum Unnamed {
+    Server,
+    Node,
+    /// The cluster client, for a node `CLUSTER SLOTS` names no host for.
+    ClusterClient,
+}
+
+/// A user that may run neither command that names the server reads sets of one page and of several, as before and as
+/// semaphore does, and is told once for the connection that the pages cannot be proven to come from one server.
+#[rstest]
+#[case::one_server_one_page(Unnamed::Server, false, "INFO")]
+#[case::one_server_two_pages(Unnamed::Server, true, "INFO")]
+#[case::node_client_one_page(Unnamed::Node, false, "INFO")]
+#[case::node_client_two_pages(Unnamed::Node, true, "INFO")]
+#[case::cluster_client_one_page(Unnamed::ClusterClient, false, "INFO, MULTI and EXEC")]
+#[case::cluster_client_two_pages(Unnamed::ClusterClient, true, "INFO, MULTI and EXEC")]
+#[tokio::test]
+async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
+    #[case] by: Unnamed,
+    #[case] several: bool,
+    #[case] grant: &str,
+) {
+    let log = capture_logs();
+    let cluster = !matches!(by, Unnamed::Server);
+    let fake = Fake::start_as(cluster).await;
+    let slots = format!(
+        "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
+        fake.port,
+        "0".repeat(40)
+    );
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let pages = if several {
+        two_pages()
+    } else {
+        vec![page("0", "ada")]
+    };
+    let script = |pages: &[String]| Script {
+        slots: matches!(by, Unnamed::ClusterClient).then(|| slots.clone()),
+        ids: refused(),
+        runs: refused(),
+        pages: Arc::new(Mutex::new(VecDeque::from(pages.to_vec()))),
+        ..Script::default()
+    };
+    fake.set(script(&pages));
+    let client = if cluster {
+        connected(store_in_cluster(fake.port, "").await).await
+    } else {
+        connected(store(fake.port, "").await).await
+    };
+    let want: &[&str] = if several { &["ada", "bob"] } else { &["ada"] };
+    for _ in 0..3 {
+        fake.set(script(&pages));
+        assert_eq!(client.members("k").await, Ok(Some(found(want))));
+    }
+    assert_eq!(
+        (
+            log.lines_with("cannot tell whether every page"),
+            log.lines_with(&format!("grant=\"{grant}\""))
+        ),
+        (1, 1),
+        "{}",
+        log.text()
+    );
+}
+
+/// A connection that is opened again is asked the naming commands once more, so a grant made meanwhile is used.
+#[tokio::test]
+async fn a_connection_opened_again_is_asked_who_answers_again() {
+    let fake = Fake::start().await;
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let one = || Some(one_page(&[b"$3\r\nada\r\n"]));
+    fake.set(Script {
+        ids: refused(),
+        runs: refused(),
+        scan: one(),
+        ..Script::default()
+    });
+    let client = connected(store(fake.port, ", atomic: true").await).await;
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    fake.set(Script {
+        drop_at_exec: true,
+        ..Script::default()
+    });
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    for _ in 0..2 {
+        drop(client.round_trip(&commands).await);
+    }
+    let ids = refused();
+    fake.set(Script {
+        ids: Arc::clone(&ids),
+        scan: one(),
+        ..Script::default()
+    });
+    let again = wait_until(Duration::from_millis(10), async || client.reconnects() > 0);
+    assert!(again.await, "the connection was never opened again");
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    assert_eq!(
+        ids.lock().unwrap_or_else(PoisonError::into_inner).len(),
+        7,
+        "`CLIENT ID` was not asked again"
     );
 }
 
@@ -1850,7 +2012,11 @@ async fn a_refused_probe_command_is_no_failed_call(
     fake.set(Script {
         slots: case.unnamed.then_some(slots),
         ids: queue(case.id.into_iter().map(str::to_owned).collect()),
-        runs: queue(case.run.into_iter().map(str::to_owned).collect()),
+        // without the connection id the run id must be known, or the set is not read
+        runs: queue(match case.id {
+            Some(_) => vec!["$10\r\nrun_id:abc\r\n".to_owned(); 8],
+            None => case.run.into_iter().map(str::to_owned).collect(),
+        }),
         raw: case.multi.then(|| ("MULTI", NO_MULTI.as_bytes().to_vec())),
         refused_queued: case.queued,
         // a refused `MULTI` uses up one page
@@ -1969,4 +2135,190 @@ async fn a_panic_while_a_client_is_made_again_is_logged(#[case] cluster: bool) {
         }
     }
     assert!(logged > 0, "{}", log.text());
+}
+
+/// Only `startup: wait` dials at once (semaphore pull request 875): any other connection is dialled when something
+/// first uses it, so one that nothing uses is never dialled.
+#[rstest]
+#[case::no_startup("", false)]
+#[case::startup_skip(", startup: skip", false)]
+#[case::startup_wait(", startup: wait", true)]
+#[tokio::test]
+async fn a_connection_is_dialled_when_something_uses_it(
+    #[case] startup: &str,
+    #[case] at_once: bool,
+) {
+    let fake = Fake::start().await;
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], TIMEOUTS, startup, &options).await;
+    // another connection of this process is made meanwhile: a dial of `client` would have been made by then
+    let other = Fake::start().await;
+    connected(store(other.port, "").await).await;
+    let dialled = || fake.accepted.load(Ordering::SeqCst) > 0;
+    // the dial made at once is waited for; with none the other connection shows that there was time for one
+    if at_once {
+        assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
+    }
+    assert_eq!(dialled(), at_once);
+    let used = Awaited::used(client.as_ref()).now_or_never().is_some();
+    client.declare(&semaffore_core::ProbePlan::of(&[]));
+    assert!(wait_until(Duration::from_millis(5), async || dialled()).await);
+    let now = Awaited::used(client.as_ref()).now_or_never().is_some();
+    assert_eq!((used, now), (at_once, true));
+}
+
+/// Lookups that run together on a connection that is up are all served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_lookups_at_once_on_a_connection_that_is_up_are_served() {
+    let fake = Fake::start().await;
+    let client = connected(store(fake.port, "").await).await;
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    let lookups = (0..64).map(|_| {
+        let (client, commands) = (Arc::clone(&client), commands.clone());
+        tokio::spawn(async move {
+            client
+                .round_trip(&commands)
+                .await
+                .map(|replies| replies.len())
+        })
+    });
+    for lookup in futures::future::join_all(lookups).await {
+        assert_eq!(lookup.unwrap(), Ok(1));
+    }
+}
+
+/// The first reads of a connection that nothing used before are what dial it. They wait for that dial within their
+/// own bound, not within the one short wait of the requests, and they share it.
+#[tokio::test]
+async fn the_first_reads_wait_for_the_dial_that_they_start() {
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1ms, timeouts: {connect: 1m, io: 1m}";
+    let script = || Script {
+        get: Some("$1\r\n7\r\n".to_owned()),
+        raw: Some(("SCARD", b":3\r\n".to_vec())),
+        ..Script::default()
+    };
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let fake = Fake::start().await;
+    fake.set(Script {
+        gate: Some(gate),
+        ..script()
+    });
+    let client = store_at_with(&[fake.port], timeouts, "", &options).await;
+    let commands = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    // polled in this order: both reads begin, then a request gives up after its whole wait, then the dial may end
+    let (version, size, ()) = tokio::join!(
+        Store::version(client.as_ref(), "v"),
+        Store::size(client.as_ref(), "s"),
+        async {
+            assert!(client.round_trip(&commands).await.is_err());
+            open.send_replace(true);
+        }
+    );
+    assert_eq!(
+        (version.map(|v| v.is_some()), size),
+        (Ok(true), Ok(Some(3)))
+    );
+    // as many connections as one reader makes: the two shared the dial
+    let single = Fake::start().await;
+    single.set(script());
+    let other = store_at_with(&[single.port], timeouts, "", &options).await;
+    assert_eq!(Store::size(other.as_ref(), "s").await, Ok(Some(3)));
+    assert_eq!(
+        fake.accepted.load(Ordering::SeqCst),
+        single.accepted.load(Ordering::SeqCst)
+    );
+}
+
+/// A connection that only an exporter uses is dialled when the bound of its check ends, and told in one line: the login
+/// is checked, no command of a segment is sent, and the password is in no line. The check goes on waiting for segments.
+#[rstest]
+#[case::good_password(None, "connection check passed")]
+#[case::wrong_password(Some("-WRONGPASS invalid username-password pair\r\n"), "error=auth")]
+#[tokio::test]
+async fn an_exporter_only_connection_is_dialled_and_told(
+    #[case] refusal: Option<&'static str>,
+    #[case] want: &str,
+) {
+    let log = capture_logs();
+    let fake = Fake::start().await;
+    let scans = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        raw: refusal.map(|raw| ("HELLO", raw.as_bytes().to_vec())),
+        scans: Arc::clone(&scans),
+        ..Script::default()
+    });
+    let password = format!("p{}x{}", std::process::id(), fake.port);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, &password).unwrap();
+    let extra = format!(", password: {{fromFile: \"{}\"}}", file.display());
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], QUICK_DIAL, &extra, &options).await;
+    let tally = CheckTally::new(1);
+    let (stopper, stop) = tokio::sync::watch::channel(false);
+    let checked = Checked {
+        name: "v",
+        store: client.as_ref(),
+        bound: semaffore_testhelpers::test_timeout(),
+        used_elsewhere: true,
+    };
+    let clock = ManualWaiter::new();
+    let driven = async {
+        clock.tick();
+        let told = wait_until(Duration::from_millis(10), async || {
+            log.lines_with("connections checked") == 1
+        });
+        assert!(told.await, "{}", log.text());
+        stopper.send_replace(true);
+    };
+    let ran = async { tokio::join!(run_check(checked, &clock, stop, &tally), driven) };
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), ran)
+        .await
+        .expect("the check ends");
+    assert_eq!(
+        (
+            log.lines_with("connection check "),
+            log.lines_with(want),
+            scans.load(Ordering::SeqCst),
+            log.lines_with(&password),
+        ),
+        (1, 1, 0, 0),
+        "{}",
+        log.text()
+    );
+}
+
+/// Once both commands that name the server are refused they are not sent again for a set of one page: each send would
+/// be one more refusal on the server.
+#[tokio::test]
+async fn refused_naming_commands_are_not_sent_again_for_one_page_sets() {
+    let fake = Fake::start_as(false).await;
+    let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
+    let (ids, runs) = (refused(), refused());
+    fake.set(Script {
+        ids: Arc::clone(&ids),
+        runs: Arc::clone(&runs),
+        scan: Some(one_page(&[b"$3\r\nada\r\n"])),
+        ..Script::default()
+    });
+    let client = connected(store(fake.port, "").await).await;
+    let left = |queue: &Queue| queue.lock().unwrap_or_else(PoisonError::into_inner).len();
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    let after_one = (left(&ids), left(&runs));
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
+    assert_eq!((left(&ids), left(&runs)), after_one);
 }

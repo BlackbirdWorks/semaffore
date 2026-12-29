@@ -202,12 +202,16 @@ pub struct ValkeyStore {
     dial: Option<Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: ArcSwapOption<semaffore_core::ProbePlan>,
-    /// The connection writes `startup`: its start check ends with the dial.
+    /// The connection writes `startup: wait`: it is dialled at once, and its start check ends with the dial.
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
     /// The one warning about a held set that the user may not read whole was written; the check asks no more.
     hold_warned: AtomicBool,
+    /// The one warning that pages of a scan cannot be proven to come from one server was written.
+    unproven_told: AtomicBool,
+    /// The client and the count of reconnects the naming commands were last asked on.
+    asked_on: Mutex<Option<(usize, u64)>>,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.

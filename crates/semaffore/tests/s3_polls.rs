@@ -347,44 +347,59 @@ async fn a_poll_that_finds_nothing_changed_lists_pages_and_reads_nothing() {
 const FAILED: &str = "flag source: the pass failed";
 const RECOVERED: &str = "flag source recovered";
 
+#[rstest::rstest]
+#[case::slow_down(Mode::SlowDown)]
+#[case::silent(Mode::Silent)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_store_that_fails_after_a_good_start_is_told_once_and_the_content_stays() {
-    for mode in [Mode::SlowDown, Mode::Silent] {
-        let relay = Relay::start(2).await;
+async fn a_store_that_fails_after_a_good_start_is_told_once_and_the_content_stays(
+    #[case] mode: Mode,
+) {
+    let relay = Relay::start(2).await;
 
-        assert_eq!(relay.evaluate().await, 200);
-        let warned = relay.warnings();
-        relay.store.set_mode(mode);
-        relay
-            .until("the failure is told", async || {
-                relay.output().contains(FAILED)
-            })
-            .await;
-        // three more passes begin, so with the one already told at least three have failed
-        relay.passed(3).await;
-        assert_eq!(
-            relay.output().matches(FAILED).count(),
-            1,
-            "{}",
-            relay.output()
-        );
-        assert_eq!(relay.evaluate().await, 200);
-        assert_eq!(get(relay.port, "/readyz").await.0, Some(StatusCode::OK));
-        // once each, however many passes fail: the source and the flag data it feeds, both as semaphore
-        assert_eq!(relay.warnings(), warned + 2, "{}", relay.output());
-        assert_eq!(relay.incomplete().await, ["store/sets/"]);
+    assert_eq!(relay.evaluate().await, 200);
+    let warned = relay.warnings();
+    relay.store.set_mode(mode);
+    relay
+        .until("the failure is told", async || {
+            relay.output().contains(FAILED)
+        })
+        .await;
+    // one more pass begins while the store fails. Told once across passes that all fail is pinned on completed passes
+    // by `a_failed_pass_and_its_recovery_are_told_once` of semaffore-core; here the wait after each failed pass
+    // doubles, so each further one would cost twice the last. The counts are read again after the recovery
+    relay.passed(1).await;
+    assert_eq!(
+        relay.output().matches(FAILED).count(),
+        1,
+        "{}",
+        relay.output()
+    );
+    assert_eq!(relay.evaluate().await, 200);
+    assert_eq!(get(relay.port, "/readyz").await.0, Some(StatusCode::OK));
+    // once each, however many passes fail: the source and the flag data it feeds, both as semaphore
+    assert_eq!(
+        relay.warnings(),
+        warned.saturating_add(2),
+        "{}",
+        relay.output()
+    );
+    assert_eq!(relay.incomplete().await, ["store/sets/"]);
 
-        relay.store.set_mode(Mode::Up);
-        relay
-            .until("the recovery is told", async || {
-                relay.output().contains(RECOVERED)
-            })
-            .await;
-        relay.passed(2).await;
-        assert_eq!(relay.output().matches(RECOVERED).count(), 1);
-        assert_eq!(relay.output().matches(FAILED).count(), 1);
-        assert_eq!(relay.warnings(), warned + 2, "{}", relay.output());
-        assert_eq!(relay.evaluate().await, 200);
-        assert_eq!(relay.incomplete().await, [""; 0]);
-    }
+    relay.store.set_mode(Mode::Up);
+    relay
+        .until("the recovery is told", async || {
+            relay.output().contains(RECOVERED)
+        })
+        .await;
+    relay.passed(1).await;
+    assert_eq!(relay.output().matches(RECOVERED).count(), 1);
+    assert_eq!(relay.output().matches(FAILED).count(), 1);
+    assert_eq!(
+        relay.warnings(),
+        warned.saturating_add(2),
+        "{}",
+        relay.output()
+    );
+    assert_eq!(relay.evaluate().await, 200);
+    assert_eq!(relay.incomplete().await, [""; 0]);
 }

@@ -112,6 +112,32 @@ func (r *recorder) DoMulti(ctx context.Context, commands ...valkey.Completed) []
 	return r.Client.DoMulti(ctx, commands...)
 }
 
+// Dedicate records what goes over the one connection of a snapshot scan too.
+func (r *recorder) Dedicate() (valkey.DedicatedClient, func()) {
+	conn, release := r.Client.Dedicate()
+
+	return &dedicated{DedicatedClient: conn, recorder: r}, release
+}
+
+// dedicated is a connection of its own that reports to the recorder.
+type dedicated struct {
+	valkey.DedicatedClient
+
+	recorder *recorder
+}
+
+func (d *dedicated) Do(ctx context.Context, command valkey.Completed) valkey.ValkeyResult {
+	d.recorder.keep(command)
+
+	return d.DedicatedClient.Do(ctx, command)
+}
+
+func (d *dedicated) DoMulti(ctx context.Context, commands ...valkey.Completed) []valkey.ValkeyResult {
+	d.recorder.keep(commands...)
+
+	return d.DedicatedClient.DoMulti(ctx, commands...)
+}
+
 func (r *recorder) take() [][]string {
 	sent := r.sent
 	r.sent = nil

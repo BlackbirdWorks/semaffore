@@ -12,7 +12,7 @@ use semaffore_core::{
     Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Verdict,
     Waiter, run_bounded, run_check,
 };
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout, wait_until};
 use tokio::sync::watch;
 
 /// A store whose first answers are given; the last one repeats.
@@ -96,7 +96,12 @@ async fn check_one(
     waiter: &dyn Waiter,
     stop: watch::Receiver<bool>,
 ) {
-    let checked = Checked { name, store, bound };
+    let checked = Checked {
+        name,
+        store,
+        bound,
+        used_elsewhere: false,
+    };
     run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
@@ -368,4 +373,134 @@ async fn a_check_that_panics_is_told_and_tried_again() {
     );
     assert_eq!(log.lines_with("a background task panicked; it goes on"), 1);
     assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY);
+}
+
+/// A store that the test says is used: by anything (`used`), and by segments.
+struct UsedLater {
+    store: Scripted,
+    used: watch::Sender<bool>,
+    segments: watch::Sender<bool>,
+}
+
+impl UsedLater {
+    fn after(sender: &watch::Sender<bool>) -> BoxFuture<'_, ()> {
+        let mut said = sender.subscribe();
+        Box::pin(async move {
+            drop(said.wait_for(|said| *said).await);
+        })
+    }
+}
+
+impl Awaited for UsedLater {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        self.store.check()
+    }
+
+    fn used(&self) -> BoxFuture<'_, ()> {
+        Self::after(&self.used)
+    }
+
+    fn used_by_segments(&self) -> BoxFuture<'_, ()> {
+        Self::after(&self.segments)
+    }
+
+    fn target(&self) -> semaffore_core::Target {
+        self.store.target()
+    }
+}
+
+/// A connection that nothing uses by the bound (semaphore `ErrNotUsed`) is asked nothing then: it counts as skipped,
+/// or, when an exporter uses it, it is dialled then, told and counted. One that segments use later is checked then and
+/// told in its own line, and is not counted again.
+#[rstest::rstest]
+#[case::nothing_uses_it_then_segments_do(false, true, "passed=1 failed=0 skipped=1", 1)]
+#[case::an_exporter_uses_it_then_segments_do(true, true, "passed=2 failed=0 skipped=0", 2)]
+#[case::an_exporter_alone_uses_it(true, false, "passed=2 failed=0 skipped=0", 1)]
+#[case::the_stop_comes_first(false, false, "passed=1 failed=0 skipped=1", 0)]
+#[tokio::test]
+async fn a_connection_first_used_after_the_bound_is_checked_then(
+    #[case] used_elsewhere: bool,
+    #[case] segments_use_it: bool,
+    #[case] counts: &str,
+    #[case] checks: usize,
+) {
+    // the exporter's connection is dialled when the bound ends
+    let dials = usize::from(used_elsewhere);
+    let log = capture_logs();
+    let store = UsedLater {
+        store: Scripted::new(vec![Check::Passed]),
+        used: watch::Sender::new(false),
+        segments: watch::Sender::new(false),
+    };
+    let tally = CheckTally::new(2);
+    tally.record(semaffore_core::CheckOutcome::Passed);
+    let (stopper, stop) = watch::channel(false);
+    let checked = Checked {
+        name: "v",
+        store: &store,
+        bound: CHECK_BOUND,
+        used_elsewhere,
+    };
+    let clock = ManualWaiter::new();
+    let driven = async {
+        clock.tick();
+        let counted = wait_until(Duration::from_millis(1), async || {
+            log.lines_with(counts) == 1
+        });
+        assert!(counted.await, "{}", log.text());
+        assert_eq!(store.store.tries(), dials);
+        if segments_use_it {
+            store.used.send_replace(true);
+            store.segments.send_replace(true);
+        } else {
+            stopper.send_replace(true);
+        }
+    };
+    let ran = async { tokio::join!(run_check(checked, &clock, stop, &tally), driven) };
+    tokio::time::timeout(test_timeout(), ran)
+        .await
+        .expect("the check ends");
+    assert_eq!(
+        (
+            store.store.tries(),
+            log.lines_with("connection check passed"),
+            log.lines_with("connections checked"),
+        ),
+        (checks, checks, 1),
+        "{}",
+        log.text()
+    );
+}
+
+/// The bound of a check beside the start is its own, from the first use on: a connection first used just before the
+/// bound of the wait for a use has ended is not reported as timed out for the time it was not used.
+#[tokio::test(start_paused = true)]
+async fn a_check_has_its_whole_bound_from_the_first_use() {
+    struct Late(Scripted);
+    impl Awaited for Late {
+        fn check(&self) -> BoxFuture<'_, Check> {
+            self.0.check()
+        }
+        fn used(&self) -> BoxFuture<'_, ()> {
+            Box::pin(tokio::time::advance(CHECK_BOUND))
+        }
+        fn target(&self) -> semaffore_core::Target {
+            self.0.target()
+        }
+    }
+    let store = Late(Scripted::new(vec![Check::Passed]));
+    let timer = ManualWaiter::new();
+    let log = capture_logs();
+    let (_stopper, stop) = watch::channel(false);
+    check_one("v", &store, CHECK_BOUND, &timer, stop).await;
+    assert_eq!(
+        (
+            timer.delays().last(),
+            log.lines_with("connection check passed"),
+            log.lines_with("duration=0ms")
+        ),
+        (Some(&CHECK_BOUND), 1, 1),
+        "{}",
+        log.text()
+    );
 }

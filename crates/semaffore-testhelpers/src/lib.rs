@@ -109,6 +109,7 @@ pub struct MemoryStore {
     has_check: AtomicBool,
     meta_denied: AtomicBool,
     hangs: AtomicBool,
+    lag: Mutex<Duration>,
     held_back: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     held_watch: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
@@ -197,6 +198,23 @@ impl MemoryStore {
     /// Makes every following read of a whole set never answer.
     pub fn hang(&self) {
         self.hangs.store(true, Ordering::SeqCst);
+    }
+
+    async fn lagging(&self) {
+        let lag = *lock(&self.lag);
+        if !lag.is_zero() {
+            tokio::time::sleep(lag).await;
+        }
+    }
+
+    /// Every following count and read of a whole set takes `lag`, on the clock of the runtime (a test pauses it).
+    ///
+    /// ```
+    /// let store = semaffore_testhelpers::MemoryStore::default();
+    /// store.lag(std::time::Duration::from_secs(1));
+    /// ```
+    pub fn lag(&self, lag: Duration) {
+        *lock(&self.lag) = lag;
     }
 
     /// Holds back the answer of every following read of a whole set until [`MemoryStore::let_go`].
@@ -357,6 +375,7 @@ impl Store for MemoryStore {
             if self.hangs.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
+            self.lagging().await;
             let answer = if self.down.load(Ordering::SeqCst) {
                 Err(StoreError::Unavailable)
             } else if self.wrong_type.load(Ordering::SeqCst) {
@@ -371,6 +390,7 @@ impl Store for MemoryStore {
 
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
         Box::pin(async move {
+            self.lagging().await;
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }

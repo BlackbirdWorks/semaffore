@@ -3,8 +3,8 @@
 use crate::{META_DEFS, Rotation, Server, announce, connect, seg, segments, state, tls_server};
 use rstest::rstest;
 use semaffore_core::{
-    Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, SystemTicker, Trace,
-    default_key,
+    Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, StoreError,
+    SystemTicker, Trace, default_key,
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
@@ -790,6 +790,11 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     row.no_password_in(&log.text());
 }
 
+/// A snapshot of a set that needs more than one scan page.
+fn wide_snapshot() -> ProbeSegment {
+    seg("wide", "k:wide", true, None)
+}
+
 fn held_big() -> ProbeSegment {
     ProbeSegment {
         hold: true,
@@ -798,22 +803,41 @@ fn held_big() -> ProbeSegment {
 }
 
 /// Named users with nothing but the grants their segments need: the check passes and the reads work. A snapshot needs
-/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`.
+/// `SMISMEMBER` for the check, as by semaphore, and no `SCARD`; a held lookup set passes without `SCARD`. With neither
+/// `CLIENT ID` nor `INFO` the check passes, a set of more than one scan page is read, and one warning says that its
+/// pages cannot be proven to come from one server.
 #[rstest]
-#[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember"], probed_snapshot(), true)]
-#[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), false)]
-#[case::lookup_held("lookup-held", &["+smismember", "+sscan", "+scard"], held_big(), true)]
+#[case::snapshot_only("snapshot-only", &["+sscan", "+get", "+smismember"], probed_snapshot(), Some(Ok(())), false)]
+#[case::snapshot_named_by_client_id("snapshot-client-id", &["+sscan", "+get", "+smismember", "+client|id"], wide_snapshot(), Some(Ok(())), true)]
+#[case::snapshot_unnamed(
+    "snapshot-unnamed",
+    &["+sscan", "+get", "+smismember"],
+    wide_snapshot(),
+    Some(Ok(())),
+    false
+)]
+#[case::lookup_no_scard("lookup-no-scard", &["+smismember", "+sscan"], held_big(), None, false)]
+#[case::lookup_held("lookup-held", &["+smismember", "+sscan", "+scard", "+info"], held_big(), Some(Ok(())), true)]
+#[case::snapshot_named_by_info("snapshot-info", &["+sscan", "+get", "+smismember", "+info"], wide_snapshot(), Some(Ok(())), true)]
 #[tokio::test]
 async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
     #[case] user: &str,
     #[case] grants: &[&str],
     #[case] segment: ProbeSegment,
-    // the user may also read the set whole
-    #[case] reads: bool,
+    // what a read of the whole set gives, for the users that may scan it
+    #[case] read: Option<Result<(), StoreError>>,
+    // a command names the server to the user
+    #[case] named: bool,
 ) {
+    let log = capture_logs();
     let server = Server::start("probe-users").await;
     server.cli(&["SADD", "k:snap", "alice"]);
     server.cli(&["SADD", "k:big", "alice"]);
+    // past the size valkey answers in one page whatever `COUNT` asks
+    let members: Vec<String> = (0..20_000).map(|at| format!("m{at}")).collect();
+    let mut wide = vec!["SADD", "k:wide", "alice"];
+    wide.extend(members.iter().map(String::as_str));
+    server.cli(&wide);
     let password = runtime_password("users");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
@@ -831,8 +855,13 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
         .await;
     store.declare(&ProbePlan::of(std::slice::from_ref(&segment)));
     assert_eq!(store.probe().await, Check::Passed);
-    if reads {
-        let read = store.members(&segment.key).await.unwrap().unwrap();
-        assert!(read.contains("alice"));
+    let told = log.lines_with("cannot tell whether every page");
+    assert_eq!(told, usize::from(!named), "{}", log.text());
+    if let Some(want) = read {
+        let got = store.members(&segment.key).await;
+        assert_eq!(got.map(|set| assert!(set.unwrap().contains("alice"))), want);
     }
+    // once for the connection, at the check or at a read
+    let told = log.lines_with("cannot tell whether every page");
+    assert_eq!(told, usize::from(!named), "{}", log.text());
 }

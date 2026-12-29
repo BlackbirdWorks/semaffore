@@ -11,11 +11,13 @@ use super::SnapshotVersion;
 use super::StoreError;
 use super::bump;
 use super::lock;
+use crate::Waiter;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 impl Segments {
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -224,7 +226,7 @@ impl Segments {
             return Err(StoreError::Unavailable);
         };
         let format = snap.format_changes.load(Ordering::Acquire);
-        let read = store.members(&snap.spec.key).await;
+        let read = whole_read(self.waiter.as_ref(), store.members(&snap.spec.key)).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
         match &read {
@@ -284,8 +286,16 @@ impl Segments {
         Ok(())
     }
 
-    /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
+    /// [`Self::count_and_read`] within the one bound of a read of a whole set.
     pub(super) async fn read_whole(
+        &self,
+        seg: &LookupSegment,
+    ) -> Result<Option<HashSet<String>>, StoreError> {
+        whole_read(self.waiter.as_ref(), self.count_and_read(seg)).await
+    }
+
+    /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
+    async fn count_and_read(
         &self,
         seg: &LookupSegment,
     ) -> Result<Option<HashSet<String>>, StoreError> {
@@ -315,5 +325,22 @@ impl Segments {
         if seg.absent.load(Ordering::Relaxed) && seg.absent.swap(false, Ordering::Relaxed) {
             Self::tell_back(name);
         }
+    }
+}
+
+/// The time one read of a whole set has, however many pages it takes and however often it starts again (semaphore
+/// `DefaultPullTimeout`): each page has its own bound, the number of pages has none that ends soon.
+const WHOLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `read` within [`WHOLE_READ_TIMEOUT`], on the injected clock. The wait is asked for only by a read that does not
+/// answer at once.
+async fn whole_read<T>(
+    waiter: &dyn Waiter,
+    read: impl Future<Output = Result<T, StoreError>>,
+) -> Result<T, StoreError> {
+    tokio::select! {
+        biased;
+        read = read => read,
+        () = async { waiter.wait(WHOLE_READ_TIMEOUT).await } => Err(StoreError::Timeout),
     }
 }

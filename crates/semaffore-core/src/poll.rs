@@ -70,11 +70,32 @@ impl PollSettings {
         }
     }
 
+    /// The start phase: a part of up to 5 s, and of no more than the interval, that shortens the one wait after a
+    /// first pass that worked, so that relays started together do not poll in step (semaphore `StartSpread`). `unit`
+    /// is as for [`PollSettings::delay`]. Zero with the jitter turned off.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::PollSettings;
+    ///
+    /// assert_eq!(PollSettings::default().start_phase(1.0), Duration::from_secs(5));
+    /// ```
+    #[must_use]
+    pub fn start_phase(&self, unit: f64) -> Duration {
+        if self.jitter <= 0.0 {
+            return Duration::ZERO;
+        }
+        self.interval
+            .min(MAX_START_PHASE)
+            .mul_f64(unit.clamp(0.0, 1.0))
+    }
+
     /// The wait before the next pass. `failures` is the number of failed passes in a row; `unit` is a number in
     /// `[0, 1]` that spreads the wait (the jitter source of the caller).
     ///
     /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
-    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it. With a jitter of zero every
+    /// wait is exact.
     ///
     /// # Examples
     ///
@@ -101,9 +122,16 @@ impl PollSettings {
         for _ in 1..failures.min(32) {
             wait = wait.saturating_mul(2).min(self.backoff_max);
         }
+        // semaphore: with the jitter turned off every wait is exact
+        if self.jitter <= 0.0 {
+            return wait;
+        }
         wait.mul_f64((1.0 - BACKOFF_FLOOR).mul_add(unit, BACKOFF_FLOOR))
     }
 }
+
+/// The longest start phase (semaphore `maxStartPhase`).
+const MAX_START_PHASE: Duration = Duration::from_secs(5);
 
 /// Waits for the next pass.
 pub trait Waiter: Send + Sync {
@@ -258,6 +286,94 @@ pub const CHECK_BOUND: Duration = Duration::from_secs(5);
 pub trait Awaited: Send + Sync {
     /// One try of the check: the store is asked once, bounded by its own timeouts.
     fn check(&self) -> BoxFuture<'_, Check>;
+
+    /// Dials and logs in, with no command of a segment: the check of a connection that only something else than
+    /// segments uses (an exporter).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert_eq!(Up.check_dial().await, Check::Passed);
+    /// # });
+    /// ```
+    fn check_dial(&self) -> BoxFuture<'_, Check> {
+        self.check()
+    }
+
+    /// Resolves once something uses the connection: a check beside the start asks it nothing before.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// // by default a connection counts as used at once
+    /// Up.used().await;
+    /// # });
+    /// ```
+    fn used(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// Resolves once segments use the connection, where [`Awaited::used`] also resolves for another user of it (an
+    /// exporter).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Awaited, BoxFuture, Check, Target};
+    ///
+    /// /// A store that only answers its check.
+    /// struct Up;
+    ///
+    /// impl Awaited for Up {
+    ///     fn check(&self) -> BoxFuture<'_, Check> {
+    ///         Box::pin(async { Check::Passed })
+    ///     }
+    ///
+    ///     fn target(&self) -> Target {
+    ///         Target { kind: "valkey", endpoint: String::new(), dial_bound: std::time::Duration::ZERO }
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// // by default as `used`
+    /// Up.used_by_segments().await;
+    /// # });
+    /// ```
+    fn used_by_segments(&self) -> BoxFuture<'_, ()> {
+        self.used()
+    }
 
     /// What the connection is, for the text of a failed start (`connectcheck.Target`).
     fn target(&self) -> Target;
@@ -1029,6 +1145,7 @@ pub enum CheckOutcome {
 #[derive(Debug)]
 pub struct CheckTally {
     total: u32,
+    /// Passed, failed and skipped.
     counts: std::sync::Mutex<(u32, u32, u32)>,
 }
 
@@ -1056,7 +1173,8 @@ impl CheckTally {
             }
             *counts
         };
-        if passed.saturating_add(failed).saturating_add(skipped) == self.total {
+        let done = passed.saturating_add(failed).saturating_add(skipped);
+        if done == self.total {
             tracing::info!(passed, failed, skipped, "connections checked");
         }
     }
@@ -1090,6 +1208,19 @@ fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration
     }
 }
 
+/// The dial of a connection as a check of its own.
+struct DialOnly<'a>(&'a dyn Awaited);
+
+impl Awaited for DialOnly<'_> {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        self.0.check_dial()
+    }
+
+    fn target(&self) -> Target {
+        self.0.target()
+    }
+}
+
 /// The connection one start check looks at.
 ///
 /// # Examples
@@ -1119,6 +1250,7 @@ fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
 /// let checked = Checked {
+///     used_elsewhere: false,
 ///     name: "segments",
 ///     store: &Up,
 ///     bound: Duration::from_secs(5),
@@ -1134,6 +1266,8 @@ pub struct Checked<'a> {
     pub store: &'a dyn Awaited,
     /// The bound of the check.
     pub bound: Duration,
+    /// Something else than segments uses it (an exporter): with no segment on it by the bound it is only dialled.
+    pub used_elsewhere: bool,
 }
 
 /// The check of a `startup: skip` connection: it never holds the start, it only reports.
@@ -1142,22 +1276,74 @@ pub struct Checked<'a> {
 /// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
 /// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
 /// the check with no line. The outcome is recorded in `tally` (the count of every connection of the start).
+///
+/// A connection that nothing uses within `bound` is recorded as skipped at once; an exporter's is instead dialled
+/// ([`Awaited::check_dial`]), told and recorded. This then waits for a use (by segments, for an exporter's), checks
+/// and tells the line, and does not count the connection again.
 pub async fn run_check(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
     tally: &CheckTally,
 ) {
-    let Checked { name, store, bound } = checked;
+    let Checked {
+        name,
+        store,
+        bound,
+        used_elsewhere,
+    } = checked;
+    let began = tokio::time::Instant::now();
+    // nothing is asked of a connection before something uses it
+    let used = tokio::select! {
+        biased;
+        () = store.used() => true,
+        () = waiter.wait(bound) => false,
+        _ = stop.changed() => return,
+    };
+    if !used {
+        // the count of the start does not wait for a use that may never come
+        let later = if used_elsewhere {
+            let dial = DialOnly(store);
+            let verdict = tokio::select! {
+                verdict = run_bounded(&dial, bound, false, waiter) => verdict,
+                _ = stop.changed() => return,
+            };
+            tally.record(log_verdict(
+                name,
+                &store.target(),
+                &verdict,
+                began.elapsed(),
+            ));
+            store.used_by_segments()
+        } else {
+            let skipped = Verdict {
+                check: Check::Passed,
+                attempts: 1,
+                skipped: true,
+            };
+            tally.record(log_verdict(
+                name,
+                &store.target(),
+                &skipped,
+                began.elapsed(),
+            ));
+            store.used()
+        };
+        // a use that comes after the bound is still checked and told
+        tokio::select! {
+            () = later => {}
+            _ = stop.changed() => return,
+        }
+    }
+    // its whole bound and its duration from here: the time nothing used the connection is not the store's
     let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
         _ = stop.changed() => return,
     };
-    tally.record(log_verdict(
-        name,
-        &store.target(),
-        &verdict,
-        began.elapsed(),
-    ));
+    let outcome = log_verdict(name, &store.target(), &verdict, began.elapsed());
+    // counted above already when the use came after the bound
+    if used {
+        tally.record(outcome);
+    }
 }

@@ -15,6 +15,7 @@ use crate::{
     guard::{guarded, guarded_call, pause},
     source::BoxFuture,
 };
+use semaffore_config::MIN_POLL_INTERVAL;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
@@ -338,8 +339,16 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         };
         passes = passes.saturating_add(1);
         let unit = spread.next_unit();
-        let delay = tools.env.settings.delay(failures, unit);
-        let retry = lane.start_retry(passes, unit);
+        let mut delay = tools.env.settings.delay(failures, unit);
+        if passes == 1 && !failed {
+            let phase = tools.env.settings.start_phase(spread.next_unit());
+            delay = delay
+                .saturating_sub(phase)
+                .max(MIN_POLL_INTERVAL.min(delay));
+        }
+        // with the jitter turned off the retries of the start are exact too
+        let exact = tools.env.settings.jitter <= 0.0;
+        let retry = lane.start_retry(passes, if exact { 1.0 } else { unit });
         retried = retry.is_some();
         let delay = retry.map_or(delay, |retry| retry.min(delay));
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so

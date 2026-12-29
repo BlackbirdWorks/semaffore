@@ -96,6 +96,7 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
         name: "v",
         store: store.as_ref(),
         bound: test_timeout(),
+        used_elsewhere: false,
     };
     run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
     assert_eq!(log.lines_with("error=auth cause="), 1, "{}", log.text());

@@ -110,7 +110,10 @@ impl ValkeyStore {
     /// A write waits for the connection: what refuses the dial is no reply to the write, so the write stays owed (Go
     /// fails the flush before it sends anything and tries again at the next one).
     async fn reached(&self) -> Result<(), WriteError> {
-        self.phases.ready().await.map_err(|_| WriteError::Owed)
+        self.phases
+            .ready(self.io_timeout)
+            .await
+            .map_err(|_| WriteError::Owed)
     }
 
     fn write_refusal(&self, err: WriteError) -> WriteError {

@@ -8,6 +8,7 @@ use semaffore_core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -188,7 +189,7 @@ impl ValkeyStore {
         via: Via<'_>,
         probes: usize,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        self.phases.ready().await?;
+        self.phases.ready(self.io_timeout).await?;
         let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
             timer,
             started: timer.now(),
@@ -282,7 +283,7 @@ impl ValkeyStore {
     }
 
     /// Is the reading of this connection from its primaries only?
-    const fn reads_primary(&self) -> bool {
+    pub(super) const fn reads_primary(&self) -> bool {
         matches!(self.cluster_link.read_from, ReadFrom::Primary)
     }
 
@@ -296,7 +297,7 @@ impl ValkeyStore {
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         // until the first dial is over the client may stand in for the cluster it turns out to be
         if !self.reads_primary() {
-            self.phases.ready().await?;
+            self.phases.ready(self.io_timeout).await?;
         }
         let routed =
             !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
@@ -801,6 +802,34 @@ impl ValkeyStore {
         }
     }
 
+    /// Says, once for a connection, that pages of a scan cannot be proven to come from one server. With `info_only`
+    /// the cluster client scans, so `CLIENT ID` names nothing and `INFO` goes in a transaction.
+    pub(super) fn tell_unproven(&self, info_only: bool) {
+        if !self.unproven_told.swap(true, Ordering::Relaxed) {
+            // only the run id of `INFO` names a server: two servers can give the same connection id
+            let grant = if info_only {
+                "INFO, MULTI and EXEC"
+            } else {
+                "INFO"
+            };
+            tracing::warn!(connection = %self.name, grant, "segment store: the relay cannot tell whether every page of a large set came from one server: grant the user what `grant` names and restart the relay to make that certain");
+        }
+    }
+
+    /// A new client, or a connection that was opened again, may be of a user with other permissions: the commands
+    /// that name the server are asked once more.
+    fn ask_naming_again(&self, client: &Arc<Client>) {
+        let now = (
+            Arc::as_ptr(client).addr(),
+            self.revival.succeeded.load(Ordering::Acquire),
+        );
+        let mut asked = self.asked_on.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.replace(now).is_some_and(|before| before != now) {
+            self.client_id_refused.store(false, Ordering::Relaxed);
+            self.run_id_refused.store(false, Ordering::Relaxed);
+        }
+    }
+
     /// One scan on one server. In a cluster it runs on the client of the node that owns the slot, which follows no
     /// redirect (the cluster client would send the cursor to the next node). With replica reads there is no such
     /// client: the cluster client sends each page to the primary of the slot.
@@ -817,10 +846,11 @@ impl ValkeyStore {
     /// named node, with `ASKING` in front of each page; with no client of that node the cluster client scans.
     async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
         self.phases
-            .ready()
+            .ready(self.io_timeout)
             .await
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();
+        self.ask_naming_again(&client);
         let cluster = matches!(*client, Client::Cluster(_));
         // the clients of the nodes are made for reads from primaries only
         let mut owner = if cluster && self.reads_primary() {
@@ -892,11 +922,10 @@ impl ValkeyStore {
                 self.endpoint.shards.doubt();
                 return Err(ScanEnd::Moved(StoreError::Protocol));
             }
-            if let ValkeyValue::ServerError(err) = &reply {
-                return Err(ScanEnd::Failed(match err.err_code() {
-                    "WRONGTYPE" => StoreError::WrongType,
-                    code => reply_error(code),
-                }));
+            refused_page(&reply)?;
+            // a user refused every command that names the server is served, as by semaphore, and told of it
+            if answered == (None, None) {
+                self.tell_unproven(unpinned);
             }
             if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
                 return Err(ScanEnd::Moved(StoreError::Unavailable));
@@ -1033,7 +1062,7 @@ impl ValkeyStore {
     /// Stops a command that only names the server from being asked, and says so the first time.
     fn refuse(&self, refused: &AtomicBool, command: &'static str) {
         if !refused.swap(true, Ordering::Relaxed) {
-            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is not asked again");
+            tracing::info!(connection = %self.name, command, "segment store: a command of the scan check is not allowed to this user: it is not asked again on this connection");
         }
     }
 
@@ -1106,6 +1135,17 @@ fn failed_reply(at: usize, value: &ValkeyValue, probes: usize) -> bool {
     matches!(value, ValkeyValue::ServerError(_)) && !(at < probes && denied(value))
 }
 
+/// An error reply ends the scan: it is the pass's.
+fn refused_page(reply: &ValkeyValue) -> Result<(), ScanEnd> {
+    let ValkeyValue::ServerError(err) = reply else {
+        return Ok(());
+    };
+    Err(ScanEnd::Failed(match err.err_code() {
+        "WRONGTYPE" => StoreError::WrongType,
+        code => reply_error(code),
+    }))
+}
+
 /// The node an `ASK` answer names, in the words of `CLUSTER SLOTS`.
 fn asked_address(reply: &ValkeyValue) -> Option<Address> {
     let ValkeyValue::ServerError(err) = reply else {
@@ -1175,6 +1215,7 @@ impl Store for ValkeyStore {
 
     fn declare(&self, plan: &semaffore_core::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
+        self.phases.declare();
     }
 
     fn checks_after_start(&self) -> bool {

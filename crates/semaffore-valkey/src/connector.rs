@@ -6,6 +6,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -42,6 +43,16 @@ pub(super) enum Phase {
 )]
 pub(super) struct Phases {
     tx: watch::Sender<Phase>,
+    /// Set once something uses the connection, or it writes `startup: wait`: no dial is made before.
+    needed: watch::Sender<bool>,
+    /// `needed` without its lock: set after the send, so whoever reads it set may skip the send.
+    used: AtomicBool,
+    /// [`Phase::Up`] without the lock of `tx`: set in the step that publishes it, and never cleared, as `Up` never
+    /// changes. A request on a connection that is up takes no lock and does no channel operation. One that reads it
+    /// unset asks `tx`, so no wake is lost.
+    up: AtomicBool,
+    /// Set once segments declare what they need of the connection; an exporter's use does not set it.
+    declared: watch::Sender<bool>,
     /// When the first request began to wait: the one wait of semaphore (`gaveUp`) is spent at `began + wait`, whatever
     /// deadline of its own cut a request short before.
     began: OnceLock<Instant>,
@@ -57,11 +68,51 @@ impl Phases {
     pub(super) fn new(wait: Duration) -> Self {
         Self {
             tx: watch::Sender::new(Phase::Dialing),
+            needed: watch::Sender::new(false),
+            used: AtomicBool::new(false),
+            declared: watch::Sender::new(false),
+            up: AtomicBool::new(false),
             began: OnceLock::new(),
             wait,
             last: arc_swap::ArcSwapOption::empty(),
             class: arc_swap::ArcSwapOption::empty(),
         }
+    }
+
+    /// Something uses the connection: it is dialled from now on.
+    pub(super) fn need(&self) {
+        if self.used.load(Ordering::Acquire) {
+            return;
+        }
+        // several first users may come here; the watch is changed, and its receivers woken, by one of them
+        self.needed
+            .send_if_modified(|needed| !std::mem::replace(needed, true));
+        self.used.store(true, Ordering::Release);
+    }
+
+    fn up(&self) -> bool {
+        self.up.load(Ordering::Acquire)
+    }
+
+    /// Resolves once something uses the connection.
+    pub(super) async fn needed(&self) {
+        // the sender is in `self`, so the wait cannot end with an error
+        let mut needed = self.needed.subscribe();
+        let used = needed.wait_for(|needed| *needed).await;
+        drop(used);
+    }
+
+    /// Segments use the connection, which is a use of it.
+    pub(super) fn declare(&self) {
+        self.declared.send_replace(true);
+        self.need();
+    }
+
+    /// Resolves once segments use the connection.
+    pub(super) async fn declared(&self) {
+        let mut declared = self.declared.subscribe();
+        let used = declared.wait_for(|declared| *declared).await;
+        drop(used);
     }
 
     /// Why the connection is not made: the error of the last dial, a timeout when none ended.
@@ -96,16 +147,27 @@ impl Phases {
             if phase == Phase::Up || *now == Phase::Dialing {
                 *now = phase;
             }
+            if phase == Phase::Up {
+                self.up.store(true, Ordering::Release);
+            }
         });
     }
 
     /// The phase now.
     pub(super) fn now(&self) -> Phase {
+        if self.up() {
+            return Phase::Up;
+        }
         *self.tx.borrow()
     }
 
     /// Waits for the first dial to end, at most `limit`; the phase it is in then.
     pub(super) async fn settled(&self, limit: Duration) -> Phase {
+        // a connection that is up was used
+        if self.up() {
+            return Phase::Up;
+        }
+        self.need();
         let mut rx = self.tx.subscribe();
         match tokio::time::timeout(limit, rx.wait_for(|p| *p != Phase::Dialing)).await {
             Ok(Ok(phase)) => *phase,
@@ -116,16 +178,22 @@ impl Phases {
     /// Waits until the connection reaches [`Phase::Up`], for at most `limit`.
     #[cfg(feature = "emulator")]
     pub(super) async fn wait_up(&self, limit: Duration) -> bool {
+        self.need();
         let mut rx = self.tx.subscribe();
         tokio::time::timeout(limit, rx.wait_for(|p| *p == Phase::Up))
             .await
             .is_ok_and(|res| res.is_ok())
     }
 
-    /// The rule of a request: `Ok` when the connection is made. While the first dial runs the request waits for it, one
-    /// lookup timeout at most; a request that finds the wait spent, or the first dial failed, is refused at once.
-    pub(super) async fn ready(&self) -> Result<(), GlideError> {
-        self.ready_from(Instant::now()).await
+    /// The rule of a read or a write beside the requests: it waits for the first dial, at most `limit` (its own
+    /// bound), and leaves the one wait of the requests unspent. A connection that nothing used before is dialled by
+    /// this very call, so it must not fail only because the dial has not ended.
+    pub(super) async fn ready(&self, limit: Duration) -> Result<(), GlideError> {
+        if self.settled(limit).await == Phase::Up {
+            Ok(())
+        } else {
+            Err(self.why())
+        }
     }
 
     /// Would a request made at `now` be refused with no wait: the first dial failed, or the one wait for it is spent?
@@ -140,9 +208,15 @@ impl Phases {
         }
     }
 
-    /// [`Self::ready`] of a request that began at `now`: the one wait counts from there, so it is not later than the
-    /// deadline the request has from the same instant.
+    /// The rule of a request that began at `now`: `Ok` when the connection is made. While the first dial runs the
+    /// request waits for it, one lookup timeout at most, counted from `now` so it is not later than the deadline the
+    /// request has from the same instant; a request that finds the wait spent, or the first dial failed, is refused at
+    /// once.
     pub(super) async fn ready_from(&self, now: Instant) -> Result<(), GlideError> {
+        if self.up() {
+            return Ok(());
+        }
+        self.need();
         let phase = match self.now() {
             Phase::Dialing => {
                 let spent = self.began.get_or_init(|| now).elapsed();
@@ -357,6 +431,7 @@ impl Dial {
     /// A panic in a try is logged and counts as a failed dial; the task goes on (semaphore: `panicguard.Call` in
     /// `connect`, the loop dials again on the next tick).
     async fn run(self) {
+        self.phases.needed().await;
         loop {
             match Box::pin(AssertUnwindSafe(self.step()).catch_unwind()).await {
                 Ok(true) => return,

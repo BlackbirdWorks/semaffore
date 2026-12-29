@@ -553,8 +553,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
 - A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to an eighth of
-  `startTimeout` (10 s at most), each with jitter. semaphore waits twice the polling interval or more, so with the
-  defaults one failed first read ends its process (semaphore issue 859). These tries do not lengthen the wait after the
+  `startTimeout` (10 s at most), each with jitter. semaphore v1.16.0 waits twice the polling interval or more, so with the
+  defaults one failed first read ends its process (semaphore issue 859; semaphore `main` now tries again too, doubling
+  from 1 s to 30 s and at most half of the time left). These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
   read: the copy is served and the next pass comes at the usual wait. So does a `flags` block of which only refused
   files (denied, too large, invalid) are left out.
@@ -641,6 +642,44 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered
   503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
   the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
+
+## Following semaphore `main`
+
+The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
+next release (semaphore 871, 873, 875 and 877). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
+
+- `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that no later read has answered, with content or with an error (as by semaphore).
+  Absent when zero.
+- The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
+  polling interval).
+- With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
+- One read of a whole segment set has one minute, however many pages it takes.
+- Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
+  pages starts the scan again. Only the `INFO` run id names a server process, so only with it is a set sure to be
+  published from one server; a connection id tells that the connection changed, and two servers can give the same
+  one. A user refused
+  both is served as by semaphore, with one warning for the connection. On a cluster with replica reads, or for a node
+  with no host in `CLUSTER SLOTS`, the cluster client scans: it follows redirects, only `INFO` in the transaction of
+  each page names who answered (not asked with replica reads once refused), and the primary of the slot is compared
+  before and after, which misses a key that moved and came back, or an unfinished migration.
+- A Valkey connection of segments is dialled once something uses it, or at once with `startup: wait`. The client of a
+  `valkey` exporter is dialled at start (semaphore dials that connection at start too, for the exporter's start check;
+  its flush client dials at the first flush). A connection that only an exporter uses has no segments check: when its
+  bound ends it is dialled and logged in, told in one check line and counted.
+  `startup: skip` written is the same as no setting: the check asks for the commands too.
+
+Deliberate differences from semaphore `main`:
+
+- A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
+  waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
+- A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read. One
+  that is first used later is checked then and gets its own line; the count of the start keeps it as skipped.
+- `readConnection` of an exporter is ignored.
+- A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
+  forgets nothing then.
+- With `cacheDir`, restored flags whose read is cut at the start bound are not served; semaphore keeps them.
+- A failed first read is tried again after 1 s, doubling up to 10 s or an eighth of `startTimeout`; semaphore goes up
+  to 30 s.
 
 ## Limits of a targeting rule
 
