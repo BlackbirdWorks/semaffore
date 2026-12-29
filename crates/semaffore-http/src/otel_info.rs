@@ -4,9 +4,10 @@
 //! `source` are always there). It holds no path, query, header or credential.
 
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// One signal (traces or metrics) that is on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct SignalInfo {
     /// `otlp`, or another exporter that `OTEL_*_EXPORTER` names.
     exporter: String,
@@ -30,7 +31,7 @@ pub struct SignalInfo {
 }
 
 /// The state of OpenTelemetry of the relay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct OpenTelemetryInfo {
     /// The traces, when they are on.
     #[serde(skip_serializing_if = "Option::is_none")]
