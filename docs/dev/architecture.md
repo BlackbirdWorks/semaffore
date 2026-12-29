@@ -489,6 +489,8 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 ## Known differences
 
+- Valkey cluster with `cluster-preferred-endpoint-type unknown-endpoint`: the client library cannot follow a `MOVED`
+  (it names no host), so requests of a slot that changed server fail until it reads the slots again, 15 to 30 s.
 - semaphore also reads flag files written in JSON or TOML, and segments files written in JSON. This relay reads YAML
   only (`.yaml`, `.yml`): such a file that is named is refused (`only YAML is read`), and a listing of a folder skips it.
 - The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`

@@ -573,8 +573,8 @@ impl Elapsed for Used {
     }
 }
 
-/// What is left of `startTimeout` is counted from the start of the relay, not from when the lanes begin: they begin
-/// late behind a connection that is waited for, or a long restore of the cache directory.
+/// What is left of `startTimeout` is counted from when the lanes are run, before the restore of the cache directory, so
+/// a long restore comes out of it; a clock of the start that is handed over counts in its place.
 #[rstest]
 #[case::the_clock_of_the_start_is_ahead(Some(Duration::from_secs(40)), Duration::ZERO)]
 #[case::the_restore_takes_long(None, Duration::from_secs(40))]

@@ -168,8 +168,6 @@ fn make_loader(
         .with_segments(segments)
         .with_read_bound(Arc::new(TimerWaiter), interval)
         .with_start_timeout(start_timeout)
-        // taken beside the start watchdog: a wait for a connection and the restore come out of the same time
-        .with_start_clock(Arc::new(Monotonic::start()))
         .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);

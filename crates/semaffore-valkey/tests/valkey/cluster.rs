@@ -856,8 +856,8 @@ enum Change {
 /// redirects, scans.
 /// Where no host is named, the client library cannot follow a `MOVED` (it has no host either) and asks other nodes
 /// until its own limit of slot reads lets it read the slots again, 15 to 30 s: there the scan that met the change
-/// publishes no part of the set, and a store that connects afterwards reads it whole. One cluster for each case:
-/// each changes who owns what.
+/// publishes no part of the set, a store that connects afterwards reads it whole, and in the end so does the store that
+/// met the change. One cluster for each case: each changes who owns what.
 
 #[rstest]
 #[case::asked("asked", Change::Unfinished, false, "")]
@@ -924,7 +924,17 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         parties.wait_moved(&nodes).await;
         let later = connect(&seeds, extra, &GlideOptions::default()).await;
         assert!(later.wait_up(Duration::from_secs(30)).await);
-        later.members(&key).await.unwrap()
+        let read = later.members(&key).await.unwrap();
+        // the store that met the change is not left on the old owner: it reads the slots again after its limit
+        let recovered = wait_until(Duration::from_millis(200), async || {
+            store.members(&key).await.ok().flatten().as_ref() == Some(&all)
+        })
+        .await;
+        assert!(
+            recovered,
+            "{tag}: the store that met the change never read the set"
+        );
+        read
     } else {
         let mut read = None;
         let complete = wait_until(Duration::from_millis(200), async || {
