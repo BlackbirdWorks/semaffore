@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use semaffore_testhelpers::{free_port, test_timeout};
@@ -493,8 +494,11 @@ fn started(folder: &Path) -> (String, Option<End>) {
     });
     let mut told = String::new();
     let mut read_once = false;
+    let deadline = Instant::now()
+        .checked_add(test_timeout())
+        .expect("an instant");
     let end = loop {
-        match read.recv_timeout(test_timeout()) {
+        match read.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
                 told.push_str(&line);
                 told.push('\n');

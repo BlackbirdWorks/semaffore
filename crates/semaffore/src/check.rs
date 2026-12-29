@@ -136,8 +136,10 @@ pub fn command(
             );
             return ExitCode::from(2);
         };
-        // of a name the schema refuses, the file says where it ends: `folders` looks at those
-        if valid_name(name) && !named.insert(name) {
+        // of a name the schema refuses, the file says where it ends, as of an argument with more than one `=`:
+        // `folders` looks at those
+        let one_cut = argument.matches('=').count() == 1;
+        if one_cut && valid_name(name) && !named.insert(name) {
             let _ = writeln!(std::io::stderr(), "error: {TWICE}");
             return ExitCode::from(2);
         }
@@ -195,7 +197,8 @@ fn name_the_files(findings: &mut [Finding], bootstrap: &str) {
         let through = [&finding.file, &finding.text]
             .iter()
             .any(|part| part.contains(UNTOLD) && part.contains(">/"));
-        if through && !finding.file.contains(bootstrap) && !finding.text.contains(bootstrap) {
+        // the finding of the bootstrap file has its path as its file, and no other has
+        if through && finding.file != bootstrap {
             finding.text = format!("{} (the name is in {bootstrap})", finding.text);
         }
     }
@@ -229,10 +232,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     let bootstrap = match Bootstrap::from_yaml_with(&text, overrides) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            return Answer {
-                findings: refused_findings(&text, error, arguments, overrides, telemetry).await,
-                wrong_arguments: false,
-            };
+            return refused_findings(&text, error, arguments, overrides, telemetry).await;
         }
     };
     // a rule of the wiring does not stop the check of the files
@@ -383,7 +383,7 @@ async fn refused_findings(
     arguments: &Arguments,
     overrides: &Overrides,
     telemetry: &Variables,
-) -> Vec<Finding> {
+) -> Answer {
     let file = arguments.bootstrap.display().to_string();
     let (faults, checked) = bootstrap_faults(text, error, overrides).await;
     let mut found: Vec<Finding> = faults
@@ -391,7 +391,10 @@ async fn refused_findings(
         .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
     let Some(part) = &checked.part else {
-        return found;
+        return Answer {
+            findings: found,
+            wrong_arguments: false,
+        };
     };
     let mut beside = warnings(&file, part, &checked.lost, telemetry).await;
     // what is not checked names the entry of the file, not the one of what is left of a list
@@ -425,7 +428,10 @@ async fn refused_findings(
         }
         Err((severity, text)) => found.push(finding(severity, &file, text)),
     }
-    found
+    Answer {
+        findings: found,
+        wrong_arguments: given_folders(arguments, Some(&checked)).is_err(),
+    }
 }
 
 /// Is the settings of the connection `name` not read, for a fault of its own?
@@ -641,6 +647,27 @@ fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
     }
 }
 
+/// The folder each `--connection-folder` gives, by its connection. An argument that is wrong whatever the file
+/// declares is told by what is wrong with it.
+fn given_folders(
+    arguments: &Arguments,
+    checked: Option<&Checked>,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut given = BTreeMap::new();
+    for (at, argument) in arguments.connection_folders.iter().enumerate() {
+        let Some((name, folder)) = resolved(argument, checked) else {
+            continue;
+        };
+        if folder.as_os_str().is_empty() {
+            return Err(format!("{}: expected NAME=FOLDER", folder_argument(at)));
+        }
+        if given.insert(name, folder).is_some() {
+            return Err(TWICE.to_owned());
+        }
+    }
+    Ok(given)
+}
+
 /// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands
 /// for, and every reader takes its folders from here. A folder is one bucket or directory: the positional one is that
 /// of the only flag connection the file declares, never of several, since a file may name any declared connection.
@@ -685,14 +712,7 @@ fn folders(
             }
         };
     }
-    let mut given: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for argument in &arguments.connection_folders {
-        if let Some((name, folder)) = resolved(argument, checked)
-            && given.insert(name, folder).is_some()
-        {
-            return Err((Severity::Problem, TWICE.to_owned()));
-        }
-    }
+    let mut given = given_folders(arguments, checked).map_err(|text| (Severity::Problem, text))?;
     // a folder of a connection that is declared and not read is told with the connection
     given.retain(|name, _| !unread_connection(lost, name));
     // flag sources and not one folder for any of them: nothing of the flag files is looked at, which a check says

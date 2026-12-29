@@ -73,21 +73,26 @@ proptest! {
         name in "([a-zA-Z0-9]{8}[=@ :/+][a-zA-Z0-9]{8,30})|([0-9a-f]{32,40})|(q[qxzj]{8,16})",
         place in 0_usize..3,
     ) {
-        let yaml = match place {
-            0 => format!("version: 2\nflags:\n  \"{name}\": x\n"),
-            1 => format!("version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{\"{name}\": x}}}}\n"),
-            _ => format!("version: 2\nconnections:\n  \"{name}\": {{type: file, path: .}}\n"),
-        };
         // a connection name the schema accepts is told whole
         prop_assume!(place != 2 || !valid_name(&name));
-        let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
-        let started = Bootstrap::from_yaml_with(&yaml, &Overrides::default())
-            .map_or_else(|error| format!("{error} {error:?}"), |read| format!("{read:?}"));
-        let told = format!("{started} {:?} {:?}", checked.faults, checked.rules);
+        let told_of = |name: &str| {
+            let yaml = match place {
+                0 => format!("version: 2\nflags:\n  \"{name}\": x\n"),
+                1 => format!("version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{\"{name}\": x}}}}\n"),
+                _ => format!("version: 2\nconnections:\n  \"{name}\": {{type: file, path: .}}\n"),
+            };
+            let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
+            let started = Bootstrap::from_yaml_with(&yaml, &Overrides::default())
+                .map_or_else(|error| format!("{error} {error:?}"), |read| format!("{read:?}"));
+            format!("{started} {:?} {:?}", checked.faults, checked.rules)
+        };
+        let told = told_of(&name);
+        // what is told of any name, such as the word `column`, is the wording and not the name
+        let wording = told_of("~ ~");
         let characters: Vec<char> = name.chars().collect();
         for piece in characters.windows(6) {
             let piece: String = piece.iter().collect();
-            prop_assert!(!told.contains(&piece), "{} in {}", piece, told);
+            prop_assert!(!told.contains(&piece) || wording.contains(&piece), "{} in {}", piece, told);
         }
     }
 }
@@ -149,4 +154,31 @@ fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
     let kept = flags.iter().filter(long).count();
     // the written entry and, of the 80 aliases, those that fit into 64 MiB
     assert!(kept <= 75, "{kept}");
+}
+
+/// A repeated key of a `client` block keeps its first value, and so the place of the first.
+#[test]
+fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
+    let text = "version: 2\nconnections:\n  v:\n    type: valkey\n    addresses: ['h:1']\n    client:\n      typo: 1\n      typo: 2\n";
+    let part = Bootstrap::check_rules(text, &Overrides::default())
+        .part
+        .expect("a mapping");
+    let told = format!("{:?}", part.ignored);
+    let want = format!("[Client {{ name: v, key: {} }}]", Told::at(Place::At(7, 7)));
+    assert_eq!(told, want);
+}
+
+/// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
+#[test]
+fn no_name_is_read_of_a_document_refused_for_its_aliases() {
+    let entry = format!("&e {{connection: \"{}\"}}", "c".repeat(100_000));
+    let text = format!(
+        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{entry}{}]\n",
+        decoded(SPACED),
+        ", *e".repeat(3_000)
+    );
+    let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
+    let told = format!("{rules:?}");
+    assert!(told.contains("<name not shown>"), "{told}");
+    assert!(!told.contains("<name on line "), "{told}");
 }

@@ -2535,7 +2535,7 @@ fn unnamed_header_lines() -> [StartLine; 3] {
                 "x-auth=abc,@VALUE@==,a/@VALUE@=b",
             )],
             endpoint: true,
-            logged: &["\"otlp_headers\":3"],
+            logged: &["\"otlp_headers\":2"],
             absent: &["otlp_header_names", "x-auth"],
         },
     ]

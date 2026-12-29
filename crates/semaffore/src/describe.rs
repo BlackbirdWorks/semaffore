@@ -3,10 +3,12 @@
 //! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
+use http::{HeaderName, HeaderValue};
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::str::FromStr;
 use tracing::field;
 use url::Url;
 
@@ -380,7 +382,7 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
 /// no value is told: what stands before the first `=` can be a credential too. semaphore tells every name, and reads
 /// the variable of the traces and the general one whatever signal is on; this follows what is sent.
 fn headers_set(variables: &Variables, signals: [Option<&str>; 2]) -> (usize, BTreeSet<String>) {
-    let mut names = BTreeSet::new();
+    let mut names = HashSet::new();
     let mut from = BTreeSet::new();
     for signal in signals.into_iter().flatten() {
         // as the exporter: the variable of the signal wins over the general one
@@ -394,7 +396,11 @@ fn headers_set(variables: &Variables, signals: [Option<&str>; 2]) -> (usize, BTr
         } else {
             "OTEL_EXPORTER_OTLP_HEADERS".to_owned()
         });
-        names.extend(sent.into_keys());
+        // as the exporter: what is no HTTP header is not sent, and the case of a name makes no second one
+        names.extend(sent.into_iter().filter_map(|(name, value)| {
+            HeaderValue::from_str(&value).ok()?;
+            HeaderName::from_str(&name).ok()
+        }));
     }
     (names.len(), from)
 }

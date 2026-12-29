@@ -974,7 +974,11 @@ impl Tree {
         self.decodes.set(spent.0);
         self.aliased.set(spent.1);
         self.copied.set(spent.2);
-        matches!(read, Err(ReadError::Reason(TOO_BIG)))
+        // inside a mapping or a sequence the reason comes with where it was found
+        matches!(
+            read.map_err(|error| error.marked().error),
+            Err(ReadError::Reason(TOO_BIG))
+        )
     }
 
     /// Where the node `id` stands.

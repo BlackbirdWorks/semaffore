@@ -155,33 +155,35 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     .await;
 }
 
+/// How the key that `written` starts is told, in the `client` block of the connection `s` of `input`.
+fn client_key_told(input: &str, written: &str) -> String {
+    let (before, _) = input.split_once(written).expect("written");
+    let line = before.matches('\n').count().saturating_add(1);
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, str::len)
+        .saturating_add(1);
+    format!("connections.s.client.<name on line {line} column {column}>")
+}
+
 #[tokio::test]
 async fn the_start_logs_one_warning_with_every_path_sorted() {
     struct Lines {
         name: &'static str,
         keys: usize,
-        parts: [&'static str; 4],
+        totals: &'static str,
     }
     let cases = [
         Lines {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
-            parts: [
-                "keys=connections.s.client.<name on line ",
-                "connections.s.client.<name",
-                "total=25",
-                "more=0",
-            ],
+            totals: " total=25 more=0",
         },
         Lines {
             name: "more than the bound",
             keys: 205,
-            parts: [
-                "keys=connections.s.client.<name on line ",
-                "connections.s.client.<name",
-                "total=205",
-                "more=5",
-            ],
+            totals: " total=205 more=5",
         },
     ];
     for case in cases {
@@ -206,9 +208,22 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
         let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
         assert_eq!(lines.len(), 1, "{}: {text}", case.name);
         let line = lines[0];
-        for part in case.parts.into_iter().chain(["WARN"]) {
-            assert!(line.contains(part), "{}: {part}: {line}", case.name);
-        }
+        let mut want: Vec<String> = (100..100 + case.keys)
+            .map(|n| client_key_told(&input, &format!("k{n}:")))
+            .collect();
+        want.sort_unstable();
+        want.truncate(200);
+        let listed = line
+            .split_once("keys=")
+            .and_then(|(_, rest)| rest.split_once(case.totals))
+            .map(|(keys, _)| keys);
+        assert_eq!(
+            listed,
+            Some(want.join(",").as_str()),
+            "{}: {line}",
+            case.name
+        );
+        assert!(line.contains("WARN"), "{}: {line}", case.name);
         assert!(!line.contains("value-"), "{}: {line}", case.name);
     }
 }

@@ -1,7 +1,8 @@
 //! Small files whose aliases name one long text many times: a check ends, with a refusal, and copies the text no more
 //! than its bounds allow.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use rstest::rstest;
@@ -58,12 +59,27 @@ fn check_ends_with_a_refusal_of_aliased_names(
         .arg("check")
         .arg(dir.path().join("bootstrap.yaml"))
         .arg(dir.path());
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut piped = child.stderr.take().unwrap();
     let (ended, end) = mpsc::channel();
-    std::thread::spawn(move || ended.send(command.output()));
-    let output = end.recv_timeout(test_timeout()).unwrap().unwrap();
-    let err = String::from_utf8_lossy(&output.stderr);
+    let reader = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        ended.send(piped.read_to_end(&mut err).map(|_| err))
+    });
+    let read = end.recv_timeout(test_timeout());
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let _ = reader.join().unwrap();
+    let err = read.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&err);
     assert_eq!(
-        (output.status.code(), err.contains(refusal)),
+        (status.code(), err.contains(refusal)),
         (Some(1), true),
         "{}",
         err.chars().take(2_000).collect::<String>()

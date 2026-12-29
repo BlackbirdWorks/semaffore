@@ -77,9 +77,11 @@ impl ClientBlock {
         self.written.get(key).copied().unwrap_or_default()
     }
 
-    /// Take the places of `keys`, every key of the block as the file writes it.
+    /// Take the places of `keys`, every key of the block as the file writes it. Of a repeated key the first stays, as
+    /// its value does.
     pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
-        self.written = keys.iter().cloned().collect();
+        // the last one collected wins
+        self.written = keys.iter().rev().cloned().collect();
     }
 }
 
