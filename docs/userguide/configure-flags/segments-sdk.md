@@ -1,16 +1,20 @@
 # Writing segments & SDK
 
+Semaffore reads segment members from Valkey but never writes them. This page shows how to put members there from your own code, so that an audience changes without editing files.
+
+You need it if you use `snapshot` or `lookup` [segments](segments.md). Members written by the Semaphore Go SDK are picked up automatically, with nothing to turn on.
+
 ::: warning Only native SDK today: Go (in Semaphore)
 If you want a **native SDK** to manage dynamic Valkey segments (atomic swaps, advisory locks, batched writes, and `:meta` version updates) or read Valkey usage counts, **the only SDK available today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)** (`github.com/blackbirdworks/semaphore/sdk/v1`).
 
 **A Rust SDK will be added later.** For evaluating flags inside applications in any language, use standard OpenFeature SDKs over OFREP — see [OFREP & client caching](../openfeature/ofrep.md) and [OpenFeature SDKs](../openfeature/sdks.md).
 :::
 
-Semaffore implements the exact same Valkey segment data contract as Semaphore v1.16.0, so segments written by the Semaphore Go SDK are picked up automatically by Semaffore with no extra configuration.
+Semaffore and Semaphore use the same data layout in Valkey.
 
 ## Write segments with the Semaphore Go SDK
 
-Install the Semaphore module (tested against `v1.16.0` in Semaffore's differential tests) and `valkey-go`:
+Install the Semaphore module (tested with `v1.16.0`) and `valkey-go`:
 
 ```shell
 go get github.com/blackbirdworks/semaphore@v1.16.0 github.com/valkey-io/valkey-go@v1.0.81

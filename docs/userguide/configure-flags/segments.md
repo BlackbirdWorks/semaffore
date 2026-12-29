@@ -1,6 +1,10 @@
 # Segments
 
-Segments group user, account, or organization IDs so targeting rules stay concise and reusable. Define them in YAML segments files (`apiVersion: semaphore/v1`, `kind: Segments`) listed under `segments:` in a flag set file (or in the bootstrap `flags:` block).
+A segment is a named list of user, account or organization IDs, such as "staff" or "beta testers". Rules can then ask "is this user in the segment?" instead of listing IDs.
+
+You define segments in a YAML segments file. Small lists can be written in the file; large or fast-changing ones can keep their members in Valkey. Turn a segments file on by listing it under `segments:` in a flag set file (or in the bootstrap `flags:` block).
+
+A segments file has `apiVersion: semaphore/v1` and `kind: Segments`:
 
 ```yaml
 apiVersion: semaphore/v1
@@ -33,7 +37,7 @@ Use a segment inside a targeting rule with `targetingKey in segment("beta-tester
 | **Dynamic `snapshot`** | Pulled whole from Valkey into memory | Medium/large audiences where zero per-request store latency matters. |
 | **Dynamic `lookup`** | Queried from Valkey on demand with an LRU cache | Very large or fast-changing audiences that should not sit whole in memory. |
 
-Dynamic segment limits for static lists: up to `100,000` members, `4,096` bytes per member, `4 MiB` total static member bytes, segment name up to `64` bytes.
+Limits of static lists: up to `100,000` members, `4,096` bytes per member, `4 MiB` total static member bytes, segment name up to `64` bytes.
 
 ## Valkey layouts and default keys
 
@@ -76,9 +80,9 @@ segments:
 ### Sizing the answer cache
 
 - `maxEntries` applies **per lookup segment** (for example, 12 lookup segments with the default `10000` allow up to `120000` cached answers).
-- Budget roughly **104 bytes per cached entry** (for IDs up to 9 bytes; longer IDs cost more).
-- Entries above the distinct IDs queried within `ttl` (`30s` default; `negativeTtl` `5s` for non-members) do not raise hit rate because entries expire — only increasing `ttl` or holding the whole set does. Leave headroom above small ID counts because the cache is split across `shards` (default `16`).
-- **Whole sets (`hold: true`, default, `set` layout only)**: when a set has at most `maxEntries` members, Semaffore holds it in memory (~90 bytes per member, refreshed every `min(negativeTtl, ttl/2)`, default `5s`, by each relay) and serves lookups without calling Valkey — except before the first background read, or between a version change or `ttl` of failed reads and the next good read.
+- Plan for about **100 bytes of memory per cached answer** (more for long IDs).
+- Entries above the distinct IDs queried within `ttl` (`30s` default; `negativeTtl` `5s` for non-members) do not raise hit rate because entries expire — only increasing `ttl` or holding the whole set does. The cache is split into `shards` parts (default `16`), so for small ID counts set `maxEntries` somewhat above the count.
+- **Whole sets (`hold: true`, default, `set` layout only)**: when a set has at most `maxEntries` members, Semaffore holds it in memory (about 100 bytes per member, refreshed every `min(negativeTtl, ttl/2)`, default `5s`, by each relay) and serves lookups without calling Valkey — except before the first background read, or between a version change or `ttl` of failed reads and the next good read.
 
 ## Circuit breaker
 
@@ -122,11 +126,11 @@ segments:
   one starts empty and closed.
 - `GET /info` shows the settings in force for each lookup segment under `config.segmentBindings.lookups`.
 
-On `main` and releases **after `v0.3.0`**, legacy Semaphore flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused (`v0.3.0` still uses those flat keys). Breaker states (`closed`, `open`, `half_open`) are exported via the `semaffore.segment.breakers` OpenTelemetry gauge.
+The flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused. Breaker states (`closed`, `open`, `half_open`) are exported via the `semaffore.segment.breakers` OpenTelemetry gauge.
 
 ## Sharing and duplicate names
 
-- **Shared across flag sets**: When multiple flag sets list the same segments file (same connection, key, and content), Semaffore holds the set, snapshot, LRU cache, and refresh reads once.
+- **Shared across flag sets**: When several flag sets list the same segments file, Semaffore loads and caches its segments once.
 - **Duplicate names inside one flag set**: The **first** definition stands (in the order of the `segments` list, keys under a prefix, and order inside each file). Later duplicates are skipped without querying Valkey, and one `warn` line summarizes `segment`, `kept`, `skipped`, `flagSetCount`, and the first 5 `flagSets`. `/info` reports conflicts under `config.flagSets[].segments.conflicts` and `conflictCount`.
 
 ## Metadata format

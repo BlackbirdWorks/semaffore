@@ -1,6 +1,8 @@
 # Rollouts
 
-Rollouts let you release a flag gradually or change it on a schedule without editing flag files at launch time. All zone-less timestamps are interpreted as **UTC**.
+Rollouts let you release a change gradually or on a date: to a share of users, ramping over days, at set times, or only inside a time window.
+
+Use them to limit the risk of a launch. You add them to a flag in its file; nothing is on unless you write it. Times without a time zone are **UTC**.
 
 ## Percentage rollouts
 

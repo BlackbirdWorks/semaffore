@@ -1,6 +1,8 @@
 # Public flag sets
 
-A flag set file must declare explicitly who may evaluate it: either `apiKeys` or `public: true` — **never both and never neither**.
+A public flag set can be read without an API key. Use one for flags that a browser or mobile app needs, where a key could not be kept secret.
+
+A flag set file is public only if it says so: each one must have either `apiKeys` or `public: true`, **never both and never neither**.
 
 ```yaml
 # Keyed flag set (recommended for backend services and private flags)
@@ -35,17 +37,5 @@ The optional `flags:` block inside the bootstrap file itself (flag set `default`
 - Only flags belonging to a public flag set.
 - If a flag in a public flag set uses segments, Semaffore **never** inlines those segment members into `POST /v1/flag/configuration` responses — the flag is served switched off with `semaphore_in_process_refused` metadata so member lists are never leaked to anonymous callers.
 - When change streams are enabled, anonymous SSE/WebSocket streams are capped separately via `server.streams.maxAnonymousConnections` (default: a quarter of `maxConnections`).
-
-## Upgrading from `v0.2.0` or earlier
-
-::: warning Breaking change in `v0.3.0`
-Semaffore releases up to `v0.2.0` treated a keyless flag set file as public and do not recognize `public: true`. Because no keyless form is accepted by both versions, update public flag set files and the relay in one coordinated rollout:
-
-1. Pause restarts and scale-ups of older relays.
-2. Add `public: true` to every flag set file meant to be public (or assign `apiKeys`).
-3. Deploy the new version across the fleet at once.
-:::
-
-During a rollback, do **not** remove `public: true` from a shared source while `>= v0.3.0` relays are still serving traffic — those relays will refuse the file on their next poll and drop the public flag set before the older relays come up. Shift traffic off the newer relays first (or isolate fleets on version-specific sources), then remove `public: true` from the source read by `<= v0.2.0` and start that version.
 
 Next: [Security](security.md).

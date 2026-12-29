@@ -1,6 +1,8 @@
 # Check files (`semaffore check`)
 
-Run `semaffore check` before uploading configuration files to S3 or rolling out a new bootstrap file. It reads files with the exact same parsers and validation rules that the relay runs at startup — without dialing S3 or Valkey, without resolving secret references, and without writing anything.
+`semaffore check` finds mistakes in your bootstrap and flag files before they reach a running relay.
+
+Run it on your machine or in CI before you upload files to S3. It reads them as the relay would at startup, without connecting to S3 or Valkey, without reading secrets and without writing anything.
 
 ## Usage
 

@@ -1,6 +1,8 @@
 # OpenFeature SDKs
 
-Every language with an OpenFeature OFREP provider works with Semaffore. The snippets below use the exact SDK and provider package versions tested in `provider_tests/` and follow the provider setup patterns used there (the prose snippets themselves are not compiled by CI).
+Applications read flags through [OpenFeature](https://openfeature.dev), an open standard with libraries for most languages. Any OpenFeature OFREP provider works with Semaffore.
+
+This page has setup code for Go, JavaScript, Python, Java and .NET, using the package versions tested with Semaffore. Nothing needs turning on in the relay for this.
 
 ::: tip Native SDK vs. OpenFeature SDKs
 The SDKs on this page are **OpenFeature evaluation clients**. For a **native control-plane SDK** (writing dynamic Valkey segments and reading Valkey usage counts), **the only native SDK today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)**. **A Rust SDK will be added later.**

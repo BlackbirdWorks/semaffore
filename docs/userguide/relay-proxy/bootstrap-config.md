@@ -1,8 +1,10 @@
 # Bootstrap file
 
-The bootstrap file is a `version: 2` YAML document passed through the `SEMAPHORE_CONFIG` environment variable. Semaffore reads the same bootstrap schema as [Semaphore](https://github.com/BlackbirdWorks/semaphore), with a focused set of connections (`file`, `s3`, `valkey`) and exporters (`valkey` usage exporter).
+The bootstrap file is the relay's settings file. It says where the flags are, which ports to listen on and which optional features are on.
 
-There are no CLI flags for configuration (only `semaffore --version` and `semaffore check`). Override selected fields with `SEMAPHORE_*` environment variables when deploying across environments.
+The relay will not start without it. Name it in the `SEMAPHORE_CONFIG` environment variable. It is YAML and begins with `version: 2`.
+
+It has the same layout as [Semaphore](https://github.com/BlackbirdWorks/semaphore)'s, with `file`, `s3` and `valkey` connections and a `valkey` usage exporter. There are no command-line flags for settings; some settings can be overridden with `SEMAPHORE_*` environment variables.
 
 ## Minimal example
 
@@ -106,12 +108,12 @@ connections:
       io: 2s                           # 1s..=60s
     retry:
       attempts: 3                      # 0 disables network retry when atomic: false
-      backoff: 100ms                   # validated (<= 10s), fixed exponential pause used internally
+      backoff: 100ms                   # checked (<= 10s), not used
     forceSingleClient: false
 ```
 
 ::: warning Valkey settings that are refused
-- `sentinel` is refused (the GLIDE client does not perform Sentinel discovery; pass standalone or cluster addresses in `addresses`).
+- `sentinel` is refused (Valkey Sentinel is not supported; put standalone or cluster addresses in `addresses`).
 - `tls.serverName` is refused.
 - Topology keys inside `client` (`Standalone`, `ReplicaOnly`, `SendToReplicas`, `ReplicaSelector`, `ReadNodeSelector`, `ForceSingleClient`, `InitAddress`, `Sentinel`, `SelectDB`) are refused.
 - `client` keys that duplicate top-level options (`Username`, `Password`, `AuthCredentialsFn`, `TLSConfig`, `DisableRetry`, `RetryDelay`, `DisableCache`, `AlwaysPipelining`, `BlockingPipeline`, `ConnWriteTimeout`) are refused.
@@ -132,14 +134,14 @@ segments:
     maxIdBytes: 256
     default:
       normalize: trimLower             # none | trimLower
-      # Optional (defaults keep the breaker on). main / after v0.3.0; on v0.3.0 omit or use breakerFailures/breakerCooldown/noBreaker
+      # Optional (defaults keep the breaker on).
       breaker:
         enabled: true                  # default true
         failures: 5
         cooldown: 10s
 ```
 
-`segments.resolver.default.breaker` is optional (omitting it keeps the breaker enabled with default thresholds). On `main` and releases **after `v0.3.0`**, Semaffore requires the `breaker` sub-object and refuses Semaphore's legacy flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) with an error naming the replacement. On **`v0.3.0`**, use those flat keys (or omit them to use defaults).
+`segments.resolver.default.breaker` is optional (omitting it keeps the breaker enabled with default thresholds). The flat keys `breakerFailures`, `breakerCooldown` and `noBreaker` are refused; the error names the key to use.
 
 ## Server settings
 
@@ -161,7 +163,7 @@ server:
   versionHeader: true
   hideBanner: false
   streams:
-    # main / after v0.3.0 (both streams default to false; boolean sse/websocket and server.ofrepEventStream are refused)
+    # both streams default to false; boolean sse/websocket and server.ofrepEventStream are refused
     sse:
       enabled: true                    # shown enabled to illustrate options below; default is false
       publicUrl: https://flags.example.com
@@ -201,7 +203,7 @@ auth:
     - fromFile: /run/secrets/admin-key
 ```
 
-Connection credentials (such as Valkey `password`) accept all three forms (`fromFile` on a Valkey password is re-read whenever a new client is made on `main` / after `v0.3.0`; on `v0.3.0`, restart after changing it — see [Rotating a Valkey password](security.md#rotating-a-valkey-password)). Listener `server.listeners[].tls.{cert,key}` accept `fromEnv` and `fromEnvB64` only — `fromFile` is rejected there; use `certFile` and `keyFile` for mounted certificate and key files.
+Connection credentials (such as Valkey `password`) accept all three forms (`fromFile` on a Valkey password is re-read whenever a new client is made — see [Rotating a Valkey password](security.md#rotating-a-valkey-password)). Listener `server.listeners[].tls.{cert,key}` accept `fromEnv` and `fromEnvB64` only — `fromFile` is rejected there; use `certFile` and `keyFile` for mounted certificate and key files.
 
 ## Environment overrides
 
@@ -225,7 +227,7 @@ Every `SEMAPHORE_*` variable below wins over the bootstrap file (an empty variab
 - **Unknown keys** in strict bootstrap blocks are errors.
 - **Known Semaphore keys not implemented by Semaffore** (for example `notifiers`, `flagSets.eventAccelerator`, `server.validateFlags`, `server.collector.maxInFlightSize`, `server.ops.pprof.enabled`, `observability.metrics`, `segments.resolver.maxOverdue`, `segments.resolver.shutdownGrace`, Valkey `pipelining`/`blockingPipeline`, unsupported exporter kinds, or unused connections of unimplemented types) are ignored: the relay starts and logs one `warn` line naming each ignored key.
 - **Usage exporters**: every `valkey` exporter runs. Two that write to the same store with the same `keyPrefix` count every use twice.
-- **Refused at startup (bootstrap validation)**: settings the relay cannot safely run without are rejected at startup — bootstrap `flags.sources`, `flags.segments`, `flagSets.sources`, or a used exporter referencing an unsupported connection type; Valkey `sentinel`; `server.unixSocketPath`; `tls.serverName` on Valkey; `caBundleFile` on S3; flat breaker keys (`breakerFailures`, `breakerCooldown`, `noBreaker`); and legacy stream keys (`server.ofrepEventStream`, boolean `server.streams.sse`/`websocket`).
+- **Refused at startup (bootstrap validation)**: settings the relay cannot safely run without are rejected at startup — bootstrap `flags.sources`, `flags.segments`, `flagSets.sources`, or a used exporter referencing an unsupported connection type; Valkey `sentinel`; `server.unixSocketPath`; `tls.serverName` on Valkey; `caBundleFile` on S3; flat breaker keys (`breakerFailures`, `breakerCooldown`, `noBreaker`); and the stream keys `server.ofrepEventStream` and boolean `server.streams.sse`/`websocket`.
 - **Refused when loading files**: references to unsupported connections inside **loaded flag set files or segments files** do not fail bootstrap startup; the loader refuses only the affected flag set and logs an `error` line.
 
 See [Bootstrap keys & reload](../reference/bootstrap-keys.md) and the schema-verified [Configuration reference](../reference/configuration.md) for the complete reference.

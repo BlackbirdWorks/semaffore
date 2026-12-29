@@ -1,5 +1,9 @@
 # Run, reload and stop
 
+This page covers starting the relay, applying setting changes without a restart, and stopping it cleanly.
+
+Start it with `SEMAPHORE_CONFIG` pointing at your bootstrap file. Flag files are picked up on their own. Send `SIGHUP` after you change `flags`, `flagSets.sources` or `auth.adminKeys` in the bootstrap file; other settings need a restart. An optional disk copy of the flags (`cacheDir`, off by default) helps the relay start when the store is unreachable.
+
 ## Starting the relay
 
 Set `SEMAPHORE_CONFIG` to the path of your bootstrap YAML file:
@@ -19,8 +23,7 @@ Set `cacheDir` (or `SEMAPHORE_CACHE_DIR`) to persist a copy of the served flag d
 Important rules to know:
 
 - The saved copy holds API keys; keep the directory private (`0700`).
-- On `main` and releases after `v0.3.0`, a `cacheDir` written by **Semaphore** (or an older Semaffore format without source provenance) is **not** read: Semaffore leaves its files untouched (adding at most a `LOCK` file), logs one `warn`, and runs without a cache directory. Point Semaffore at an empty directory of its own.
-- The other way round too: an older relay and Semaphore do not read a `cacheDir` written in this format. Before a downgrade, give the older one an empty directory of its own.
+- Semaffore and Semaphore cannot read each other's `cacheDir`. Give each an empty directory of its own. If Semaffore finds a Semaphore directory, it leaves the files as they are, logs one `warn` and runs without a cache.
 - For the bootstrap `flags` block, a saved copy is restored only when its `sources` and `segments` match the current config, and API-keyed vs. public mode matches.
 - For flag set files, a saved copy is restored only under a `flagSets.sources` prefix that equals or covers the prefix it was read under.
 
@@ -33,7 +36,7 @@ kill -HUP "$(pidof semaffore)"
 ```
 
 - Only `flagSets.sources`, the `flags` block (`flags.sources`, `flags.segments`, `flags.apiKeys`), and `auth.adminKeys` are reloaded live on `SIGHUP` (segments files, flag files, and flag set files themselves continue to reload automatically by polling). If reading or validation fails (for example a syntax error or missing `fromEnv` variable), the reload is rejected, the previous configuration stays in force, and an `error` line is logged. `/info`'s `lastRejected` and `semaffore.reloads.rejected` record admin-key errors during reload, so always check the error log for other reload failures.
-- On `main` and releases after `v0.3.0`, Valkey passwords configured with `{fromFile: PATH}` rotate without a restart or `SIGHUP` (on `v0.3.0`, restart after changing the password) — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
+- Valkey passwords configured with `{fromFile: PATH}` rotate without a restart or `SIGHUP` — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
 - Changes to `version`, `connections`, `cacheDir`, `startTimeout`, `flagSets.pollInterval`, `flagSets.jitter`, `flagSets.maxObjects`, the bootstrap `segments` block, `exporters`, `evaluation`, `observability`, or any `server.*` setting (`listeners`, `unixSocketPath`, `unixSocketMode`, `shutdown`, `ops`, `evaluation`, `hideBanner`, `versionHeader`, `allowContextDateTime`, `configSync`, `streams`, `inProcessEvaluation`, `collector`) require a full process restart and appear under `pendingRestart` in `/info`.
 - For the bootstrap `flags` block on `SIGHUP`:
   - Removed API keys are revoked immediately.
@@ -51,7 +54,7 @@ Send `SIGTERM` or `SIGINT` for an orderly stop:
 2. In-flight HTTP requests finish within `server.shutdown.timeout`; remaining connections are closed at the deadline.
 3. Configured usage exporters drain up to their `drainTimeout`.
 4. OpenTelemetry flushes and stops (up to `3s`).
-5. The process waits up to `5s` for any remaining blocking task (such as a flag file reload) before exiting.
+5. The process waits up to `5s` for any remaining work (such as a flag file reload) before exiting.
 
 Maximum shutdown time from the first signal, before the last log lines are written:
 
@@ -65,9 +68,7 @@ The last log lines wait until whatever reads standard error has taken them. Afte
 
 ## Memory allocator tuning
 
-The release binary uses `mimalloc` on Linux and logs `memory allocator` (`allocator=mimalloc`) at startup.
-
-By default on Linux, `mimalloc` allows transparent huge pages (THP). Disabling THP reduces resident memory at rest (typically 17–33 MiB on small-to-large setups) at a modest CPU cost on very large flag sets (roughly 2–4% at 1000 flag sets):
+On Linux you can lower the memory the relay uses when idle by turning off transparent huge pages. The cost is some extra CPU with very large numbers of flag sets. It is on by default; turn it off like this:
 
 ```shell
 MIMALLOC_ALLOW_THP=0 SEMAPHORE_CONFIG=/etc/semaffore/bootstrap.yaml semaffore

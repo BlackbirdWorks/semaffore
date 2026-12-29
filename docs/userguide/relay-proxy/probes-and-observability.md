@@ -1,6 +1,10 @@
 # Probes, logs and telemetry
 
-Semaffore exposes health probes and `/info` diagnostics on the ops listener, writes structured logs to standard error, and exports OpenTelemetry traces and metrics over OTLP (`http/protobuf`). There is **no Prometheus `/metrics` endpoint**.
+This page shows how to tell whether the relay is healthy and what it is doing. It offers health check URLs, a JSON status page (`/info`), logs, and OpenTelemetry traces and metrics.
+
+Logs are always on and go to standard error. Health checks work on the API listener; `/info` needs an ops listener, which is off until you configure one. Traces and metrics are off until you set `observability.tracing.otlpEndpoint` (or the `OTEL_*` variables).
+
+There is **no Prometheus `/metrics` endpoint**.
 
 ## Health probes
 
@@ -37,13 +41,13 @@ Logs go to standard error, controlled by `observability.logging` or environment 
 
 - `level` / `SEMAPHORE_LOG_LEVEL`: `debug`, `info` (default), `warn`, `error` (`RUST_LOG` is **not** read).
 - `format` / `SEMAPHORE_LOG_FORMAT`: `json` (default) or `text`.
-- Third-party crates stay at `warn`; AWS SDK and OpenTelemetry crates stay at `error` so library logs never leak credentials or collector responses.
+- Messages from libraries stay at `warn`, and from the AWS SDK and OpenTelemetry at `error`, so they never leak credentials or collector responses.
 
-A panic is logged with its location, never its message, and the relay keeps serving.
+If part of the relay crashes (a panic), it logs where, never the message, and keeps serving.
 
 ### Non-blocking queue
 
-Semaffore writes logs through a bounded 16,384-line background queue so slow stderr readers never stall flag evaluations. If the queue fills, new lines are dropped and counted in `config.droppedLogLines` and `semaffore.log.lines.dropped`. On shutdown, queued lines flush for roughly one second.
+A slow log reader never slows flag evaluation. Up to 16,384 lines wait to be written; beyond that, new lines are dropped and counted in `config.droppedLogLines` and `semaffore.log.lines.dropped`. On shutdown, queued lines flush for roughly one second.
 
 ### JSON fields vs. Semaphore
 
@@ -51,11 +55,11 @@ Semaffore writes logs through a bounded 16,384-line background queue so slow std
 | --- | --- |
 | `timestamp` (UTC RFC 3339) | `ts` (epoch seconds) |
 | `message` | `msg` |
-| `target` (module) | `caller` (file and line) |
+| `target` (part of the relay) | `caller` (file and line) |
 | `level` (upper case) | lower case |
 | `span.trace_id`, `span.span_id`, `span.name` | `trace_id`, `span_id` |
 | list encoded as a JSON-array string | JSON array |
-| `text` format: `tracing-subscriber` | `logfmt` |
+| `text` format: plain text lines | `logfmt` |
 
 ### Access log
 

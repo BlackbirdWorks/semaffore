@@ -55,13 +55,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install nightly with Miri
-        run: rustup toolchain install nightly --profile minimal --component miri --component rust-src
+      - name: Install the pinned nightly toolchain with Miri
+        # every later step of the job runs on it
+        run: |
+          nightly="$(grep -v '^#' fuzz/nightly-toolchain)"
+          rustup toolchain install "$nightly" --profile minimal --component miri --component rust-src
+          echo "RUSTUP_TOOLCHAIN=$nightly" >> "$GITHUB_ENV"
       - name: Run Miri
         env:
           CRATE: ${{ matrix.crate }}
           TESTS: ${{ matrix.tests }}
-        run: cargo +nightly miri test --locked -p "$CRATE" --test "$TESTS"
+        run: cargo miri test --locked -p "$CRATE" --test "$TESTS"
 
   # AddressSanitizer with leak detection over the whole workspace and the emulator targets.
   asan:
@@ -81,8 +85,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install nightly with the standard library source
-        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Install the pinned nightly toolchain with the standard library source
+        # every later step of the job runs on it
+        run: |
+          nightly="$(grep -v '^#' fuzz/nightly-toolchain)"
+          rustup toolchain install "$nightly" --profile minimal --component rust-src
+          echo "RUSTUP_TOOLCHAIN=$nightly" >> "$GITHUB_ENV"
       # without llvm-symbolizer on the PATH a report is read with addr2line (ThreadSanitizer) or not named at all
       # (AddressSanitizer). addr2line takes about a minute for one report of the relay, suppressed ones too, and the relay
       # stands still meanwhile: tests then pass their bounds. The runner image has the versioned name only
@@ -92,7 +100,7 @@ jobs:
           test -x "$symbolizer"
           echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under AddressSanitizer
-        run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
+        run: cargo test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
@@ -108,7 +116,7 @@ jobs:
       # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under AddressSanitizer
         run: |
-          run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
+          run() { cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
           run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
           run -p semaffore-valkey --test valkey
 
@@ -132,8 +140,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install nightly with the standard library source
-        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Install the pinned nightly toolchain with the standard library source
+        # every later step of the job runs on it
+        run: |
+          nightly="$(grep -v '^#' fuzz/nightly-toolchain)"
+          rustup toolchain install "$nightly" --profile minimal --component rust-src
+          echo "RUSTUP_TOOLCHAIN=$nightly" >> "$GITHUB_ENV"
       # without llvm-symbolizer on the PATH a report is read with addr2line (ThreadSanitizer) or not named at all
       # (AddressSanitizer). addr2line takes about a minute for one report of the relay, suppressed ones too, and the relay
       # stands still meanwhile: tests then pass their bounds. The runner image has the versioned name only
@@ -143,7 +155,7 @@ jobs:
           test -x "$symbolizer"
           echo "TSAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under ThreadSanitizer
-        run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
+        run: cargo test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
@@ -159,7 +171,7 @@ jobs:
       # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under ThreadSanitizer
         run: |
-          run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
+          run() { cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
           run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
           run -p semaffore-valkey --test valkey
 

@@ -1,6 +1,8 @@
 # OFREP & client caching
 
-Semaffore implements the OpenFeature Remote Evaluation Protocol (OFREP), so any standard OpenFeature OFREP provider connects with just a base URL and an API key.
+OFREP is the OpenFeature standard for asking a server for flag values over HTTP. Your application uses a standard OpenFeature library, and the relay decides each flag.
+
+It is always on. Give the library the relay's address and an API key (no key for public flag sets).
 
 | Setting | Value |
 | --- | --- |
@@ -40,7 +42,7 @@ Etag: "266-<hash>"
 {"flags":[{"key":"banner-text","value":"Sale","reason":"STATIC","variant":"short"},{"key":"new-checkout","value":true,"reason":"STATIC","variant":"enabled"}],"eventStreams":[{"type":"sse","url":"http://127.0.0.1:1031/stream/v1/sse/flag/change?apiKey=<your-api-key>"}]}
 ```
 
-`eventStreams` appears only when `server.streams.sse.enabled: true` and `server.streams.sse.publicUrl` are configured (SSE is off by default on `main` / after `v0.3.0`). Treat its URL as a secret because it includes the caller's API key.
+`eventStreams` appears only when `server.streams.sse.enabled: true` and `server.streams.sse.publicUrl` are configured (SSE is off by default). Treat its URL as a secret because it includes the caller's API key.
 
 ## Evaluation `reason` values
 

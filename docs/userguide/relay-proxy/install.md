@@ -1,6 +1,8 @@
 # Install
 
-Semaffore ships as a signed container image and signed Linux archives for `linux/amd64` (`x86_64`) and `linux/arm64` (`arm64` in release archive names). There is one build per Linux platform compiled for baseline CPUs (`SSE2` on x86-64, `NEON` on 64-bit Arm).
+Semaffore is a single program. Get it as a container image or a Linux archive, both signed, for `linux/amd64` (`x86_64`) and `linux/arm64` (`arm64` in archive names). It runs on any 64-bit x86 or Arm processor.
+
+Use the container image for Docker or Kubernetes, and the archive to run it directly on a Linux host.
 
 ## Container image
 
@@ -10,10 +12,10 @@ Pull the image from GitHub Container Registry:
 docker pull ghcr.io/blackbirdworks/semaffore:latest
 ```
 
-To pin a specific release, use the version tag (for example `v0.3.0`) or digest:
+To pin a specific release, use the version tag (for example `v1.0.0`) or digest:
 
 ```shell
-docker pull ghcr.io/blackbirdworks/semaffore:v0.3.0
+docker pull ghcr.io/blackbirdworks/semaffore:v1.0.0
 ```
 
 - Base image: distroless `cc` (glibc), runs as a non-root user.
@@ -49,7 +51,7 @@ docker run --rm -p 1031:1031 -p 127.0.0.1:1032:1032 \
 Download the archive for your architecture from [GitHub Releases](https://github.com/BlackbirdWorks/semaffore/releases) and unpack it onto your `PATH`:
 
 ```shell
-VERSION=v0.3.0
+VERSION=v1.0.0
 ARCH=x86_64 # or arm64
 VER_NUM="${VERSION#v}"
 curl -fLO "https://github.com/BlackbirdWorks/semaffore/releases/download/${VERSION}/semaffore_${VER_NUM}_Linux_${ARCH}.tar.gz"
@@ -58,7 +60,7 @@ install -m 0755 semaffore /usr/local/bin/semaffore
 semaffore --version
 ```
 
-Each release includes `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, its keyless cosign signature (`checksums.txt.sigstore.json`), and SPDX SBOMs listing the crates compiled into the binary.
+Each release includes `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, its keyless cosign signature (`checksums.txt.sigstore.json`), and SPDX SBOMs listing the software inside the binary.
 
 ## Build from source
 
@@ -78,7 +80,7 @@ Every signature and provenance attestation is produced by the repository's `rele
 ```shell
 IDENTITY=https://github.com/BlackbirdWorks/semaffore/.github/workflows/release.yaml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com
-VERSION=v0.3.0
+VERSION=v1.0.0
 
 # Container image
 cosign verify "ghcr.io/blackbirdworks/semaffore:${VERSION}" \

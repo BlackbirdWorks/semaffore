@@ -1,17 +1,19 @@
 # Change streams
 
-The relay notifies connected clients when flags in their flag set change or when a scheduled rollout date passes. Both transports are **off by default** (`404`); enable each explicitly under `server.streams`:
+Change streams tell connected applications that flags have changed, so they can fetch them again right away instead of asking over and over.
+
+Use them for browser or mobile apps that must react quickly. There are two kinds, SSE and WebSocket. Both are **off by default**; turn them on with `server.streams.sse.enabled: true` or `server.streams.websocket.enabled: true`.
 
 | Route | Message | Enable with | Intended clients |
 | --- | --- | --- | --- |
 | `GET /stream/v1/sse/flag/change` | `refetchEvaluation` events (OFREP) | `server.streams.sse.enabled: true` | OFREP clients, which refetch after receiving an event. |
 | `GET /stream/v1/ws/flag/change` | Changed flags (`added`, `updated`, `deleted`) | `server.streams.websocket.enabled: true` | GO Feature Flag clients. |
 
-::: info Schema change after `v0.3.0`
-On `main` and releases after `v0.3.0`, `server.streams.sse` and `server.streams.websocket` are objects (`{enabled: true/false}`), and `publicUrl` / `inactivityDelaySec` live under `server.streams.sse`. Boolean switches and `server.ofrepEventStream` are refused.
+::: info Stream settings are objects
+`server.streams.sse` and `server.streams.websocket` are objects (`{enabled: true/false}`), and `publicUrl` / `inactivityDelaySec` live under `server.streams.sse`. Boolean switches and `server.ofrepEventStream` are refused.
 :::
 
-The flag set is selected by the caller's API key (`X-API-Key`, `Authorization: Bearer`, or `?apiKey=`). Callers without a key receive updates for the public flag set (if one exists). Semaphore's deprecated `/ws/v1/flag/change` route is **not** served.
+The flag set is selected by the caller's API key (`X-API-Key`, `Authorization: Bearer`, or `?apiKey=`). Callers without a key receive updates for the public flag set (if one exists). The `/ws/v1/flag/change` route is **not** served.
 
 ## Example (SSE)
 
@@ -32,7 +34,6 @@ server:
     - {name: api, address: "127.0.0.1:1031"}
   streams:
     sse:
-      # main / after v0.3.0; on v0.3.0 SSE is on by default and uses server.ofrepEventStream.baseUrl
       enabled: true
       # Optional: address clients use to reach the relay; bulk OFREP responses then include `eventStreams`
       publicUrl: http://127.0.0.1:1031
@@ -89,7 +90,6 @@ A browser may open a WebSocket from the relay's own origin and from origins list
 server:
   streams:
     websocket:
-      # main / after v0.3.0
       enabled: true
     allowedOrigins:
       - https://app.example.com
@@ -100,12 +100,11 @@ server:
 ```yaml
 server:
   streams:
-    # main / after v0.3.0
     sse: {enabled: true}
     websocket: {enabled: true}
 ```
 
-A disabled transport has no route (`404`). When both SSE and WebSocket are off (the default), no stream task runs. `publicUrl` is refused unless `sse.enabled` is `true`, and `inactivityDelaySec` sets the idle delay a client waits before closing the stream.
+A disabled transport has no route (`404`). `publicUrl` is refused unless `sse.enabled` is `true`, and `inactivityDelaySec` sets the idle delay a client waits before closing the stream.
 
 ## Slow clients and key revocation
 

@@ -1,8 +1,10 @@
 # Targeting rules
 
-Each flag evaluates its `targeting` list in order. The first rule whose `query` matches picks the variation (or rollout). If no rule matches, `defaultRule` runs.
+Targeting rules give different users different values, for example a new feature for staff only. You write them in a flag's `targeting` list.
 
-Each rule chooses a result using `progressiveRollout`, `percentage`, or `variation`. Rules also support optional `name`, `disable: true`, and `onError` (`skip` or `match`).
+The first rule whose `query` matches wins. If none matches, `defaultRule` is used. A flag without `targeting` gives everyone the `defaultRule`.
+
+Each rule picks its result with `variation`, `percentage` or `progressiveRollout`. Rules can also have a `name`, `disable: true`, and `onError` (`skip` or `match`).
 
 ## Query language
 

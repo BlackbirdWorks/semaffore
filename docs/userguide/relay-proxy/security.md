@@ -1,6 +1,8 @@
 # Security
 
-Semaffore is built to handle multi-tenant flag sets safely without leaking API keys, credentials, or evaluation contexts into logs, errors, or traces.
+This page covers how to keep flags and credentials safe: API keys, secrets, TLS, store permissions, and the private ops port.
+
+Read it before you expose the relay. Flag set files need `apiKeys` unless marked `public: true`. TLS is off until you add `tls` to a listener. The relay does not write keys or evaluation contexts to logs, errors or traces.
 
 ## Flag set API keys vs. admin keys
 
@@ -23,7 +25,7 @@ Secret references are supported for Valkey passwords, S3 `static` keys and `assu
 
 ## Rotating a Valkey password
 
-On `main` and releases **after `v0.3.0`**, a connection whose `password` is `{fromFile: PATH}` reads the file again whenever it makes a new client, so you can rotate the password with no restart and no `SIGHUP` (`fromEnv` and `fromEnvB64` are read at startup only). On **`v0.3.0`**, the password file is read at startup only — restart the relay after changing the password.
+A connection whose `password` is `{fromFile: PATH}` reads the file again whenever it makes a new client, so you can rotate the password with no restart and no `SIGHUP` (`fromEnv` and `fromEnvB64` are read at startup only).
 
 In this order, with a server ACL user:
 
@@ -31,7 +33,7 @@ In this order, with a server ACL user:
 2. Write the new password to the file referenced by `fromFile`.
 3. Remove the old password: `ACL SETUSER <user> <<old>`.
 
-Open connections stay logged in. If one drops and its redial with the old password is refused, Semaffore creates a new client using the updated file once calls fail or go unanswered (until then, lookups follow `onError`). A file that is empty or whitespace-only is refused at startup; during rotation, it makes no client and logs a warning naming the setting.
+Open connections stay logged in. If one drops and the old password is refused, Semaffore connects again with the new file (until then, lookups follow `onError`). An empty or blank file is refused at startup; during rotation, it is not used and a warning names the setting.
 
 ## Listener TLS
 

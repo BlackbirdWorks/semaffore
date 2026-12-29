@@ -1,6 +1,8 @@
 # Quick start with S3
 
-In production, teams typically keep YAML flag set files, flag files, and segments files in an Amazon S3 bucket (or an S3-compatible store such as MinIO or Gopherstack). Semaffore polls the bucket, reloads changed objects without downtime, and serves them over OFREP.
+Keep your flag files in an S3 bucket (or an S3-compatible store such as MinIO) and let the relay read them from there. The relay checks the bucket regularly and applies changes without a restart.
+
+Use this in production, where several relays need the same flags. You turn it on with a `connections` entry of `type: s3` in the bootstrap file, and point `flagSets.sources` at it.
 
 ## Bucket layout
 
@@ -100,7 +102,7 @@ flags:
   - key: flags/banner.yaml
 ```
 
-See [Public flag sets](public-flag-sets.md) for upgrade notes if moving from `<= v0.2.0`.
+See [Public flag sets](public-flag-sets.md).
 
 ## Credential modes and S3-compatible endpoints
 

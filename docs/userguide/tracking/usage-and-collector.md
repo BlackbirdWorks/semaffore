@@ -1,6 +1,8 @@
 # Flag usage & collector
 
-Semaffore supports **Valkey usage export** (counting evaluations performed by the relay) and validates incoming requests on `POST /v1/data/collector` from GO Feature Flag providers.
+Usage export counts how often the relay evaluates each flag and writes the counts to Valkey. Use it to find flags that are still used and, if no application evaluates in-process, candidates for deletion. Missing counts are not proof that a flag is unused: before you delete it, check `usageDropped` on `/info`, the period your counts cover (hourly counts are kept for `hourlyRetention`, daily counts for `dailyRetention`) and your application code for references to the flag. It is off until you add an exporter with `kind: valkey`.
+
+Separately, the data collector accepts the usage events that GO Feature Flag providers send. It checks them and then discards them. It is off by default; `server.inProcessEvaluation: true` turns it on.
 
 ::: warning Only native SDK today: Go (in Semaphore)
 To read Valkey flag usage counters from your control plane or reporting service, **the only native SDK today is the Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore)** (`github.com/blackbirdworks/semaphore/sdk/v1/usage`). **A Rust SDK will be added later.** Semaffore does not expose an HTTP usage-read API on the ops listener.
@@ -45,7 +47,6 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 - `/info` shows for each exporter, under `exporters`:
   - `usageWritten`: the uses this exporter's store took.
   - `usageDropped`: the uses this exporter gave up for good (refused or unconfirmed writes, `onExhausted: drop`, or its queue being full).
-- A flag set whose write runs out a whole flush is sent after the other flag sets until it is written.
 - Evaluations executed in-process by GO Feature Flag providers are **not** included in relay usage counts.
 
 ## Read usage counts with the Semaphore Go SDK
@@ -100,7 +101,7 @@ For full reader options and key-prefix settings (`usagestore.WithKeyPrefix(...)`
 
 ## Data collector (`POST /v1/data/collector`)
 
-GO Feature Flag providers send batched evaluation and tracking events to `POST /v1/data/collector`. On `main` and releases after `v0.3.0`, this route is **off by default** (`404`) and turns on with `server.inProcessEvaluation: true`. Because Semaffore has no event exporter yet:
+GO Feature Flag providers send batched evaluation and tracking events to `POST /v1/data/collector`. This route is **off by default** (`404`) and turns on with `server.inProcessEvaluation: true`. Because Semaffore has no event exporter yet:
 
 - Requests are authenticated by flag set API key, decoded, and validated against `server.collector.maxBodySize` (default `16 MiB`) and `server.collector.maxEvents` (default `20000`).
 - Validated events are dropped and Semaffore responds with `{"ingestedContentCount":0}`.

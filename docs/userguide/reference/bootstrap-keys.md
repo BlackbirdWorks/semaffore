@@ -1,6 +1,8 @@
 # Bootstrap keys & reload
 
-Quick reference of bootstrap keys, environment overrides, reload behavior, and keys from [Semaphore](https://github.com/BlackbirdWorks/semaphore) that Semaffore ignores or refuses.
+A short list of the bootstrap settings people change most, with defaults and environment variables. It also lists which settings can be reloaded without a restart.
+
+If you reuse a [Semaphore](https://github.com/BlackbirdWorks/semaphore) bootstrap file, check here which of its settings Semaffore ignores or refuses.
 
 ## Common keys and defaults
 
@@ -14,15 +16,15 @@ Quick reference of bootstrap keys, environment overrides, reload behavior, and k
 | `segments.waitForStores` | `true` | — | `/readyz` waits for first dial of in-use segment stores. |
 | `segments.resolver.maxIdBytes` | `512` | — | Maximum lookup ID length. |
 | `segments.resolver.default.breaker.enabled` | `true` | — | Use `breaker: {enabled, failures, cooldown}`. |
-| `segments.resolver.default.concurrency.limit` | `0` (unlimited) | — | Semaffore extension (`main` / after `v0.3.0`); caps concurrent lookup calls per segment connection. |
+| `segments.resolver.default.concurrency.limit` | `0` (unlimited) | — | Semaffore extension; caps concurrent lookup calls per segment connection. |
 | `server.listeners[].address` | `:1031` (API) | `SEMAPHORE_LISTEN`, `SEMAPHORE_OPS_LISTEN` | No ops listener unless configured. |
 | `server.listeners[].maxConnections` | `0` (unlimited) | — | Semaffore extension; set on API listener only. |
 | `server.evaluation.maxBodySize` | `64KiB` | — | Maximum OFREP request body (`1 byte` to `16MiB`). |
 | `server.configSync.minInterval` | `1s` | — | Range `1s..=2s` and at most `flagSets.pollInterval`. |
 | `server.allowContextDateTime` | `true` | — | Allows `semaphore.currentDateTime` in context. |
 | `server.versionHeader` | `true` | — | Emits `X-Semaphore-Version` and `X-Gofeatureflag-Version`. |
-| `server.streams.sse.enabled` | `false` | — | Enables `/stream/v1/sse/flag/change` (`main` / after `v0.3.0`). |
-| `server.streams.websocket.enabled` | `false` | — | Enables `/stream/v1/ws/flag/change` (`main` / after `v0.3.0`). |
+| `server.streams.sse.enabled` | `false` | — | Enables `/stream/v1/sse/flag/change`. |
+| `server.streams.websocket.enabled` | `false` | — | Enables `/stream/v1/ws/flag/change`. |
 | `server.streams.maxConnections` | `10000` | — | `0` disables cap. |
 | `server.streams.reconnectMin` / `reconnectMax` | `1s` / `15s` | — | `reconnectMax: 0s` disables reconnect hints. |
 | `server.inProcessEvaluation.enabled` | `false` | — | Turns on `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector` (`server.inProcessEvaluation: true` is equivalent). |
@@ -61,8 +63,8 @@ Semaffore rejects configs during **bootstrap validation** when the relay cannot 
 - `connections.<name>.tls.serverName` on Valkey
 - `connections.<name>.caBundleFile` on S3
 - `server.unixSocketPath` and `server.unixSocketMode`
-- Legacy flat breaker keys on `main` / releases after `v0.3.0`: `segments.resolver.default.breakerFailures`, `breakerCooldown`, `noBreaker` (use `breaker: {enabled, failures, cooldown}`; `v0.3.0` still uses the flat keys)
-- Legacy stream keys on `main` / releases after `v0.3.0`: `server.ofrepEventStream`, boolean `server.streams.sse`, and boolean `server.streams.websocket` (use `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and `server.streams.websocket: {enabled}`)
+- Flat breaker keys: `segments.resolver.default.breakerFailures`, `breakerCooldown`, `noBreaker` (use `breaker: {enabled, failures, cooldown}`)
+- Stream keys: `server.ofrepEventStream`, boolean `server.streams.sse`, and boolean `server.streams.websocket` (use `server.streams.sse: {enabled, publicUrl, inactivityDelaySec}` and `server.streams.websocket: {enabled}`)
 - Valkey `client` topology keys (`Standalone`, `ReplicaOnly`, `SendToReplicas`, `ReplicaSelector`, `ReadNodeSelector`, `ForceSingleClient`, `InitAddress`, `Sentinel`, `SelectDB`) and keys duplicating top-level fields (`Username`, `Password`, `AuthCredentialsFn`, `TLSConfig`, `DisableRetry`, `RetryDelay`, `DisableCache`, `AlwaysPipelining`, `BlockingPipeline`, `ConnWriteTimeout`)
 
 References to unsupported connections inside **loaded flag set files or segments files** do **not** stop startup: the loader refuses only the affected flag set and logs an `error` line.
