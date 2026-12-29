@@ -1,10 +1,13 @@
 //! The start check of a store: what it probes and the class it gives.
 
-use crate::{META_DEFS, Rotation, Server, announce, connect, seg, segments, state, tls_server};
+use crate::{
+    META_DEFS, Rotation, Server, announce, connect, seg, segments, self_signed_material, serve_tls,
+    state, tls_server,
+};
 use rstest::rstest;
 use semaffore_core::{
     Check, Class, ProbePlan, ProbeSegment, SegmentSetup, SnapshotProbe, Store, StoreError,
-    SystemTicker, Trace, default_key,
+    SystemTicker, TlsFault, Trace, default_key,
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
@@ -512,7 +515,7 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
 #[case::an_untrusted_certificate(
     Target::Tls,
     ", tls: {enable: true}",
-    Check::Failed(Class::Tls, "")
+    Check::Failed(Class::Tls(TlsFault::UnknownIssuer), "")
 )]
 // the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
 // handshake ends at its deadline too: `timeout`, not `tls`
@@ -559,6 +562,28 @@ async fn the_start_check_classes_of_real_errors(
         task.abort();
     }
     assert_eq!(got, want);
+}
+
+/// A server with a self-signed certificate that is its own `caBundleFile`, through the real client: without the CA
+/// mark it connects, with the mark the check says that the mark is what is refused.
+#[rstest]
+#[case::without_the_ca_mark("self-leaf", false, Check::Passed)]
+#[case::with_the_ca_mark("self-ca", true, Check::Failed(Class::Tls(TlsFault::CaAsServer), ""))]
+#[tokio::test]
+async fn a_self_signed_server_certificate_through_the_client(
+    #[case] tag: &str,
+    #[case] ca_mark: bool,
+    #[case] want: Check,
+) {
+    let (dir, server) = serve_tls(tag, self_signed_material(ca_mark)).await;
+    let bundle = dir.path().join("ca.crt");
+    let extra = format!(
+        ", timeouts: {{connect: 2s, io: 2s}}, tls: {{enable: true, caBundleFile: \"{}\"}}",
+        bundle.display()
+    );
+    let store = connect(&[server.address()], &extra, &GlideOptions::default()).await;
+    store.declare(&ProbePlan::of(&[probed_lookup()]));
+    assert_eq!(store.probe().await, want);
 }
 
 /// A store that is down is not a store that refuses: `Refused`, which waiting cures.

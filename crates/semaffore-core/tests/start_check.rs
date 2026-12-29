@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Verdict,
-    Waiter, run_bounded, run_check,
+    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class,
+    TlsFault, Verdict, Waiter, run_bounded, run_check,
 };
 use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout, wait_until};
 use tokio::sync::watch;
@@ -109,7 +109,7 @@ async fn check_one(
 async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() {
     for (name, class) in [
         ("auth", Class::Auth),
-        ("tls", Class::Tls),
+        ("tls", Class::Tls(TlsFault::Other)),
         ("permission", Class::Permission),
     ] {
         let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);

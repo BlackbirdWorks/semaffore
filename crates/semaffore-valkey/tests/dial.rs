@@ -11,7 +11,7 @@ use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use semaffore_config::{Connection, ValkeyConnection};
-use semaffore_core::Class;
+use semaffore_core::{Class, TlsFault};
 use semaffore_valkey::{Dial, GlideError, GlideOptions, Roots, SystemRoots};
 use semaffore_valkey::{ValkeyBuildError, ValkeyStore, classify_check};
 use tokio::net::TcpListener;
@@ -42,8 +42,16 @@ async fn tls_server(ca: Authority) -> (SocketAddr, tokio::task::JoinHandle<()>) 
         .unwrap()
         .signed_by(&leaf_key, &rcgen::Issuer::new(ca.params, ca.key))
         .unwrap();
-    let chain = vec![leaf.der().clone()];
-    let key = PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap();
+    serve(leaf.der().clone(), &leaf_key).await
+}
+
+/// A TLS server on a free port that shows `cert`.
+async fn serve(
+    cert: CertificateDer<'static>,
+    cert_key: &rcgen::KeyPair,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let chain = vec![cert];
+    let key = PrivateKeyDer::try_from(cert_key.serialize_der()).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -81,8 +89,18 @@ fn system_of(ca: &Authority) -> SystemRoots {
 #[rstest]
 #[case::both_reach_the_public_server(true, true, false, None)]
 #[case::both_reach_the_private_server(true, true, true, None)]
-#[case::the_system_roots_alone_do_not_trust_the_private_server(true, false, true, Some(Class::Tls))]
-#[case::the_bundle_alone_does_not_trust_the_public_server(false, true, false, Some(Class::Tls))]
+#[case::the_system_roots_alone_do_not_trust_the_private_server(
+    true,
+    false,
+    true,
+    Some(Class::Tls(TlsFault::UnknownIssuer))
+)]
+#[case::the_bundle_alone_does_not_trust_the_public_server(
+    false,
+    true,
+    false,
+    Some(Class::Tls(TlsFault::UnknownIssuer))
+)]
 #[tokio::test]
 async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
     #[case] system_roots: bool,
@@ -198,4 +216,46 @@ async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {
         build_error(&conn).await.to_string(),
         "connection \"v\": password: secret cannot be resolved: the value is empty"
     );
+}
+
+/// A server whose own self-signed certificate is the CA bundle (`openssl req -x509`, which sets the CA mark unless told
+/// otherwise). Semaphore takes both; the TLS library here refuses the marked one, and the check says why.
+#[rstest]
+#[case::without_the_ca_mark_it_connects(false, "localhost", 2090, None)]
+#[case::with_the_ca_mark_it_is_refused_as_a_ca(true, "localhost", 2090, Some(TlsFault::CaAsServer))]
+#[case::another_name(false, "cache.invalid", 2090, Some(TlsFault::NameMismatch))]
+#[case::an_expired_one(false, "localhost", 2001, Some(TlsFault::Expired))]
+#[tokio::test]
+async fn a_self_signed_server_certificate_as_its_own_bundle(
+    #[case] ca_mark: bool,
+    #[case] name: &str,
+    #[case] last_year: i32,
+    #[case] want: Option<TlsFault>,
+) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+    if ca_mark {
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    }
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(last_year, 1, 1);
+    let cert = params.self_signed(&key).unwrap();
+    let (address, server) = serve(cert.der().clone(), &key).await;
+    let roots = Roots::new(SystemRoots::from(Vec::new()), Some(cert.pem().into_bytes()));
+    let dial = dial_of(address, Some(roots));
+    assert_eq!(class_at(&dial, address).await, want.map(Class::Tls));
+    server.abort();
+}
+
+/// What the operator reads for each fault: the reason, and for the CA mark the remedy.
+#[rstest]
+#[case::unknown_issuer(TlsFault::UnknownIssuer, "unknown issuer")]
+#[case::name_mismatch(TlsFault::NameMismatch, "name mismatch")]
+#[case::expired(TlsFault::Expired, "expired or not valid yet")]
+#[case::marked_as_a_ca(TlsFault::CaAsServer, "basicConstraints=critical,CA:FALSE")]
+#[case::any_other(TlsFault::Other, "check tls.enable")]
+fn the_cause_of_a_tls_fault_names_it(#[case] fault: TlsFault, #[case] words: &str) {
+    let class = Class::Tls(fault);
+    assert_eq!(class.word(), "tls");
+    assert!(class.cause().contains(words), "{}", class.cause());
 }
