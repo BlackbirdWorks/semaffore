@@ -1,4 +1,4 @@
-//! `SEMAPHORE_CONFIG=<bootstrap.yaml> semaffore`: the relay, configured by the file and the variables of semaphore.
+//! `semaffore --config=<bootstrap.yaml>`: the relay, configured by the file, the variables and the flags of semaphore.
 //! `semaffore check <bootstrap.yaml> [folder]`: the same readers over local files.
 
 use semaffore_config::printable;
@@ -7,7 +7,8 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use semaffore::app;
-use semaffore::environment::{Environment, resolve};
+use semaffore::cmdline;
+use semaffore::environment::{ENV_CACHE_DIR, Environment, resolve};
 use semaffore_core::TimerWaiter;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -40,21 +41,15 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    // `check`, or the one argument of the release checks, `--version`
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let check = match args.as_slice() {
-        [] => false,
-        [first, ..] if first == "check" => true,
-        [only] if only == "--version" => {
-            let _ = writeln!(std::io::stdout(), "semaffore {}", semaffore_http::VERSION);
-            return ExitCode::SUCCESS;
-        }
-        _ => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "semaffore: no arguments are taken, the relay is configured by the bootstrap file and SEMAPHORE_* variables"
-            );
-            return ExitCode::from(2);
+    // `check` has its own arguments; every other command line is the flags of the relay
+    let check = args.first().is_some_and(|first| first == "check");
+    let flags = if check {
+        cmdline::Flags::default()
+    } else {
+        match command_line(&args) {
+            Ok(flags) => flags,
+            Err(code) => return code,
         }
     };
     // the one place that reads the environment; the rest of the relay is handed the values
@@ -65,10 +60,15 @@ fn run() -> ExitCode {
     if check {
         return semaffore::check::command(args, &resolved.overrides, &resolved.telemetry);
     }
+    if let Some(reason) = refused_cache_dir(&flags) {
+        say(&reason);
+        return ExitCode::FAILURE;
+    }
+    let resolved = flags.over(resolved);
     let Some(config) = resolved.config else {
         let _ = writeln!(
             std::io::stderr(),
-            "semaffore: no bootstrap file given: set SEMAPHORE_CONFIG"
+            "semaffore: no bootstrap file given: use --config or SEMAPHORE_CONFIG"
         );
         return ExitCode::FAILURE;
     };
@@ -143,6 +143,38 @@ fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     ExitCode::FAILURE
+}
+
+/// The flags of a relay start, or the exit code of a command line that is answered without one.
+fn command_line(args: &[OsString]) -> Result<cmdline::Flags, ExitCode> {
+    // one strict parse decides: --version does not excuse an unknown flag, and --help wins over --version
+    match cmdline::parse(args.iter().cloned()) {
+        Err(err) => {
+            let _ = write!(
+                std::io::stderr(),
+                "semaffore: {err}\n\n{}",
+                cmdline::usage()
+            );
+            Err(ExitCode::from(2))
+        }
+        Ok(line) if line.help => {
+            let _ = write!(std::io::stdout(), "{}", cmdline::usage());
+            Err(ExitCode::SUCCESS)
+        }
+        Ok(line) if line.version => {
+            let _ = writeln!(std::io::stdout(), "semaffore {}", semaffore_http::VERSION);
+            Err(ExitCode::SUCCESS)
+        }
+        Ok(line) => Ok(line.flags),
+    }
+}
+
+/// Why the start is refused when the cache directory comes from a variable that is not UTF-8: it is a path, and as text
+/// it would name another folder.
+fn refused_cache_dir(flags: &cmdline::Flags) -> Option<String> {
+    let variable = std::env::var_os(ENV_CACHE_DIR).filter(|dir| dir.to_str().is_none());
+    (flags.cache_dir.is_none() && variable.is_some())
+        .then(|| format!("semaffore: environment variable {ENV_CACHE_DIR}: value is not UTF-8\n"))
 }
 
 /// `reason` straight to standard error; empty when the run did not fail.

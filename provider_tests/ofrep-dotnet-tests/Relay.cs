@@ -112,7 +112,7 @@ public sealed class Relay : IDisposable
         File.WriteAllText(cfg, bootstrap);
 
         var info = new ProcessStartInfo(Binary()) { RedirectStandardOutput = true, RedirectStandardError = true };
-        // the relay has no command line: the variable names the file. No variable of the suite overrides the file or
+        // the variable names the file. No variable of the suite overrides the file or
         // exports traces.
         foreach (var name in info.Environment.Keys.Where(k => k.StartsWith("SEMAPHORE_") || k.StartsWith("OTEL_")).ToList())
         {

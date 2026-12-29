@@ -1,0 +1,13 @@
+Usage: semaffore [flags]
+
+Semaffore relay proxy: serves feature flags over OFREP from a bootstrap file.
+
+Flags:
+      --cache-dir=DIR      cacheDir, empty for no cache directory (or SEMAPHORE_CACHE_DIR)
+      --config=FILE        Location of the bootstrap file (or SEMAPHORE_CONFIG)
+      --log-level=LEVEL    observability.logging.level (or SEMAPHORE_LOG_LEVEL)
+      --log-format=FORMAT  observability.logging.format (or SEMAPHORE_LOG_FORMAT)
+      --listen=ADDR        Address of the api listener (or SEMAPHORE_LISTEN)
+      --ops-listen=ADDR    Address of the ops listener (or SEMAPHORE_OPS_LISTEN)
+  -v, --version            Print the version and exit
+  -h, --help               Print this help and exit (wins over --version)

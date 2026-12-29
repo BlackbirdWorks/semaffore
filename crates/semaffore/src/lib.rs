@@ -5,6 +5,7 @@ use mimalloc as _;
 
 pub mod app;
 pub mod check;
+pub mod cmdline;
 pub mod describe;
 pub mod environment;
 pub mod logs;

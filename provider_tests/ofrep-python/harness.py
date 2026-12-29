@@ -96,7 +96,7 @@ def _start_once():
     )
     cfg = Path(work.name) / "bootstrap.yaml"
     cfg.write_text(text)
-    # the relay has no command line: the variable names the file. Variables that would override the file or export
+    # the variable names the file. Variables that would override the file or export
     # traces are dropped.
     env = {name: value for name, value in os.environ.items() if not name.startswith(("SEMAPHORE_", "OTEL_"))}
     env["SEMAPHORE_CONFIG"] = str(cfg)

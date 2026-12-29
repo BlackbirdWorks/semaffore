@@ -10,7 +10,7 @@ license.workspace = true
 [dependencies]
 jiff.workspace = true
 getrandom = "0.4"
-# the arguments of `semaffore check`
+# the command line: the flags of the relay and the arguments of `semaffore check`
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }

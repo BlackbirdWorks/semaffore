@@ -8,7 +8,8 @@ Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `no bootstrap file given: set SEMAPHORE_CONFIG` | Missing env var (or passed `--config`). | Semaffore takes no CLI config flags. Set `SEMAPHORE_CONFIG=/path/to/bootstrap.yaml`. |
+| `no bootstrap file given: use --config or SEMAPHORE_CONFIG` | Neither is given, or the value is empty. | Start with `--config=/path/to/bootstrap.yaml` or set `SEMAPHORE_CONFIG`. |
+| `invalid command line: ...`, exit status `2` | An unknown flag, a flag without its value, or an argument that is no flag. | Run `semaffore --help` for the flags. |
 | Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Flat breaker keys used. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). |
 | Refused with `sentinel` or `unixSocketPath` | Unsupported deployment feature. | Remove `sentinel` and pass endpoint addresses in `addresses`; bind TCP listeners instead of a unix socket. |
 | Refused with S3 `caBundleFile` or Valkey `tls.serverName` | Unsupported TLS option. | Mount custom S3 CAs in the OS trust store; remove `tls.serverName` on Valkey. |

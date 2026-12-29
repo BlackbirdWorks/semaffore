@@ -15,7 +15,7 @@ Semaffore does the S3 and Valkey relay job of [Semaphore](https://github.com/Bla
 | Connections | `file`, `s3`, `valkey` | Also Redis, MongoDB, PostgreSQL, DynamoDB, GCS, Azure, GitHub, GitLab, Bitbucket, HTTP, K8s ConfigMap |
 | Exporters | `valkey` usage exporter only | Usage + evaluation/tracking event exporters |
 | Notifiers | None (ignored with warning) | Slack, Discord, Teams, webhook |
-| CLI | Env vars (`SEMAPHORE_*`), `check`, `--version` | Full flags + `semaphore-cli` tool suite |
+| CLI | The relay flags of semaphore, `SEMAPHORE_*` variables, `check` | The same relay flags, plus the `semaphore-cli` tool suite |
 | Metrics | OpenTelemetry OTLP (`semaffore.*` + store metrics) | Prometheus `/metrics` endpoint |
 | Admin / debug | Ops `/info` & probes only | Also admin API, manifest route, `pprof`, usage read API |
 | Other routes | OFREP + opt-in `/v1/flag/change`, `/v1/flag/configuration`, `/v1/data/collector`, `/stream/v1/{sse,ws}/flag/change` (see [Endpoints](../relay-proxy/endpoints.md)) | Also `/v1/allflags`, `/ws/v1/flag/change` |

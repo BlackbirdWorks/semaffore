@@ -75,7 +75,7 @@ final class Relay implements AutoCloseable {
                 .replace("pollInterval: 1s", "pollInterval: 1h");
         Path cfg = work.resolve("bootstrap.yaml");
         Files.writeString(cfg, bootstrap);
-        // the relay has no command line: the variable names the file. No variable of the suite overrides the file or
+        // the variable names the file. No variable of the suite overrides the file or
         // exports traces.
         ProcessBuilder builder = new ProcessBuilder(binary().toString()).redirectErrorStream(true);
         builder.environment().keySet().removeIf(name -> name.startsWith("SEMAPHORE_") || name.startsWith("OTEL_"));

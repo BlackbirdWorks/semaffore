@@ -1,7 +1,8 @@
 //! The `SEMAPHORE_*` variables of semaphore, and the `OTEL_*` ones that set up OpenTelemetry.
 //!
-//! A variable wins over the bootstrap file. The environment is read once, by
-//! the binary, and handed in; this relay has no command line flags.
+//! A variable wins over the bootstrap file, and a command line flag
+//! ([`crate::cmdline`]) wins over the variable. The environment is read once, by
+//! the binary, and handed in.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

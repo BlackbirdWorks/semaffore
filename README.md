@@ -121,6 +121,17 @@ docker run --rm -p 127.0.0.1:1031:1031 -p 127.0.0.1:1032:1032 \
   ghcr.io/blackbirdworks/semaffore:latest
 ```
 
+The path can be given as a flag instead of the variable, after the image name:
+
+```shell
+docker run --rm -p 127.0.0.1:1031:1031 -p 127.0.0.1:1032:1032 \
+  -v "$PWD/bootstrap-docker.yaml:/etc/semaffore/bootstrap.yaml:ro" \
+  -v "$PWD/store:/data:ro" \
+  ghcr.io/blackbirdworks/semaffore:latest --config=/etc/semaffore/bootstrap.yaml
+```
+
+In Compose it is `command: ["--config=/etc/semaffore/bootstrap.yaml"]`.
+
 Evaluate the flag over OFREP:
 
 ```shell

@@ -2,9 +2,10 @@
 
 This page lists every setting of the bootstrap file, with its default. Use it to look a setting up.
 
-The relay reads this one YAML file. Name it in `SEMAPHORE_CONFIG`:
+The relay reads this one YAML file. Name it with `--config` or in `SEMAPHORE_CONFIG`:
 
 ```shell
+semaffore --config=bootstrap.yaml
 SEMAPHORE_CONFIG=bootstrap.yaml semaffore
 ```
 
@@ -414,22 +415,27 @@ The start fails and says so.
 | Topology options in a Valkey `client` block, and options that have a setting of their own | The setting (`username`, `password`, `tls`, `retry`, `pipelining`, `blockingPipeline`, `timeouts`). |
 | Flags or usage counts through a connection of a type this relay has no adapter for | `s3`, `file` or, for usage, `valkey`. |
 
-## Environment variables
+## Environment variables and command line flags
 
-A variable that is set and not empty wins over the file. A variable that is empty counts as not set. A value that
+A flag wins over its variable, and a variable that is set and not empty wins over the file. A variable that is empty
+counts as not set, and so is an empty flag, except `--cache-dir=`, which turns the cache directory off. A value that
 cannot be used fails the start, with one exception: a cache directory that cannot be used is logged and the relay
-runs without one. The running relay reads no `SEMAFFORE_*` variable.
+runs without one. A cache directory that is not UTF-8, from `--cache-dir` or from `SEMAPHORE_CACHE_DIR` without that
+flag, does fail the start. The running relay reads no `SEMAFFORE_*` variable.
 
-| Variable | Wins over | Values |
-|---|---|---|
-| `SEMAPHORE_CONFIG` | | Path of the bootstrap file. |
-| `SEMAPHORE_LOG_LEVEL` | `observability.logging.level` | `debug`, `info`, `warn`, `error`. |
-| `SEMAPHORE_LOG_FORMAT` | `observability.logging.format` | `json`, `text`. |
-| `SEMAPHORE_LISTEN` | address of the `api` listener | `host:port`. |
-| `SEMAPHORE_OPS_LISTEN` | address of the `ops` listener; adds one if the file has none | `host:port`. |
-| `SEMAPHORE_CACHE_DIR` | `cacheDir` | A directory. |
-| `SEMAPHORE_SHUTDOWN_DRAIN_DELAY` | `server.shutdown.drainDelay` | A duration, `0s` for none. |
-| `SEMAPHORE_SHUTDOWN_TIMEOUT` | `server.shutdown.timeout` | A duration above zero. |
+| Variable | Flag | Wins over | Values |
+|---|---|---|---|
+| `SEMAPHORE_CONFIG` | `--config` | | Path of the bootstrap file. |
+| `SEMAPHORE_LOG_LEVEL` | `--log-level` | `observability.logging.level` | `debug`, `info`, `warn`, `error`. |
+| `SEMAPHORE_LOG_FORMAT` | `--log-format` | `observability.logging.format` | `json`, `text`. |
+| `SEMAPHORE_LISTEN` | `--listen` | address of the `api` listener | `host:port`. |
+| `SEMAPHORE_OPS_LISTEN` | `--ops-listen` | address of the `ops` listener; adds one if the file has none | `host:port`. |
+| `SEMAPHORE_CACHE_DIR` | `--cache-dir` | `cacheDir` | A directory. |
+| `SEMAPHORE_SHUTDOWN_DRAIN_DELAY` | | `server.shutdown.drainDelay` | A duration, `0s` for none. |
+| `SEMAPHORE_SHUTDOWN_TIMEOUT` | | `server.shutdown.timeout` | A duration above zero. |
+
+`-v` or `--version` prints the version, and `-h` or `--help` the flags; see
+[Starting the relay](../relay-proxy/run-reload-stop.md#starting-the-relay).
 
 The `OTEL_*` variables are in [Probes, logs and telemetry](../relay-proxy/probes-and-observability.md#supported-otel-environment-variables); where the file sets the same thing,
 the file wins.

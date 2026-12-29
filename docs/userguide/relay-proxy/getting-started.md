@@ -33,8 +33,8 @@ server:
 YAML
 ```
 
-::: tip No CLI flags
-Semaffore reads its configuration from `SEMAPHORE_CONFIG` and `SEMAPHORE_*` environment variables (not `--config` or `--listen` flags). See [Bootstrap file](bootstrap-config.md).
+::: tip Flags or variables
+`--config`, `--listen` and the other [flags](run-reload-stop.md#starting-the-relay) do what their `SEMAPHORE_*` variables do, and win over them. See [Bootstrap file](bootstrap-config.md).
 :::
 
 ## 2. Write a flag file

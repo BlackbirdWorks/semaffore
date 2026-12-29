@@ -161,7 +161,7 @@ func runOFREPRelay(t *testing.T, cfgPath, baseURL, opsURL string) error {
 
 	var output ofrepLog
 
-	// the relay has no command line: the variable names the file, as semaphore reads it too
+	// the variable names the file, as semaphore reads it too
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), ofrepRelayBinary(t))
 	cmd.Env = ofrepRelayEnv(cfgPath)
 	cmd.Stdout = &output
