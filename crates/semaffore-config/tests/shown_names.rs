@@ -1,7 +1,7 @@
 //! A name of the file that holds a character that does not print is told with it escaped.
 
 use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, printable, shown_name};
+use semaffore_config::{Bootstrap, Overrides, SetFile, printable, shown_name};
 
 // used by the library of this package
 use jiff as _;
@@ -67,4 +67,23 @@ fn refused_names_are_told_in_the_order_of_the_names() {
     let second = told.find("<name on line 4 column 3>");
     let first = told.find("<name on line 3 column 3>");
     assert!(second.is_some() && second < first, "{told}");
+}
+
+/// A `connection` that a merge key brings in is told by where it is written.
+#[rstest]
+#[case::one_mapping("*base")]
+#[case::a_list_of_mappings("[*base]")]
+#[case::a_merge_of_a_merge("&next {<<: *base}")]
+fn a_merged_connection_is_told_by_its_line(#[case] merged: &str) {
+    let text = format!(
+        "segments:\n  - &base\n    connection: elsewhere\n    key: s.yaml\nflags:\n  - {{<<: {merged}, key: a.yaml}}\n"
+    );
+    let mut set = SetFile::from_yaml(&text).unwrap();
+    let entries = set.flags.iter_mut().enumerate();
+    let entries = entries.map(|(at, entry)| ("flags", at, entry));
+    SetFile::tell_undeclared(&text, entries, |name| name == "files");
+    assert_eq!(
+        set.flags[0].connection.as_deref(),
+        Some("<name on line 3 column 17>")
+    );
 }

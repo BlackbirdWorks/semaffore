@@ -776,14 +776,46 @@ impl Tree {
         }
     }
 
-    /// The value of the first key `name` of the mapping `id`.
+    /// The value of the first key `name` of the mapping `id`, else of the first mapping that its merge keys bring in
+    /// and that has one.
     fn field_in(&self, id: Id, name: &str, reading: &mut NameReading) -> Option<Id> {
-        let pairs = self.mapping(Some(id));
-        let found = pairs
-            .iter()
-            .take_while(|_| reading.pay(0))
-            .find(|(key, _)| self.scalar_text(*key) == Some(name));
-        found.map(|(_, value)| *value)
+        // a list, not a recursion: anchors can chain any number of merges
+        let (mut next, mut seen) = (vec![id], BTreeSet::new());
+        while let Some(id) = next.pop() {
+            if !seen.insert(self.target(id)) {
+                continue;
+            }
+            let mut merged = Vec::new();
+            for (key, value) in self
+                .mapping(Some(id))
+                .iter()
+                .take_while(|_| reading.pay(0))
+            {
+                if self.scalar_text(*key) == Some(name) {
+                    return Some(*value);
+                }
+                if self.is_merge(*key) {
+                    merged.push(*value);
+                }
+            }
+            // last in, first out: the first one written is looked at first
+            for value in merged.into_iter().rev() {
+                if let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) {
+                    let items = items.iter().take_while(|_| reading.pay(0));
+                    next.extend(items.copied().collect::<Vec<_>>().into_iter().rev());
+                } else {
+                    next.push(value);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_merge(&self, key: Id) -> bool {
+        match self.nodes.get(self.target(key)) {
+            Some(Node::Scalar(scalar)) => is_merge_key(scalar, &node_tag(scalar)),
+            Some(Node::Open | Node::Map(..) | Node::Seq(..) | Node::Alias(_)) | None => false,
+        }
     }
 
     /// Every key of the mapping `block` of the root, a repeated one too, in the order of the file, with where it
