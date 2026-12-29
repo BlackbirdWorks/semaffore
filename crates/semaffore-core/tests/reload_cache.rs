@@ -274,13 +274,16 @@ async fn info_lists_a_shared_cache_once_for_each_breaker() {
     }
 }
 
+/// The key of `beta` when its definition names none.
+const BETA: &str = "semaphore:segment:{beta}";
+/// A fixed version: the set is loaded without a read of the metadata.
+const SNAPSHOT: &str = "snapshot, version: {value: \"1\"}";
+
 /// semaphore #857: what a flag set keeps serving asks the keys of its own content, also after the file changed them for
 /// the others, and after the definition was removed.
 #[tokio::test]
 async fn an_earlier_content_keeps_its_own_key_after_the_file_changes() {
     let gamma = "  - {name: gamma, connection: c, mode: lookup}\n";
-    // a fixed version: the set is loaded without a read of the metadata
-    const SNAPSHOT: &str = "snapshot, version: {value: \"1\"}";
     let rows = [
         ("lookup, the key changes", "lookup", Some("other")),
         ("snapshot, the key changes", SNAPSHOT, Some("other")),
@@ -289,8 +292,7 @@ async fn an_earlier_content_keeps_its_own_key_after_the_file_changes() {
     ];
     for (name, mode, later) in rows {
         let rig = Rig::new();
-        rig.store
-            .put_set("semaphore:segment:{beta}", &["alice", "bob"]);
+        rig.store.put_set(BETA, &["alice", "bob"]);
         rig.store.put_set("other", &["cyd"]);
         let load = |beta: String| {
             let body = semaffore_testhelpers::segments_file(&format!("segments:\n{beta}{gamma}"));
