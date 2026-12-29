@@ -485,7 +485,8 @@ The number of open change streams is in none of these: they end one by one insid
 many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
 whatever its handler is doing. The 3 s are the stop of OpenTelemetry. The 5 s are the most the process then waits at
 its exit for a blocking call that still runs, a reload of a flag file for one. A second signal ends the shutdown at
-once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
+once with exit code 1, also when it finds nothing left to cut; one that comes while OpenTelemetry is stopping cuts that
+stop, and the wait at exit still applies.
 
 ## Known differences
 

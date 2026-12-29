@@ -2,6 +2,7 @@
 //! `joinLoops`), so nothing of a task that was cut runs while the telemetry stops.
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::count;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -373,68 +374,38 @@ async fn telemetry_stops_on_a_bound_of_its_own() {
     assert_eq!(TELEMETRY_BOUND, Duration::from_secs(3));
 }
 
-/// The second signal and the two last stages (Go `TestShutdownSecondSignalEndsTheLastStage` holds the core stop, which
-/// is `tasks` here; `stopTelemetry` returns nothing, so a cut telemetry stage is not an error).
+/// A second signal is a hard stop whatever it found left to cut, the last stage included (Go `errStoppedByRequest`).
+#[rstest]
+#[case::core_stop_held(true)]
+#[case::telemetry_stop_held(false)]
 #[tokio::test(start_paused = true)]
-async fn a_second_signal_ends_the_core_stop_with_an_error_and_the_telemetry_stop_without_one() {
-    struct Case {
-        name: &'static str,
-        hold_tasks: bool,
-        want_hard_stop: bool,
-    }
-    let cases = [
-        Case {
-            name: "core stop held",
-            hold_tasks: true,
-            want_hard_stop: true,
-        },
-        Case {
-            name: "telemetry stop held",
-            hold_tasks: false,
-            want_hard_stop: false,
-        },
-    ];
-    for case in cases {
-        let (hard, hard_rx) = hard_stop_pair();
-        let hold_tasks = case.hold_tasks;
-        let run = end_run(
-            Ok(()),
-            async move {
-                if hold_tasks {
-                    std::future::pending::<()>().await;
-                }
-                true
-            },
-            |_| async {
+async fn a_second_signal_ends_either_last_stage_with_an_error(#[case] hold_tasks: bool) {
+    let (hard, hard_rx) = hard_stop_pair();
+    let run = end_run(
+        Ok(()),
+        async move {
+            if hold_tasks {
                 std::future::pending::<()>().await;
-            },
-            hard_rx,
-            tokio::spawn(async {}),
-        );
-        tokio::pin!(run);
-        let timed_out = tokio::time::timeout(Duration::from_secs(20), &mut run).await;
-        assert!(
-            matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
-            "{}: the held stage ended by itself: {timed_out:?}",
-            case.name
-        );
-        let _ = hard.send(true);
-        let result = run.await;
-        assert_eq!(
-            matches!(result, Err(RunError::HardStop)),
-            case.want_hard_stop,
-            "{}: {result:?}",
-            case.name
-        );
-        assert!(
-            result.is_ok() != case.want_hard_stop,
-            "{}: only the hard stop is an error",
-            case.name
-        );
-    }
+            }
+            true
+        },
+        |_| async {
+            std::future::pending::<()>().await;
+        },
+        hard_rx,
+        tokio::spawn(async {}),
+    );
+    tokio::pin!(run);
+    let timed_out = tokio::time::timeout(Duration::from_secs(20), &mut run).await;
+    assert!(
+        matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
+        "the held stage ended by itself: {timed_out:?}"
+    );
+    let _ = hard.send(true);
+    let result = run.await;
+    assert!(matches!(result, Err(RunError::HardStop)), "{result:?}");
 }
 
-/// A stage that a second signal drops before its first poll still aborts what it was to stop: none runs on detached.
 #[tokio::test(start_paused = true)]
 async fn a_stop_that_is_never_polled_aborts_its_tasks() {
     struct Case {

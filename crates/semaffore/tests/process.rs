@@ -2100,11 +2100,10 @@ impl Drop for Hung {
     }
 }
 
-/// The second signal ends the last stage, the stop of OpenTelemetry, and the exit is clean: Go `stopTelemetry` returns
-/// nothing, so a cut stage adds no error (the Go test of the name holds the core stop, see `shutdown_join.rs`). The
-/// collector never answers.
+/// The second signal ends the last stage, the stop of OpenTelemetry, and the exit code is 1: it is a hard stop whatever
+/// it found left to cut (Go `errStoppedByRequest`). The collector never answers.
 #[test]
-fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
+fn a_second_signal_ends_the_telemetry_stage_and_the_exit_code_is_1() {
     struct Case {
         name: &'static str,
         shutdown: &'static str,
@@ -2113,7 +2112,7 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
     let cases = [Case {
         name: "a collector that never answers, a timeout of a minute",
         shutdown: "drainDelay: 0s, timeout: 60s",
-        want_code: Some(0),
+        want_code: Some(1),
     }];
     for case in cases {
         let port = free_port();
@@ -2159,7 +2158,7 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
             relay.output()
         );
         assert!(
-            !relay.output().contains("stopped hard"),
+            relay.output().contains("stopped hard"),
             "{}: {}",
             case.name,
             relay.output()
