@@ -2456,13 +2456,13 @@ impl Tree {
                 .entries(at, Keys::Scalars, 0, false)
                 .unwrap_or_default();
             // a refused name stands in the path as the place of its key
-            let is_named = |entry: &(&str, Id, bool, Id)| {
+            // a written key that reads like such a place wins
+            let at_place = |entry: &&(&str, Id, bool, Id)| {
                 let (row, column) = self.place(entry.3);
-                entry.0 == name
-                    || (name.starts_with('<')
-                        && Told::at(Place::At(row, column)).to_string() == name)
+                name.starts_with('<') && Told::at(Place::At(row, column)).to_string() == name
             };
-            let Some((_, value, _, key)) = entries.into_iter().find(is_named) else {
+            let named = entries.iter().find(|entry| entry.0 == name);
+            let Some(&(_, value, _, key)) = named.or_else(|| entries.iter().find(at_place)) else {
                 break;
             };
             (at, line) = (value, self.place(key).0);

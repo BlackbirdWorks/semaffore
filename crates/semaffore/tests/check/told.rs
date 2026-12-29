@@ -635,18 +635,32 @@ fn a_rule_below_a_refused_name_keeps_its_own_line() {
 }
 
 /// A connection with a refused name that holds no files: each line that tells it names the bootstrap file.
-#[test]
-fn every_line_of_a_refused_connection_without_files_names_the_bootstrap_file() {
+#[rstest]
+#[case::it_decodes("{type: valkey, addresses: ['h:1']}", false)]
+#[case::it_does_not_decode("5", true)]
+fn every_line_of_a_refused_connection_without_files_names_the_bootstrap_file(
+    #[case] entry: &str,
+    #[case] folder_given: bool,
+) {
     let dir = tempfile::tempdir().unwrap();
-    let text = "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"a b\": {type: valkey, addresses: ['h:1']}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
-    write_file(dir.path(), "bootstrap.yaml", text);
+    let text = format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: .}}\n  \"a b\": {entry}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n"
+    );
+    write_file(dir.path(), "bootstrap.yaml", &text);
     write_file(
         dir.path(),
         "flagsets/a.yaml",
         "public: true\nflags:\n  - {connection: \"a b\", key: a.yaml}\n",
     );
     let root = dir.path().to_str().unwrap();
-    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let boot = format!("{root}/bootstrap.yaml");
+    let folder = format!("control={root}");
+    let ran = if folder_given {
+        run(&[&boot, "--connection-folder", &folder])
+    } else {
+        run(&[&boot, root])
+    };
+    assert!(!format!("{}{}", ran.out, ran.err).contains("a b"));
     let of_set: Vec<&str> = ran
         .err
         .lines()

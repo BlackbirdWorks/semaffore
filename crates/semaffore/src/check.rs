@@ -917,6 +917,12 @@ async fn folder_findings(
         }));
         return unrooted;
     }
+    // the refused names as told: one of an entry that does not decode is in no list of `bootstrap`
+    let refused: Vec<String> = told
+        .values()
+        .filter(|name| name.starts_with(UNTOLD))
+        .map(|name| format!("connection {name:?}"))
+        .collect();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     for (name, connection) in &bootstrap.connections {
         if connection.serves().is_some_and(|serves| !serves.flags) {
@@ -947,14 +953,6 @@ async fn folder_findings(
     );
     let mut found = loader.check().await;
     // a connection of the bootstrap file that holds no files is told by its line there, in a line of a set file too
-    let refused: Vec<String> = bootstrap
-        .connections
-        .keys()
-        .map(String::as_str)
-        .chain(bootstrap.declared_names())
-        .filter(|name| name.starts_with(UNTOLD))
-        .map(|name| format!("connection {name:?}"))
-        .collect();
     for finding in &mut found {
         let names_one = refused.iter().any(|name| finding.text.contains(name));
         // a line with such a path is given the file with the others
