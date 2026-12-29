@@ -581,7 +581,7 @@ impl ValkeyStore {
             meta_denied: AtomicBool::new(false),
             hold_warned: AtomicBool::new(false),
             unnamed_warned: AtomicBool::new(false),
-            scan_unproven: AtomicBool::new(false),
+            refused_scans: Mutex::default(),
             retry: Owned::default(),
             tracer: options.dial_tracer.clone(),
             reload: Owned::default(),

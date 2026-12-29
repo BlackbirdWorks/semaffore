@@ -18,7 +18,7 @@ mod dial;
 mod reply;
 mod usage;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -210,8 +210,8 @@ pub struct ValkeyStore {
     hold_warned: AtomicBool,
     /// The start check told that the user may run no command that names the server.
     unnamed_warned: AtomicBool,
-    /// A read of a whole set was refused for want of a command that names the server, and none has named it since.
-    scan_unproven: AtomicBool,
+    /// The keys of the whole sets whose last read was refused for want of a command that names the server.
+    refused_scans: Mutex<HashSet<String>>,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.

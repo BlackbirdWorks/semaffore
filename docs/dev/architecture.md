@@ -665,7 +665,11 @@ Deliberate differences from semaphore `main`:
 - A read of a whole set that does not fit one scan page, when no command names the server (`CLIENT ID` and `INFO`
   both refused, one server or a node client), is not published; a set that one page holds is. semaphore scans on one
   dedicated connection and needs neither. The start check of a connection with snapshot segments or held sets warns of
-  such a user.
+  such a user. So too on a
+  primary-read cluster where `CLUSTER SLOTS` names no host for the node: the cluster client scans there, it follows
+  redirects, and only `INFO` in the transaction of each page names who answered. With replica reads the cluster client
+  scans in the same way and a set of more pages is published all the same, checked only by the primary of the slot
+  before and after: an exception, which misses a key that moved and came back, or an unfinished migration.
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
   waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
 - A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read. One
