@@ -646,13 +646,28 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 ## Following semaphore `main`
 
 The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
-next release (semaphore 871 and 873). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
+next release (semaphore 871, 873, 875 and 877). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
 
 - `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that were not read since.
   Absent when zero.
 - The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
   polling interval).
-- With `flagSets.jitter: 0` the backoff after a failed pass is exact too.
+- With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
+- One read of a whole segment set has one minute, however many pages it takes.
+- A Valkey connection is dialled once something uses it, or at once with `startup: wait`. One that only an exporter
+  uses has no segments check.
+
+Deliberate differences from semaphore `main`:
+
+- A snapshot scan that no command names the server of (`CLIENT ID` and `INFO` both refused, one server or a node
+  client) is not published; semaphore scans on one dedicated connection and needs neither.
+- A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read.
+- An exporter's connection has no start check line of its own, and `readConnection` is ignored.
+- A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
+  forgets nothing then.
+- With `cacheDir`, restored flags whose read is cut at the start bound are not served; semaphore keeps them.
+- A failed first read is tried again after 1 s, doubling up to 10 s or an eighth of `startTimeout`; semaphore goes up
+  to 30 s.
 
 ## Limits of a targeting rule
 
