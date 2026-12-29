@@ -6934,25 +6934,20 @@ async fn next_read(rig: &Rig, a: &Double, then: AfterCut) {
     rig.passes(2).await;
 }
 
-/// semaphore with a restored copy of the `flags` block whose read hangs: the copy is served until the start bound and
-/// counts as `restoredUnconfirmed`; at the bound it is served no more and the block is listed as not usable, until a
-/// read of the block answers. Run against semaphore `main`. semaphore does this when its timer of the bound is handled
-/// before the end of the cut pass, the usual order; in the other order it keeps the copy, which this relay never does.
+/// semaphore with a restored copy of the `flags` block whose read hangs: the copy counts as `restoredUnconfirmed`
+/// while the read runs, and stays served when the start bound cuts it; the block is then listed as not usable, keeping
+/// what it had, until a read of the block answers. Run against semaphore `main` (semaphore#858, #873).
 #[tokio::test(flavor = "multi_thread")]
 async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
-    let cut = "flags c0/setblock/: the read took longer than the start deadline allowed";
     let waiting = serde_json::json!(
         {"restoredUnconfirmed": 1, "invalid": [], "invalidCount": 0, "flagSets": 0}
-    );
-    let gone = serde_json::json!(
-        {"restoredUnconfirmed": null, "invalid": [cut], "invalidCount": 1, "flagSets": 0}
     );
     let back = serde_json::json!(
         {"restoredUnconfirmed": null, "invalid": [], "invalidCount": 0, "flagSets": 1}
     );
     // semaphore `onUnreadable`: what a later pass finds of the block stands for the cut read
     let refused = serde_json::json!(
-        {"restoredUnconfirmed": null, "invalid": ["flags: the store cannot list a prefix now (error)"], "invalidCount": 1, "flagSets": 0}
+        {"restoredUnconfirmed": null, "invalid": ["flags: the store cannot list a prefix now (error)"], "invalidCount": 1, "flagSets": 1}
     );
     for (name, then) in [
         ("the read answers", AfterCut::Answers),
@@ -6960,7 +6955,6 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         ("the read runs past its bound", AfterCut::RunsPastItsBound),
     ] {
         let (a, cache) = restored_block().await;
-        let mut saves = cache.names.subscribe();
         a.gated.store(true, Ordering::SeqCst);
         let looks = a.lists().saturating_add(1);
         let rig = Rig::start_from(
@@ -6975,33 +6969,18 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         assert_eq!(info_of_the_sources(&rig), waiting, "{name}: before");
 
         assert!(!start_bound_falls(&rig.status), "{name}");
-        assert_eq!(rig.serves("default"), None, "{name}: after the bound");
-        // the pass that the bound cut may be merged already: nothing of the block is served either way
-        let now = info_of_the_sources(&rig);
-        assert!(now == gone || now == refused, "{name}: after: {now}");
+        assert_eq!(rig.serves("default"), Some(1), "{name}: after the bound");
         assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
-        // semaphore persists the generation that it serves: the copy of the cut block leaves the cache directory
-        let dropped = tokio::time::timeout(test_timeout(), async {
-            // the restored copy is what was saved already, so a change is a save after the cut
-            saves.changed().await.is_ok() && saves.wait_for(Vec::is_empty).await.is_ok()
-        })
-        .await;
-        assert_eq!(dropped, Ok(true), "{name}: the copy");
 
         rig.passes(1).await;
         assert_eq!(info_of_the_sources(&rig), refused, "{name}: the cut pass");
         next_read(&rig, &a, then).await;
-        let (serves, want) = match then {
-            AfterCut::Answers => (Some(1), &back),
-            AfterCut::Fails => (None, &refused),
-            AfterCut::RunsPastItsBound => (None, &gone),
+        let (ready, want) = match then {
+            AfterCut::Answers => ("serving", &back),
+            AfterCut::Fails | AfterCut::RunsPastItsBound => ("degraded", &refused),
         };
-        assert_eq!(rig.serves("default"), serves, "{name}: the read ended");
-        let ready = Readiness::Ready(if serves.is_some() {
-            "serving"
-        } else {
-            "degraded"
-        });
+        assert_eq!(rig.serves("default"), Some(1), "{name}: the read ended");
+        let ready = Readiness::Ready(ready);
         assert_eq!(rig.status.readiness(), ready, "{name}: the read ended");
         assert_eq!(&info_of_the_sources(&rig), want, "{name}: the read ended");
         // semaphore counts a pass whose listing of a `flags` entry failed as a pass, not as a failed one
@@ -7123,8 +7102,8 @@ fn histories() -> Vec<History> {
     let cut = |kept| {
         [
             waiting(kept),
-            degraded(false, true, true),
-            degraded(false, true, true),
+            degraded(kept, true, true),
+            degraded(kept, true, true),
             serving(true),
             empty(true),
         ]
@@ -7132,7 +7111,7 @@ fn histories() -> Vec<History> {
     let late = |kept| {
         [
             waiting(kept),
-            degraded(false, true, true),
+            degraded(kept, true, true),
             serving(true),
             serving(true),
             empty(true),
@@ -7435,10 +7414,10 @@ fn block_with_segments() -> DefaultSet {
     block
 }
 
-/// A read that listed a place and was abandoned says nothing of the next one: after the start bound cut the `flags`
-/// block, a next read that lists nothing leaves the block cut.
+/// A restored `flags` block that the start bound cut keeps its copy over a later read that is abandoned and one that
+/// lists nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_listing_of_an_abandoned_read_does_not_end_the_cut_of_the_next_one() {
+async fn a_restored_block_stays_over_an_abandoned_read_and_one_that_lists_nothing() {
     let (a, cache) = restored_block_of(block_with_segments).await;
     a.gated.store(true, Ordering::SeqCst);
     // the place answers that it holds nothing, which no later pass is given again without asking
@@ -7461,15 +7440,15 @@ async fn a_listing_of_an_abandoned_read_does_not_end_the_cut_of_the_next_one() {
     a.parked().await;
     rig.bound.tick();
     rig.passes(2).await;
-    assert_eq!(rig.serves("default"), None, "abandoned");
+    assert_eq!(rig.serves("default"), Some(1), "abandoned");
 
     a.fail.store(true, Ordering::SeqCst);
     rig.schedule.tick();
     rig.passes(3).await;
-    assert_eq!(rig.serves("default"), None, "a read that listed nothing");
+    assert_eq!(rig.serves("default"), Some(1), "a read that listed nothing");
     assert_eq!(
         info_of_the_sources(&rig).get("flagSets"),
-        Some(&0.into()),
+        Some(&1.into()),
         "/info"
     );
     rig.stopped().await;
@@ -7496,10 +7475,74 @@ impl SnapshotCache for Late {
     }
 }
 
-/// The start bound can fall while the copy of the cache directory is still being made ready: a `flags` block that was
-/// cut then serves nothing of the copy that arrives afterwards.
+/// What the pass that the start bound cuts finds, and whether it ends before the bound falls.
+#[derive(Clone, Copy)]
+enum Order {
+    PassFirst,
+    BoundFirst,
+}
+
+/// semaphore `TestConsumer_Run_RestoredBlockAtBoundInEveryOrder`: what is served of a restored `flags` block whose read
+/// is cut is the same whether the cut pass ends first or the start bound falls first. Its rows with a pass that lists
+/// no flag set have no form here: a configured `flags` block is always one that a pass lists.
+#[rstest]
+#[case::the_cut_pass_first(Order::PassFirst, false)]
+#[case::the_start_bound_first(Order::BoundFirst, false)]
+#[case::beside_a_source_the_cut_pass_first(Order::PassFirst, true)]
+#[case::beside_a_source_the_start_bound_first(Order::BoundFirst, true)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_restored_after_the_start_bound_cut_the_block_is_not_served() {
+async fn a_restored_block_at_the_start_bound_in_every_order(
+    #[case] order: Order,
+    #[case] beside_a_source: bool,
+) {
+    let (a, cache) = restored_block().await;
+    a.gated.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    let keyed = format!(
+        "name: beside\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(SERVED_KEY)
+    );
+    let mut sources = vec![Arc::clone(&a)];
+    sources.extend(beside_a_source.then(|| Double::new(&keyed, ONE)));
+    let which: Vec<usize> = (1..sources.len()).collect();
+    let rig = Rig::start_from(
+        &sources,
+        &which,
+        Some(Box::new(cache)),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    a.listed(looks).await;
+    assert_eq!(rig.serves("default"), Some(1), "the restored copy");
+    // the source beside the block has read its place before anything is cut
+    if beside_a_source {
+        rig.passes(1).await;
+    }
+    let ended = u64::try_from(sources.len()).unwrap_or(u64::MAX);
+    match order {
+        Order::PassFirst => {
+            rig.bound.tick();
+            rig.passes(ended).await;
+            assert!(!start_bound_falls(&rig.status));
+        }
+        Order::BoundFirst => {
+            assert!(!start_bound_falls(&rig.status));
+            rig.passes(ended).await;
+        }
+    }
+    assert_eq!(rig.serves("default"), Some(1));
+    assert_eq!(
+        info_of_the_sources(&rig).get("flagSets"),
+        Some(&sources.len().into()),
+        "/info"
+    );
+    rig.stopped().await;
+}
+
+/// The start bound can fall while the copy of the cache directory is still being made ready: the copy that arrives
+/// afterwards is served all the same, as semaphore keeps restored flags at the bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_restored_after_the_start_bound_is_served() {
     let (a, cache) = restored_block().await;
     a.gated.store(true, Ordering::SeqCst);
     let looks = a.lists().saturating_add(1);
@@ -7525,17 +7568,18 @@ async fn a_copy_restored_after_the_start_bound_cut_the_block_is_not_served() {
 
     ready.add_permits(1);
     a.listed(looks).await;
-    assert_eq!(rig.serves("default"), None, "the restored copy");
+    assert_eq!(rig.serves("default"), Some(1), "the restored copy");
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
     assert_eq!(
         info_of_the_sources(&rig),
-        serde_json::json!({
-            "restoredUnconfirmed": null,
-            "invalid": ["flags c0/setblock/: the read took longer than the start deadline allowed"],
-            "invalidCount": 1,
-            "flagSets": 0,
-        })
+        serde_json::json!(
+            {"restoredUnconfirmed": 1, "invalid": [], "invalidCount": 0, "flagSets": 0}
+        )
     );
+    a.gate.add_permits(100);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("default"), Some(1), "the read answers");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     rig.stopped().await;
 }
 
@@ -7725,7 +7769,10 @@ async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
         a.listed(looks).await;
         assert!(rig.registry.load().public().is_none(), "{name}: before");
         assert!(!start_bound_falls(&rig.status), "{name}");
-        assert_eq!(rig.serves("default"), None, "{name}: cut");
+        // a copy that was saved under keys is restored only while the block has keys
+        let keyed = !(case.block)().api_keys.is_empty();
+        let kept = rig.registry.load().resolve(&decoded(SERVED_KEY)).is_some();
+        assert_eq!(kept, keyed, "{name}: cut");
         // the cut pass ends; the next one asks again
         rig.passes(1).await;
         next_read(&rig, &a, case.then).await;
@@ -7735,7 +7782,7 @@ async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
             snapshot
                 .resolve(&decoded(SERVED_KEY))
                 .map(|set| set.flags.len()),
-            matches!(case.then, AfterCut::Answers).then_some(1),
+            keyed.then_some(1),
             "{name}: under the key"
         );
         rig.stopped().await;
@@ -9010,10 +9057,10 @@ fn block_of_one_key() -> DefaultSet {
     block
 }
 
-/// semaphore `Consumer.expire`: the copy of a block that the start bound cut is gone. A later pass whose `HeadObject`
-/// says nothing and whose read fails does not bring it back.
+/// semaphore `Consumer.expire`: the restored copy of a block that the start bound cut stays, also over a later pass
+/// whose `HeadObject` says nothing and whose read fails.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cut_block_that_names_a_key_stays_cut_while_the_store_does_not_answer() {
+async fn a_cut_block_that_names_a_key_keeps_its_copy_while_the_store_does_not_answer() {
     let (a, cache) = restored_block_of(block_of_one_key).await;
     a.gated.store(true, Ordering::SeqCst);
     let looks = a.lists().saturating_add(1);
@@ -9027,7 +9074,7 @@ async fn a_cut_block_that_names_a_key_stays_cut_while_the_store_does_not_answer(
     a.listed(looks).await;
     assert_eq!(rig.serves("default"), Some(1), "before the bound");
     assert!(!start_bound_falls(&rig.status));
-    assert_eq!(rig.serves("default"), None, "after the bound");
+    assert_eq!(rig.serves("default"), Some(1), "after the bound");
     rig.passes(1).await;
 
     a.unseen_heads.store(true, Ordering::SeqCst);
@@ -9036,7 +9083,7 @@ async fn a_cut_block_that_names_a_key_stays_cut_while_the_store_does_not_answer(
     a.gate.add_permits(100);
     rig.schedule.tick();
     rig.passes(2).await;
-    assert_eq!(rig.serves("default"), None, "no answer");
+    assert_eq!(rig.serves("default"), Some(1), "no answer");
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 
     a.unseen_heads.store(false, Ordering::SeqCst);

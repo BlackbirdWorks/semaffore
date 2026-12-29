@@ -654,7 +654,6 @@ impl Loader {
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.begin_pass();
-        self.forget_cut_copy();
         self.round.begin();
         let waits = self.start_waits();
         self.starting.begin(&self.status, waits);
