@@ -43,10 +43,10 @@ default. The main listener never serves them.
 ```yaml
 version: 2
 connections:
-  files: {type: file, path: flags}
-flags:
+  aws: {type: s3, bucket: my-flags, region: eu-west-1}
+flagSets:
   sources:
-    - {connection: files, key: flags.yaml}
+    - {connection: aws, prefix: flagsets/}
 server:
   listeners:
     - {name: api, address: ":1031"}
