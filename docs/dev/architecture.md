@@ -100,8 +100,8 @@ flowchart TB
 - `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
   out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
   shared one counted once; members written in files are not counted (left out at zero).
-  `config.segmentBindings.lookups` (`connection`, `name`, `entries`), the answers in the cache of each lookup segment,
-  a shared cache told once; an expired answer counts until it is asked for again or evicted.
+  `config.segmentBindings.lookups` (`connection`, `name`, `entries`, `breaker`), as on semaphore `main`: each lookup segment,
+  its cached answers and breaker, a shared cache told once; an expired answer counts until it is asked for or evicted.
 
 ### Sizing the answer cache
 
