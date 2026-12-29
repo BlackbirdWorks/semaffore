@@ -6,6 +6,8 @@
 
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "common/schema.rs"]
+pub mod schema;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use from_bootstrap::from_bootstrap;
 use rstest::rstest;
+use schema::assert_matches;
 use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, MainService, ops_router, router};
 use semaffore_testhelpers::{FixedClock, capture_logs, install_logs};
@@ -375,4 +378,18 @@ async fn the_document_of_a_wired_relay_names_the_main_listener(
         operation["description"].as_str().unwrap_or_default(),
         description
     );
+}
+
+// nothing is loaded yet: the document describes that `/info` too
+#[tokio::test]
+async fn info_of_an_empty_relay_matches_the_document() {
+    let relay = relay("").await;
+    let request = Request::get("/info").body(Body::empty()).unwrap();
+
+    let response = relay.ops.oneshot(request).await.unwrap();
+
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_matches("Info", &serde_json::from_slice(&bytes).unwrap());
 }
