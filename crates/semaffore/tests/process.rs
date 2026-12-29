@@ -1742,6 +1742,11 @@ fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
             variable: "SEMAPHORE_LISTEN",
             want: "set by environment variable SEMAPHORE_LISTEN",
         },
+        Case {
+            name: "cache directory",
+            variable: "SEMAPHORE_CACHE_DIR",
+            want: "semaffore: environment variable SEMAPHORE_CACHE_DIR: value is not UTF-8\n",
+        },
     ];
     for case in cases {
         let site = Site::new(free_port(), "");
@@ -1754,7 +1759,14 @@ fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
             .stderr(Stdio::from(file))
             .spawn()
             .unwrap();
-        let code = child.wait().unwrap().code();
+        let mut code = None;
+        until(|| {
+            code = child.try_wait().unwrap().and_then(|status| status.code());
+            code.is_some()
+        });
+        // a relay that started instead of refusing is not left behind
+        let _ = child.kill();
+        let _ = child.wait();
         let output = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(code, Some(1), "{}: {output}", case.name);
         assert!(output.contains(case.want), "{}: {output}", case.name);
@@ -1953,6 +1965,10 @@ fn a_bad_flag_value_is_refused_with_its_source(#[case] arg: &str, #[case] want: 
     &["--version=maybe"],
     "--version: bool value must be true, 1, yes, false, 0 or no"
 )]
+#[case::version_with_an_empty_value(
+    &["--version="],
+    "--version: bool value must be true, 1, yes, false, 0 or no"
+)]
 fn a_command_line_that_does_not_parse_is_refused(#[case] args: &[&str], #[case] want: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut relay = Relay::start(dir.path(), args, &[]);
@@ -1968,6 +1984,7 @@ fn a_command_line_that_does_not_parse_is_refused(#[case] args: &[&str], #[case] 
 #[case::long_help(&["--help"])]
 #[case::short_help(&["-h"])]
 #[case::help_wins_over_version(&["--help", "--version"])]
+#[case::short_flags_together(&["-vh"])]
 #[case::help_wins_over_a_config(&["--version", "--config=x.yaml", "-h"])]
 fn help_prints_the_flags(#[case] args: &[&str]) {
     let dir = tempfile::tempdir().unwrap();

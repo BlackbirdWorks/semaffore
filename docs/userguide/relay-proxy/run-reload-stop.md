@@ -26,8 +26,9 @@ Each flag has a variable that sets the same thing:
 | `-v`, `--version` | | Print the version and exit. |
 | `-h`, `--help` | | Print the flags and exit; wins over `--version`. |
 
-A flag wins over its variable, and the variable wins over the bootstrap file. Write a value as `--flag=value` or
-`--flag value`. An empty flag (`--listen=`) counts as not given, except `--cache-dir=`, which turns the cache directory
+A flag wins over its variable, and the variable wins over the bootstrap file. Write the value of a flag that sets
+something as `--flag=value` or `--flag value`; `--version` and `--help` take a boolean only as `--flag=value`. A cache
+directory given as a flag or a variable must be UTF-8 text. An empty flag (`--listen=`) counts as not given, except `--cache-dir=`, which turns the cache directory
 off. A flag given twice takes the last value. An unknown flag, a flag without its value and any other argument stop the
 start with exit status `2`.
 

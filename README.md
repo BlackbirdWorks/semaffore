@@ -130,7 +130,7 @@ docker run --rm -p 127.0.0.1:1031:1031 -p 127.0.0.1:1032:1032 \
   ghcr.io/blackbirdworks/semaffore:latest --config=/etc/semaffore/bootstrap.yaml
 ```
 
-The flag needs an image of `v1.0.1` or later. In Compose it is `command: ["--config=/etc/semaffore/bootstrap.yaml"]`.
+In Compose it is `command: ["--config=/etc/semaffore/bootstrap.yaml"]`.
 
 Evaluate the flag over OFREP:
 

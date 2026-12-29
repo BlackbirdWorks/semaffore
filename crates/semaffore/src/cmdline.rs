@@ -136,6 +136,7 @@ pub struct CommandLine {
 
 /// A command line that does not parse. Its text names the flag and holds no value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum UsageError {
     /// A flag that the relay does not have.
     #[error("invalid command line: unknown flag {0}")]
@@ -154,6 +155,9 @@ pub enum UsageError {
     /// `--help` or `--version` with a value that is no boolean.
     #[error("invalid command line: {0}: {BOOL_VALUES}")]
     NotBool(String),
+    /// A `--cache-dir` value that is not UTF-8: it cannot be kept as it was given.
+    #[error("invalid command line: {0}: value is not UTF-8")]
+    NotUtf8(String),
     /// Any other refusal of the parser.
     #[error("invalid command line")]
     Other,
@@ -164,8 +168,8 @@ pub enum UsageError {
 ///
 /// # Errors
 ///
-/// [`UsageError`] for an unknown flag, a flag without its value, a positional argument, or a `--help` or `--version`
-/// value that is no boolean.
+/// [`UsageError`] for an unknown flag, a flag without its value, a positional argument, a `--help` or `--version`
+/// value that is no boolean, or a `--cache-dir` value that is not UTF-8.
 ///
 /// # Examples
 ///
@@ -183,6 +187,14 @@ pub fn parse(
     let arguments = Arguments::try_parse_from(args).map_err(|error| refusal(&error))?;
     if !arguments.rest.is_empty() {
         return Err(UsageError::UnexpectedArgument);
+    }
+    // any other value that changed on the way to text is refused by its own check; every text is a cache directory
+    if arguments
+        .cache_dir
+        .as_deref()
+        .is_some_and(|dir| dir.to_str().is_none())
+    {
+        return Err(UsageError::NotUtf8("--cache-dir".to_owned()));
     }
     Ok(CommandLine {
         help: arguments.help.unwrap_or(false),

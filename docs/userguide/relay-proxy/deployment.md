@@ -89,8 +89,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: semaffore
-          image: ghcr.io/blackbirdworks/semaffore:v1.0.0
-          # With an image of v1.0.1 or later, this can stand in for SEMAPHORE_CONFIG:
+          image: ghcr.io/blackbirdworks/semaffore:v1.0.1
+          # This can stand in for SEMAPHORE_CONFIG:
           # args: ["--config=/etc/semaffore/bootstrap.yaml"]
           env:
             - name: SEMAPHORE_CONFIG

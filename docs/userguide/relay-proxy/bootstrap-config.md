@@ -2,9 +2,9 @@
 
 The bootstrap file is the relay's settings file. It says where the flags are, which ports to listen on and which optional features are on.
 
-The relay will not start without it. Name it in the `SEMAPHORE_CONFIG` environment variable. It is YAML and begins with `version: 2`.
+The relay will not start without it. Name it with `--config` or in the `SEMAPHORE_CONFIG` environment variable. It is YAML and begins with `version: 2`.
 
-It has the same layout as [Semaphore](https://github.com/BlackbirdWorks/semaphore)'s, with `file`, `s3` and `valkey` connections and a `valkey` usage exporter. There are no command-line flags for settings; some settings can be overridden with `SEMAPHORE_*` environment variables.
+It has the same layout as [Semaphore](https://github.com/BlackbirdWorks/semaphore)'s, with `file`, `s3` and `valkey` connections and a `valkey` usage exporter. Some settings can be overridden with command-line flags or `SEMAPHORE_*` environment variables; see [Starting the relay](run-reload-stop.md#starting-the-relay).
 
 ## Minimal example
 

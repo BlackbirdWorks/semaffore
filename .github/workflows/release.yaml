@@ -493,6 +493,12 @@ jobs:
           out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
           toolkit release check-version --expected "$VERSION" --actual "$out" --prefix semaffore
+          # the entrypoint takes the flags: the run tries the bootstrap file that --config names, which is not there
+          code=0
+          out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --config=/no/bootstrap.yaml 2>&1) || code=$?
+          echo "$out"
+          [[ "$code" -eq 1 && "$out" == *"reading the bootstrap file"* ]] ||
+            { echo "::error::$image did not try the file that --config names (exit $code)"; exit 1; }
       - name: List the artifacts
         run: |
           ls -lh dist/

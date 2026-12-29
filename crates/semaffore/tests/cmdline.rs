@@ -60,6 +60,8 @@ fn missing(flag: &str, value: &str) -> UsageError {
     &["--version=maybe"],
     Err(UsageError::NotBool("--version".to_owned()))
 )]
+#[case::version_with_an_empty_value(&["--version="], Err(UsageError::NotBool("--version".to_owned())))]
+#[case::help_with_an_empty_value(&["--help="], Err(UsageError::NotBool("--help".to_owned())))]
 #[case::help_with_a_value_that_is_no_bool(
     &["--help=x"],
     Err(UsageError::NotBool("--help".to_owned()))
@@ -124,6 +126,26 @@ fn overrides(#[case] args: &[&str], #[case] want: Result<Flags, UsageError>) {
     assert_eq!(got, want);
 }
 
+#[test]
+fn a_cache_dir_that_is_not_utf8_is_refused() {
+    use std::os::unix::ffi::OsStringExt;
+    let value = OsString::from_vec(b"/data/\xff".to_vec());
+    for args in [
+        vec![os("--cache-dir"), value.clone()],
+        vec![OsString::from_vec(b"--cache-dir=/data/\xff".to_vec())],
+    ] {
+        assert_eq!(
+            parse(args),
+            Err(UsageError::NotUtf8("--cache-dir".to_owned()))
+        );
+    }
+    // the bootstrap path is kept byte for byte
+    assert_eq!(
+        parse([os("--config"), value.clone()]).map(|line| line.flags.config),
+        Ok(Some(value))
+    );
+}
+
 #[rstest]
 #[case::unknown_flag(unknown("--nope"), "invalid command line: unknown flag --nope")]
 #[case::positional(
@@ -137,6 +159,10 @@ fn overrides(#[case] args: &[&str], #[case] want: Result<Flags, UsageError>) {
 #[case::not_a_bool(
     UsageError::NotBool("--version".to_owned()),
     "invalid command line: --version: bool value must be true, 1, yes, false, 0 or no"
+)]
+#[case::not_utf8(
+    UsageError::NotUtf8("--cache-dir".to_owned()),
+    "invalid command line: --cache-dir: value is not UTF-8"
 )]
 fn the_text_of_a_refusal(#[case] error: UsageError, #[case] want: &str) {
     assert_eq!(error.to_string(), want);

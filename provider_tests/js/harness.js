@@ -165,7 +165,7 @@ async function startOnce(store, opts) {
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ofrep-relay-'));
   const cfg = path.join(cfgDir, 'bootstrap.yaml');
   fs.writeFileSync(cfg, bootstrapText(port, opsPort, store, opts));
-  // the relay has no command line: the variable names the file
+  // the variable names the file
   const child = spawn(RELAY_BIN, [], { env: relayEnv(cfg), stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   // 'close' comes after the output is read to its end; a binary that cannot be started ends here too
