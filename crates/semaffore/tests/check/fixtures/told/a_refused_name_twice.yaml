@@ -1,0 +1,19 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      "a=b": {type: s3, region: r, bucket: a}
+      "a=c": {type: s3, region: r, bucket: b}
+      Bad: {type: s3, region: r, bucket: c}
+    flagSets:
+      sources:
+        - {connection: "a=b", prefix: flagsets/}
+args:
+  - "$ROOT/boot.yaml"
+  - "--connection-folder"
+  - "Bad=one"
+  - "--connection-folder"
+  - "Bad=one"
+code: 2
+told:
+  - "--connection-folder is given twice"

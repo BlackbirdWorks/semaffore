@@ -1,0 +1,22 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segments/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      targeting:
+        - {query: 'targetingKey in segment("beta")', variation: b}
+      defaultRule: {variation: a}
+  segments/a.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: beta, members: [u]}
+      - {name: beta, members: [v]}
+code: 0
+told:
+- 'warning: a: segment beta, kept control/segments/a.yaml, skipped control/segments/a.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded'

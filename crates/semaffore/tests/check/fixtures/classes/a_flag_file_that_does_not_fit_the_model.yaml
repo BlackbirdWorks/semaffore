@@ -1,0 +1,11 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: 7
+code: 1
+told:
+- 'error: flags/a.yaml: f.variations: decode error at line 2'

@@ -1,0 +1,31 @@
+files:
+  flagsets/a.yaml: |
+    apiKeys: [$MARKER]
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: Beta, members: [u, u, ''], key: k, mode: lookup}
+      - {name: Gamma, connection: Main, layout: keys, version: {value: v, key: k}, lru: {maxEntries: 0, shards: 0}}
+code: 1
+told:
+- 'segments[0].name: not 1 to 64'
+- 'segments[0].mode: is for a dynamic segment'
+- 'segments[0].key: is for a dynamic segment'
+- 'segments[0].members[1]: is a duplicate'
+- 'segments[0].members[2]: is empty'
+- 'segments[1].name: not 1 to 64'
+- 'segments[1].connection: does not match'
+- 'segments[1].layout: the keys layout is lookup-only'
+- 'segments[1].version: value and key are mutually exclusive'
+- 'segments[1].lru: applies to lookup mode only'
+- 'segments[1].lru.maxEntries: must be at least 1'
+- 'segments[1].lru.shards: must be at least 1'

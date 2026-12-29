@@ -1,0 +1,19 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      c: {type: valkey, addresses: ["a:1"]}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    exporters:
+      u: {kind: valkey, eventType: usage, connection: c, hourlyBuckets: false, dailyBuckets: false, keyPrefix: "a{"}
+  "flagsets/a.yaml": |
+    public: true
+    flags:
+      - key: /flags/a.yaml
+counts:
+  "hourlyBuckets and dailyBuckets cannot both be false": 1
+  "keyPrefix must not hold a brace": 1
+  "must not start with a slash": 1

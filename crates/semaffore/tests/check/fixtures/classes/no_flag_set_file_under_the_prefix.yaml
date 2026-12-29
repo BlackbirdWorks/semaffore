@@ -1,0 +1,7 @@
+files:
+  other/a.yaml: |
+    flags:
+      - key: flags/a.yaml
+code: 0
+told:
+- 'warning: bootstrap: no flag set file was found'

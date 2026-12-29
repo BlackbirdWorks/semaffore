@@ -1,0 +1,23 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: $MARKER}
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: ghost, connection: nowhere}
+      - {name: BadName, members: [$MARKER]}
+      - {name: gone, connection: elsewhere}
+code: 1
+lines:
+- 'error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
+- 'error: segs.yaml: line 5: segments[1].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
+- 'error: segs.yaml: line 6: segments[2].connection: the connection cannot serve this definition'

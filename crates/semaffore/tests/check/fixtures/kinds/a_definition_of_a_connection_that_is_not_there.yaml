@@ -1,0 +1,20 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: segs.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: beta, connection: typo, mode: lookup}
+code: 1
+lines:
+- 'error: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)'
+- 'error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition'

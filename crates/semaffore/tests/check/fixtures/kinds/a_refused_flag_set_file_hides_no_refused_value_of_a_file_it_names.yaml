@@ -1,0 +1,23 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    colour: red
+    flags:
+      - key: flags/a.yaml
+      - key: gone.yaml
+  flags/a.yaml: |
+    one:
+      variations: {a: 2030-01-01, b: x}
+      defaultRule: {variation: a}
+    two:
+      variations: {a: 2030-01-01}
+      defaultRule: {variation: a}
+    sound:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+code: 1
+lines:
+- 'error: control/flagsets/a.yaml: yaml: unknown field `<name on line 2 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1'
+- 'error: flags/a.yaml: one.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: two.variations.a: invalid-value at line 5 (named by flagsets/a.yaml)'
+- 'error: gone.yaml: cannot be read: the object does not exist (named by flagsets/a.yaml)'

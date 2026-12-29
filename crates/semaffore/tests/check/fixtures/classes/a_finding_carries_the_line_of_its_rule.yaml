@@ -1,0 +1,20 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      targeting:
+        - query: a eq 1
+          variation: a
+        -
+        - query: a eq 2
+          variation: b
+      defaultRule:
+        variation: c
+code: 1
+told:
+- 'line 7: f.targeting[2]: invalid variation: it does not exist'
+- 'line 9: f.defaultRule: invalid variation: it does not exist'

@@ -1,0 +1,12 @@
+files:
+  flagsets/A_b.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: control/flagsets/A_b.yaml: the flag set name'

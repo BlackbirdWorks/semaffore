@@ -1,0 +1,22 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2030-01-01, c: .nan}
+      targeting:
+        - {query: 'x eq 1', variation: zz}
+        - {query: 'x eq 1', percentage: {yy: 10, b: 90}}
+      scheduledRollout:
+        - {date: 2030-01-01T00:00:00Z, defaultRule: {variation: ww}}
+      defaultRule: {progressiveRollout: {initial: {variation: vv, date: 2030-01-01T00:00:00Z}, end: {variation: c, percentage: 100, date: 2030-02-01T00:00:00Z}}}
+code: 1
+lines:
+- 'error: flags/a.yaml: f.variations.b: invalid-value at line 2 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: f.variations.c: decode error at line 2 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 4: f.targeting[0]: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 5: f.targeting[1]: invalid percentage: a variation does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 7: f.scheduledRollout[0]: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 8: f.defaultRule: invalid progressive rollout, initial variation does not exist (named by flagsets/a.yaml)'

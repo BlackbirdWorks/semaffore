@@ -1,0 +1,5 @@
+files:
+args:
+  - "$ROOT/bootstrap.yaml"
+  - "$ROOT/none"
+code: 1

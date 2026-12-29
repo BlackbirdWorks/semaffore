@@ -1,0 +1,12 @@
+files:
+  flagsets/a.yaml: |
+    apiKeys: [$MARKER, 5, ' ', $MARKER, [1]]
+    public: true
+told:
+- apiKeys entries must be strings
+- 'apiKeys[4]: apiKeys entries must be strings'
+- 'apiKeys[2]: apiKeys must not contain an empty key'
+- 'apiKeys[3]: documents[0]'
+- 'public: true cannot be combined with apiKeys'
+untold:
+- flag set has no API keys

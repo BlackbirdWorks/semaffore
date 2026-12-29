@@ -1,0 +1,17 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    k:
+      variations: {a: 1}
+      targeting:
+        - ~
+        - 9
+        - {query: 'x eq 1', variation: zz}
+      defaultRule: {variation: a}
+code: 1
+lines:
+- 'error: flags/a.yaml: k.targeting[1]: decode error at line 5 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: k.targeting[2]: invalid variation: it does not exist (named by flagsets/a.yaml)'
