@@ -191,6 +191,14 @@ impl Spread {
 }
 
 /// Why a TLS handshake failed, as far as the TLS library says. It holds nothing of the certificate.
+///
+/// ```
+/// use semaffore_core::{Class, TlsFault};
+///
+/// let class = Class::Tls(TlsFault::CaAsServer);
+/// assert_eq!(class.word(), "tls");
+/// assert!(class.cause().ends_with("basicConstraints=critical,CA:FALSE"));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsFault {
     /// No trusted authority signed the server certificate.
@@ -200,7 +208,7 @@ pub enum TlsFault {
     /// The certificate is expired or not valid yet.
     Expired,
     /// The server certificate carries the CA mark (`basicConstraints` `CA:TRUE`). The TLS library of the relay
-    /// refuses it, also when the certificate itself is trusted.
+    /// refuses it, whether the certificate is self-signed or signed by a CA.
     CaAsServer,
     /// Any other failed handshake.
     Other,
@@ -219,7 +227,7 @@ impl TlsFault {
                 "the TLS handshake failed: the server certificate is expired or not valid yet: renew it and check the clock of the relay"
             }
             Self::CaAsServer => {
-                "the TLS handshake failed: the server certificate is marked as a CA, which is refused for a server certificate, also when it is in tls.caBundleFile: make it with basicConstraints=critical,CA:FALSE, or sign it with a CA"
+                "the TLS handshake failed: the server certificate is marked as a CA, which is refused for a server certificate, whether self-signed or signed by a CA: make it with basicConstraints=critical,CA:FALSE"
             }
             Self::Other => {
                 "the TLS handshake failed: check tls.enable, the CA bundle and the server name"

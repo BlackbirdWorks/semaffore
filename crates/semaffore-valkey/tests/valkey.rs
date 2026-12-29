@@ -399,6 +399,11 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
 /// A directory with a CA, a server certificate and its key, generated at run time (no key or certificate is
 /// committed), readable by the container.
 fn tls_material() -> tempfile::TempDir {
+    signed_material(rcgen::IsCa::NoCa)
+}
+
+/// Like [`tls_material`], with the basic constraints of the server certificate chosen by the caller.
+fn signed_material(leaf_is_ca: rcgen::IsCa) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
@@ -408,9 +413,10 @@ fn tls_material() -> tempfile::TempDir {
         .push(rcgen::DnType::CommonName, "semaffore test ca");
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let leaf_params =
+    let mut leaf_params =
         rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
             .unwrap();
+    leaf_params.is_ca = leaf_is_ca;
     let leaf = leaf_params
         .signed_by(&leaf_key, &rcgen::Issuer::new(ca_params, ca_key))
         .unwrap();

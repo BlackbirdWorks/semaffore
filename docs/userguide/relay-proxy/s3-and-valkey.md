@@ -87,7 +87,7 @@ server:
 Semaffore uses the `breaker` sub-object (`enabled`, `failures`, `cooldown`) under `segments.resolver.default`, and flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused.
 :::
 
-A self-signed server certificate given as its own `tls.caBundleFile` must not be marked as a CA: make it with `openssl req -x509 ... -addext basicConstraints=critical,CA:FALSE` (`openssl` marks it as a CA otherwise, and the connection check then fails with `tls`).
+The server certificate must not be marked as a CA, whether it is self-signed or signed by a CA: make it with `basicConstraints=critical,CA:FALSE`, else the connection check fails with `tls`. `openssl req -x509` marks a self-signed certificate as a CA unless you add `-addext basicConstraints=critical,CA:FALSE`.
 
 ## 2. Flag set manifest (`flagsets/checkout.yaml`)
 

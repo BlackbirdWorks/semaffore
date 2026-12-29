@@ -2,7 +2,7 @@
 
 use crate::{
     META_DEFS, Rotation, Server, announce, connect, seg, segments, self_signed_material, serve_tls,
-    state, tls_server,
+    signed_material, state, tls_server,
 };
 use rstest::rstest;
 use semaffore_core::{
@@ -564,18 +564,32 @@ async fn the_start_check_classes_of_real_errors(
     assert_eq!(got, want);
 }
 
-/// A server with a self-signed certificate that is its own `caBundleFile`, through the real client: without the CA
-/// mark it connects, with the mark the check says that the mark is what is refused.
+/// Through the real client: a server certificate with the CA mark is refused, whether it is its own `caBundleFile` or
+/// signed by the CA of the bundle. Without the mark both connect.
 #[rstest]
-#[case::without_the_ca_mark("self-leaf", false, Check::Passed)]
-#[case::with_the_ca_mark("self-ca", true, Check::Failed(Class::Tls(TlsFault::CaAsServer), ""))]
+#[case::self_signed("self-leaf", self_signed_material(false), Check::Passed)]
+#[case::self_signed_with_the_ca_mark(
+    "self-ca",
+    self_signed_material(true),
+    Check::Failed(Class::Tls(TlsFault::CaAsServer), "")
+)]
+#[case::signed_by_a_ca(
+    "signed-leaf",
+    signed_material(rcgen::IsCa::ExplicitNoCa),
+    Check::Passed
+)]
+#[case::signed_by_a_ca_with_the_ca_mark(
+    "signed-ca",
+    signed_material(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)),
+    Check::Failed(Class::Tls(TlsFault::CaAsServer), "")
+)]
 #[tokio::test]
-async fn a_self_signed_server_certificate_through_the_client(
+async fn a_server_certificate_with_and_without_the_ca_mark(
     #[case] tag: &str,
-    #[case] ca_mark: bool,
+    #[case] material: tempfile::TempDir,
     #[case] want: Check,
 ) {
-    let (dir, server) = serve_tls(tag, self_signed_material(ca_mark)).await;
+    let (dir, server) = serve_tls(tag, material).await;
     let bundle = dir.path().join("ca.crt");
     let extra = format!(
         ", timeouts: {{connect: 2s, io: 2s}}, tls: {{enable: true, caBundleFile: \"{}\"}}",

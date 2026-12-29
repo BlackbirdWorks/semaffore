@@ -247,15 +247,30 @@ async fn a_self_signed_server_certificate_as_its_own_bundle(
     server.abort();
 }
 
-/// What the operator reads for each fault: the reason, and for the CA mark the remedy.
+/// What the operator reads for each fault: the reason, and what to do about it.
 #[rstest]
-#[case::unknown_issuer(TlsFault::UnknownIssuer, "unknown issuer")]
-#[case::name_mismatch(TlsFault::NameMismatch, "name mismatch")]
-#[case::expired(TlsFault::Expired, "expired or not valid yet")]
-#[case::marked_as_a_ca(TlsFault::CaAsServer, "basicConstraints=critical,CA:FALSE")]
-#[case::any_other(TlsFault::Other, "check tls.enable")]
-fn the_cause_of_a_tls_fault_names_it(#[case] fault: TlsFault, #[case] words: &str) {
+#[case::unknown_issuer(
+    TlsFault::UnknownIssuer,
+    "the TLS handshake failed: unknown issuer: give the CA that signed the server certificate in tls.caBundleFile"
+)]
+#[case::name_mismatch(
+    TlsFault::NameMismatch,
+    "the TLS handshake failed: name mismatch: the server certificate does not name the host of the address"
+)]
+#[case::expired(
+    TlsFault::Expired,
+    "the TLS handshake failed: the server certificate is expired or not valid yet: renew it and check the clock of the relay"
+)]
+#[case::marked_as_a_ca(
+    TlsFault::CaAsServer,
+    "the TLS handshake failed: the server certificate is marked as a CA, which is refused for a server certificate, whether self-signed or signed by a CA: make it with basicConstraints=critical,CA:FALSE"
+)]
+#[case::any_other(
+    TlsFault::Other,
+    "the TLS handshake failed: check tls.enable, the CA bundle and the server name"
+)]
+fn the_cause_of_a_tls_fault_names_it(#[case] fault: TlsFault, #[case] want: &str) {
     let class = Class::Tls(fault);
     assert_eq!(class.word(), "tls");
-    assert!(class.cause().contains(words), "{}", class.cause());
+    assert_eq!(class.cause(), want);
 }
