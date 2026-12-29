@@ -282,7 +282,7 @@ impl ValkeyStore {
     }
 
     /// Is the reading of this connection from its primaries only?
-    const fn reads_primary(&self) -> bool {
+    pub(super) const fn reads_primary(&self) -> bool {
         matches!(self.cluster_link.read_from, ReadFrom::Primary)
     }
 
@@ -797,7 +797,14 @@ impl ValkeyStore {
                 Err(ScanEnd::Moved(_)) if attempts < SCAN_ATTEMPTS => {
                     attempts = attempts.saturating_add(1);
                 }
-                Err(ScanEnd::Moved(err) | ScanEnd::Failed(err)) => return Err(err),
+                Err(ScanEnd::Moved(err) | ScanEnd::Failed(err)) => {
+                    if err == StoreError::Unproven
+                        && !self.scan_unproven.swap(true, Ordering::Relaxed)
+                    {
+                        tracing::warn!(connection = %self.name, error = %err, "segment store: a set of more than one scan page was not read: grant the user CLIENT ID or INFO");
+                    }
+                    return Err(err);
+                }
             }
         }
     }
@@ -1038,6 +1045,9 @@ impl ValkeyStore {
             if asking {
                 values.next();
             }
+            if id.is_some() || run.is_some() {
+                self.scan_unproven.store(false, Ordering::Relaxed);
+            }
             return Ok(Ok(((id, run), values.next())));
         }
     }
@@ -1190,6 +1200,12 @@ impl Store for ValkeyStore {
 
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
+    }
+
+    fn refused_read(&self) -> Option<StoreError> {
+        self.scan_unproven
+            .load(Ordering::Relaxed)
+            .then_some(StoreError::Unproven)
     }
 
     fn reconnects(&self) -> u64 {

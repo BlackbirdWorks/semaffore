@@ -287,6 +287,12 @@ pub trait Awaited: Send + Sync {
     /// One try of the check: the store is asked once, bounded by its own timeouts.
     fn check(&self) -> BoxFuture<'_, Check>;
 
+    /// Dials and logs in, with no command of a segment: the check of a connection that only something else than
+    /// segments uses (an exporter).
+    fn check_dial(&self) -> BoxFuture<'_, Check> {
+        self.check()
+    }
+
     /// Resolves once something uses the connection: a check beside the start asks it nothing before.
     fn used(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -1068,8 +1074,8 @@ pub enum CheckOutcome {
 #[derive(Debug)]
 pub struct CheckTally {
     total: u32,
-    /// Passed, failed, skipped, and those that are not counted.
-    counts: std::sync::Mutex<(u32, u32, u32, u32)>,
+    /// Passed, failed and skipped.
+    counts: std::sync::Mutex<(u32, u32, u32)>,
 }
 
 impl CheckTally {
@@ -1078,39 +1084,26 @@ impl CheckTally {
     pub const fn new(total: u32) -> Self {
         Self {
             total,
-            counts: std::sync::Mutex::new((0, 0, 0, 0)),
+            counts: std::sync::Mutex::new((0, 0, 0)),
         }
     }
 
     /// Record one connection; the last one logs `connections checked`.
     pub fn record(&self, outcome: CheckOutcome) {
-        self.count(Some(outcome));
-    }
-
-    /// One of the connections has no check to count.
-    pub fn leave_out(&self) {
-        self.count(None);
-    }
-
-    fn count(&self, outcome: Option<CheckOutcome>) {
-        let (passed, failed, skipped, left_out) = {
+        let (passed, failed, skipped) = {
             let mut counts = self
                 .counts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
-                Some(CheckOutcome::Passed) => counts.0 = counts.0.saturating_add(1),
-                Some(CheckOutcome::Failed) => counts.1 = counts.1.saturating_add(1),
-                Some(CheckOutcome::Skipped) => counts.2 = counts.2.saturating_add(1),
-                None => counts.3 = counts.3.saturating_add(1),
+                CheckOutcome::Passed => counts.0 = counts.0.saturating_add(1),
+                CheckOutcome::Failed => counts.1 = counts.1.saturating_add(1),
+                CheckOutcome::Skipped => counts.2 = counts.2.saturating_add(1),
             }
             *counts
         };
-        let done = passed
-            .saturating_add(failed)
-            .saturating_add(skipped)
-            .saturating_add(left_out);
-        if done == self.total && left_out < self.total {
+        let done = passed.saturating_add(failed).saturating_add(skipped);
+        if done == self.total {
             tracing::info!(passed, failed, skipped, "connections checked");
         }
     }
@@ -1141,6 +1134,19 @@ fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration
             tracing::warn!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, error = %class.word(), cause, "connection check failed");
             CheckOutcome::Failed
         }
+    }
+}
+
+/// The dial of a connection as a check of its own.
+struct DialOnly<'a>(&'a dyn Awaited);
+
+impl Awaited for DialOnly<'_> {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        self.0.check_dial()
+    }
+
+    fn target(&self) -> Target {
+        self.0.target()
     }
 }
 
@@ -1189,7 +1195,7 @@ pub struct Checked<'a> {
     pub store: &'a dyn Awaited,
     /// The bound of the check.
     pub bound: Duration,
-    /// Something else than segments uses it (an exporter): with no segment on it there is no line and no count.
+    /// Something else than segments uses it (an exporter): with no segment on it by the bound it is only dialled.
     pub used_elsewhere: bool,
 }
 
@@ -1200,8 +1206,9 @@ pub struct Checked<'a> {
 /// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
 /// the check with no line. The outcome is recorded in `tally` (the count of every connection of the start).
 ///
-/// A connection that nothing uses within `bound` is recorded as skipped (or left out, for an exporter's) at once;
-/// this then waits for a use, checks and tells the line, and does not count the connection again.
+/// A connection that nothing uses within `bound` is recorded as skipped at once; an exporter's is instead dialled
+/// ([`Awaited::check_dial`]), told and recorded. This then waits for a use (by segments, for an exporter's), checks
+/// and tells the line, and does not count the connection again.
 pub async fn run_check(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
@@ -1226,8 +1233,17 @@ pub async fn run_check(
     if !used {
         // the count of the start does not wait for a use that may never come
         let later = if used_elsewhere {
-            tracing::debug!(connection = %name, "no segment uses the connection: no segments check");
-            tally.leave_out();
+            let dial = DialOnly(store);
+            let verdict = tokio::select! {
+                verdict = run_bounded(&dial, bound, false, waiter) => verdict,
+                _ = stop.changed() => return,
+            };
+            tally.record(log_verdict(
+                name,
+                &store.target(),
+                &verdict,
+                began.elapsed(),
+            ));
             store.used_by_segments()
         } else {
             let skipped = Verdict {

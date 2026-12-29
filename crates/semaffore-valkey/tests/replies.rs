@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, Class, Command, Component, Due, FlushSettings, Flusher, MetaRead, OnExhausted,
-    Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd, SpanKind, Store,
-    StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
+    Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, FlushSettings, Flusher,
+    MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span,
+    SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger,
+    UsageRecord, UsageSink, run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -448,6 +449,9 @@ const TIMEOUTS: &str = "lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
 /// For the rows with a node that never answers, where the lookup timeout is what ends the wait: still far above what a
 /// loaded machine needs to answer the other node, and below `io`, so the client library waits longer than the lookup.
 const SILENT_TIMEOUTS: &str = "lookupTimeout: 10s, timeouts: {connect: 1m, io: 1m}";
+
+/// A refused login is told when the connect timeout ends.
+const QUICK_DIAL: &str = "lookupTimeout: 1s, timeouts: {connect: 2s, io: 1m}";
 
 async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
     store_at(&[port], extra).await
@@ -1850,6 +1854,7 @@ async fn a_set_of_one_page_needs_no_command_that_names_the_server(#[case] cluste
 #[case::the_client_of_a_cluster_node(true)]
 #[tokio::test]
 async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluster: bool) {
+    let log = capture_logs();
     let fake = Fake::start_as(cluster).await;
     let holding = |member: &[u8]| Script {
         scan: Some(one_page(&[member])),
@@ -1877,6 +1882,15 @@ async fn a_scan_that_nothing_names_the_server_of_is_not_published(#[case] cluste
     let unread = watch_pass(&segments, "v", Due::ALL, None).await;
     let held = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
     fake.set(holding(b"$3\r\nbob\r\n"));
+    assert_eq!(
+        (
+            client.refused_read(),
+            log.lines_with("grant the user CLIENT ID or INFO")
+        ),
+        (Some(StoreError::Unproven), 1),
+        "{}",
+        log.text()
+    );
     let again = watch_pass(&segments, "v", Due::ALL, None).await;
     let now = ask(&segments, &[("held", "ada"), ("held", "bob")]).await.0;
     let states = |seen: Vec<(_, (SegmentState, _))>| -> Vec<SegmentState> {
@@ -2175,5 +2189,67 @@ async fn the_first_reads_wait_for_the_dial_that_they_start() {
     assert_eq!(
         fake.accepted.load(Ordering::SeqCst),
         single.accepted.load(Ordering::SeqCst)
+    );
+}
+
+/// A connection that only an exporter uses is dialled when the bound of its check ends, and told in one line: the login
+/// is checked, no command of a segment is sent, and the password is in no line. The check goes on waiting for segments.
+#[rstest]
+#[case::good_password(None, "connection check passed")]
+#[case::wrong_password(Some("-WRONGPASS invalid username-password pair\r\n"), "error=auth")]
+#[tokio::test]
+async fn an_exporter_only_connection_is_dialled_and_told(
+    #[case] refusal: Option<&'static str>,
+    #[case] want: &str,
+) {
+    let log = capture_logs();
+    let fake = Fake::start().await;
+    let scans = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        raw: refusal.map(|raw| ("HELLO", raw.as_bytes().to_vec())),
+        scans: Arc::clone(&scans),
+        ..Script::default()
+    });
+    let password = format!("p{}x{}", std::process::id(), fake.port);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, &password).unwrap();
+    let extra = format!(", password: {{fromFile: \"{}\"}}", file.display());
+    let options = GlideOptions {
+        dial_when_used: true,
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], QUICK_DIAL, &extra, &options).await;
+    let tally = CheckTally::new(1);
+    let (stopper, stop) = tokio::sync::watch::channel(false);
+    let checked = Checked {
+        name: "v",
+        store: client.as_ref(),
+        bound: semaffore_testhelpers::test_timeout(),
+        used_elsewhere: true,
+    };
+    let clock = ManualWaiter::new();
+    let driven = async {
+        clock.tick();
+        let told = wait_until(Duration::from_millis(10), async || {
+            log.lines_with("connections checked") == 1
+        });
+        assert!(told.await, "{}", log.text());
+        stopper.send_replace(true);
+    };
+    let ran = async { tokio::join!(run_check(checked, &clock, stop, &tally), driven) };
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), ran)
+        .await
+        .expect("the check ends");
+    assert_eq!(
+        (
+            log.lines_with("connection check "),
+            log.lines_with(want),
+            scans.load(Ordering::SeqCst),
+            log.lines_with(&password),
+        ),
+        (1, 1, 0, 0),
+        "{}",
+        log.text()
     );
 }

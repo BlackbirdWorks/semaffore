@@ -410,11 +410,12 @@ impl Awaited for UsedLater {
 }
 
 /// A connection that nothing uses by the bound (semaphore `ErrNotUsed`) is asked nothing then: it counts as skipped,
-/// or, when an exporter uses it, it is not counted. One that segments use later is checked then and told in its own
-/// line, and is not counted again; an exporter's use alone gets no line.
+/// or, when an exporter uses it, it is dialled then, told and counted. One that segments use later is checked then and
+/// told in its own line, and is not counted again.
 #[rstest::rstest]
 #[case::nothing_uses_it_then_segments_do(false, true, "passed=1 failed=0 skipped=1", 1)]
-#[case::an_exporter_uses_it_then_segments_do(true, true, "passed=1 failed=0 skipped=0", 1)]
+#[case::an_exporter_uses_it_then_segments_do(true, true, "passed=2 failed=0 skipped=0", 2)]
+#[case::an_exporter_alone_uses_it(true, false, "passed=2 failed=0 skipped=0", 1)]
 #[case::the_stop_comes_first(false, false, "passed=1 failed=0 skipped=1", 0)]
 #[tokio::test]
 async fn a_connection_first_used_after_the_bound_is_checked_then(
@@ -423,6 +424,8 @@ async fn a_connection_first_used_after_the_bound_is_checked_then(
     #[case] counts: &str,
     #[case] checks: usize,
 ) {
+    // the exporter's connection is dialled when the bound ends
+    let dials = usize::from(used_elsewhere);
     let log = capture_logs();
     let store = UsedLater {
         store: Scripted::new(vec![Check::Passed]),
@@ -445,16 +448,7 @@ async fn a_connection_first_used_after_the_bound_is_checked_then(
             log.lines_with(counts) == 1
         });
         assert!(counted.await, "{}", log.text());
-        assert_eq!(store.store.tries(), 0);
-        if used_elsewhere {
-            // the exporter's use: still no check
-            store.used.send_replace(true);
-            // the check runs in this task, so each yield lets it go on
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(store.store.tries(), 0);
-        }
+        assert_eq!(store.store.tries(), dials);
         if segments_use_it {
             store.used.send_replace(true);
             store.segments.send_replace(true);

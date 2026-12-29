@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -15,10 +15,10 @@ use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
-    LaneOut, LineDrops, Listing, LoadReport, MetaRead, Normalize, PlaceReport, Registry,
-    RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store, WriterHints,
-    meta_key, set_id,
+    BoxFuture, CallBound, Command, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource,
+    LaneEntry, LaneKey, LaneOut, LineDrops, Listing, LoadReport, MetaRead, Normalize, PlaceReport,
+    Registry, Reply, RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store,
+    StoreError, Stores, WriterHints, meta_key, set_id,
 };
 use semaffore_eval::{Clock, Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
@@ -654,4 +654,59 @@ async fn info_counts_what_was_published() {
             case.name
         );
     }
+}
+
+/// A store whose user is refused a read, or not.
+struct Refusing(Option<StoreError>);
+
+impl Store for Refusing {
+    fn refused_read(&self) -> Option<StoreError> {
+        self.0.clone()
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        _commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+}
+
+/// `lastError` of a segment store in `/info` names the cause of a refused read and the commands that cure it; it is left
+/// out while none is refused.
+#[rstest]
+#[case::none_refused(None, None)]
+#[case::refused(
+    Some(StoreError::Unproven),
+    Some(
+        "the segment store did not say which server answered a scan: the user needs CLIENT ID or INFO"
+    )
+)]
+#[tokio::test]
+async fn info_names_why_a_segment_store_refuses_reads(
+    #[case] refused: Option<StoreError>,
+    #[case] want: Option<&str>,
+) {
+    let state = state();
+    let store: Arc<dyn Store> = Arc::new(Refusing(refused));
+    state.status.set_adapters(
+        Stores(BTreeMap::from([("v".to_owned(), store)])),
+        Vec::new(),
+    );
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["segmentStores"][0]["lastError"].as_str(),
+        want
+    );
 }

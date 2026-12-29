@@ -91,6 +91,7 @@ impl ValkeyStore {
         match self.probe_commands_check(plan.as_deref()).await {
             Check::Passed => {
                 self.warn_unheld(plan.as_deref()).await;
+                self.warn_unnamed(plan.as_deref()).await;
                 self.probe_meta(plan.as_deref()).await
             }
             other @ Check::Failed(..) => other,
@@ -137,6 +138,7 @@ impl ValkeyStore {
         let checked = match self.probe_commands_check(Some(plan)).await {
             Check::Passed => {
                 self.warn_unheld(Some(plan)).await;
+                self.warn_unnamed(Some(plan)).await;
                 self.probe_meta(Some(plan)).await
             }
             other @ Check::Failed(..) => other,
@@ -185,6 +187,32 @@ impl ValkeyStore {
                 self.note(false);
                 Check::Failed(self.unreached().await, "")
             }
+        }
+    }
+
+    /// A read of a whole set of more than one scan page needs the server named, by the `CLIENT ID` or the `INFO` of the
+    /// scan. For a connection with snapshot segments or held sets, a user refused both is warned about once; the check
+    /// does not fail, sets that fit one page load. Only a refusal counts. On a cluster with replica reads neither is
+    /// needed.
+    async fn warn_unnamed(&self, plan: Option<&semaffore_core::ProbePlan>) {
+        let whole = plan.is_some_and(|plan| plan.held.is_some() || !plan.snapshots.is_empty());
+        let replica_reads =
+            !self.reads_primary() && matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        if !whole || replica_reads || self.unnamed_warned.load(Ordering::Relaxed) {
+            return;
+        }
+        for words in [["CLIENT", "ID"], ["INFO", "server"]] {
+            let owned = words.iter().map(|word| (*word).to_owned()).collect();
+            let pipeline = pipeline_of(&[owned]);
+            let listed = [words.to_vec()];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&listed, false, 0, send).await {
+                Ok(Err(err)) if Failure::is_denied(&err) => {}
+                _ => return,
+            }
+        }
+        if !self.unnamed_warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(connection = %self.name, "connection check: sets that do not fit one scan page will not load until the user is granted CLIENT ID or INFO");
         }
     }
 
@@ -341,6 +369,13 @@ impl semaffore_core::Awaited for ValkeyStore {
             } else {
                 self.probe().await
             }
+        })
+    }
+
+    fn check_dial(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async move {
+            self.phases.need();
+            self.dialed().await
         })
     }
 

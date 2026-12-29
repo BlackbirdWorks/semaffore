@@ -656,19 +656,21 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 - One read of a whole segment set has one minute, however many pages it takes.
 - A Valkey connection of segments is dialled once something uses it, or at once with `startup: wait`. The client of a
   `valkey` exporter is dialled at start (semaphore dials that connection at start too, for the exporter's start check;
-  its flush client dials at the first flush). A connection that only an exporter uses has no segments check.
+  its flush client dials at the first flush). A connection that only an exporter uses has no segments check: when its
+  bound ends it is dialled and logged in, told in one check line and counted.
   `startup: skip` written is the same as no setting: the check asks for the commands too.
 
 Deliberate differences from semaphore `main`:
 
 - A read of a whole set that does not fit one scan page, when no command names the server (`CLIENT ID` and `INFO`
   both refused, one server or a node client), is not published; a set that one page holds is. semaphore scans on one
-  dedicated connection and needs neither.
+  dedicated connection and needs neither. The start check of a connection with snapshot segments or held sets warns of
+  such a user.
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
   waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
 - A connection that nothing uses is told as skipped at the bound of its check, not at the first complete read. One
   that is first used later is checked then and gets its own line; the count of the start keeps it as skipped.
-- An exporter's connection has no start check line of its own, and `readConnection` is ignored.
+- `readConnection` of an exporter is ignored.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
 - With `cacheDir`, restored flags whose read is cut at the start bound are not served; semaphore keeps them.

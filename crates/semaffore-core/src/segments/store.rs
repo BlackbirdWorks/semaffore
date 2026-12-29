@@ -251,6 +251,11 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// Why reads of this store are refused until its user is granted a command, `None` while none is.
+    fn refused_read(&self) -> Option<StoreError> {
+        None
+    }
+
     /// The kind of the store, as the log lines name it (`valkey`).
     fn kind(&self) -> &'static str {
         "custom"

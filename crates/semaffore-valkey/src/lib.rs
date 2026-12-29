@@ -208,6 +208,10 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The one warning about a held set that the user may not read whole was written; the check asks no more.
     hold_warned: AtomicBool,
+    /// The start check told that the user may run no command that names the server.
+    unnamed_warned: AtomicBool,
+    /// A read of a whole set was refused for want of a command that names the server, and none has named it since.
+    scan_unproven: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Owned,
     /// The tracer of the background work of the store.

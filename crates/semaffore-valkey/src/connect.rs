@@ -580,6 +580,8 @@ impl ValkeyStore {
             eager: waited,
             meta_denied: AtomicBool::new(false),
             hold_warned: AtomicBool::new(false),
+            unnamed_warned: AtomicBool::new(false),
+            scan_unproven: AtomicBool::new(false),
             retry: Owned::default(),
             tracer: options.dial_tracer.clone(),
             reload: Owned::default(),
