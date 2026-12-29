@@ -51,138 +51,9 @@ fn mutate(doc: &mut Value, op: &str, path: &[Value], value: &Value) {
     }
 }
 
-/// semaphore's flat breaker keys and the keys of the `breaker` object that stand for them here. This is a recorded
-/// difference from semaphore (README "Known differences", decided by the maintainer on 2026-12-26): the flat keys are
-/// refused here. So that the rules of the values are still compared, a document of the corpus is rewritten with this
-/// table before it is read, and the paths of a refusal are mapped back. The refusal of the spelling semaphore takes is
-/// asserted by `the_flat_breaker_keys_that_semaphore_accepts_are_refused_here`.
-const BREAKER_KEYS: [(&str, &str); 3] = [
-    ("breakerFailures", "failures"),
-    ("breakerCooldown", "cooldown"),
-    ("noBreaker", "enabled"),
-];
-
-/// semaphore has both change streams on unless a file turns them off, its switches are booleans and the public URL of
-/// its event stream is in `server.ofrepEventStream`. Here each stream is an object that is off unless enabled and holds
-/// its URL (decided by the maintainer on 2026-12-26). So a document that says something of the streams is translated,
-/// with semaphore's defaults written out, and the two loaders judge the same streams. A block of another type stays as
-/// it was. Is anything rewritten?
-fn streams_as_objects(doc: &mut Value) -> bool {
-    let told = doc.get("server").is_some_and(|server| {
-        server.get("streams").is_some() || server.get("ofrepEventStream").is_some()
-    });
-    let Some(server) = step(doc, &Value::from("server"))
-        .and_then(Value::as_mapping_mut)
-        .filter(|_| told)
-    else {
-        return false;
-    };
-    let mut streams = match server.get("streams") {
-        None | Some(Value::Null) => yaml_serde::Mapping::new(),
-        Some(Value::Mapping(streams)) => streams.clone(),
-        Some(_) => return false,
-    };
-    for transport in ["sse", "websocket"] {
-        let enabled = match streams.remove(transport) {
-            None | Some(Value::Null) => Value::Bool(true),
-            Some(value) => value,
-        };
-        let mut object = yaml_serde::Mapping::new();
-        object.insert(Value::from("enabled"), enabled);
-        streams.insert(Value::from(transport), Value::Mapping(object));
-    }
-    match server.remove("ofrepEventStream") {
-        None | Some(Value::Null) => {}
-        Some(Value::Mapping(advertised)) => {
-            let Some(sse) = streams.get_mut("sse").and_then(Value::as_mapping_mut) else {
-                return false;
-            };
-            for (key, value) in advertised {
-                let key = if key.as_str() == Some("baseUrl") {
-                    Value::from("publicUrl")
-                } else {
-                    key
-                };
-                sse.insert(key, value);
-            }
-        }
-        Some(other) => {
-            server.insert(Value::from("ofrepEventStream"), other);
-        }
-    }
-    server.insert(Value::from("streams"), Value::Mapping(streams));
-    true
-}
-
-/// Is anything rewritten?
-fn renamed(doc: &mut Value) -> bool {
-    let path = ["segments", "resolver", "default"];
-    let Some(tuning) = path
-        .iter()
-        .try_fold(doc, |node, key| step(node, &Value::from(*key)))
-        .and_then(Value::as_mapping_mut)
-    else {
-        return false;
-    };
-    let mut breaker = yaml_serde::Mapping::new();
-    for (old, new) in BREAKER_KEYS {
-        let Some(value) = tuning.remove(old) else {
-            continue;
-        };
-        // `noBreaker` says the opposite of `enabled`; a value of another type stays and is refused as it was
-        let value = match value {
-            Value::Bool(off) if new == "enabled" => Value::Bool(!off),
-            value => value,
-        };
-        breaker.insert(Value::from(new), value);
-    }
-    if breaker.is_empty() {
-        return false;
-    }
-    tuning.insert(Value::from("breaker"), Value::Mapping(breaker));
-    true
-}
-
-/// Where this relay tells a fault, and where semaphore does.
-const STREAM_PATHS: [(&str, &str); 4] = [
-    ("server.streams.sse.enabled", "server.streams.sse"),
-    (
-        "server.streams.websocket.enabled",
-        "server.streams.websocket",
-    ),
-    (
-        "server.streams.sse.publicUrl",
-        "server.ofrepEventStream.baseUrl",
-    ),
-    (
-        "server.streams.sse.inactivityDelaySec",
-        "server.ofrepEventStream.inactivityDelaySec",
-    ),
-];
-
-fn go_key(path: String) -> String {
-    for (ours, theirs) in STREAM_PATHS {
-        if path == ours {
-            return theirs.to_owned();
-        }
-    }
-    for (old, new) in BREAKER_KEYS {
-        if path == format!("segments.resolver.default.breaker.{new}") {
-            return format!("segments.resolver.default.{old}");
-        }
-    }
-    path
-}
-
-/// The document of a row, as semaphore read it (`rewrite` false) or with its breaker keys [`renamed`].
-fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
+/// The document of a row, as semaphore read it.
+fn document(base: &Value, row: &Value) -> Option<String> {
     if let Some(text) = row.get("doc").and_then(Value::as_str) {
-        if rewrite
-            && let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
-            && (renamed(&mut doc) | streams_as_objects(&mut doc))
-        {
-            return yaml_serde::to_string(&doc).ok();
-        }
         return Some(text.to_owned());
     }
     let mut doc = base.clone();
@@ -203,10 +74,6 @@ fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
             mutate(&mut doc, op, &path, &value);
         }
         _ => {}
-    }
-    if rewrite {
-        renamed(&mut doc);
-        streams_as_objects(&mut doc);
     }
     yaml_serde::to_string(&doc).ok()
 }
@@ -270,7 +137,8 @@ fn corpus_rows(text: &'static str) -> Vec<&'static str> {
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 
 // semaphore tells a refused or unknown name of a connection or an exporter; here it is told by its line
-// (go-test-0059, go-test-0272, the two `add unknown` rows).
+// (go-test-0059, go-test-0272, the two `add unknown` rows). It does not judge the settings of an Azure Blob Storage
+// connection, which has no adapter here: those rows name what else is missing (go-test-0920, 0933, 1317, 1318).
 const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
 
 /// What one part of the corpus found.
@@ -298,13 +166,12 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
             let row: Value = yaml_serde::from_str(line).unwrap();
             let name = row["name"].as_str().unwrap();
             let go_accepts = row["go"].as_str() == Some("accept");
-            let doc = document(&base, &row, true).unwrap();
+            let doc = document(&base, &row).unwrap();
             let mut keys = Vec::new();
             let (rust_accepts, out_of_scope) = match semaffore_testhelpers::bootstrap(&doc) {
                 Ok(_) => (true, false),
                 Err(e) => (false, class(&e, &mut keys)),
             };
-            keys = keys.into_iter().map(go_key).collect();
             if out_of_scope {
                 continue;
             }
@@ -376,39 +243,6 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         wrong_paths.len(),
         wrong_paths.join("\n")
     );
-}
-
-/// The recorded difference in key names, on the documents as semaphore read them: each one that sets a flat breaker key
-/// and that semaphore accepts is refused here, and the refusal names the replacement.
-#[test]
-fn the_flat_breaker_keys_that_semaphore_accepts_are_refused_here() {
-    let base: Value = yaml_serde::from_str(BASE).unwrap();
-    let mut seen = std::collections::BTreeSet::new();
-    for line in ROWS
-        .lines()
-        .filter(|line| line.starts_with(r#"{"name":"set segments resolver default "#))
-    {
-        let row: Value = yaml_serde::from_str(line).unwrap();
-        let Some((key, new)) = BREAKER_KEYS.into_iter().find(|(key, _)| {
-            row["path"].as_sequence().and_then(|p| p.last()?.as_str()) == Some(*key)
-        }) else {
-            continue;
-        };
-        if row["go"].as_str() != Some("accept") {
-            continue;
-        }
-        let name = row["name"].as_str().unwrap();
-        let doc = document(&base, &row, false).unwrap();
-        let told = semaffore_testhelpers::bootstrap(&doc)
-            .err()
-            .map_or_else(String::new, |err| err.to_string());
-        let want = format!(
-            "segments.resolver.default.{key}: this key is removed: write segments.resolver.default.breaker.{new}"
-        );
-        assert!(told.contains(&want), "{name}: {told}");
-        seen.insert(key);
-    }
-    assert_eq!(seen, BREAKER_KEYS.map(|(key, _)| key).into());
 }
 
 const FAIL_GONE: &str = "startup: fail is gone: use startup: wait";

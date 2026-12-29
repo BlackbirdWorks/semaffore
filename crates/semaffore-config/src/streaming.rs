@@ -15,7 +15,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{http_url, invalid, web_url};
+use crate::rules::{has_user, http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 use http::uri::Authority;
 
@@ -487,7 +487,10 @@ impl Streams {
         let Some(url) = sse.url() else {
             return;
         };
-        if http_url(URL, url, errs)
+        // clients are told the URL as it is, so the refusal does not point at a secret reference (semaphore `publicURL`)
+        if web_url(url).is_some_and(|url| has_user(&url)) {
+            errs.push(invalid(URL, "credentials in the URL are not allowed"));
+        } else if http_url(URL, url, errs)
             .is_some_and(|url| url.query().is_some() || url.fragment().is_some())
         {
             errs.push(invalid(URL, "a query or a fragment is not allowed"));

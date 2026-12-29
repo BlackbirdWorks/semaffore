@@ -1,4 +1,4 @@
-// Command urls records what semaphore says of a URL as server.ofrepEventStream.baseUrl and as an entry of
+// Command urls records what semaphore says of a URL as server.streams.sse.publicUrl and as an entry of
 // server.streams.allowedOrigins: the rows of crates/semaffore-config/tests/url_golden.rs. It asks semaphore's own
 // bootstrap reader, so it runs on the net/url of the toolchain that go.mod names, which must be the one the Go relay
 // is built with. Run it from this directory: go run . <output directory>
@@ -24,7 +24,7 @@ import (
 
 const (
 	semaphorePath = "github.com/blackbirdworks/semaphore"
-	baseURLPath   = "server.ofrepEventStream.baseUrl"
+	publicURLPath = "server.streams.sse.publicUrl"
 	originsPath   = "server.streams.allowedOrigins"
 )
 
@@ -52,7 +52,7 @@ type source struct {
 type row struct {
 	URL     *string `json:"url,omitempty"`
 	B64     string  `json:"b64,omitempty"`
-	BaseURL string  `json:"baseUrl"`
+	PublicURL string  `json:"publicUrl"`
 	Origin  string  `json:"origin"`
 }
 
@@ -163,11 +163,11 @@ func record(u string) (row, error) {
 	quoted := strconv.QuoteToASCII(u)
 
 	var err error
-	if out.BaseURL, err = reason(baseURLPath, "ofrepEventStream: {baseUrl: "+quoted+"}"); err != nil {
+	if out.PublicURL, err = reason(publicURLPath, "streams: {sse: {enabled: true, publicUrl: "+quoted+"}}"); err != nil {
 		return row{}, err
 	}
 
-	out.Origin, err = reason(originsPath, "streams: {allowedOrigins: ["+quoted+"]}")
+	out.Origin, err = reason(originsPath, "streams: {websocket: {enabled: true}, allowedOrigins: ["+quoted+"]}")
 
 	return out, err
 }
