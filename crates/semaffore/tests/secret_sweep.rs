@@ -31,7 +31,10 @@ const MARK: &str = "<name on line ";
 /// What stands for one where the reader has no line.
 const UNPLACED: &str = "<name not shown>";
 
-/// The line a start logs when it has read the files.
+/// The line a start logs when the flag set of [`tick`] is read. A [`READ`] line alone does not say so: a `flags` block
+/// whose read fails logs one too, and that can be before the files are read.
+const LOADED: &str = "\"flag set loaded\",\"flag_set\":\"tick\"";
+/// The line a start logs when what it serves changed.
 const READ: &str = "\"runtime reload\"";
 /// What that line says of the pass that read the file [`tick`] wrote again.
 const TICKED: &str = "\"flags.updated\":1,";
@@ -493,7 +496,7 @@ fn started(folder: &Path) -> (String, Option<End>) {
         }
     });
     let mut told = String::new();
-    let mut read_once = false;
+    let mut loaded = false;
     let deadline = Instant::now()
         .checked_add(test_timeout())
         .expect("an instant");
@@ -502,14 +505,11 @@ fn started(folder: &Path) -> (String, Option<End>) {
             Ok(line) => {
                 told.push_str(&line);
                 told.push('\n');
-                if line.contains(READ) {
-                    if read_once && line.contains(TICKED) {
-                        break Some(End::Read);
-                    }
-                    if !read_once {
-                        read_once = true;
-                        tick(folder, 2);
-                    }
+                if !loaded && line.contains(LOADED) {
+                    loaded = true;
+                    tick(folder, 2);
+                } else if loaded && line.contains(READ) && line.contains(TICKED) {
+                    break Some(End::Read);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {

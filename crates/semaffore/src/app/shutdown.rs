@@ -566,12 +566,19 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
         // every flag set source was read: the `flags` block is waited for no longer
         Some(places) if places.never_read.is_empty() => {
             if let Some(read) = &places.block_waiting {
-                // semaphore cuts the read at the bound and reports the flag set as not usable
+                // semaphore cuts the read at the bound and reports the flag set as not usable: with what was restored
+                // for it kept, when there is a copy (semaphore `servingOf`)
+                let kept = places.block_restored > 0;
+                let serving = if kept {
+                    "the flag set keeps serving its last good version"
+                } else {
+                    "the flag set is not served until the file is fixed"
+                };
                 tracing::warn!(
                     file = "the flags section of the bootstrap file",
                     reason = %format_args!("{read}: {START_CUT}"),
-                    keptPrevious = false,
-                    serving = "the flag set is not served until the file is fixed",
+                    keptPrevious = kept,
+                    serving,
                     flagSet = "default",
                     "flag data: a flag set file is not usable"
                 );

@@ -6,7 +6,7 @@
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
 use rstest::rstest;
-use semaffore_core::{PassTrace, SharedTracer};
+use semaffore_core::{PassTrace, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6728,6 +6728,48 @@ async fn the_start_bound_fails_the_start_only_for_a_flag_set_source_never_read()
         );
         rig.stopped().await;
     }
+}
+
+/// semaphore `tellProblem` of a `flags` block whose read the start bound cuts: the line says what is served of it.
+#[rstest]
+#[case::nothing_restored(
+    false,
+    "keptPrevious=false serving=\"the flag set is not served until the file is fixed\""
+)]
+#[case::a_restored_copy(
+    true,
+    "keptPrevious=true serving=\"the flag set keeps serving its last good version\""
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_line_of_a_flags_block_cut_at_the_start_bound(
+    #[case] restored: bool,
+    #[case] served: &str,
+) {
+    let (a, cache) = restored_block().await;
+    a.hang.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        restored.then(|| -> Box<dyn SnapshotCache> { Box::new(cache) }),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    a.listed(looks).await;
+
+    let logs = capture_logs();
+    assert!(!start_bound_falls(&rig.status));
+
+    let told = logs.text();
+    let lines: Vec<&str> = told
+        .lines()
+        .filter_map(|line| Some(line.split_once("semaffore::app::shutdown: ")?.1))
+        .collect();
+    let want = format!(
+        "flag data: a flag set file is not usable file=\"the flags section of the bootstrap file\" reason=flags c0/{BLOCK_PLACE}: {START_CUT} {served} flagSet=\"default\""
+    );
+    assert_eq!(lines, [want]);
+    rig.stopped().await;
 }
 
 /// How the first pass of a restored flag set source stands when the start bound falls.
