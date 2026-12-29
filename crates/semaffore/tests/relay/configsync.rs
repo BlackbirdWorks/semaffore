@@ -8,6 +8,7 @@
 //! start does and when a request asks. The interval of the gate and the bound of the wait have timers of their own that
 //! the test ticks, and the clock of the gate is moved by hand: no real time passes.
 
+use rstest::rstest;
 use semaffore_testhelpers::ManualTicker;
 use std::sync::Arc;
 use std::time::Duration;
@@ -202,99 +203,53 @@ impl Sync {
 }
 
 /// A client that names a configuration the flag set does not serve is answered with the config that one pass brings
-/// in; a client that names none, a date that is not newer, or a value that is no date is answered at once.
+/// in; a client that names none, a date that is not newer, or a value that is no date is answered at once. A source that
+/// did not change is looked at once too, and the answer is the same config.
+#[rstest]
+#[case::no_parameter(Some(22), "", 1, 1)]
+#[case::a_tag_the_flag_set_does_not_serve(Some(22), "?flagConfigEtag=made-up", 2, 22)]
+#[case::a_tag_percent_encoded(Some(22), "?x=1&flagConfigEtag=made%2Dup", 2, 22)]
+#[case::a_date_after_the_build_in_unix_seconds(
+    Some(22),
+    "?flagConfigLastModified=99999999999",
+    2,
+    22
+)]
+#[case::a_date_after_the_build_in_rfc_3339(
+    Some(22),
+    "?flagConfigLastModified=2999-01-01T00:00:00Z",
+    2,
+    22
+)]
+#[case::a_date_before_the_build(Some(22), "?flagConfigLastModified=5", 1, 1)]
+#[case::a_value_that_is_not_a_date(Some(22), "?flagConfigLastModified=soon", 1, 1)]
+#[case::a_negative_date(Some(22), "?flagConfigLastModified=-5", 1, 1)]
+// `url.ParseQuery` drops the pair
+#[case::a_pair_with_a_semicolon(Some(22), "?flagConfigEtag=a;b", 1, 1)]
+#[case::a_date_with_a_space_instead_of_the_t(
+    Some(22),
+    "?flagConfigLastModified=2999-01-01%2000:00:00Z",
+    1,
+    1
+)]
+#[case::an_empty_tag(Some(22), "?flagConfigEtag=", 1, 1)]
+#[case::a_parameter_that_does_not_decode(Some(22), "?flagConfigEtag=%zz", 1, 1)]
+#[case::ahead_of_an_unchanged_source(None, "?flagConfigEtag=made-up", 2, 1)]
 #[tokio::test]
-async fn a_client_that_is_ahead_gets_the_new_config() {
-    struct Row {
-        name: &'static str,
-        query: &'static str,
-        passes: u64,
-        want: u64,
+async fn bulk_evaluation_with_a_config_check(
+    #[case] write: Option<u32>,
+    #[case] query: &str,
+    #[case] passes: u64,
+    #[case] want: u64,
+) {
+    let relay = Box::pin(Sync::start(true)).await;
+    if let Some(value) = write {
+        relay.write(value);
     }
-    let rows = [
-        Row {
-            name: "no parameter",
-            query: "",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a tag the flag set does not serve",
-            query: "?flagConfigEtag=made-up",
-            passes: 2,
-            want: 22,
-        },
-        Row {
-            name: "a tag, percent encoded",
-            query: "?x=1&flagConfigEtag=made%2Dup",
-            passes: 2,
-            want: 22,
-        },
-        Row {
-            name: "a date after the flag set was built (unix seconds)",
-            query: "?flagConfigLastModified=99999999999",
-            passes: 2,
-            want: 22,
-        },
-        Row {
-            name: "a date after the flag set was built (RFC 3339)",
-            query: "?flagConfigLastModified=2999-01-01T00:00:00Z",
-            passes: 2,
-            want: 22,
-        },
-        Row {
-            name: "a date before the flag set was built",
-            query: "?flagConfigLastModified=5",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a value that is not a date",
-            query: "?flagConfigLastModified=soon",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a negative date",
-            query: "?flagConfigLastModified=-5",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a pair with a semicolon (`url.ParseQuery` drops it)",
-            query: "?flagConfigEtag=a;b",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a date with a space instead of the T",
-            query: "?flagConfigLastModified=2999-01-01%2000:00:00Z",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "an empty tag",
-            query: "?flagConfigEtag=",
-            passes: 1,
-            want: 1,
-        },
-        Row {
-            name: "a parameter that does not decode",
-            query: "?flagConfigEtag=%zz",
-            passes: 1,
-            want: 1,
-        },
-    ];
-    for row in rows {
-        let relay = Box::pin(Sync::start(true)).await;
-        relay.write(22);
-        let (status, value) = relay.bulk(row.query).await;
-        assert_eq!(status, 200, "{}", row.name);
-        assert_eq!(value, Some(row.want), "{}", row.name);
-        relay.passes(row.passes).await;
-        assert_eq!(relay.schedule.waits(), row.passes, "{}: passes", row.name);
-        relay.finish().await;
-    }
+    assert_eq!(relay.bulk(query).await, (200, Some(want)));
+    relay.passes(passes).await;
+    assert_eq!(relay.schedule.waits(), passes, "passes");
+    relay.finish().await;
 }
 
 /// The tag decides when it is sent, whatever the date says: the tag the flag set serves is not behind.
@@ -312,17 +267,6 @@ async fn the_tag_of_the_served_configuration_is_not_behind() {
         .bulk("?flagConfigEtag=made-up&flagConfigLastModified=5")
         .await;
     assert_eq!((status, value), (200, Some(22)), "the tag wins over a date");
-    relay.finish().await;
-}
-
-/// The source did not change: one pass looks, and the answer is the same config, 200.
-#[tokio::test]
-async fn a_client_ahead_of_an_unchanged_source_gets_the_same_config() {
-    let relay = Box::pin(Sync::start(true)).await;
-    let (status, value) = relay.bulk("?flagConfigEtag=made-up").await;
-    assert_eq!((status, value), (200, Some(1)));
-    relay.passes(2).await;
-    assert_eq!(relay.schedule.waits(), 2, "one look");
     relay.finish().await;
 }
 
@@ -431,59 +375,69 @@ async fn the_single_evaluation_ignores_the_parameters() {
 /// The date of a flag set is the newest modification time the store reports among its files (semaphore
 /// `stage.dateOf`, whole seconds), not the time this relay saw them: two relays over the same files, one started later,
 /// count the same requests as behind, and a date inside the same second is not behind.
+#[rstest]
+#[case::the_second_of_the_newest_file("?flagConfigLastModified=1700000000", false)]
+#[case::the_next_second("?flagConfigLastModified=1700000001", true)]
+#[case::inside_the_same_second("?flagConfigLastModified=1700000000.6", false)]
+#[case::the_same_second_in_rfc_3339("?flagConfigLastModified=2023-11-14T22:13:20Z", false)]
+#[case::the_next_second_in_rfc_3339("?flagConfigLastModified=2023-11-14T22:13:21Z", true)]
+#[case::the_date_of_the_older_file("?flagConfigLastModified=1600000001", false)]
 #[tokio::test]
-async fn the_date_is_the_modification_time_of_the_files() {
+async fn a_requested_date_is_held_against_the_modification_time_of_the_files(
+    #[case] query: &str,
+    #[case] behind: bool,
+    #[values(false, true)] later_start: bool,
+) {
     // the newest file 1700000000.6 s, the other older
     let newest = std::time::UNIX_EPOCH + Duration::from_millis(1_700_000_000_600);
     let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-    // (query, behind)
-    let rows = [
-        ("?flagConfigLastModified=1700000000", false),
-        ("?flagConfigLastModified=1700000001", true),
-        ("?flagConfigLastModified=1700000000.6", false),
-        ("?flagConfigLastModified=2023-11-14T22:13:20Z", false),
-        ("?flagConfigLastModified=2023-11-14T22:13:21Z", true),
-        ("?flagConfigLastModified=1600000001", false),
-    ];
-    for later_start in [false, true] {
-        let relay = Box::pin(Sync::start(true)).await;
-        for (name, when) in [("f.yaml", newest), ("flagsets/s.yaml", older)] {
-            std::fs::File::options()
-                .write(true)
-                .open(relay.dir.path().join(name))
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
-        }
-        // one pass that reads the files again, asked by a client that is far ahead
-        assert_eq!(
-            relay.bulk("?flagConfigLastModified=99999999999").await.0,
-            200
-        );
-        relay.passes(2).await;
-        let mut looked = relay.schedule.waits();
-        for (query, behind) in rows {
-            if later_start {
-                relay.clock.advance(SECOND * 3600);
-            }
-            relay.clock.advance(SECOND * 2);
-            assert_eq!(relay.bulk(query).await.0, 200, "{query}");
-            if behind {
-                relay.passes(looked.saturating_add(1)).await;
-            }
-            let now = relay.schedule.waits();
-            assert_eq!(now > looked, behind, "{query}");
-            looked = now;
-        }
-        relay.finish().await;
+    let relay = Box::pin(Sync::start(true)).await;
+    for (name, when) in [("f.yaml", newest), ("flagsets/s.yaml", older)] {
+        set_modified(&relay.dir.path().join(name), when);
     }
+    // one pass that reads the files again, asked by a client that is far ahead
+    assert_eq!(
+        relay.bulk("?flagConfigLastModified=99999999999").await.0,
+        200
+    );
+    relay.passes(2).await;
+    let looked = relay.schedule.waits();
+    if later_start {
+        relay.clock.advance(SECOND * 3600);
+    }
+    relay.clock.advance(SECOND * 2);
+    assert_eq!(relay.bulk(query).await.0, 200);
+    if behind {
+        relay.passes(looked.saturating_add(1)).await;
+    }
+    assert_eq!(relay.schedule.waits() > looked, behind);
+    relay.finish().await;
 }
 
+fn set_modified(path: &std::path::Path, when: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+const FIRST_KEY: &str = "b2xkLWtleQ==";
+const SECOND_KEY: &str = "bmV3LWtleQ==";
+
 /// Two flag sets of one pass with files of different dates each keep their own, on `/info` and for the config sync.
+#[rstest]
+#[case::the_date_of_the_first_set(FIRST_KEY, "1700000000", false)]
+#[case::after_the_date_of_the_first_set(FIRST_KEY, "1700000001", true)]
+#[case::the_date_of_the_second_set(SECOND_KEY, "1600000000", false)]
+#[case::after_the_date_of_the_second_set(SECOND_KEY, "1600000001", true)]
 #[tokio::test]
-async fn flag_sets_of_one_pass_keep_their_own_dates() {
-    const FIRST_KEY: &str = "b2xkLWtleQ==";
-    const SECOND_KEY: &str = "bmV3LWtleQ==";
+async fn flag_sets_of_one_pass_keep_their_own_dates(
+    #[case] key: &str,
+    #[case] named: &str,
+    #[case] want: bool,
+) {
     let set = |name: &str, key: &str| {
         format!(
             "name: {name}\napiKeys: [{}]\nflags:\n  - key: {name}.yaml\n",
@@ -504,12 +458,8 @@ async fn flag_sets_of_one_pass_keep_their_own_dates() {
         } else {
             1_600_000_000
         };
-        std::fs::File::options()
-            .write(true)
-            .open(relay.dir.path().join(path))
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
-            .unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        set_modified(&relay.dir.path().join(path), when);
     }
     relay.loader.pass().await;
     let request = http::Request::get("/info")
@@ -527,20 +477,7 @@ async fn flag_sets_of_one_pass_keep_their_own_dates() {
         "/info"
     );
     let snapshot = relay.registry.load();
-    // (key, date the request names, behind)
-    let rows = [
-        (FIRST_KEY, "1700000000", false),
-        (FIRST_KEY, "1700000001", true),
-        (SECOND_KEY, "1600000000", false),
-        (SECOND_KEY, "1600000001", true),
-    ];
-    for (key, named, want) in rows {
-        let found = snapshot.resolve(&crate::decode(key));
-        let target = Target::from_query(&format!("flagConfigLastModified={named}")).unwrap();
-        assert_eq!(
-            behind(&snapshot, found.as_ref(), &target),
-            want,
-            "{key} {named}"
-        );
-    }
+    let found = snapshot.resolve(&crate::decode(key));
+    let target = Target::from_query(&format!("flagConfigLastModified={named}")).unwrap();
+    assert_eq!(behind(&snapshot, found.as_ref(), &target), want);
 }
