@@ -496,9 +496,10 @@ async fn a_check_has_its_whole_bound_from_the_first_use() {
     assert_eq!(
         (
             timer.delays().last(),
-            log.lines_with("connection check passed")
+            log.lines_with("connection check passed"),
+            log.lines_with("duration=0ms")
         ),
-        (Some(&CHECK_BOUND), 1),
+        (Some(&CHECK_BOUND), 1, 1),
         "{}",
         log.text()
     );

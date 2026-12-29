@@ -1300,7 +1300,6 @@ pub async fn run_check(
         () = waiter.wait(bound) => false,
         _ = stop.changed() => return,
     };
-    let mut began = began;
     if !used {
         // the count of the start does not wait for a use that may never come
         let later = if used_elsewhere {
@@ -1335,9 +1334,9 @@ pub async fn run_check(
             () = later => {}
             _ = stop.changed() => return,
         }
-        began = tokio::time::Instant::now();
     }
-    // its whole bound from here: the time nothing used the connection is not the store's
+    // its whole bound and its duration from here: the time nothing used the connection is not the store's
+    let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
         _ = stop.changed() => return,
