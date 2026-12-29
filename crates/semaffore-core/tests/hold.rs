@@ -356,3 +356,18 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
     task.await.expect("the holder ends");
     assert_eq!(log.lines_with("held segment sets could not be read"), 2);
 }
+
+/// A read of a held set that does not end is given up after the minute of the whole refresh (semaphore
+/// `DefaultPullTimeout`), as a failed read. The clock is paused: it jumps to the bound.
+#[tokio::test(start_paused = true)]
+async fn a_read_of_a_held_set_that_never_ends_fails_at_the_refresh_bound() {
+    let store = store_of(&["alice"]);
+    let (segments, _clock) = segments_on(DEFAULT, &store);
+    store.hang();
+    let started = tokio::time::Instant::now();
+    let read = tokio::time::timeout(Duration::from_secs(600), refresh_held(&segments, None));
+    assert_eq!(
+        (read.await, started.elapsed(), ask(&segments, "alice").await),
+        (Ok(1), Duration::from_secs(60), Member)
+    );
+}

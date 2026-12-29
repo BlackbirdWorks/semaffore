@@ -392,3 +392,36 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed(
         want_failed
     );
 }
+
+/// A snapshot read that does not end is given up after the minute of the whole refresh (semaphore
+/// `DefaultPullTimeout`): the read fails and the last complete set stays. The clock is paused: it jumps to the bound.
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_read_that_never_ends_fails_at_the_refresh_bound() {
+    let store = populated();
+    let (mut segments, _) = rig(&store);
+    segments.add_snapshot(
+        "snap",
+        SnapshotSpec {
+            connection: "v".to_owned(),
+            key: "semaphore:segment:{s}".to_owned(),
+            missing: MissingKey::NotMember,
+            on_error: SegmentOnError::Unknown,
+            normalize: Normalize::None,
+            version: SnapshotVersion::Key("ver".to_owned()),
+            meta_key: None,
+            interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
+        },
+    );
+    store.put_version("ver", "1");
+    assert_eq!(segments.refresh().await, 0);
+    store.put_set("semaphore:segment:{s}", &["bob"]);
+    store.put_version("ver", "2");
+    store.hang();
+    let started = tokio::time::Instant::now();
+    let pass = watch_pass(&segments, "v", semaffore_core::Due::ALL, None);
+    let unread = tokio::time::timeout(Duration::from_secs(600), pass).await;
+    assert_eq!(
+        (unread, started.elapsed(), ask(&segments, "snap", "alice").await),
+        (Ok(1), Duration::from_secs(60), Member)
+    );
+}

@@ -8,6 +8,7 @@ use super::Segments;
 use super::SettingMismatch;
 use super::SnapshotSegment;
 use super::SnapshotVersion;
+use super::Store;
 use super::StoreError;
 use super::bump;
 use super::lock;
@@ -16,6 +17,7 @@ use semaffore_config::MissingKey;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 impl Segments {
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -224,7 +226,7 @@ impl Segments {
             return Err(StoreError::Unavailable);
         };
         let format = snap.format_changes.load(Ordering::Acquire);
-        let read = store.members(&snap.spec.key).await;
+        let read = members_within(store.as_ref(), &snap.spec.key).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
         match &read {
@@ -302,7 +304,7 @@ impl Segments {
         if size == 0 {
             return Ok(empty());
         }
-        let Some(mut set) = store.members(&seg.spec.key).await? else {
+        let Some(mut set) = members_within(store.as_ref(), &seg.spec.key).await? else {
             return Ok(empty());
         };
         set.retain(|id| id.len() <= self.max_id);
@@ -316,4 +318,17 @@ impl Segments {
             Self::tell_back(name);
         }
     }
+}
+
+/// The time one read of a whole set has, however many pages it takes and however often it starts again (semaphore
+/// `DefaultPullTimeout`): each page has its own bound, the number of pages has none that ends soon.
+const WHOLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn members_within(
+    store: &dyn Store,
+    key: &str,
+) -> Result<Option<HashSet<String>>, StoreError> {
+    tokio::time::timeout(WHOLE_READ_TIMEOUT, store.members(key))
+        .await
+        .unwrap_or(Err(StoreError::Timeout))
 }
