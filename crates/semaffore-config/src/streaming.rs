@@ -209,27 +209,14 @@ impl<T> Stream<T> {
     }
 }
 
-/// What is told in place of a value of a stream that is no object, by the value.
-struct Hints {
-    on: &'static str,
-    off: &'static str,
-    other: &'static str,
-}
-
-const SSE_HINTS: Hints = Hints {
-    on: "the boolean form is removed: write server.streams.sse.enabled: true",
-    off: "the boolean form is removed: write server.streams.sse.enabled: false, or remove the key",
-    other: "expected a mapping such as {enabled: true}",
-};
-
-const WEBSOCKET_HINTS: Hints = Hints {
-    on: "the boolean form is removed: write server.streams.websocket.enabled: true",
-    off: "the boolean form is removed: write server.streams.websocket.enabled: false, or remove the key",
-    other: "expected a mapping such as {enabled: true}",
-};
+/// What is told of a value of each stream that is no object (semaphore `failNotMapping`).
+const SSE_HINT: &str = "expected a mapping, the true or false form is removed: write sse: {enabled: true} or \
+                        {enabled: false}";
+const WEBSOCKET_HINT: &str = "expected a mapping, the true or false form is removed: write websocket: {enabled: \
+                              true} or {enabled: false}";
 
 struct StreamVisitor<T> {
-    hints: Hints,
+    hint: &'static str,
     object: PhantomData<T>,
 }
 
@@ -237,19 +224,15 @@ impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for StreamVisitor<T> {
     type Value = Stream<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.hints.other)
+        f.write_str(self.hint)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         T::deserialize(MapAccessDeserializer::new(map)).map(Stream::Object)
     }
 
-    fn visit_bool<E>(self, on: bool) -> Result<Self::Value, E> {
-        Ok(Stream::Refused(if on {
-            self.hints.on
-        } else {
-            self.hints.off
-        }))
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(Stream::Refused(self.hint))
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
@@ -257,42 +240,42 @@ impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for StreamVisitor<T> {
     }
 
     fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 
     // how the reader gives an unquoted date
     fn visit_newtype_struct<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 
     fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 
     fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 
     fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(Stream::Refused(self.hints.other))
+        Ok(Stream::Refused(self.hint))
     }
 }
 
 fn sse<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Stream<Sse>, D::Error> {
     deserializer.deserialize_any(StreamVisitor {
-        hints: SSE_HINTS,
+        hint: SSE_HINT,
         object: PhantomData,
     })
 }
 
 fn websocket<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Stream<WebSocket>, D::Error> {
     deserializer.deserialize_any(StreamVisitor {
-        hints: WEBSOCKET_HINTS,
+        hint: WEBSOCKET_HINT,
         object: PhantomData,
     })
 }
