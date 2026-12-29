@@ -899,13 +899,17 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             "invalid value: expected at least 0",
         ));
     }
+    // semaphore `BreakerSettings.Problems` words this one unlike its counts
+    let failures = tuning.and_then(|d| d.breaker).and_then(|b| b.failures);
+    if failures.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+        errs.push(invalid(
+            "segments.resolver.default.breaker.failures",
+            "invalid value: must be at least 1",
+        ));
+    }
     let counts = [
         ("maxOverdue", resolver.max_overdue),
         ("maxIdBytes", resolver.max_id_bytes),
-        (
-            "default.breaker.failures",
-            tuning.and_then(|d| d.breaker).and_then(|b| b.failures),
-        ),
     ];
     for (key, value) in counts {
         if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
