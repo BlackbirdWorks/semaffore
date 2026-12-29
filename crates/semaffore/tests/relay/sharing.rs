@@ -84,7 +84,7 @@ async fn loader_pass_keeps_what_did_not_change(
     }
     let (one_now, two_now) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
     let got = Kept {
-        parsed: rig.loader.stats().queries_parsed - parsed,
+        parsed: rig.loader.stats().queries_parsed.saturating_sub(parsed),
         snapshot: Arc::ptr_eq(&snapshot, &rig.registry.load()),
         one: [
             Arc::ptr_eq(&one.flags, &one_now.flags),
@@ -196,27 +196,27 @@ async fn a_flag_set_of_several_files_serves_each_key_from_the_last_that_defines_
 
 #[tokio::test]
 async fn a_flag_file_is_held_while_a_flag_set_names_it() {
-    struct Case {
+    struct Step {
         name: &'static str,
         one: &'static [&'static str],
         two: &'static [&'static str],
         parsed: usize,
     }
     // semaphore `flagdata/consumer.go`: one unit per file however many sets name it, pruned when none does
-    let cases = [
-        Case {
+    let steps = [
+        Step {
             name: "one of two sets leaves the file",
             one: &["a.yaml"],
             two: &["b.yaml"],
             parsed: 0,
         },
-        Case {
+        Step {
             name: "no set names the file",
             one: &["a.yaml"],
             two: &["a.yaml"],
             parsed: 0,
         },
-        Case {
+        Step {
             name: "the file is named again and read again",
             one: &["a.yaml", "b.yaml"],
             two: &["a.yaml"],
@@ -234,15 +234,15 @@ async fn a_flag_file_is_held_while_a_flag_set_names_it() {
     ];
     let mut rig = Rig::start(&files, "").await;
     assert_eq!(rig.loader.stats().queries_parsed, 2, "each file read once");
-    for case in cases {
+    for step in steps {
         let before = rig.loader.stats().queries_parsed;
-        for (set, key, names) in [("one", KEY_ONE, case.one), ("two", KEY_TWO, case.two)] {
+        for (set, key, names) in [("one", KEY_ONE, step.one), ("two", KEY_TWO, step.two)] {
             let path = rig.dir.path().join(format!("flagsets/{set}.yaml"));
             std::fs::write(path, set_of_files(key, names)).unwrap();
         }
         rig.loader.pass().await;
         let got = rig.loader.stats().queries_parsed - before;
-        assert_eq!(got, case.parsed, "{}", case.name);
+        assert_eq!(got, step.parsed, "{}", step.name);
     }
     rig.stop().await;
 }
@@ -331,50 +331,50 @@ fn write_again(rig: &Rig, name: &str, text: &str, seconds: u64) {
 async fn content_that_a_flag_file_already_holds_is_not_parsed_again() {
     // semaphore `flagruntime` `refCache`: one parse for a checksum while an object refers to it
     // (`TestBuilder_Build`, `TestFailedParsesAreReleasedWhateverTheFormat`)
-    struct Case {
+    struct Step {
         name: &'static str,
         write: (&'static str, String),
         /// The parses the pass after the write makes and the parse results held after it.
         want: (usize, usize),
     }
     let broken = "f: [unterminated".to_owned();
-    let cases = [
-        Case {
+    let steps = [
+        Step {
             name: "the same bytes written again",
             write: ("a.yaml", flag_file("1")),
             want: (0, 1),
         },
-        Case {
+        Step {
             name: "another object takes new content",
             write: ("b.yaml", flag_file("2")),
             want: (1, 2),
         },
-        Case {
+        Step {
             name: "an object takes the content another one holds",
             write: ("b.yaml", flag_file("1")),
             want: (0, 1),
         },
-        Case {
+        Step {
             name: "content that cannot be read",
             write: ("a.yaml", broken.clone()),
             want: (1, 2),
         },
-        Case {
+        Step {
             name: "the broken bytes written again",
             write: ("a.yaml", broken.clone()),
             want: (0, 2),
         },
-        Case {
+        Step {
             name: "the broken bytes in another object",
             write: ("b.yaml", broken.clone()),
             want: (0, 2),
         },
-        Case {
+        Step {
             name: "one of the broken objects is fixed",
             write: ("a.yaml", flag_file("1")),
             want: (0, 2),
         },
-        Case {
+        Step {
             name: "the last broken object is fixed, the broken parse is dropped",
             write: ("b.yaml", flag_file("1")),
             want: (0, 1),
@@ -394,13 +394,13 @@ async fn content_that_a_flag_file_already_holds_is_not_parsed_again() {
         &set_of(&rig, KEY_ONE).flags,
         &set_of(&rig, KEY_TWO).flags
     ));
-    for (seconds, case) in (1_000..).zip(cases) {
+    for (seconds, step) in (1_000..).zip(steps) {
         let before = rig.loader.stats().documents_parsed;
-        write_again(&rig, case.write.0, &case.write.1, seconds);
+        write_again(&rig, step.write.0, &step.write.1, seconds);
         rig.loader.pass().await;
         let stats = rig.loader.stats();
         let got = (stats.documents_parsed - before, stats.flag_parses_held);
-        assert_eq!(got, case.want, "{}", case.name);
+        assert_eq!(got, step.want, "{}", step.name);
     }
     rig.stop().await;
 }
@@ -428,7 +428,10 @@ async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
 #[rstest]
 #[case::nothing_changed(None, (0, 0))]
 #[case::a_flag_file_of_one_set_changed(Some(("one.yaml", Some(flag_file("11")))), (1, 1))]
-#[case::one_set_has_another_api_key(Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))), (1, 1))]
+#[case::one_set_has_another_api_key(
+    Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))),
+    (1, 1)
+)]
 #[case::a_set_left(Some(("flagsets/two.yaml", None)), (1, 0))]
 #[case::a_set_that_lost_its_key_to_another_one_changed(Some(("loser.yaml", Some(flag_file("33")))), (0, 0))]
 #[tokio::test]
@@ -463,13 +466,13 @@ async fn loader_pass_publishes_only_what_changed(
     }
     let after = rig.registry.publications();
     let got = (
-        after.snapshots - before.snapshots,
-        after.sets_rebuilt - before.sets_rebuilt,
+        after.snapshots.saturating_sub(before.snapshots),
+        after.sets_rebuilt.saturating_sub(before.sets_rebuilt),
     );
     assert_eq!(got, want);
     assert!(after.sets_reused > before.sets_reused);
     let counted = rig.status.report().tally.passes;
-    assert!(counted >= passes + 3, "/info counts");
+    assert!(counted >= passes.saturating_add(3), "/info counts");
 }
 
 /// A pass that publishes nothing still tells what it found beside the flags. `back` makes all well again (none: the
@@ -521,9 +524,9 @@ async fn loader_pass_tells_of_an_unusable_file_also_when_it_publishes_nothing(
     }
     rig.loader.pass().await;
 
-    let (broke, mended) = (start + published.0, published.1);
+    let (broke, mended) = (start.saturating_add(published.0), published.1);
     let degraded = (1, Readiness::Ready("degraded"), broke);
-    let well = (0, Readiness::Ready("serving"), broke + mended);
+    let well = (0, Readiness::Ready("serving"), broke.saturating_add(mended));
     assert_eq!([found, stays, seen(&rig)], [degraded, degraded, well]);
     assert!(passes.has_changed().unwrap());
 }

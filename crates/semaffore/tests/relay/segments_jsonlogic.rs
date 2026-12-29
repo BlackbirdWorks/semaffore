@@ -183,7 +183,7 @@ async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments(
     let asked = async |rig: &Rig, flag: &str| {
         let before = store.calls();
         single(rig, flag, context.clone()).await;
-        store.calls() - before
+        store.calls().saturating_sub(before)
     };
     for flag in ["beta-only", "gamma-only"] {
         assert_eq!(asked(&rig, flag).await, 1, "{flag} opens");

@@ -20,14 +20,102 @@ const ORIGIN: (&str, &str) = ("origin", "https://example.com");
 
 const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
 
-async fn holds_the_policy(
-    method: Method,
-    path: &str,
-    headers: Headers,
-    status: u16,
-    want: Headers,
-    absent: &[&str],
+/// The preflights and simple requests of the policy, and `Vary` on the answers outside the probes. `want`: the headers
+/// the answer holds; `absent`: those it lacks.
+#[rstest]
+#[case::preflight_allowed((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
+                ORIGIN,
+                ("access-control-request-method", "POST"),
+                (
+                    "access-control-request-headers",
+                    "content-type,authorization",
+                ),
+            ], 204, &[
+                ("access-control-allow-origin", "*"),
+                (
+                    "access-control-allow-methods",
+                    "GET, HEAD, PUT, PATCH, POST, DELETE",
+                ),
+                ("access-control-allow-headers", "content-type,authorization"),
+                (
+                    "vary",
+                    "Authorization, X-API-Key, Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+                ),
+                ("x-content-type-options", "nosniff"),
+            ], &["access-control-max-age", "access-control-allow-credentials"])]
+#[case::preflight_without_request_headers_unknown_path(
+    (Method::OPTIONS, "/nope"),
+    &[ORIGIN, ("access-control-request-method", "GET")],
+    204,
+    &[("access-control-allow-origin", "*")],
+    &["access-control-allow-headers"]
+)]
+#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 403, &[], &[
+                "access-control-allow-origin",
+                "access-control-allow-methods",
+            ])]
+#[case::preflight_header_name_is_not_a_token((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
+                ORIGIN,
+                ("access-control-request-method", "POST"),
+                ("access-control-request-headers", "bad header"),
+            ], 403, &[], &["access-control-allow-origin"])]
+#[case::options_without_origin_is_no_preflight(
+    (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
+    &[],
+    404,
+    &[],
+    &["access-control-allow-origin"]
+)]
+#[case::simple_request_with_origin((Method::GET, "/nope"), &[ORIGIN], 404, &[
+                ("access-control-allow-origin", "*"),
+                ("access-control-expose-headers", "ETag, Retry-After"),
+                ("vary", "Authorization, X-API-Key, Origin"),
+            ], &["access-control-allow-credentials"])]
+#[case::health_with_origin(
+    (Method::GET, "/health"),
+    &[ORIGIN],
+    200,
+    &[("access-control-allow-origin", "*"), ("vary", "Origin")],
+    &[]
+)]
+#[case::no_origin_no_grant((Method::GET, "/health"), &[], 200, &[], &[
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ])]
+#[case::ofrep_a_401_without_an_origin(
+    (Method::POST, "/ofrep/v1/evaluate/flags"),
+    &[],
+    401,
+    &[("vary", FULL_VARY)],
+    &["access-control-allow-origin"]
+)]
+#[case::a_404_without_an_origin(
+    (Method::GET, "/nope"),
+    &[],
+    404,
+    &[("vary", FULL_VARY)],
+    &["access-control-allow-origin"]
+)]
+#[case::empty_origin_is_no_origin((Method::GET, "/nope"), &[("origin", "")], 404, &[("vary", FULL_VARY)], &[
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ])]
+#[case::empty_request_method_is_a_plain_options_with_the_grant(
+    (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
+    &[ORIGIN, ("access-control-request-method", "")],
+    404,
+    &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
+    &["access-control-allow-methods"]
+)]
+#[tokio::test]
+async fn browser_policy(
+    #[case] request: (Method, &str),
+    #[case] headers: Headers,
+    #[case] status: u16,
+    #[case] want: Headers,
+    #[case] absent: &[&str],
 ) {
+    let (method, path) = request;
     let rig = Box::pin(standard()).await;
     let mut request = rig.client.request(method, rig.url(path));
     for (name, value) in headers {
@@ -48,68 +136,6 @@ async fn holds_the_policy(
         assert!(response.headers().get(*name).is_none(), "{name}");
     }
     rig.stop().await;
-}
-
-/// The preflights and simple requests of the policy, and `Vary` on the answers outside the probes.
-#[rstest]
-#[case::preflight_allowed(Method::OPTIONS, "/ofrep/v1/evaluate/flags", &[
-                ORIGIN,
-                ("access-control-request-method", "POST"),
-                (
-                    "access-control-request-headers",
-                    "content-type,authorization",
-                ),
-            ], 204, &[
-                ("access-control-allow-origin", "*"),
-                (
-                    "access-control-allow-methods",
-                    "GET, HEAD, PUT, PATCH, POST, DELETE",
-                ),
-                ("access-control-allow-headers", "content-type,authorization"),
-                (
-                    "vary",
-                    "Authorization, X-API-Key, Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
-                ),
-                ("x-content-type-options", "nosniff"),
-            ], &["access-control-max-age", "access-control-allow-credentials"])]
-#[case::preflight_without_request_headers_unknown_path(Method::OPTIONS, "/nope", &[ORIGIN, ("access-control-request-method", "GET")], 204, &[("access-control-allow-origin", "*")], &["access-control-allow-headers"])]
-#[case::preflight_method_not_in_the_list(Method::OPTIONS, "/ofrep/v1/evaluate/flags", &[ORIGIN, ("access-control-request-method", "TRACE")], 403, &[], &[
-                "access-control-allow-origin",
-                "access-control-allow-methods",
-            ])]
-#[case::preflight_header_name_is_not_a_token(Method::OPTIONS, "/ofrep/v1/evaluate/flags", &[
-                ORIGIN,
-                ("access-control-request-method", "POST"),
-                ("access-control-request-headers", "bad header"),
-            ], 403, &[], &["access-control-allow-origin"])]
-#[case::options_without_origin_is_no_preflight(Method::OPTIONS, "/ofrep/v1/evaluate/flags", &[], 404, &[], &["access-control-allow-origin"])]
-#[case::simple_request_with_origin(Method::GET, "/nope", &[ORIGIN], 404, &[
-                ("access-control-allow-origin", "*"),
-                ("access-control-expose-headers", "ETag, Retry-After"),
-                ("vary", "Authorization, X-API-Key, Origin"),
-            ], &["access-control-allow-credentials"])]
-#[case::health_with_origin(Method::GET, "/health", &[ORIGIN], 200, &[("access-control-allow-origin", "*"), ("vary", "Origin")], &[])]
-#[case::no_origin_no_grant(Method::GET, "/health", &[], 200, &[], &[
-                "access-control-allow-origin",
-                "access-control-expose-headers",
-            ])]
-#[case::ofrep_a_401_without_an_origin(Method::POST, "/ofrep/v1/evaluate/flags", &[], 401, &[("vary", FULL_VARY)], &["access-control-allow-origin"])]
-#[case::a_404_without_an_origin(Method::GET, "/nope", &[], 404, &[("vary", FULL_VARY)], &["access-control-allow-origin"])]
-#[case::empty_origin_is_no_origin(Method::GET, "/nope", &[("origin", "")], 404, &[("vary", FULL_VARY)], &[
-                "access-control-allow-origin",
-                "access-control-expose-headers",
-            ])]
-#[case::empty_request_method_is_a_plain_options_with_the_grant(Method::OPTIONS, "/ofrep/v1/evaluate/flags", &[ORIGIN, ("access-control-request-method", "")], 404, &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)], &["access-control-allow-methods"])]
-#[tokio::test]
-async fn browser_policy(
-    #[case] method: Method,
-    #[case] path: &str,
-    #[case] headers: Headers,
-    #[case] status: u16,
-    #[case] want: Headers,
-    #[case] absent: &[&str],
-) {
-    holds_the_policy(method, path, headers, status, want, absent).await;
 }
 
 /// `Vary: Origin` is on every answer the policy covers, with no `Origin`, an empty one or two of them (a cache must not

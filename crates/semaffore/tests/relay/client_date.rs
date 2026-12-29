@@ -65,16 +65,15 @@ async fn post(rig: &Rig, path: &str, body: &str) -> serde_json::Value {
 /// that ended, at the end of the one still to open, and 1000 hours after the clock of the relay). The rows with the
 /// setting on show that the dates of these requests do move the clock.
 #[rstest]
-#[case::a_scheduled_step("step-flag", "old", ["old", "new", "new"])]
-#[case::a_progressive_rollout("ramp-flag", "old", ["old", "new", "new"])]
-#[case::a_window_still_to_open("window-flag", DISABLED, [DISABLED, "on", DISABLED])]
-#[case::a_window_that_ended("ended-flag", DISABLED, ["on", DISABLED, DISABLED])]
-#[case::a_static_flag("static-flag", "a", ["a", "a", "a"])]
+#[case::a_scheduled_step("step-flag", ("old", ["old", "new", "new"]))]
+#[case::a_progressive_rollout("ramp-flag", ("old", ["old", "new", "new"]))]
+#[case::a_window_still_to_open("window-flag", (DISABLED, [DISABLED, "on", DISABLED]))]
+#[case::a_window_that_ended("ended-flag", (DISABLED, ["on", DISABLED, DISABLED]))]
+#[case::a_static_flag("static-flag", ("a", ["a", "a", "a"]))]
 #[tokio::test]
 async fn the_date_of_the_client_is_ignored_when_the_setting_is_off(
     #[case] flag: &str,
-    #[case] at_clock: &str,
-    #[case] at_client: [&str; 3],
+    #[case] outcomes: (&str, [&str; 3]),
     #[values(false, true)] allowed: bool,
     #[values("semaphore", "gofeatureflag")] name: &str,
     #[values(
@@ -91,6 +90,7 @@ async fn the_date_of_the_client_is_ignored_when_the_setting_is_off(
     let extra = format!("  allowContextDateTime: {allowed}\n");
     let rig = Box::pin(Rig::start(&files, &extra)).await;
     let (index, date) = date;
+    let (at_clock, at_client) = outcomes;
     let body =
         format!(r#"{{"context":{{"targetingKey":"u","{name}":{{"currentDateTime":"{date}"}}}}}}"#);
     let want = if allowed { at_client[index] } else { at_clock };

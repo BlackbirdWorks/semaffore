@@ -100,72 +100,188 @@ fn long_body() -> String {
 /// Authentication, evaluation errors, unknown routes, body limits and public flag sets. `want` is the part of the body
 /// that is held. A public answer of semaphore is private too: its authentication is always on.
 #[rstest]
-#[case::ok(Relay::Tenant, ONE, with_key(decode(TENANT)), CTX.to_owned(), 200, r#"{"key":"bool-flag","variant":"disabled","reason":"TARGETING_MATCH"}"#)]
-#[case::flag_not_found(Relay::Tenant, "/ofrep/v1/evaluate/flags/none", with_key(decode(TENANT)), CTX.to_owned(), 404, r#"{"errorCode":"FLAG_NOT_FOUND","key":"none"}"#)]
-#[case::no_key(Relay::Tenant, ONE, no_key(), CTX.to_owned(), 401, r#"{"message":"missing value in request header"}"#)]
-#[case::unknown_key(Relay::Tenant, ONE, with_key(decode(UNKNOWN)), CTX.to_owned(), 401, UNAUTHORIZED)]
-#[case::admin_key_is_no_client_key(Relay::Tenant, ONE, with_key(decode(ADMIN)), CTX.to_owned(), 401, UNAUTHORIZED)]
-#[case::basic_scheme(Relay::Tenant, ONE, basic(), CTX.to_owned(), 401, r#"{"message":"invalid value in request header"}"#)]
-#[case::bulk_unknown_key(Relay::Tenant, ALL, with_key(decode(UNKNOWN)), CTX.to_owned(), 401, UNAUTHORIZED)]
-#[case::missing_context(Relay::Tenant, ONE, with_key(decode(TENANT)), r#"{}"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#)]
-#[case::null_context(Relay::Tenant, ALL, with_key(decode(TENANT)), r#"{"context":null}"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT"}"#)]
-#[case::parse_error(Relay::Tenant, ONE, with_key(decode(TENANT)), r#"{"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request"}"#)]
-#[case::context_is_not_an_object(Relay::Tenant, ONE, with_key(decode(TENANT)), r#"{"context":5}"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT"}"#)]
-#[case::not_json_content_type(Relay::Tenant, ONE, typed("text/plain"), CTX.to_owned(), 400, NOT_JSON)]
-#[case::null_body_single(Relay::Tenant, ONE, with_key(decode(TENANT)), r#"null"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request.","reason":"ERROR","key":"bool-flag"}"#)]
-#[case::null_body_bulk(Relay::Tenant, ALL, with_key(decode(TENANT)), r#"null"#.to_owned(), 400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request."}"#)]
-#[case::json_api_media_type(Relay::Tenant, ONE, typed("application/vnd.api+json"), CTX.to_owned(), 400, NOT_JSON)]
-#[case::mixed_case_media_type(Relay::Tenant, ONE, typed("Application/JSON"), CTX.to_owned(), 400, NOT_JSON)]
-#[case::media_type_with_a_charset_and_blanks(Relay::Tenant, ONE, typed(" application/json ; charset=utf-8"), CTX.to_owned(), 200, r#"{"key":"bool-flag","reason":"TARGETING_MATCH"}"#)]
-#[case::missing_targeting_key(Relay::Tenant, "/ofrep/v1/evaluate/flags/bucket-flag", with_key(decode(TENANT)), r#"{"context":{}}"#.to_owned(), 400, r#"{"errorCode":"TARGETING_KEY_MISSING","reason":"ERROR","key":"bucket-flag"}"#)]
-#[case::unknown_route(Relay::Tenant, "/nothing", with_key(decode(TENANT)), CTX.to_owned(), 404, r#"{"message":"Not Found"}"#)]
+#[case::ok(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(TENANT)),
+    CTX.to_owned(),
+    (200, r#"{"key":"bool-flag","variant":"disabled","reason":"TARGETING_MATCH"}"#)
+)]
+#[case::flag_not_found(
+    Relay::Tenant,
+    "/ofrep/v1/evaluate/flags/none",
+    with_key(decode(TENANT)),
+    CTX.to_owned(),
+    (404, r#"{"errorCode":"FLAG_NOT_FOUND","key":"none"}"#)
+)]
+#[case::no_key(
+    Relay::Tenant,
+    ONE,
+    no_key(),
+    CTX.to_owned(),
+    (401, r#"{"message":"missing value in request header"}"#)
+)]
+#[case::unknown_key(Relay::Tenant, ONE, with_key(decode(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
+#[case::admin_key_is_no_client_key(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(ADMIN)),
+    CTX.to_owned(),
+    (401, UNAUTHORIZED)
+)]
+#[case::basic_scheme(
+    Relay::Tenant,
+    ONE,
+    basic(),
+    CTX.to_owned(),
+    (401, r#"{"message":"invalid value in request header"}"#)
+)]
+#[case::bulk_unknown_key(Relay::Tenant, ALL, with_key(decode(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
+#[case::missing_context(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(TENANT)),
+    r"{}".to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#)
+)]
+#[case::null_context(
+    Relay::Tenant,
+    ALL,
+    with_key(decode(TENANT)),
+    r#"{"context":null}"#.to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT"}"#)
+)]
+#[case::parse_error(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(TENANT)),
+    r"{".to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request"}"#)
+)]
+#[case::context_is_not_an_object(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(TENANT)),
+    r#"{"context":5}"#.to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT"}"#)
+)]
+#[case::not_json_content_type(Relay::Tenant, ONE, typed("text/plain"), CTX.to_owned(), (400, NOT_JSON))]
+#[case::null_body_single(
+    Relay::Tenant,
+    ONE,
+    with_key(decode(TENANT)),
+    r"null".to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request.","reason":"ERROR","key":"bool-flag"}"#)
+)]
+#[case::null_body_bulk(
+    Relay::Tenant,
+    ALL,
+    with_key(decode(TENANT)),
+    r"null".to_owned(),
+    (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request."}"#)
+)]
+#[case::json_api_media_type(
+    Relay::Tenant,
+    ONE,
+    typed("application/vnd.api+json"),
+    CTX.to_owned(),
+    (400, NOT_JSON)
+)]
+#[case::mixed_case_media_type(Relay::Tenant, ONE, typed("Application/JSON"), CTX.to_owned(), (400, NOT_JSON))]
+#[case::media_type_with_a_charset_and_blanks(
+    Relay::Tenant,
+    ONE,
+    typed(" application/json ; charset=utf-8"),
+    CTX.to_owned(),
+    (200, r#"{"key":"bool-flag","reason":"TARGETING_MATCH"}"#)
+)]
+#[case::missing_targeting_key(
+    Relay::Tenant,
+    "/ofrep/v1/evaluate/flags/bucket-flag",
+    with_key(decode(TENANT)),
+    r#"{"context":{}}"#.to_owned(),
+    (400, r#"{"errorCode":"TARGETING_KEY_MISSING","reason":"ERROR","key":"bucket-flag"}"#)
+)]
+#[case::unknown_route(
+    Relay::Tenant,
+    "/nothing",
+    with_key(decode(TENANT)),
+    CTX.to_owned(),
+    (404, r#"{"message":"Not Found"}"#)
+)]
 #[case::body_over_the_limit_single(
     Relay::SmallBody,
     ONE,
     with_key(decode(TENANT)),
     long_body(),
-    400,
-    TOO_LARGE
+    (400, TOO_LARGE)
 )]
 #[case::body_over_the_limit_bulk(
     Relay::SmallBody,
     ALL,
     with_key(decode(TENANT)),
     long_body(),
-    400,
-    r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#
+    (400, r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#)
 )]
 #[case::body_at_the_limit(
     Relay::SmallBody,
     ONE,
     with_key(decode(TENANT)),
     body_of(64),
-    200,
-    r#"{"key":"bool-flag"}"#
+    (200, r#"{"key":"bool-flag"}"#)
 )]
 #[case::body_one_over_the_limit(
     Relay::SmallBody,
     ONE,
     with_key(decode(TENANT)),
     body_of(65),
-    400,
-    TOO_LARGE
+    (400, TOO_LARGE)
 )]
-#[case::public_relay_no_key(Relay::Public, STRING, no_key(), CTX.to_owned(), 200, r#"{"value":"alpha"}"#)]
-#[case::public_relay_key_sent(Relay::Public, STRING, with_key("anything".to_owned()), CTX.to_owned(), 401, UNAUTHORIZED)]
-#[case::mixed_relay_public_without_key(Relay::Mixed, ONLY_PUBLIC, no_key(), CTX.to_owned(), 200, r#"{"value":1}"#)]
-#[case::mixed_relay_keyed_flag_is_not_public(Relay::Mixed, ONE, no_key(), CTX.to_owned(), 404, r#"{"errorCode":"FLAG_NOT_FOUND"}"#)]
-#[case::mixed_relay_tenant_key(Relay::Mixed, ONE, with_key(decode(TENANT)), CTX.to_owned(), 200, r#"{"key":"bool-flag"}"#)]
-#[case::mixed_relay_unknown_key(Relay::Mixed, ONLY_PUBLIC, with_key(decode(UNKNOWN)), CTX.to_owned(), 401, UNAUTHORIZED)]
+#[case::public_relay_no_key(Relay::Public, STRING, no_key(), CTX.to_owned(), (200, r#"{"value":"alpha"}"#))]
+#[case::public_relay_key_sent(
+    Relay::Public,
+    STRING,
+    with_key("anything".to_owned()),
+    CTX.to_owned(),
+    (401, UNAUTHORIZED)
+)]
+#[case::mixed_relay_public_without_key(
+    Relay::Mixed,
+    ONLY_PUBLIC,
+    no_key(),
+    CTX.to_owned(),
+    (200, r#"{"value":1}"#)
+)]
+#[case::mixed_relay_keyed_flag_is_not_public(
+    Relay::Mixed,
+    ONE,
+    no_key(),
+    CTX.to_owned(),
+    (404, r#"{"errorCode":"FLAG_NOT_FOUND"}"#)
+)]
+#[case::mixed_relay_tenant_key(
+    Relay::Mixed,
+    ONE,
+    with_key(decode(TENANT)),
+    CTX.to_owned(),
+    (200, r#"{"key":"bool-flag"}"#)
+)]
+#[case::mixed_relay_unknown_key(
+    Relay::Mixed,
+    ONLY_PUBLIC,
+    with_key(decode(UNKNOWN)),
+    CTX.to_owned(),
+    (401, UNAUTHORIZED)
+)]
 #[tokio::test]
 async fn ofrep_evaluate(
     #[case] relay: Relay,
     #[case] path: &str,
     #[case] headers: Headers,
     #[case] body: String,
-    #[case] status: u16,
-    #[case] want: &str,
+    #[case] answer: (u16, &str),
 ) {
+    let (status, want) = answer;
     let rig = relay.start().await;
     let mut request = rig.client.post(rig.url(path)).body(body);
     for (name, value) in &headers {

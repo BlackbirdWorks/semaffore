@@ -348,7 +348,7 @@ async fn the_interval_holds_between_two_asks() {
     assert_eq!(second.await.unwrap(), (200, Some(333)));
     relay.passes(3).await;
     relay.write(4444);
-    relay.clock.advance(SECOND * 2);
+    relay.clock.advance(SECOND.saturating_mul(2));
     assert_eq!(relay.bulk("?flagConfigEtag=c").await, (200, Some(4444)));
     assert_eq!(relay.interval.waits(), 1, "no wait after a full interval");
     relay.passes(4).await;
@@ -389,8 +389,12 @@ async fn a_requested_date_is_held_against_the_modification_time_of_the_files(
     #[values(false, true)] later_start: bool,
 ) {
     // the newest file 1700000000.6 s, the other older
-    let newest = std::time::UNIX_EPOCH + Duration::from_millis(1_700_000_000_600);
-    let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let newest = std::time::UNIX_EPOCH
+        .checked_add(Duration::from_millis(1_700_000_000_600))
+        .unwrap();
+    let older = std::time::UNIX_EPOCH
+        .checked_add(Duration::from_secs(1_600_000_000))
+        .unwrap();
     let relay = Box::pin(Sync::start(true)).await;
     for (name, when) in [("f.yaml", newest), ("flagsets/s.yaml", older)] {
         set_modified(&relay.dir.path().join(name), when);
@@ -403,9 +407,9 @@ async fn a_requested_date_is_held_against_the_modification_time_of_the_files(
     relay.passes(2).await;
     let looked = relay.schedule.waits();
     if later_start {
-        relay.clock.advance(SECOND * 3600);
+        relay.clock.advance(SECOND.saturating_mul(3600));
     }
-    relay.clock.advance(SECOND * 2);
+    relay.clock.advance(SECOND.saturating_mul(2));
     assert_eq!(relay.bulk(query).await.0, 200);
     if behind {
         relay.passes(looked.saturating_add(1)).await;
@@ -458,7 +462,9 @@ async fn flag_sets_of_one_pass_keep_their_own_dates(
         } else {
             1_600_000_000
         };
-        let when = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        let when = std::time::UNIX_EPOCH
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap();
         set_modified(&relay.dir.path().join(path), when);
     }
     relay.loader.pass().await;

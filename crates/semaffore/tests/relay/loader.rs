@@ -3,6 +3,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::FailingSource;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,8 +102,16 @@ const MIB: usize = 1 << 20;
     10
 )]
 #[case::an_empty_flag_file(tenant_with(String::new()), None, 0)]
-#[case::an_empty_flag_set_file(vec![("flagsets/tenant.yaml", String::new()), ("flags-a.yaml", FLAGS_A.to_owned())], None, 0)]
-#[case::a_dot_set_file_under_the_set_prefix(vec![("flagsets/.tenant.yaml", tenant_set()), ("flags-a.yaml", FLAGS_A.to_owned())], None, 0)]
+#[case::an_empty_flag_set_file(
+    vec![("flagsets/tenant.yaml", String::new()), ("flags-a.yaml", FLAGS_A.to_owned())],
+    None,
+    0
+)]
+#[case::a_dot_set_file_under_the_set_prefix(
+    vec![("flagsets/.tenant.yaml", tenant_set()), ("flags-a.yaml", FLAGS_A.to_owned())],
+    None,
+    0
+)]
 #[case::a_dot_flag_file_under_a_flag_prefix(under_prefix("fl/.hidden.yaml"), None, 0)]
 #[case::a_visible_flag_file_under_a_flag_prefix(under_prefix("fl/shown.yaml"), None, 9)]
 #[case::a_flag_set_file_over_its_limit(padded(2 * MIB, 0), None, 0)]
@@ -166,7 +175,9 @@ type Write = (Option<(&'static str, &'static str)>, usize, Flags);
     (Some(("flags-a.yaml", ONLY)), 0, Flags::Keys(vec!["only".to_owned()])),
 ])]
 #[case::an_empty_flag_file_after_a_good_one(vec![(Some(("flags-a.yaml", "")), 0, Flags::Count(9))])]
-#[case::an_empty_flag_set_file_after_a_good_one(vec![(Some(("flagsets/tenant.yaml", "")), 0, Flags::Count(9))])]
+#[case::an_empty_flag_set_file_after_a_good_one(
+    vec![(Some(("flagsets/tenant.yaml", "")), 0, Flags::Count(9))]
+)]
 #[case::blank_lines_are_a_file_with_no_flags(vec![(Some(("flags-a.yaml", "\n\n")), 0, Flags::Count(0))])]
 #[tokio::test]
 async fn loader_pass_after_a_write(#[case] passes: Vec<Write>) {
@@ -307,7 +318,12 @@ fn two_sources() -> Telling {
     };
     let logged = |file: &str, key: &str, count: usize| -> Vec<String> {
         (0..count)
-            .map(|n| format!("control/{file}: {key}.<name on line {} column 3>", n + 4))
+            .map(|n| {
+                format!(
+                    "control/{file}: {key}.<name on line {} column 3>",
+                    n.saturating_add(4)
+                )
+            })
             .collect()
     };
     let both = [logged("flags2.yaml", "g", 8), logged("flags1.yaml", "f", 2)].concat();
@@ -365,11 +381,10 @@ async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
     for (path, text) in &telling.files {
         write(path, text);
     }
-    let sources: String = telling
-        .prefixes
-        .iter()
-        .map(|prefix| format!("    - {{connection: control, prefix: {prefix}}}\n"))
-        .collect();
+    let mut sources = String::new();
+    for prefix in telling.prefixes {
+        writeln!(sources, "    - {{connection: control, prefix: {prefix}}}").unwrap();
+    }
     let yaml = format!(
         "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n{sources}",
         dir.path().display()
@@ -387,18 +402,18 @@ async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
         Arc::new(Status::new()),
     ));
     let sink = crate::capture();
-    let mut seen = 0;
+    let mut seen = 0_usize;
     for (number, (writes, want)) in telling.passes.into_iter().enumerate() {
         for (path, text) in writes {
             write(path, &text);
         }
         loader.pass().await;
         let lines = unknown_lines(&sink);
-        seen += usize::from(!want.is_empty());
+        seen = seen.saturating_add(usize::from(!want.is_empty()));
         assert_eq!(lines.len(), seen, "pass {number}: {lines:?}");
         for piece in &want {
             assert!(
-                lines[seen - 1].contains(piece.as_str()),
+                lines[seen.saturating_sub(1)].contains(piece.as_str()),
                 "pass {number}: {piece}: {lines:?}"
             );
         }
