@@ -1,6 +1,7 @@
 //! Flag set files of one name.
 
 use super::*;
+use rstest::rstest;
 
 /// No flag.
 const NONE: [&str; 0] = [];
@@ -33,143 +34,84 @@ fn flags_behind(registry: &Registry, key: Option<&str>) -> Vec<String> {
     set.map_or_default(|set| set.flags.keys().cloned().collect())
 }
 
-/// One way for two files of one name to lose their winner.
-struct LostName {
-    name: &'static str,
-    /// Whether the file that loses has its API key at first, and whether it has one when the winner goes.
-    keyed: (bool, bool),
-    /// The winner has no API key.
-    public_winner: bool,
-    /// The loser is given its key again before the winner goes.
-    again: bool,
-    /// The flags behind the key of the loser and without a key, once the winner is gone.
-    want: (&'static [&'static str], &'static [&'static str]),
-}
-
-const fn lost_name_cases() -> [LostName; 5] {
-    [
-        LostName {
-            name: "keyed, as it was",
-            public_winner: false,
-            again: false,
-            keyed: (true, true),
-            want: (&["lo-flag"], &[]),
-        },
-        LostName {
-            name: "public, as it was",
-            public_winner: false,
-            again: false,
-            keyed: (false, false),
-            want: (&[], &["lo-flag"]),
-        },
-        LostName {
-            name: "read under its key, public now",
-            public_winner: false,
-            again: false,
-            keyed: (true, false),
-            want: (&[], &[]),
-        },
-        LostName {
-            name: "read under its key, public for a while",
-            keyed: (true, false),
-            public_winner: false,
-            again: true,
-            want: (&[], &[]),
-        },
-        LostName {
-            name: "keyed, the winner public",
-            keyed: (true, true),
-            public_winner: true,
-            again: false,
-            want: (&["lo-flag"], &[]),
-        },
-    ]
-}
-
 /// Two files of one place name one flag set (semaphore keeps the last good content of each file, `unit.good` and
 /// `lastGood`): when the winner goes while the flag file of the other does not parse, what the other served before is
 /// served again. Content read under API keys is never served without one.
+///
+/// `keyed`: whether the file that loses has its API key at first, and whether it has one when the winner goes.
+/// `again`: the loser is given its key again before the winner goes. `want`: the flags behind the key of the loser and
+/// without a key, once the winner is gone.
+#[rstest]
+#[case::keyed_as_it_was((true, true), false, false, &["lo-flag"], &[])]
+#[case::public_as_it_was((false, false), false, false, &[], &["lo-flag"])]
+#[case::read_under_its_key_public_now((true, false), false, false, &[], &[])]
+#[case::read_under_its_key_public_for_a_while((true, false), false, true, &[], &[])]
+#[case::keyed_the_winner_public((true, true), true, false, &["lo-flag"], &[])]
 #[tokio::test]
-async fn a_file_that_lost_its_name_keeps_its_own_last_good_content() {
+async fn a_file_that_lost_its_name_keeps_its_own_last_good_content(
+    #[case] keyed: (bool, bool),
+    #[case] public_winner: bool,
+    #[case] again: bool,
+    #[case] by_key_want: &[&str],
+    #[case] no_key_want: &[&str],
+) {
     let (winner_key, key) = (set_key(), loser_key());
-    for case in lost_name_cases() {
-        let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
-        put(&files, "lo.yaml", &flag_named("lo-flag"));
-        put(&files, "hi.yaml", &flag_named("hi-flag"));
-        let access = |keyed: bool| keyed.then_some(key.as_str());
-        put(
-            &files,
-            "one/b.yaml",
-            &file_of_x(access(case.keyed.0), "lo.yaml"),
-        );
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-        let (relay, _) = loader(&files, &cache, "", &registry, &status);
-        let mut steps = semaffore_testhelpers::Steps::new(relay);
-        steps.pass().await;
-        assert_eq!(
-            flags_behind(&registry, access(case.keyed.0)),
-            ["lo-flag"],
-            "{}: served first",
-            case.name
-        );
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    let access = |keyed: bool| keyed.then_some(key.as_str());
+    put(&files, "one/b.yaml", &file_of_x(access(keyed.0), "lo.yaml"));
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    let served = flags_behind(&registry, access(keyed.0));
+    assert_eq!(served, ["lo-flag"], "served first");
 
-        let own_files = listed(&status);
+    let own_files = listed(&status);
 
-        let by_winner = (!case.public_winner).then_some(winner_key.as_str());
-        let winner = file_of_x(by_winner, "hi.yaml");
-        put(&files, "one/a.yaml", &winner);
-        steps.pass().await;
-        let served = flags_behind(&registry, by_winner);
-        assert_eq!(served, ["hi-flag"], "{}: the winner", case.name);
+    let by_winner = (!public_winner).then_some(winner_key.as_str());
+    let winner = file_of_x(by_winner, "hi.yaml");
+    put(&files, "one/a.yaml", &winner);
+    steps.pass().await;
+    let served = flags_behind(&registry, by_winner);
+    assert_eq!(served, ["hi-flag"], "the winner");
 
-        if case.keyed.0 != case.keyed.1 {
-            put(
-                &files,
-                "one/b.yaml",
-                &file_of_x(access(case.keyed.1), "lo.yaml"),
-            );
-            steps.pass().await;
-        }
-        put(&files, "lo.yaml", "lo-flag: [");
+    if keyed.0 != keyed.1 {
+        put(&files, "one/b.yaml", &file_of_x(access(keyed.1), "lo.yaml"));
         steps.pass().await;
-        if case.again {
-            let text = file_of_x(access(true), "lo.yaml");
-            put(&files, "one/b.yaml", &text);
-            steps.pass().await;
-        }
-        lock(&files.files).remove("one/a.yaml");
-        for pass in ["first", "second"] {
-            steps.pass().await;
-            let got = (
-                flags_behind(&registry, Some(&key)),
-                flags_behind(&registry, None),
-            );
-            assert_eq!(got.0, case.want.0, "{}, {pass}: by key", case.name);
-            assert_eq!(got.1, case.want.1, "{}, {pass}: no key", case.name);
-            let gone = flags_behind(&registry, Some(&winner_key));
-            assert_eq!(gone, NONE, "{}, {pass}: the winner's key", case.name);
-            // `/info` lists the files of what is served, not those of the winner that went
-            if case.want != (&[], &[]) {
-                assert_eq!(listed(&status), own_files, "{}, {pass}: /info", case.name);
-            }
-        }
-
-        put(&files, "one/a.yaml", &winner);
-        steps.pass().await;
-        let served = flags_behind(&registry, by_winner);
-        assert_eq!(served, ["hi-flag"], "{}: the winner is back", case.name);
-        assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{}", case.name);
-
-        lock(&files.files).remove("one/a.yaml");
-        lock(&files.files).remove("one/b.yaml");
-        steps.pass().await;
-        assert_eq!(
-            registry.load().sets().count(),
-            0,
-            "{}: both gone",
-            case.name
-        );
     }
+    put(&files, "lo.yaml", "lo-flag: [");
+    steps.pass().await;
+    if again {
+        put(&files, "one/b.yaml", &file_of_x(access(true), "lo.yaml"));
+        steps.pass().await;
+    }
+    lock(&files.files).remove("one/a.yaml");
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        let by_key = flags_behind(&registry, Some(&key));
+        assert_eq!(by_key, by_key_want, "{pass}: by key");
+        let no_key = flags_behind(&registry, None);
+        assert_eq!(no_key, no_key_want, "{pass}: no key");
+        let gone = flags_behind(&registry, Some(&winner_key));
+        assert_eq!(gone, NONE, "{pass}: the winner's key");
+        // `/info` lists the files of what is served, not those of the winner that went
+        if !(by_key_want.is_empty() && no_key_want.is_empty()) {
+            assert_eq!(listed(&status), own_files, "{pass}: /info");
+        }
+    }
+
+    put(&files, "one/a.yaml", &winner);
+    steps.pass().await;
+    let served = flags_behind(&registry, by_winner);
+    assert_eq!(served, ["hi-flag"], "the winner is back");
+    assert_eq!(flags_behind(&registry, Some(&key)), NONE);
+
+    lock(&files.files).remove("one/a.yaml");
+    lock(&files.files).remove("one/b.yaml");
+    steps.pass().await;
+    assert_eq!(registry.load().sets().count(), 0, "both gone");
 }
 
 /// The cache directory saves what is served: after a restart two files of one name give the winner of a cold start,
@@ -200,77 +142,43 @@ async fn a_restart_with_two_files_of_one_name_keeps_the_winner() {
 }
 
 /// A restored flag set is of the file that it was saved from: a public file of the same name neither reads it, nor
-/// drops it, nor empties its saved copy, and a keyed one does not take what was public.
+/// drops it, nor empties its saved copy, and a keyed one does not take what was public. `keyed_saved`: whether the
+/// saved file has the key. `together`: both files are there at the first run, not only the saved one.
+#[rstest]
+#[case::keyed_saved_public_beside_it(true, true)]
+#[case::keyed_saved_public_added_while_down(true, false)]
+#[case::public_saved_keyed_added_while_down(false, false)]
 #[tokio::test]
-async fn a_restored_flag_set_stays_with_its_own_file_beside_another_of_its_name() {
-    struct Case {
-        name: &'static str,
-        /// The file that was saved and the newcomer, and whether the saved one has the key.
-        files: (&'static str, &'static str),
-        keyed_saved: bool,
-        /// Both files are there at the first run, not only the saved one.
-        together: bool,
-    }
-    let case = |name, files, keyed_saved, together| Case {
-        name,
-        files,
-        keyed_saved,
-        together,
-    };
-    let cases = [
-        case(
-            "keyed saved, public beside it",
-            ("one/a.yaml", "one/b.yaml"),
-            true,
-            true,
-        ),
-        case(
-            "keyed saved, public added while down",
-            ("one/a.yaml", "one/b.yaml"),
-            true,
-            false,
-        ),
-        case(
-            "public saved, keyed added while down",
-            ("one/a.yaml", "one/b.yaml"),
-            false,
-            false,
-        ),
-    ];
+async fn a_restored_flag_set_stays_with_its_own_file_beside_another_of_its_name(
+    #[case] keyed_saved: bool,
+    #[case] together: bool,
+) {
     let key = loser_key();
-    for case in cases {
-        let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
-        put(&files, "lo.yaml", &flag_named("lo-flag"));
-        put(&files, "hi.yaml", &flag_named("hi-flag"));
-        let (saved, other) = case.files;
-        let access = |keyed: bool| keyed.then_some(key.as_str());
-        put(
-            &files,
-            saved,
-            &file_of_x(access(case.keyed_saved), "hi.yaml"),
-        );
-        let newcomer = file_of_x(access(!case.keyed_saved), "lo.yaml");
-        if case.together {
-            put(&files, other, &newcomer);
-        }
-        look(&files, &cache, "").await;
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    let (saved, other) = ("one/a.yaml", "one/b.yaml");
+    let access = |keyed: bool| keyed.then_some(key.as_str());
+    put(&files, saved, &file_of_x(access(keyed_saved), "hi.yaml"));
+    let newcomer = file_of_x(access(!keyed_saved), "lo.yaml");
+    if together {
         put(&files, other, &newcomer);
-        lock(&files.fails).insert("hi.yaml", || SourceError::failed("down"));
-        for restart in ["first", "second"] {
-            let seen = look(&files, &cache, "").await;
-            let got = (
-                flags_behind(&seen.registry, Some(&key)),
-                flags_behind(&seen.registry, None),
-            );
-            let want: (&[&str], &[&str]) = if case.keyed_saved {
-                (&["hi-flag"], &[])
-            } else {
-                (&[], &["hi-flag"])
-            };
-            assert_eq!(got.0, want.0, "{}, {restart}: by key", case.name);
-            assert_eq!(got.1, want.1, "{}, {restart}: no key", case.name);
-            assert_eq!(seen.saved, ["x"], "{}, {restart}: the copy", case.name);
-        }
+    }
+    look(&files, &cache, "").await;
+    put(&files, other, &newcomer);
+    lock(&files.fails).insert("hi.yaml", down);
+    let want: (&[&str], &[&str]) = if keyed_saved {
+        (&["hi-flag"], &[])
+    } else {
+        (&[], &["hi-flag"])
+    };
+    for restart in ["first", "second"] {
+        let seen = look(&files, &cache, "").await;
+        let by_key = flags_behind(&seen.registry, Some(&key));
+        assert_eq!(by_key, want.0, "{restart}: by key");
+        let no_key = flags_behind(&seen.registry, None);
+        assert_eq!(no_key, want.1, "{restart}: no key");
+        assert_eq!(seen.saved, ["x"], "{restart}: the copy");
     }
 }
 
@@ -355,12 +263,6 @@ async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation()
 const SECOND_KEY: &str = "c2Vjb25kLWtleQ==";
 const THIRD_KEY: &str = "dGhpcmQta2V5";
 
-fn key_of(encoded: &str) -> String {
-    let key = String::from_utf8(BASE64.decode(encoded).unwrap_or_default()).unwrap_or_default();
-    assert!(!key.is_empty(), "the key decodes");
-    key
-}
-
 /// Three files of one name, in the order of their claims: the flag file and the flag of each, and its key.
 const OF_X: [(&str, &str, &str, &str); 3] = [
     ("one/a.yaml", "hi.yaml", "hi-flag", LOSER_KEY),
@@ -368,9 +270,12 @@ const OF_X: [(&str, &str, &str, &str); 3] = [
     ("one/c.yaml", "mid.yaml", "mid-flag", THIRD_KEY),
 ];
 
+const KEYED: Option<bool> = Some(false);
+const PUBLIC: Option<bool> = Some(true);
+const NOTHING: [&[&str]; 4] = [&[], &[], &[], &[]];
+
 /// A restart where the saved file cannot be read, beside other files of its name.
 struct Unread {
-    name: &'static str,
     /// The files at the first run: whether each is public. None: not there yet.
     first: [Option<bool>; 3],
     /// The same at the restart, for the files after the first.
@@ -381,6 +286,44 @@ struct Unread {
     fails: &'static [&'static str],
     /// The flags behind the three keys and without a key after the restart.
     want: [&'static [&'static str]; 4],
+}
+
+impl Unread {
+    fn both(b: Option<bool>, broken: fn(&Bucket)) -> Self {
+        Self {
+            first: [KEYED, b, None],
+            then: [b, None],
+            broken,
+            fails: &["lo.yaml"],
+            want: NOTHING,
+        }
+    }
+
+    fn added(b: Option<bool>) -> Self {
+        Self {
+            first: [KEYED, None, None],
+            ..Self::both(b, not_read)
+        }
+    }
+
+    fn three(b: Option<bool>, c: Option<bool>) -> Self {
+        Self {
+            first: [KEYED, b, c],
+            then: [b, c],
+            broken: not_read,
+            fails: &["lo.yaml", "mid.yaml"],
+            want: NOTHING,
+        }
+    }
+
+    /// The other file reads, so it serves.
+    fn reads(b: Option<bool>, want: [&'static [&'static str]; 4]) -> Self {
+        Self {
+            fails: &["absent.yaml"],
+            want,
+            ..Self::both(b, not_read)
+        }
+    }
 }
 
 fn not_read(files: &Bucket) {
@@ -413,90 +356,48 @@ fn put_of_x(files: &Bucket, access: [Option<bool>; 3]) {
 /// What is restored of a file is its own: a file of the same name that cannot serve takes nothing of it, and the file
 /// serves it again, under its key, once it is the only one left (semaphore `restoredVariants` and `touch`: last good
 /// content is kept by flag set file).
+#[rstest]
+#[case::keyed_beside_it(Unread::both(KEYED, not_read))]
+#[case::keyed_beside_an_unparsable_one(Unread::both(KEYED, not_parsed))]
+#[case::keyed_added_while_down(Unread::added(KEYED))]
+#[case::public_beside_it(Unread::both(PUBLIC, not_read))]
+#[case::public_beside_an_unparsable_one(Unread::both(PUBLIC, not_parsed))]
+#[case::public_added_while_down(Unread::added(PUBLIC))]
+#[case::three_keyed(Unread::three(KEYED, KEYED))]
+#[case::a_public_one_of_three(Unread::three(KEYED, PUBLIC))]
+#[case::a_keyed_one_that_reads(Unread::reads(KEYED, [&[], &["lo-flag"], &[], &[]]))]
+#[case::a_public_one_that_reads(Unread::reads(PUBLIC, [&[], &[], &[], &["lo-flag"]]))]
 #[tokio::test]
-async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_file_of_its_name() {
-    const NOTHING: [&[&str]; 4] = [&[], &[], &[], &[]];
-    const KEYED: Option<bool> = Some(false);
-    const PUBLIC: Option<bool> = Some(true);
-    let both = |name, b, broken: fn(&Bucket)| Unread {
-        name,
-        first: [KEYED, b, None],
-        then: [b, None],
-        broken,
-        fails: &["lo.yaml"],
-        want: NOTHING,
-    };
-    let added = |name, b| Unread {
-        first: [KEYED, None, None],
-        ..both(name, b, not_read)
-    };
-    let three = |name, b, c| Unread {
-        name,
-        first: [KEYED, b, c],
-        then: [b, c],
-        broken: not_read,
-        fails: &["lo.yaml", "mid.yaml"],
-        want: NOTHING,
-    };
-    let cases = [
-        both("keyed beside it", KEYED, not_read),
-        both("keyed beside an unparsable one", KEYED, not_parsed),
-        added("keyed added while down", KEYED),
-        both("public beside it", PUBLIC, not_read),
-        both("public beside an unparsable one", PUBLIC, not_parsed),
-        added("public added while down", PUBLIC),
-        three("three keyed", KEYED, KEYED),
-        three("a public one of three", KEYED, PUBLIC),
-        Unread {
-            fails: &["absent.yaml"],
-            want: [&[], &["lo-flag"], &[], &[]],
-            ..both("a keyed one that reads", KEYED, not_read)
-        },
-        Unread {
-            fails: &["absent.yaml"],
-            want: [&[], &[], &[], &["lo-flag"]],
-            ..both("a public one that reads", PUBLIC, not_read)
-        },
-    ];
-    let mut wrong = Vec::new();
-    for case in cases {
-        let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
-        for (_, flags, flag, _) in OF_X {
-            put(&files, flags, &flag_named(flag));
-        }
-        put_of_x(&files, case.first);
-        look(&files, &cache, "").await;
-        let [b, c] = case.then;
-        put_of_x(&files, [None, b, c]);
-        (case.broken)(&files);
-        for name in case.fails {
-            lock(&files.fails).insert(name, || SourceError::failed("down"));
-        }
-        let relay = Restarted::start(&files, &cache).await;
-        for round in ["first", "second"] {
-            relay.rounds().await;
-            let got = seen_behind(&relay.registry);
-            if got != case.want {
-                wrong.push(format!("{}, {round}: {got:?}", case.name));
-            }
-        }
-        for (set_file, ..) in OF_X.into_iter().skip(1) {
-            lock(&files.files).remove(set_file);
-        }
-        relay.rounds().await;
-        relay.rounds().await;
-        let got = seen_behind(&relay.registry);
-        let alone: [&[&str]; 4] = [&["hi-flag"], &[], &[], &[]];
-        if got != alone {
-            wrong.push(format!("{}, alone: {got:?}", case.name));
-        }
-        relay.stopped().await;
-        let saved = saved_of(&cache);
-        if saved != [("one/a.yaml".to_owned(), vec!["hi.yaml".to_owned()])] {
-            wrong.push(format!("{}, the copy: {saved:?}", case.name));
-        }
+async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_file_of_its_name(
+    #[case] case: Unread,
+) {
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    for (_, flags, flag, _) in OF_X {
+        put(&files, flags, &flag_named(flag));
     }
-    assert_eq!(wrong, Vec::<String>::new());
+    put_of_x(&files, case.first);
+    look(&files, &cache, "").await;
+    let [b, c] = case.then;
+    put_of_x(&files, [None, b, c]);
+    (case.broken)(&files);
+    for name in case.fails {
+        lock(&files.fails).insert(name, down);
+    }
+    let relay = Restarted::start(&files, &cache).await;
+    for round in ["first", "second"] {
+        relay.rounds().await;
+        assert_eq!(seen_behind(&relay.registry), case.want, "{round}");
+    }
+    for (set_file, ..) in OF_X.into_iter().skip(1) {
+        lock(&files.files).remove(set_file);
+    }
+    relay.rounds().await;
+    relay.rounds().await;
+    let alone: [&[&str]; 4] = [&["hi-flag"], &[], &[], &[]];
+    assert_eq!(seen_behind(&relay.registry), alone, "alone");
+    relay.stopped().await;
+    let want = [("one/a.yaml".to_owned(), vec!["hi.yaml".to_owned()])];
+    assert_eq!(saved_of(&cache), want, "the copy");
 }
 
 /// The saved flag sets: the flag set file of each, with the flag files saved for it.

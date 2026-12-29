@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Loader, Registry, Status};
 
 fn flag(key: &str) -> String {
@@ -55,8 +56,16 @@ fn set(name: &str, flags: &[&str]) -> (String, Vec<String>) {
     )
 }
 
+/// `prefix` is as the flag set source writes it.
+#[rstest]
+#[case::without_the_slash("flagSets:\n  sources:\n    - {connection: c, prefix: team}\n")]
+#[case::with_the_slash("flagSets:\n  sources:\n    - {connection: c, prefix: team/}\n")]
+// semaphore `normalize`: both spellings are one source
+#[case::both_spellings_are_one_source(
+    "flagSets:\n  sources:\n    - {connection: c, prefix: team}\n    - {connection: c, prefix: team/}\n"
+)]
 #[tokio::test]
-async fn the_prefix_of_a_flag_set_source_is_a_folder() {
+async fn the_prefix_of_a_flag_set_source_is_a_folder(#[case] sources: &str) {
     let dir = tempfile::tempdir().unwrap();
     for folder in ["team", "team-secret"] {
         let name = folder.replace('-', "");
@@ -67,15 +76,8 @@ async fn the_prefix_of_a_flag_set_source_is_a_folder() {
         );
     }
     write_file(dir.path(), "f.yaml", &flag("f"));
-    for prefix in ["team", "team/"] {
-        let sources = format!("flagSets:\n  sources:\n    - {{connection: c, prefix: {prefix}}}\n");
-        let (sets, _) = served(dir.path(), &sources).await;
-        assert_eq!(sets, [set("team", &["f"])], "{prefix}");
-    }
-    // semaphore `normalize`: both spellings are one source
-    let both = "flagSets:\n  sources:\n    - {connection: c, prefix: team}\n    - {connection: c, prefix: team/}\n";
-    let (sets, invalid) = served(dir.path(), both).await;
-    assert_eq!((sets, invalid), (vec![set("team", &["f"])], 0), "both");
+    let got = served(dir.path(), sources).await;
+    assert_eq!(got, (vec![set("team", &["f"])], 0));
 }
 
 /// A folder of the flag set and a sibling whose name starts with it, with flag files and a segments file that does not
@@ -93,26 +95,27 @@ fn folders() -> tempfile::TempDir {
     dir
 }
 
+#[rstest]
+#[case::a_flag_set_file(
+    "public: true\nflags:\n  - prefix: team\nsegments:\n  - prefix: seg\n",
+    "flagSets:\n  sources:\n    - {connection: c, prefix: sets}\n",
+    "x"
+)]
+#[case::the_flags_block(
+    "",
+    "flags:\n  sources:\n    - {connection: c, prefix: team}\n  segments:\n    - {connection: c, prefix: seg}\n",
+    "default"
+)]
 #[tokio::test]
-async fn the_prefix_entries_of_a_flag_set_file_are_folders() {
+async fn the_prefix_entries_are_folders(
+    #[case] set_file: &str,
+    #[case] bootstrap: &str,
+    #[case] name: &str,
+) {
     let dir = folders();
-    write_file(
-        dir.path(),
-        "sets/x.yaml",
-        "public: true\nflags:\n  - prefix: team\nsegments:\n  - prefix: seg\n",
-    );
-    let (sets, invalid) = served(
-        dir.path(),
-        "flagSets:\n  sources:\n    - {connection: c, prefix: sets}\n",
-    )
-    .await;
-    assert_eq!((sets, invalid), (vec![set("x", &["own"])], 0));
-}
-
-#[tokio::test]
-async fn the_prefix_entries_of_the_flags_block_are_folders() {
-    let dir = folders();
-    let block = "flags:\n  sources:\n    - {connection: c, prefix: team}\n  segments:\n    - {connection: c, prefix: seg}\n";
-    let (sets, invalid) = served(dir.path(), block).await;
-    assert_eq!((sets, invalid), (vec![set("default", &["own"])], 0));
+    if !set_file.is_empty() {
+        write_file(dir.path(), "sets/x.yaml", set_file);
+    }
+    let got = served(dir.path(), bootstrap).await;
+    assert_eq!(got, (vec![set(name, &["own"])], 0));
 }
