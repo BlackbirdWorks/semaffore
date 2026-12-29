@@ -1,0 +1,5 @@
+seg:
+  variations: {a: in, b: out}
+  targeting:
+    - {name: in, query: '{"inSegment":[{"var":"userId"},"s"]}', variation: a}
+  defaultRule: {name: d, variation: b}
