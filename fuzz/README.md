@@ -1,9 +1,12 @@
 # Fuzz targets
 
-`cargo-fuzz` targets for everything that reads outside input. They need a nightly toolchain, `cargo-fuzz` and
-[`toolkit`](https://github.com/BlackbirdWorks/toolkit) v0.2.4.
+`cargo-fuzz` targets for everything that reads outside input. They need the nightly toolchain pinned in
+[`nightly-toolchain`](nightly-toolchain), `cargo-fuzz` and [`toolkit`](https://github.com/BlackbirdWorks/toolkit)
+v0.2.4. CI and `task fuzz-smoke` read the pin from that file; a shell takes it with the `export` below.
 
 ```shell
+export RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)"
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 run='toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept'
 $run --target flag_file                # one target, its weekly time
 $run --target flag_file --seconds 60   # one target, 60 seconds
@@ -100,8 +103,8 @@ A failed weekly run opens or updates the issue "Weekly fuzzing failed".
 ## A crashing input
 
 1. Download the artifact `fuzz-crashers-<target>` (`fuzz-smoke-crashers` for a pull request run) from the failed run.
-2. Reproduce it: `cargo +nightly fuzz run <target> <file>`.
-3. Make it as small as it gets: `cargo +nightly fuzz tmin <target> <file>`.
+2. Reproduce it: `cargo fuzz run <target> <file>`, on the pinned nightly (above).
+3. Make it as small as it gets: `cargo fuzz tmin <target> <file>`.
 4. Add a named row to the table of the parser's test before the fix, and see it fail. For the configuration readers that
    is `REGRESSIONS` in `crates/semaffore-config/tests/fuzz_*.rs`: a name that says what the input does, and the text.
 5. Fix the cause.
