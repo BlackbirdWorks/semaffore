@@ -11,11 +11,11 @@ use semaffore_config::Overrides;
 use semaffore_otel::Variables;
 use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::install_logs;
+use semaffore_testhelpers::test_timeout;
 use semaffore_testhelpers::write_file;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
 const PLACES: &str = "flagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 
@@ -103,7 +103,7 @@ async fn start_refusal(file: &Path) -> String {
     // a bound, so that a file the start takes fails the row and does not serve for ever
     let (overrides, variables) = (Overrides::default(), Variables::default());
     let start = app::run_with(file, &overrides, &variables, Arc::new(|_: &str| None));
-    tokio::time::timeout(Duration::from_secs(60), start)
+    tokio::time::timeout(test_timeout(), start)
         .await
         .unwrap()
         .unwrap_err()
