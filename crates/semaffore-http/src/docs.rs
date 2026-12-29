@@ -1,10 +1,11 @@
 //! The `OpenAPI` document of the ops port and its Swagger page (semaphore `huma.go`, `docs_policy.go`). The document is
 //! derived from the handlers and the types they serialize; the page's files are embedded in the binary.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::Path;
+use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
@@ -14,6 +15,8 @@ use utoipa_swagger_ui::Config;
 
 /// The path of the document, as semaphore has it.
 const DOCUMENT: &str = "/swagger/openapi.json";
+/// The path of the page, as semaphore has it.
+const PAGE: &str = "/swagger/index.html";
 
 /// What the ops port serves when `server.ops.swagger.enabled` is true.
 ///
@@ -90,13 +93,32 @@ fn policy(docs: &ApiDocs) -> Option<HeaderValue> {
     .ok()
 }
 
+/// The answer to `/swagger`: semaphore's router adds the slash with a 307 that keeps the query.
+async fn add_slash(RawQuery(query): RawQuery) -> Response {
+    let to = query.filter(|query| !query.is_empty()).map_or_else(
+        || "/swagger/".to_owned(),
+        |query| format!("/swagger/?{query}"),
+    );
+    (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response()
+}
+
+/// The answer to `/swagger/`: semaphore sends the client to the page with a 302.
+async fn to_page() -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, PAGE)]).into_response()
+}
+
 /// A file of the Swagger UI, or 404.
 fn asset(path: &str, config: &Arc<Config<'static>>, csp: &HeaderValue) -> Response {
     let Ok(Some(file)) = utoipa_swagger_ui::serve(path, Arc::clone(config)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let page = file.content_type.starts_with("text/html");
-    let mut response = Bytes::from(file.bytes.into_owned()).into_response();
+    // a file of the binary is sent as it lies there; only the one with the settings written into it is made anew
+    let body = match file.bytes {
+        Cow::Borrowed(bytes) => Bytes::from_static(bytes),
+        Cow::Owned(bytes) => Bytes::from(bytes),
+    };
+    let mut response = body.into_response();
     let headers = response.headers_mut();
     if let Ok(kind) = HeaderValue::from_str(&file.content_type) {
         headers.insert(header::CONTENT_TYPE, kind);
@@ -155,20 +177,14 @@ impl ApiDocs {
             let text = text.clone();
             async move { ([(header::CONTENT_TYPE, "application/json")], text) }
         };
-        let index = {
-            let (config, csp) = (Arc::clone(&config), csp.clone());
-            move || {
-                let response = asset("index.html", &config, &csp);
-                async move { response }
-            }
-        };
         let file = move |Path(name): Path<String>| {
             let response = asset(&name, &config, &csp);
             async move { response }
         };
         vec![
             (DOCUMENT, get(served)),
-            ("/swagger/", get(index)),
+            ("/swagger", get(add_slash)),
+            ("/swagger/", get(to_page)),
             ("/swagger/{name}", get(file)),
         ]
     }

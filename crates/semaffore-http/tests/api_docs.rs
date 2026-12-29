@@ -106,18 +106,67 @@ async fn the_served_document_is_openapi() {
 
 #[rstest]
 #[tokio::test]
-async fn ops_port_off(#[values(0, 1, 2, 3)] path: usize) {
-    let response = get(state(None), PATHS[path]).await;
+async fn ops_port_off(#[values(0, 1, 2, 3, 4)] path: usize) {
+    let response = get(state(None), NEVER_ON_MAIN[path]).await;
 
     assert_eq!(response.status().as_u16(), 404);
 }
 
+/// Semaphore's page and its two redirects (`routes.go`, the fixtures `notfound_swagger_dir` and `swagger_dir_slash`).
 #[rstest]
+#[case::no_slash("GET", "/swagger", 307, Some("/swagger/"))]
+#[case::no_slash_with_a_query("GET", "/swagger?a=1", 307, Some("/swagger/?a=1"))]
+#[case::no_slash_head("HEAD", "/swagger", 307, Some("/swagger/"))]
+#[case::no_slash_post("POST", "/swagger", 404, None)]
+#[case::slash("GET", "/swagger/", 302, Some("/swagger/index.html"))]
+#[case::slash_with_a_query("GET", "/swagger/?a=1", 302, Some("/swagger/index.html"))]
+#[case::slash_post("POST", "/swagger/", 404, None)]
+#[case::page("GET", "/swagger/index.html", 200, None)]
+#[case::document("GET", "/swagger/openapi.json", 200, None)]
+#[case::script("GET", "/swagger/swagger-ui-bundle.js", 200, None)]
+#[case::no_such_file("GET", "/swagger/nope.css", 404, None)]
 #[tokio::test]
-async fn ops_port_on(#[values(0, 1, 2, 3)] path: usize) {
-    let response = get(state(Some(ApiDocs::default())), PATHS[path]).await;
+async fn ops_port_on(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] status: u16,
+    #[case] location: Option<&str>,
+) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .expect("request");
 
-    assert_eq!(response.status().as_u16(), 200);
+    let router = ops_router(state(Some(ApiDocs::default())));
+    let response = router.oneshot(request).await.expect("answer");
+
+    assert_eq!(response.status().as_u16(), status);
+    let sent = response.headers().get(header::LOCATION);
+    assert_eq!(sent.and_then(|value| value.to_str().ok()), location);
+}
+
+/// A file of the page is sent from the binary as it is: two answers hold the same bytes, not two copies of them.
+#[rstest]
+#[case::script("/swagger/swagger-ui-bundle.js", "text/javascript")]
+#[case::style("/swagger/swagger-ui.css", "text/css")]
+#[case::page("/swagger/index.html", "text/html")]
+#[tokio::test]
+async fn a_file_of_the_page_is_not_copied(#[case] path: &str, #[case] kind: &str) {
+    let router = ops_router(state(Some(ApiDocs::default())));
+    let mut bodies = Vec::new();
+    for _ in 0..2 {
+        let request = Request::get(path).body(Body::empty()).expect("request");
+        let response = router.clone().oneshot(request).await.expect("answer");
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], kind);
+        let body = response.into_body().collect().await.expect("body");
+        bodies.push(body.to_bytes());
+    }
+
+    assert!(!bodies[0].is_empty());
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(bodies[0].as_ptr(), bodies[1].as_ptr());
 }
 
 /// The three configurations that change the routes of the main port.

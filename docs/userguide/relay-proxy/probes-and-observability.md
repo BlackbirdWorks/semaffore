@@ -61,7 +61,7 @@ server:
       publicUrl: https://flags.example.com
 ```
 
-- Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`.
+- Page: `http://127.0.0.1:1032/swagger/index.html`. Document: `/swagger/openapi.json`. `/swagger` and `/swagger/` lead to the page.
 - `publicUrl` is where clients reach the main listener. With it, "Try it out" on a route of the main listener calls that
   address. Without it, each such route says which port serves it, and "Try it out" on it does not reach the relay.
 - The page may call `publicUrl` and its own address, no other.
