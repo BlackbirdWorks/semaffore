@@ -24,7 +24,7 @@ use semaffore_otel::{
     OtelTracer, RuntimeMetrics, Settings, StreamCounts, TransportCounts, Variables, WebSocketCounts,
 };
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
-use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, MemoryUsageSink};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, MemoryUsageSink, SwitchStore};
 
 /// The attributes whose values are a closed set, so the page names each one that shows up here.
 const CLOSED: &[&str] = &[
@@ -101,10 +101,13 @@ fn settings() -> Settings {
 /// A flag set with a lookup segment on each of two connections; `one` fails until its breaker opens, and the only call
 /// that `slow` may have out is held, so that the next one is refused.
 async fn segments(metrics: &RuntimeMetrics, registry: &Arc<Registry>) -> Arc<dyn Store> {
-    let (failing, slow) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
+    let (failing, slow) = (
+        Arc::new(MemoryStore::new()),
+        Arc::new(SwitchStore::silent()),
+    );
     let states = ConnStates::default();
     let one: Arc<dyn Store> = Arc::<MemoryStore>::clone(&failing);
-    let other: Arc<dyn Store> = Arc::<MemoryStore>::clone(&slow);
+    let other: Arc<dyn Store> = Arc::<SwitchStore>::clone(&slow);
     let setup = SegmentSetup {
         states: states.clone(),
         call: CallBound::default().with_concurrency(NonZeroUsize::new(1)),
@@ -135,12 +138,11 @@ async fn segments(metrics: &RuntimeMetrics, registry: &Arc<Registry>) -> Arc<dyn
     for id in ["c", "d", "e", "f", "g", "h"] {
         segments.prefetch_traced(&[("a", id)], &off).await;
     }
-    slow.set_slow(true);
     let mut held = std::pin::pin!(segments.prefetch_traced(&[("b", "c")], &off));
+    // the next call is refused only while this one is out: wait until the store has it
     tokio::select! {
-        biased;
         _ = &mut held => {}
-        () = std::future::ready(()) => {}
+        () = slow.began(1) => {}
     }
     segments.prefetch_traced(&[("b", "d")], &off).await;
     failing

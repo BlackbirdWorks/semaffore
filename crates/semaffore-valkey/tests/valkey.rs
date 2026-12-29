@@ -399,6 +399,11 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
 /// A directory with a CA, a server certificate and its key, generated at run time (no key or certificate is
 /// committed), readable by the container.
 fn tls_material() -> tempfile::TempDir {
+    signed_material(rcgen::IsCa::NoCa)
+}
+
+/// Like [`tls_material`], with the basic constraints of the server certificate chosen by the caller.
+fn signed_material(leaf_is_ca: rcgen::IsCa) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
@@ -408,9 +413,10 @@ fn tls_material() -> tempfile::TempDir {
         .push(rcgen::DnType::CommonName, "semaffore test ca");
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let leaf_params =
+    let mut leaf_params =
         rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
             .unwrap();
+    leaf_params.is_ca = leaf_is_ca;
     let leaf = leaf_params
         .signed_by(&leaf_key, &rcgen::Issuer::new(ca_params, ca_key))
         .unwrap();
@@ -421,20 +427,49 @@ fn tls_material() -> tempfile::TempDir {
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
-            .unwrap();
     }
-    std::fs::set_permissions(
-        dir.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    readable(dir)
+}
+
+/// The directory and its files made readable by the container.
+fn readable(dir: tempfile::TempDir) -> tempfile::TempDir {
+    let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+    for name in ["ca.crt", "server.crt", "server.key"] {
+        std::fs::set_permissions(dir.path().join(name), mode(0o644)).unwrap();
+    }
+    std::fs::set_permissions(dir.path(), mode(0o755)).unwrap();
     dir
+}
+
+/// Like [`tls_material`], with one self-signed certificate that is both the server's and the bundle (`openssl req
+/// -x509`, which sets the CA mark unless told otherwise).
+fn self_signed_material(ca_mark: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+            .unwrap();
+    if ca_mark {
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    }
+    let cert = params.self_signed(&key).unwrap().pem();
+    for (name, text) in [
+        ("ca.crt", cert.clone()),
+        ("server.crt", cert),
+        ("server.key", key.serialize_pem()),
+    ] {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    readable(dir)
 }
 
 /// A TLS server (the certificate is signed by the generated CA) and the directory of its material.
 async fn tls_server(tag: &str) -> (tempfile::TempDir, Server) {
-    let dir = tls_material();
+    serve_tls(tag, tls_material()).await
+}
+
+/// A TLS server over the files of `dir`.
+async fn serve_tls(tag: &str, dir: tempfile::TempDir) -> (tempfile::TempDir, Server) {
     let mount = format!("{}:/tls:ro", dir.path().display());
     let port = free_port();
     let port_text = port.to_string();

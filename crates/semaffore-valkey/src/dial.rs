@@ -12,7 +12,7 @@
 //! | connect the socket | `io::ErrorKind::ConnectionRefused` | `refused` |
 //! | connect the socket | `io::ErrorKind::TimedOut`, or no answer in the bound | `timeout` |
 //! | connect the socket | any other kind | `other` |
-//! | TLS handshake (only when `tls.enable`) | a `rustls::Error` in the chain, or `io::ErrorKind::InvalidData` | `tls` |
+//! | TLS handshake (only when `tls.enable`) | a `rustls::Error` in the chain, or `io::ErrorKind::InvalidData` | `tls`, with the reason of a refused certificate ([`TlsFault`]) |
 //! | TLS handshake | no answer in the bound, or `io::ErrorKind::TimedOut` | `timeout` |
 //! | TLS handshake | any other kind | `other` |
 //! | all steps pass | the client failed for another reason | none (the class is `other`) |
@@ -26,9 +26,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
+use rustls::CertificateError;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
-use semaffore_core::Class;
+use semaffore_core::{Class, TlsFault};
 use tokio::net::TcpStream;
 
 /// The certificates the platform trusts, read once and shared.
@@ -183,12 +184,38 @@ impl Dial {
     fn handshake_class(err: &std::io::Error) -> Class {
         let typed = err
             .get_ref()
-            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>);
-        match err.kind() {
-            _ if typed => Class::Tls,
-            std::io::ErrorKind::InvalidData => Class::Tls,
-            std::io::ErrorKind::TimedOut => Class::Timeout,
-            _ => Class::Other,
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+        match (typed, err.kind()) {
+            (Some(tls), _) => Class::Tls(Self::fault(tls)),
+            (None, std::io::ErrorKind::InvalidData) => Class::Tls(TlsFault::Other),
+            (None, std::io::ErrorKind::TimedOut) => Class::Timeout,
+            (None, _) => Class::Other,
+        }
+    }
+
+    /// The reason of a refused certificate, from the type of the error: no text of it is read.
+    fn fault(err: &rustls::Error) -> TlsFault {
+        let rustls::Error::InvalidCertificate(why) = err else {
+            return TlsFault::Other;
+        };
+        match why {
+            CertificateError::UnknownIssuer => TlsFault::UnknownIssuer,
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                TlsFault::NameMismatch
+            }
+            CertificateError::Expired
+            | CertificateError::ExpiredContext { .. }
+            | CertificateError::NotValidYet
+            | CertificateError::NotValidYetContext { .. } => TlsFault::Expired,
+            CertificateError::Other(other)
+                if matches!(
+                    other.0.downcast_ref::<webpki::Error>(),
+                    Some(webpki::Error::CaUsedAsEndEntity)
+                ) =>
+            {
+                TlsFault::CaAsServer
+            }
+            _ => TlsFault::Other,
         }
     }
 
