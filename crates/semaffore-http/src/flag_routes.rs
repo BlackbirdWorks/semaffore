@@ -3,7 +3,11 @@
 //!
 //! Both are there only with `server.inProcessEvaluation`.
 
+use crate::docs::{EVALUATION_TAG, Refused};
+use crate::request::FlagList;
+use crate::server::{FLAG_CHANGE, FLAG_CONFIGURATION};
 use crate::{Admitted, JSON, Message, ReadError, auth::Refusal, json_body, matches_tag};
+use semaffore_core::ChangeBody;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -25,9 +29,9 @@ const MAX_BODY_BYTES: u64 = 1 << 20;
 /// repeats included, as semaphore does, and a body within the limit holds a few hundred thousand of them.
 const INLINE_NAMES: usize = 256;
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ConfigurationError {
+pub(crate) struct ConfigurationError {
     error_code: &'static str,
     error_details: String,
 }
@@ -113,108 +117,131 @@ fn listed_answer(
     (stored(body, &tag), Some(listed))
 }
 
-impl AppState {
-    /// `GET /v1/flag/change`: a hash of every flag of the flag set, and one of them all.
-    pub(crate) async fn flag_change(State(state): State<Self>, request: Request) -> Response {
-        let (mut parts, _) = request.into_parts();
-        let admitted = match Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+/// A hash of every flag of the flag set, and one of them all.
+#[utoipa::path(
+    get,
+    path = FLAG_CHANGE,
+    tag = EVALUATION_TAG,
+    params(("If-None-Match" = Option<String>, Header, description = "The tag of the answer that the client holds")),
+    responses(
+        (status = 200, description = "The hashes", body = ChangeBody),
+        (status = 304, description = "The client holds this answer"),
+        (status = 401, description = "No key, or a wrong one", body = Refused),
+        (status = 500, description = "Internal server error", body = Refused),
+    ),
+    security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
+)]
+pub(crate) async fn flag_change(State(state): State<AppState>, request: Request) -> Response {
+    let (mut parts, _) = request.into_parts();
+    let admitted = match Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return Refusal::response(refusal),
+    };
+    let Some(set) = &admitted.set else {
+        return internal_error();
+    };
+    let in_process = &state.settings.in_process;
+    let make = || {
+        let (set, in_process) = (Arc::clone(set), in_process.clone());
+        move || set.flag_change(in_process.as_deref())
+    };
+    let Ok(change) = set
+        .flag_change_once(&state.settings.builds, in_process.as_deref(), make)
+        .await
+    else {
+        return internal_error();
+    };
+    if matches_tag(&parts.headers, change.tag.as_bytes()) {
+        return not_modified(&change.tag);
+    }
+    stored(Arc::clone(&change.body), &change.tag)
+}
+/// The flags that the request lists, in full.
+#[utoipa::path(
+    post,
+    path = FLAG_CONFIGURATION,
+    tag = EVALUATION_TAG,
+    params(("If-None-Match" = Option<String>, Header, description = "The tag of the answer that the client holds")),
+    request_body(content = FlagList, content_type = "application/json"),
+    responses(
+        (status = 200, description = "The flag configuration", body = Object),
+        (status = 304, description = "The client holds this answer"),
+        (status = 400, description = "The request can not be read", body = ConfigurationError),
+        (status = 401, description = "No key, or a wrong one", body = Refused),
+        (status = 500, description = "Internal server error", body = Refused),
+    ),
+    security(("ApiKeyAuth" = []), ("XApiKeyAuth" = []), ()),
+)]
+pub(crate) async fn flag_configuration(
+    State(state): State<AppState>,
+    trace: Option<Extension<Trace>>,
+    request: Request,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    // a caller with no key is refused with its body unread
+    if let Err(refusal) = Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+        return Refusal::response(refusal);
+    }
+    let mut span = trace
+        .map_or_else(Trace::off, |Extension(trace)| trace)
+        .child("flagConfiguration", SpanKind::Internal);
+    let wanted = match wanted(&parts.headers, body).await {
+        Ok(wanted) => wanted,
+        Err(answer) => return answer,
+    };
+    // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
+    // looks it up there)
+    // the date is taken here too, so that no count of the snapshot is held while the answer is made
+    let (admitted, modified) = {
+        let snapshot = state.registry.peek();
+        let admitted = match Admitted::check(&snapshot, &parts.headers) {
             Ok(admitted) => admitted,
             Err(refusal) => return Refusal::response(refusal),
         };
-        let Some(set) = &admitted.set else {
-            return internal_error();
-        };
-        let in_process = &state.settings.in_process;
-        let make = || {
-            let (set, in_process) = (Arc::clone(set), in_process.clone());
-            move || set.flag_change(in_process.as_deref())
-        };
-        let Ok(change) = set
-            .flag_change_once(&state.settings.builds, in_process.as_deref(), make)
-            .await
-        else {
-            return internal_error();
-        };
-        if matches_tag(&parts.headers, change.tag.as_bytes()) {
-            return not_modified(&change.tag);
-        }
-        stored(Arc::clone(&change.body), &change.tag)
+        let modified = admitted
+            .set
+            .as_deref()
+            .and_then(|set| snapshot.modified_of(set));
+        (admitted, modified)
+    };
+    let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
+        return internal_error();
+    };
+    let make = || {
+        let (set, shown) = (Arc::clone(set), Arc::clone(shown));
+        move || set.flag_configuration(&shown)
+    };
+    let Ok(configuration) = set
+        .flag_configuration_once(&state.settings.builds, shown, make)
+        .await
+    else {
+        return json_body(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &ConfigurationError {
+                error_code: "RETRIEVING_FLAGS_ERROR",
+                error_details: "impossible to encode the flag configuration".to_owned(),
+            },
+        );
+    };
+    let long = wanted.len() > INLINE_NAMES;
+    let headers = parts.headers;
+    let answer = move || listed_answer(&configuration, &headers, &wanted);
+    let answered = if long {
+        tokio::task::spawn_blocking(answer).await
+    } else {
+        Ok(answer())
+    };
+    let Ok((mut response, listed)) = answered else {
+        return internal_error();
+    };
+    if let Some(listed) = listed {
+        span.set(
+            "flagConfiguration.configurationSize",
+            Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
+        );
     }
-}
-
-impl AppState {
-    /// `POST /v1/flag/configuration`: the flags that the request lists, in full.
-    pub(crate) async fn flag_configuration(
-        State(state): State<Self>,
-        trace: Option<Extension<Trace>>,
-        request: Request,
-    ) -> Response {
-        let (mut parts, body) = request.into_parts();
-        // a caller with no key is refused with its body unread
-        if let Err(refusal) = Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
-            return Refusal::response(refusal);
-        }
-        let mut span = trace
-            .map_or_else(Trace::off, |Extension(trace)| trace)
-            .child("flagConfiguration", SpanKind::Internal);
-        let wanted = match wanted(&parts.headers, body).await {
-            Ok(wanted) => wanted,
-            Err(answer) => return answer,
-        };
-        // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
-        // looks it up there)
-        // the date is taken here too, so that no count of the snapshot is held while the answer is made
-        let (admitted, modified) = {
-            let snapshot = state.registry.peek();
-            let admitted = match Admitted::check(&snapshot, &parts.headers) {
-                Ok(admitted) => admitted,
-                Err(refusal) => return Refusal::response(refusal),
-            };
-            let modified = admitted
-                .set
-                .as_deref()
-                .and_then(|set| snapshot.modified_of(set));
-            (admitted, modified)
-        };
-        let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
-            return internal_error();
-        };
-        let make = || {
-            let (set, shown) = (Arc::clone(set), Arc::clone(shown));
-            move || set.flag_configuration(&shown)
-        };
-        let Ok(configuration) = set
-            .flag_configuration_once(&state.settings.builds, shown, make)
-            .await
-        else {
-            return json_body(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &ConfigurationError {
-                    error_code: "RETRIEVING_FLAGS_ERROR",
-                    error_details: "impossible to encode the flag configuration".to_owned(),
-                },
-            );
-        };
-        let long = wanted.len() > INLINE_NAMES;
-        let headers = parts.headers;
-        let answer = move || listed_answer(&configuration, &headers, &wanted);
-        let answered = if long {
-            tokio::task::spawn_blocking(answer).await
-        } else {
-            Ok(answer())
-        };
-        let Ok((mut response, listed)) = answered else {
-            return internal_error();
-        };
-        if let Some(listed) = listed {
-            span.set(
-                "flagConfiguration.configurationSize",
-                Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
-            );
-        }
-        if let Some(date) = modified.and_then(http_date) {
-            response.headers_mut().insert(header::LAST_MODIFIED, date);
-        }
-        response
+    if let Some(date) = modified.and_then(http_date) {
+        response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
+    response
 }

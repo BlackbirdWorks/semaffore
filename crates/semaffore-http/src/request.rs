@@ -16,6 +16,7 @@ use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use thiserror::Error;
+use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Type};
 
 /// A request body that is not a request.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -70,7 +71,29 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
 }
 
 /// The body: an object or `null`.
-struct Top;
+pub(crate) struct Top;
+
+// the schema sits beside the decoder of the body: there is no struct to derive it from
+impl utoipa::PartialSchema for Top {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+        let context = ObjectBuilder::new()
+            .property(
+                "targetingKey",
+                ObjectBuilder::new().schema_type(Type::String),
+            )
+            .description(Some("The evaluation context of the request"));
+        ObjectBuilder::new()
+            .property("context", context)
+            .required("context")
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for Top {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("evaluationRequest")
+    }
+}
 
 impl<'de> Visitor<'de> for Top {
     type Value = Option<Map<String, Value>>;
@@ -103,7 +126,22 @@ impl<'de> Visitor<'de> for Top {
 }
 
 /// The body of a flag configuration request: an object or `null`.
-struct FlagList;
+pub(crate) struct FlagList;
+
+impl utoipa::PartialSchema for FlagList {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+        let flags = ArrayBuilder::new()
+            .items(ObjectBuilder::new().schema_type(Type::String))
+            .description(Some("The flags to give; every flag when empty"));
+        ObjectBuilder::new().property("flags", flags).into()
+    }
+}
+
+impl utoipa::ToSchema for FlagList {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("flagConfigurationRequest")
+    }
+}
 
 impl<'de> Visitor<'de> for FlagList {
     type Value = Vec<String>;

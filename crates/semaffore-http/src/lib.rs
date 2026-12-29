@@ -58,8 +58,8 @@ pub use pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 pub use request::{BodyError, decode_context, decode_flag_list};
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
-    MainRoute, MainService, Settings, StoreWait, VERSION, ops_api, ops_router, ops_service,
-    route_template, router,
+    MainRoute, MainService, Settings, StoreWait, VERSION, api_document, main_api, ops_api,
+    ops_router, ops_service, route_template, router,
 };
 pub use spanattr::SpanEntries;
 pub use sse::{Advertised, EventStream, SSE_PATH, SseSettings};

@@ -52,6 +52,8 @@ fn accepted(#[case] raw: &str, #[case] want: &str) {
 #[case::two_colons("http://a:b:80", OriginError::Url)]
 #[case::backslash("http://relay\\path", OriginError::Url)]
 #[case::leading_space(" http://relay", OriginError::Url)]
+#[case::bad_escape_in_path("http://relay/a%zz", OriginError::Url)]
+#[case::short_escape_in_path("http://relay/a%4", OriginError::Url)]
 fn refused(#[case] raw: &str, #[case] want: OriginError) {
     assert_eq!(web_origin(raw), Err(want));
 }

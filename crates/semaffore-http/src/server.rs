@@ -28,7 +28,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
 use futures_util::FutureExt;
 use futures_util::future::Either;
 use semaffore_eval::Clock;
@@ -37,7 +36,7 @@ use tower_service::Service;
 use tracing::Instrument as _;
 use utoipa::ToSchema;
 use utoipa::openapi::{InfoBuilder, LicenseBuilder};
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 use utoipa_axum::routes;
 
 use crate::{
@@ -45,6 +44,7 @@ use crate::{
     auth::Refusal,
     collect::{self, COLLECT},
     config_info::{ConfigInfo, config_info},
+    flag_routes,
     listen::{Connections, Streamed},
     ofrep,
     otel_info::OpenTelemetryInfo,
@@ -884,7 +884,7 @@ async fn fallback(method: Method) -> Response {
 
 /// The route templates of the main port, the ones the router is built from: the span of a request names its route from
 /// this table (`http.route`).
-const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
+pub(crate) const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 /// The route of the hashes that tell a client that a flag changed.
@@ -980,17 +980,18 @@ impl MainRoute {
         route_template(method, &plain_segments(&clean_path(path)))
     }
 
-    fn handler(self) -> MethodRouter<AppState> {
+    /// The handler of the route, with what the `OpenAPI` document says of it.
+    fn handler(self) -> UtoipaMethodRouter<AppState> {
         match self {
-            Self::EvaluateOne => post(ofrep::evaluate_one),
-            Self::EvaluateBulk => post(ofrep::evaluate_bulk),
-            Self::Collect => post(AppState::collect),
-            Self::FlagChange => get(AppState::flag_change),
-            Self::FlagConfiguration => post(AppState::flag_configuration),
-            Self::Health => get(health),
-            Self::Livez => get(livez),
-            Self::Readyz => get(readyz),
-            Self::Startupz => get(startupz),
+            Self::EvaluateOne => routes!(ofrep::evaluate_one),
+            Self::EvaluateBulk => routes!(ofrep::evaluate_bulk),
+            Self::Collect => routes!(collect::collect),
+            Self::FlagChange => routes!(flag_routes::flag_change),
+            Self::FlagConfiguration => routes!(flag_routes::flag_configuration),
+            Self::Health => routes!(health),
+            Self::Livez => routes!(livez),
+            Self::Readyz => routes!(readyz),
+            Self::Startupz => routes!(startupz),
         }
     }
 }
@@ -1027,6 +1028,43 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
         })
 }
 
+/// The routes of the main port in one configuration, and what the `OpenAPI` document says of them: a route is added with
+/// its `#[utoipa::path]` alone.
+pub fn main_api(
+    in_process: bool,
+    sse: bool,
+    websocket: bool,
+) -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    let streams = [
+        sse.then(|| routes!(sse::sse_events)),
+        websocket.then(|| routes!(ws::ws_events)),
+    ];
+    MainRoute::ALL
+        .into_iter()
+        .filter(|route| in_process || !route.is_in_process())
+        .map(MainRoute::handler)
+        .chain(streams.into_iter().flatten())
+        .fold(OpenApiRouter::new(), |api, (schemas, paths, route)| {
+            api.routes((schemas, paths, route.fallback(fallback)))
+        })
+        .split_for_parts()
+}
+
+/// The document of the ops port: its own routes, and the routes of the main port as `settings` turns them on.
+pub fn api_document(settings: &Settings) -> utoipa::openapi::OpenApi {
+    let mut document = ops_api(&settings.version).1;
+    let streams = settings.streams.is_some();
+    let client = main_api(
+        settings.in_process.is_some(),
+        streams && settings.sse.is_some(),
+        streams && settings.ws.is_some(),
+    )
+    .1;
+    let docs = settings.api_docs.clone().unwrap_or_default();
+    docs.add_client_routes(&mut document, client);
+    document
+}
+
 /// The service of the main port.
 pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
@@ -1038,26 +1076,18 @@ pub fn router(state: AppState) -> MainService<Router> {
     let sse = settings.sse.clone().filter(|_| limiter.is_some());
     let ws = settings.ws.clone().filter(|_| limiter.is_some());
     let in_process = state.settings.in_process.is_some();
-    let routes = MainRoute::ALL
-        .into_iter()
-        .filter(|route| in_process || !route.is_in_process())
-        .fold(Router::new(), |routes, route| {
-            routes.route(route.path(), route.handler().fallback(fallback))
-        });
+    let (routes, _) = main_api(in_process, sse.is_some(), ws.is_some());
     // a stream that is off has no route, and the gate does not know its path
     let mut streams = Vec::new();
-    let mut routes = routes;
     let debug = ws
         .as_ref()
         .map(|ws| ws.debug)
         .or_else(|| sse.as_ref().map(|sse| sse.debug))
         .unwrap_or_default();
     if sse.is_some() {
-        routes = routes.route(sse::SSE_PATH, get(AppState::sse_events).fallback(fallback));
         streams.push((sse::SSE_PATH, Transport::Sse));
     }
     if ws.is_some() {
-        routes = routes.route(ws::WS_PATH, get(AppState::ws_events).fallback(fallback));
         streams.push((ws::WS_PATH, Transport::WebSocket));
     }
     let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
@@ -1286,9 +1316,9 @@ pub fn ops_api(version: &str) -> (Router<AppState>, utoipa::openapi::OpenApi) {
 /// The router of the ops port: the probes, `/info` and, with [`Settings::api_docs`], the `OpenAPI` document and its page;
 /// no key, no CORS, cross-site requests refused.
 pub fn ops_router(state: AppState) -> Router {
-    let (mut inner, document) = ops_api(&state.settings.version);
+    let mut inner = ops_api(&state.settings.version).0;
     if let Some(api_docs) = &state.settings.api_docs {
-        for (path, route) in api_docs.routes(&document) {
+        for (path, route) in api_docs.routes(&api_document(&state.settings)) {
             inner = inner.route(path, route.fallback(fallback));
         }
     }

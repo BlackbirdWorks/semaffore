@@ -1,8 +1,9 @@
 //! The origin of an http or https URL that goes into a content security policy (semaphore `pkgs/weborigin`).
 
+use std::cell::Cell;
 use std::net::Ipv4Addr;
 
-use url::{Host, Url};
+use url::{Host, SyntaxViolation, Url};
 
 use crate::rules::web_url;
 
@@ -82,7 +83,10 @@ pub fn web_origin(raw: &str) -> Result<String, OriginError> {
     }
     let host = checked_host(host)?;
     let port = port.map(checked_port).transpose()?;
-    // what is left of the text, the path
+    // what is left of the text, the path: a percent sign there starts two hex digits (Go `url.Parse`)
+    if has_bad_escape(raw) {
+        return Err(OriginError::Url);
+    }
     if web_url(raw).as_ref().and_then(Url::host_str) != Some(host.as_str()) {
         return Err(OriginError::Url);
     }
@@ -90,6 +94,20 @@ pub fn web_origin(raw: &str) -> Result<String, OriginError> {
         || format!("{scheme}://{host}"),
         |port| format!("{scheme}://{host}:{port}"),
     ))
+}
+
+/// Whether the URL library met a percent sign that two hex digits do not follow.
+fn has_bad_escape(raw: &str) -> bool {
+    let bad = Cell::new(false);
+    let note = |violation| {
+        if violation == SyntaxViolation::PercentDecode {
+            bad.set(true);
+        }
+    };
+    let _ = Url::options()
+        .syntax_violation_callback(Some(&note))
+        .parse(raw);
+    bad.get()
 }
 
 fn checked_port(port: &str) -> Result<u16, OriginError> {

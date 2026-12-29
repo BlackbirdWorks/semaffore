@@ -11,11 +11,15 @@ use axum::http::header;
 use axum::response::Response;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
-use semaffore_core::{Registry, Status};
-use semaffore_http::{ApiDocs, AppState, Settings, ops_api, ops_router, router};
+use semaffore_core::{InProcess, Monotonic, Registry, Status};
+use semaffore_http::{
+    ApiDocs, AppState, Broadcaster, Settings, SseSettings, WsSettings, api_document, main_api,
+    ops_api, ops_router, router,
+};
+use semaffore_stream::hub::Hub;
+use semaffore_stream::limiter::{Caps, Limiter};
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
-use utoipa::openapi::OpenApi;
 
 const PATHS: [&str; 4] = [
     "/swagger/openapi.json",
@@ -79,13 +83,18 @@ async fn the_served_document_is_openapi() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = text(response).await;
 
-    let document: OpenApi = serde_json::from_str(&body).expect("an OpenAPI document");
-
-    assert_eq!(document.info.version, Settings::default().version);
     let served: serde_json::Value = serde_json::from_str(&body).expect("json");
-    let derived = serde_json::to_value(ops_api(&Settings::default().version).1).expect("json");
+    assert_eq!(served["openapi"], "3.1.0");
+    assert_eq!(served["info"]["version"], Settings::default().version);
+    let settings = Settings {
+        api_docs: Some(ApiDocs::default()),
+        ..Settings::default()
+    };
+    let derived = serde_json::to_value(api_document(&settings)).expect("json");
     assert_eq!(served, derived);
-    let schemas = &document.components.expect("components").schemas;
+    let schemas = served["components"]["schemas"]
+        .as_object()
+        .expect("schemas");
     let dangling: Vec<&str> = body
         .split("\"#/components/schemas/")
         .skip(1)
@@ -111,17 +120,143 @@ async fn ops_port_on(#[values(0, 1, 2, 3)] path: usize) {
     assert_eq!(response.status().as_u16(), 200);
 }
 
+/// The three configurations that change the routes of the main port.
+#[derive(Clone, Copy)]
+enum Mode {
+    Default,
+    Streams,
+    InProcess,
+}
+
+fn settings(mode: Mode, api_docs: Option<ApiDocs>) -> Settings {
+    let mut settings = Settings {
+        api_docs,
+        ..Settings::default()
+    };
+    match mode {
+        Mode::Default => {}
+        Mode::Streams => {
+            settings.streams = Some(Arc::new(Limiter::new(
+                Caps::default(),
+                Arc::new(Monotonic::start()),
+                Box::new(|| 0.0),
+            )));
+            settings.sse = Some(SseSettings {
+                hub: Arc::new(Hub::default()),
+                debug: false,
+            });
+            settings.ws = Some(WsSettings {
+                broadcaster: Arc::new(Broadcaster::default()),
+                allowed_origins: Vec::new(),
+                debug: false,
+            });
+        }
+        Mode::InProcess => settings.in_process = Some(Arc::new(InProcess::default())),
+    }
+    settings
+}
+
 #[rstest]
 #[tokio::test]
-async fn main_port(#[values(0, 1, 2, 3)] path: usize, #[values(false, true)] enabled: bool) {
-    let docs = enabled.then(ApiDocs::default);
+async fn main_port(
+    #[values(0, 1, 2, 3)] path: usize,
+    #[values(false, true)] enabled: bool,
+    #[values(Mode::Default, Mode::Streams, Mode::InProcess)] mode: Mode,
+) {
+    let state = AppState {
+        settings: Arc::new(settings(mode, enabled.then(ApiDocs::default))),
+        ..state(None)
+    };
     let request = Request::get(PATHS[path])
         .body(Body::empty())
         .expect("request");
 
-    let response = router(state(docs)).oneshot(request).await.expect("answer");
+    let response = router(state).oneshot(request).await.expect("answer");
 
     assert_eq!(response.status().as_u16(), 404);
+}
+
+const OPS: [&str; 5] = ["/health", "/info", "/livez", "/readyz", "/startupz"];
+const ALWAYS: [&str; 6] = [
+    "/health",
+    "/livez",
+    "/ofrep/v1/evaluate/flags",
+    "/ofrep/v1/evaluate/flags/{flagKey}",
+    "/readyz",
+    "/startupz",
+];
+const STREAMS: [&str; 2] = ["/stream/v1/sse/flag/change", "/stream/v1/ws/flag/change"];
+const IN_PROCESS: [&str; 3] = [
+    "/v1/data/collector",
+    "/v1/flag/change",
+    "/v1/flag/configuration",
+];
+
+fn set_of(lists: &[&[&str]]) -> BTreeSet<String> {
+    lists.concat().into_iter().map(str::to_owned).collect()
+}
+
+#[rstest]
+#[case::default(false, false, &[])]
+#[case::streams(false, true, &STREAMS)]
+#[case::in_process(true, false, &IN_PROCESS)]
+fn the_document_of_the_main_port_lists_its_routes(
+    #[case] in_process: bool,
+    #[case] streams: bool,
+    #[case] more: &[&str],
+) {
+    let (routes, document) = main_api(in_process, streams, streams);
+    let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
+
+    assert_eq!(routed(&routes), documented);
+    assert_eq!(documented, set_of(&[&ALWAYS, more]));
+}
+
+#[rstest]
+#[case::default(Mode::Default, &[])]
+#[case::streams(Mode::Streams, &STREAMS)]
+#[case::in_process(Mode::InProcess, &IN_PROCESS)]
+fn the_ops_document_lists_what_the_configuration_serves(#[case] mode: Mode, #[case] more: &[&str]) {
+    let document = api_document(&settings(mode, Some(ApiDocs::default())));
+
+    let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
+
+    assert_eq!(documented, set_of(&[&OPS, &ALWAYS, more]));
+}
+
+#[rstest]
+#[case::public_url(
+    Some("https://flags.example.com/base"),
+    r#"[{"url":"https://flags.example.com/base"}]"#,
+    false
+)]
+#[case::main_listener(None, "null", true)]
+fn the_client_operations_say_where_they_are_served(
+    #[case] public_url: Option<&str>,
+    #[case] servers: &str,
+    #[case] described: bool,
+) {
+    let docs = ApiDocs {
+        public_url: public_url.map(str::to_owned),
+        listener: "port 1031".to_owned(),
+        ..ApiDocs::default()
+    };
+
+    let document =
+        serde_json::to_value(api_document(&settings(Mode::InProcess, Some(docs)))).expect("json");
+
+    let client = &document["paths"]["/ofrep/v1/evaluate/flags"]["post"];
+    assert_eq!(client["servers"].to_string(), servers);
+    let said = client["description"].as_str().unwrap_or_default();
+    assert_eq!(
+        said.contains("Served by the main listener (port 1031), not by the ops listener."),
+        described,
+        "{said}"
+    );
+    // a route of both ports is the one of the ops port
+    let ops = &document["paths"]["/health"]["get"];
+    assert_eq!(ops["servers"], serde_json::Value::Null);
+    assert!(!ops.to_string().contains("main listener"), "{ops}");
 }
 
 #[rstest]
@@ -134,6 +269,7 @@ async fn main_port(#[values(0, 1, 2, 3)] path: usize, #[values(false, true)] ena
 async fn the_page_policy(#[case] origin: Option<&str>, #[case] want: &str) {
     let docs = ApiDocs {
         public_origin: origin.map(str::to_owned),
+        ..ApiDocs::default()
     };
 
     let response = get(state(Some(docs)), "/swagger/index.html").await;

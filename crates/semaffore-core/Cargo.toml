@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# the schema of an answer that this crate writes, for the OpenAPI document
+utoipa = "6"
 lru.workspace = true
 arc-swap.workspace = true
 base64.workspace = true

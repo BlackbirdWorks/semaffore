@@ -22,13 +22,16 @@ use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Number, Value};
+use utoipa::ToSchema;
 
 use semaffore_config::gojson;
 
 use crate::{
     auth::Refusal,
     configsync,
-    server::{AppState, EVALUATE_BULK},
+    docs::{OFREP_TAG, Refused},
+    request::Top,
+    server::{AppState, EVALUATE_BULK, EVALUATE_ONE},
     sse,
 };
 use semaffore_core::{
@@ -44,25 +47,31 @@ const MAX_CONVERT_DEPTH: u8 = 16;
 /// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
 const BULK_ITEM_BYTES: usize = 192;
 
-#[derive(Serialize)]
-struct Single<'a> {
+#[derive(Serialize, ToSchema)]
+#[schema(as = serverEvaluationSuccess)]
+pub(crate) struct Single<'a> {
     key: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Value>)]
     value: Option<&'a Value>,
     reason: &'static str,
     variant: &'a str,
     #[serde(skip_serializing_if = "Metadata::is_empty")]
+    #[schema(value_type = Object, required = false)]
     metadata: Metadata<'a>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
+#[schema(as = bulkEvaluationItem)]
 struct Item<'a> {
     key: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Value>)]
     value: Option<&'a Value>,
     reason: &'static str,
     variant: &'a str,
     #[serde(skip_serializing_if = "Metadata::is_empty")]
+    #[schema(value_type = Object, required = false)]
     metadata: Metadata<'a>,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
     error_code: Option<&'static str>,
@@ -145,8 +154,10 @@ impl Serialize for Metadata<'_> {
     }
 }
 
-#[derive(Serialize)]
-struct Bulk<'a> {
+#[derive(Serialize, ToSchema)]
+#[schema(as = bulkEvaluationSuccess)]
+pub(crate) struct Bulk<'a> {
+    #[schema(value_type = Vec<Item>)]
     flags: Items<'a>,
     #[serde(rename = "eventStreams", skip_serializing_if = "Option::is_none")]
     event_streams: Option<[sse::EventStream<'a>; 1]>,
@@ -168,8 +179,9 @@ impl Serialize for Items<'_> {
     }
 }
 
-#[derive(Serialize)]
-struct EvaluateError<'a> {
+#[derive(Serialize, ToSchema)]
+#[schema(as = evaluationFailure)]
+pub(crate) struct EvaluateError<'a> {
     #[serde(rename = "errorCode")]
     error_code: &'a str,
     #[serde(rename = "errorDetails")]
@@ -178,8 +190,9 @@ struct EvaluateError<'a> {
     key: &'a str,
 }
 
-#[derive(Serialize)]
-struct NotFound<'a> {
+#[derive(Serialize, ToSchema)]
+#[schema(as = flagNotFound)]
+pub(crate) struct NotFound<'a> {
     #[serde(rename = "errorCode")]
     error_code: &'static str,
     #[serde(rename = "errorDetails")]
@@ -187,8 +200,9 @@ struct NotFound<'a> {
     key: &'a str,
 }
 
-#[derive(Serialize)]
-struct CommonError {
+#[derive(Serialize, ToSchema)]
+#[schema(as = bulkEvaluationFailure)]
+pub(crate) struct CommonError {
     #[serde(rename = "errorCode")]
     error_code: &'static str,
     #[serde(rename = "errorDetails")]
@@ -478,7 +492,23 @@ fn flag_key_of(path: &str) -> String {
     BodyError::utf8_lossy_per_byte(&bytes).into_owned()
 }
 
-/// `POST /ofrep/v1/evaluate/flags/{flagKey}`.
+/// Evaluate one flag (OFREP).
+#[utoipa::path(
+    post,
+    path = EVALUATE_ONE,
+    tag = OFREP_TAG,
+    params(("flagKey" = String, Path, description = "The key of the flag")),
+    request_body = Top,
+    responses(
+        (status = 200, description = "The value of the flag", body = Single),
+        (status = 400, description = "The request or the flag can not be evaluated", body = EvaluateError),
+        (status = 401, description = "No key, or a wrong one", body = Refused),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "No such flag", body = NotFound),
+        (status = 500, description = "Internal server error", body = Refused),
+    ),
+    security(("XApiKeyAuth" = []), ("BearerAuth" = []), ()),
+)]
 pub async fn evaluate_one(
     State(state): State<AppState>,
     trace: Option<Extension<Trace>>,
@@ -663,7 +693,28 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
     }
 }
 
-/// `POST /ofrep/v1/evaluate/flags`.
+/// Evaluate every flag of the flag set (OFREP).
+#[utoipa::path(
+    post,
+    path = EVALUATE_BULK,
+    tag = OFREP_TAG,
+    params(
+        ("If-None-Match" = Option<String>, Header, description = "The tag of the answer that the client holds"),
+        ("flagConfigEtag" = Option<String>, Query, description = "The tag of a flag configuration that the client was told of"),
+        ("flagConfigLastModified" = Option<String>, Query, description = "The time of a flag configuration that the client was told of"),
+    ),
+    request_body = Top,
+    responses(
+        (status = 200, description = "The values of the flags", body = Bulk,
+            headers(("ETag" = String, description = "The tag of this answer"))),
+        (status = 304, description = "The client holds this answer"),
+        (status = 400, description = "The request can not be read", body = CommonError),
+        (status = 401, description = "No key, or a wrong one", body = Refused),
+        (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal server error", body = Refused),
+    ),
+    security(("XApiKeyAuth" = []), ("BearerAuth" = []), ()),
+)]
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
     uri: axum::http::Uri,

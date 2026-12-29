@@ -732,7 +732,17 @@ pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
 /// `server.ops.swagger`, when it is enabled.
 fn api_docs(bootstrap: &Bootstrap) -> Option<ApiDocs> {
     let swagger = bootstrap.server.ops.as_ref()?.swagger.as_ref()?;
+    let listener = api_address(bootstrap)
+        .ok()
+        .and_then(|address| {
+            address
+                .rsplit_once(':')
+                .map(|(_, port)| format!("port {port}"))
+        })
+        .unwrap_or_default();
     swagger.enabled.then(|| ApiDocs {
+        public_url: swagger.public_url.clone(),
+        listener,
         // a checked file has no URL that is refused here
         public_origin: swagger
             .public_url
