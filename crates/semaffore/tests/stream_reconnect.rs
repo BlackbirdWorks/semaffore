@@ -4,7 +4,9 @@
 #![cfg(test)]
 
 use std::path::Path;
+use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -12,6 +14,8 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
 use semaffore_testhelpers::free_port;
 use semaffore_testhelpers::{wait_until, within_test_timeout};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
@@ -20,8 +24,50 @@ const KEY_B64: &str = "cmVjb25uZWN0LWtleQ==";
 /// The clients of each transport.
 const CLIENTS: usize = 8;
 
-type WebSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type WebSocket = tokio_tungstenite::WebSocketStream<LostWrites>;
+
+/// The client's connection, on which a write that fails is taken as sent.
+///
+/// The client answers each ping as it reads it, and reads the pings ahead of the close frame. The relay waits a bounded
+/// time for that answer, which a client held up on a loaded machine can miss: its answer is then refused, and that
+/// error would end the read ahead of the close frame that is there to be read. Only reads tell how the relay ended the
+/// socket.
+struct LostWrites(TcpStream);
+
+impl AsyncRead for LostWrites {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for LostWrites {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let written = Pin::new(&mut self.0).poll_write(context, data);
+        written.map(|written| Ok(written.unwrap_or(data.len())))
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(context)
+    }
+}
 
 fn key() -> String {
     String::from_utf8(STANDARD.decode(KEY_B64).expect("base64")).expect("text")
@@ -134,7 +180,10 @@ async fn socket(relay: &Relay) -> WebSocket {
     let mut request = url.into_client_request().expect("a request");
     let value = key().parse().expect("a header");
     request.headers_mut().insert("x-api-key", value);
-    let (socket, _) = tokio_tungstenite::connect_async(request)
+    let stream = TcpStream::connect(("127.0.0.1", relay.port))
+        .await
+        .expect("reached");
+    let (socket, _) = tokio_tungstenite::client_async(request, LostWrites(stream))
         .await
         .expect("connected");
     socket
