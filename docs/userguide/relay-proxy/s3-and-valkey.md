@@ -87,6 +87,8 @@ server:
 Semaffore uses the `breaker` sub-object (`enabled`, `failures`, `cooldown`) under `segments.resolver.default`, and flat keys (`breakerFailures`, `breakerCooldown`, `noBreaker`) are refused.
 :::
 
+The Valkey server certificate must not be marked as a CA, whether it is self-signed or signed by a CA: make it with `basicConstraints=critical,CA:FALSE`, else the connection check fails with `tls`. `openssl req -x509` marks a self-signed certificate as a CA unless you add `-addext basicConstraints=critical,CA:FALSE`.
+
 ## 2. Flag set manifest (`flagsets/checkout.yaml`)
 
 ```yaml

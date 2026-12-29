@@ -3854,6 +3854,7 @@ dependencies = [
  "rstest",
  "rustls",
  "rustls-native-certs",
+ "rustls-webpki",
  "semaffore-config",
  "semaffore-core",
  "semaffore-rules",
