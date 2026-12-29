@@ -1,0 +1,20 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - {key: /x.yaml, prefix: ../y}
+    segments:
+      - key: flags/s.yaml
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: q, connection: main, members: [a, a], version: {interval: '5s'}}
+code: 1
+lines:
+- 'error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not hold a . or .. element'
+- 'error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not start with a slash'
+- 'error: control/flagsets/a.yaml: line 3: flags[0]: each entry sets exactly one of key and prefix'
+- 'error: flags/s.yaml: line 4: segments[0].members[1]: is a duplicate of an earlier member (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: line 4: segments[0].version.interval: needs a key (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: line 4: segments[0]: has both a connection (dynamic) and members (static): give one (named by flagsets/a.yaml)'

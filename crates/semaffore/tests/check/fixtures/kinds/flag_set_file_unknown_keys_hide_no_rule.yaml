@@ -1,0 +1,11 @@
+files:
+  flagsets/b.yaml: |
+    colour: $MARKER
+    shape: 1
+    flags: []
+code: 1
+lines:
+- 'error: control/flagsets/b.yaml: apiKeys: flag set has no API keys (add apiKeys or set public: true)'
+- 'error: control/flagsets/b.yaml: line 3: flags: needs at least one source'
+- 'error: control/flagsets/b.yaml: yaml: unknown field `<name on line 1 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 1 column 1'
+- 'error: control/flagsets/b.yaml: yaml: unknown field `<name on line 2 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1'

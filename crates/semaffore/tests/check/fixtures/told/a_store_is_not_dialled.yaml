@@ -1,0 +1,14 @@
+files:
+  "boot.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      v: {type: valkey, addresses: ["127.0.0.1:1"]}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+args:
+  - "$ROOT/boot.yaml"
+code: 0
+told:
+  - "not checked: connections.v: the store is not dialled"

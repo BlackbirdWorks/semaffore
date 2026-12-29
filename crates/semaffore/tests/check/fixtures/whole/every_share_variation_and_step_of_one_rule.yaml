@@ -1,0 +1,23 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: ~, c: ~}
+      targeting:
+        - {query: 'x eq 1', percentage: {yy: 0, zz: 0}}
+        - {query: 'x eq 1', progressiveRollout: {initial: {}, end: {}}}
+      defaultRule: {progressiveRollout: {end: {variation: zz}}}
+code: 1
+lines:
+- 'error: flags/a.yaml: line 2: f.variations: nil value for variation b (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 2: f.variations: nil value for variation c (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 4: f.targeting[0]: invalid percentage: a variation does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 4: f.targeting[0]: invalid percentages: should not be equal to 0 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 5: f.targeting[1]: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 5: f.targeting[1]: invalid progressive rollout, a step needs a variation (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, end variation does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, initial and end steps are required (named by flagsets/a.yaml)'

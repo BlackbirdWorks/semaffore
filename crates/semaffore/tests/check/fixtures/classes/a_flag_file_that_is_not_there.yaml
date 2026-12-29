@@ -1,0 +1,8 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/none.yaml
+code: 1
+told:
+- 'error: flags/none.yaml: the object does not exist'

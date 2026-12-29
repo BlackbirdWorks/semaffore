@@ -1,0 +1,23 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+    segments:
+      - key: flags/s.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/s.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: [1], connection: control}
+      - {name: [2], connection: control}
+code: 1
+lines:
+- 'error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
+- 'error: flags/s.yaml: line 5: segments[1].connection: the connection cannot serve this definition'
+- 'error: flags/s.yaml: segments[0].name: decode error at line 4 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: segments[1].name: decode error at line 5 (named by flagsets/a.yaml)'

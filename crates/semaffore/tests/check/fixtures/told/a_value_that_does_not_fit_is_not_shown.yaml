@@ -1,0 +1,10 @@
+files:
+  "bootstrap.yaml": |
+    version: $MARKER
+args:
+  - "$ROOT/bootstrap.yaml"
+code: 1
+told:
+  - "bootstrap file: yaml: version: expected an integer at line 1"
+untold:
+  - "$MARKER"

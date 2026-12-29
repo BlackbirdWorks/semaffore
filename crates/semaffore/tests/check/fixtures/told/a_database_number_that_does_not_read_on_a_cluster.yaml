@@ -1,0 +1,15 @@
+files:
+  "bootstrap.yaml": |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      cache: {type: valkey, addresses: ["a:1", "b:2"], db: x}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+args:
+  - "$ROOT/bootstrap.yaml"
+told:
+  - "connections.cache.db"
+untold:
+  - "a cluster has no database number"

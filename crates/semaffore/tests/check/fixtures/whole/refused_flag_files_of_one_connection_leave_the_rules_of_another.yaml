@@ -1,0 +1,18 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      a: {type: valkey, addresses: ['h:1'], flagFiles: 7}
+      b: {type: valkey, addresses: ['h:1'], flagFiles: [{key: k.json}, {key: k.json}]}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: connections.b.flagFiles[1]: duplicate name: same key as flagFiles[0] (line 5)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: connections.a: invalid value, expected a sequence at line 4 column 6 (connections.a.flagFiles, line 4)'
+- 'warning: bootstrap.yaml: ignored: connections.b.flagFiles'
+- 'warning: bootstrap.yaml: not checked: connections.a: the store is not dialled'
+- 'warning: bootstrap.yaml: not checked: connections.b: the store is not dialled'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

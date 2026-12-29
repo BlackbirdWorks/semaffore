@@ -1,0 +1,16 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      v: {type: valkey, addresses: [a:1]}
+    exporters: {u: {kind: valkey, connection: v, keyPrefix: "a{b}", flushInterval: soon, eventType: usage}}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: exporter "u": keyPrefix must not hold a brace'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.u: expected a positive duration such as "30s" at line 5 column 12 (exporters.u.flushInterval, line 5)'
+- 'warning: bootstrap.yaml: not checked: connections.v: the store is not dialled'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

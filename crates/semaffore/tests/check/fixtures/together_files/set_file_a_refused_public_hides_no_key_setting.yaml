@@ -1,0 +1,10 @@
+files:
+  flagsets/a.yaml: |
+    public: maybe
+    apiKeys: [' ']
+told:
+- 'public: wrong type'
+- 'apiKeys[0]: apiKeys must not contain an empty key'
+untold:
+- cannot be combined
+- flag set has no API keys

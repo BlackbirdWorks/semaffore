@@ -1,0 +1,13 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - &d {connection: [x], key: a.yaml}
+      - {<<: *d, key: b.yaml}
+      - {<<: [*d], key: c.yaml}
+code: 1
+lines:
+- 'error: control/flagsets/a.yaml: yaml: flags[0].connection: invalid value, expected a string at line 3 column 21'
+- 'warning: control/flagsets/a.yaml: not checked: flags[0]: the files it names are not read, for its connection is not read'
+- 'warning: control/flagsets/a.yaml: not checked: flags[1]: the files it names are not read, for its connection is not read'
+- 'warning: control/flagsets/a.yaml: not checked: flags[2]: the files it names are not read, for its connection is not read'

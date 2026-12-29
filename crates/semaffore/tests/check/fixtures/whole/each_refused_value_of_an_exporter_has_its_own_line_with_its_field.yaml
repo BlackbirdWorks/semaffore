@@ -1,0 +1,30 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      v: {type: valkey, addresses: ["h:6379"]}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+    exporters:
+      e:
+        kind: valkey
+        connection: v
+        eventType: usage
+        flushInterval: $MARKER
+        drainTimeout: $MARKER
+        blockTimeout: $MARKER
+        retry: {initialBackoff: $MARKER, maxBackoff: $MARKER}
+        meta: {a: [$MARKER], b: [$MARKER]}
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: expected a positive duration such as "30s" at line 9 column 3 (exporters.e.blockTimeout, line 15)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: expected a positive duration such as "30s" at line 9 column 3 (exporters.e.drainTimeout, line 14)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: expected a positive duration such as "30s" at line 9 column 3 (exporters.e.flushInterval, line 13)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: expected a positive duration such as "30s" at line 9 column 3 (exporters.e.retry.initialBackoff, line 16)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: expected a positive duration such as "30s" at line 9 column 3 (exporters.e.retry.maxBackoff, line 16)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: invalid value, expected a string at line 9 column 3 (exporters.e.meta.a, line 17)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.e: invalid value, expected a string at line 9 column 3 (exporters.e.meta.b, line 17)'
+- 'warning: bootstrap.yaml: not checked: connections.v: the store is not dialled'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

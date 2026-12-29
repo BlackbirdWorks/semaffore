@@ -1,0 +1,11 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.json
+  flags/a.json: |
+    f:
+      variations: {a: 1}
+code: 1
+told:
+- 'error: flags/a.json: flags/a.json (only YAML is read): not supported by semaffore'

@@ -1,0 +1,6 @@
+files:
+  flagsets/a.yaml: |
+    apiKeys: "q, expected $MARKER"
+code: 1
+told:
+- 'error: control/flagsets/a.yaml: yaml: apiKeys: wrong type at line 1'

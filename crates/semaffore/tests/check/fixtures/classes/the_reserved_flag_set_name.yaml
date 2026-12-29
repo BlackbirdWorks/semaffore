@@ -1,0 +1,13 @@
+files:
+  flagsets/a.yaml: |
+    name: default
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: control/flagsets/a.yaml: the flag set name "default" is the one of the flags section'

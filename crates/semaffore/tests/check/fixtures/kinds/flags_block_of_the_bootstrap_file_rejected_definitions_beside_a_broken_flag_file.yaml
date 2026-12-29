@@ -1,0 +1,24 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flags:
+      sources:
+        - {connection: control, key: flags/a.yaml}
+      segments:
+        - {connection: control, key: segs.yaml}
+  flags/a.yaml: |
+    f:
+      variations: {a: $MARKER}
+  segs.yaml: |
+    apiVersion: semaphore/v1
+    kind: Segments
+    segments:
+      - {name: ghost, connection: nowhere}
+      - {name: ok, members: [$MARKER], extra: 1}
+code: 1
+lines:
+- 'error: flags/a.yaml: line 1: f.defaultRule: missing default rule'
+- 'error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
+- 'warning: segs.yaml: unknown key segments[1].<name on line 5 column 44> is ignored'

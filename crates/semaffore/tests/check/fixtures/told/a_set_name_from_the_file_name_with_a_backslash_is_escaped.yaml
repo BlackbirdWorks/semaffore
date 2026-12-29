@@ -1,0 +1,11 @@
+files:
+  "flagsets/a\\b.yaml": |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  "flags/a.yaml": |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+told:
+  - "the flag set name \"a\\\\b\" does not match"

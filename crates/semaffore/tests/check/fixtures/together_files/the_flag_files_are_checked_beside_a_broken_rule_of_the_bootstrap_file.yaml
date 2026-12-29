@@ -1,0 +1,21 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      jitter: 7
+      sources:
+        - {connection: control, prefix: flagsets/}
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+told:
+- 'flagSets.jitter: expected'
+- 'f.defaultRule: missing default rule'
+untold:
+- Valid

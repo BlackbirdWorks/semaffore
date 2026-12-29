@@ -1,0 +1,18 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+        - {prefix: b/, colour: 1}
+    flags:
+      apiKeys: ['']
+code: 1
+lines:
+- 'error: bootstrap.yaml: bootstrap file: flags.apiKeys[0]: invalid value: an API key is not empty (line 9)'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: missing field `connection` at line 7 column 7'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: unknown field `<name on line 7 column 20>`, expected one of `connection`, `prefix`, `key` at line 7 column 20'
+- 'error: bootstrap.yaml: bootstrap file: yaml: flags: missing field `sources` at line 9 column 3'
+- 'warning: bootstrap: no flag set file was found under flagSets.sources'

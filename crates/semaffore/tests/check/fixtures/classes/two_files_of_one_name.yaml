@@ -1,0 +1,22 @@
+files:
+  flagsets/a.yaml: |
+    name: same
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flagsets/b.yaml: |
+    name: same
+    public: true
+    flags:
+      - key: flags/b.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+  flags/b.yaml: |
+    g:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+code: 1
+told:
+- 'error: control/flagsets/b.yaml: the flag set name "same" is claimed by control/flagsets/a.yaml, which comes first by its object key'

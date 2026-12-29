@@ -1,0 +1,39 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      defaultRule: {variation: a}
+      zz10: {x: 1, x: 2}
+      zz11: {x: 1, x: 2}
+      zz12: {x: 1, x: 2}
+      zz13: {x: 1, x: 2}
+      zz14: {x: 1, x: 2}
+      zz15: {x: 1, x: 2}
+      zz16: {x: 1, x: 2}
+      zz17: {x: 1, x: 2}
+      zz18: {x: 1, x: 2}
+      zz19: {x: 1, x: 2}
+      zz20: {x: 1, x: 2}
+      zz21: {x: 1, x: 2}
+      zz22: {x: 1, x: 2}
+      zz23: {x: 1, x: 2}
+      zz24: {x: 1, x: 2}
+      zz25: {x: 1, x: 2}
+      zz26: {x: 1, x: 2}
+      zz27: {x: 1, x: 2}
+      zz28: {x: 1, x: 2}
+      zz29: {x: 1, x: 2}
+      zz30: {x: 1, x: 2}
+      zz31: {x: 1, x: 2}
+    g:
+      disable: [1]
+told:
+- unknown key f.<name on line 23 column 3> is ignored
+- 2 more unknown keys are not told
+untold:
+- written twice
+- 'unknown key f.<name on line 24 '

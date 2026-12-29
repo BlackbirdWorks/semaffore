@@ -1,0 +1,17 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+      - {key: flags/b.yaml, colour: $MARKER}
+  flags/a.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  flags/b.yaml: |
+    g:
+      variations: {a: 1}
+code: 1
+lines:
+- 'error: control/flagsets/a.yaml: yaml: flags[1]: unknown field `<name on line 4 column 25>`, expected one of `connection`, `key`, `prefix` at line 4 column 25'
+- 'error: flags/b.yaml: line 1: g.defaultRule: missing default rule (named by flagsets/a.yaml)'

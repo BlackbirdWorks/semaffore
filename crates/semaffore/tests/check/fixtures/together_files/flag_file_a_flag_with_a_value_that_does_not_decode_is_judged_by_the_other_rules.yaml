@@ -1,0 +1,34 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - key: flags/a.yaml
+  flags/a.yaml: |
+    f:
+      variations: {a: 1, b: 2}
+      disable: $MARKER
+      targeting:
+        - 7
+        - {query: 'a eq 1', variation: zz}
+    g:
+      variations: 7
+      targeting:
+        - {variation: a}
+    h:
+      variations: {a: 1, b: 2030-01-01}
+      defaultRule: {variation: b}
+    i:
+      variations: {a: 1}
+      defaultRule: {variation: {}}
+told:
+- 'f.disable: decode error'
+- 'f.defaultRule: missing default rule'
+- 'line 6: f.targeting[1]: invalid variation: it does not exist'
+- 'g.variations: decode error'
+- 'g.targeting[0]: each targeting should have a query'
+- 'g.defaultRule: missing default rule'
+- 'h.variations.b: invalid-value'
+untold:
+- no variation available
+- h.defaultRule
+- 'i.defaultRule: impossible'
