@@ -79,6 +79,33 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     }
 }
 
+/// A header arrives exactly where `sends_header_value` says so.
+#[rstest]
+#[case::plain("{general}", true)]
+#[case::an_encoded_space("{general}%20{signal}", true)]
+#[case::an_encoded_line_break("a%0Ab", false)]
+#[case::an_encoded_accented_character("%C3%A9", false)]
+#[case::a_malformed_escape("%zz", true)]
+#[case::a_malformed_escape_and_an_encoded_accent("%zz%C3%A9", true)]
+#[case::an_escape_with_a_plus_sign("%+5", false)]
+#[case::bytes_that_are_no_utf8("%FF", true)]
+fn the_collector_gets_the_headers_that_are_counted(#[case] value: &str, #[case] arrives: bool) {
+    let (endpoint, rx, handle) = common::collector("200 OK", "");
+    let value = filled(value);
+    let headers = format!("x-asked={value}");
+    let pairs = [("OTEL_EXPORTER_OTLP_HEADERS", headers.as_str())];
+    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    tracer.shutdown(Duration::from_secs(5)).unwrap();
+    let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    handle.join().unwrap();
+    let got = head.to_ascii_lowercase().contains("\r\nx-asked:");
+    assert_eq!(
+        (got, semaffore_otel::sends_header_value(&value)),
+        (arrives, arrives)
+    );
+}
+
 #[rstest]
 #[case::defaults_to_10s_when_unset(
     &[], DEFAULT_EXPORT_TIMEOUT, DEFAULT_EXPORT_TIMEOUT

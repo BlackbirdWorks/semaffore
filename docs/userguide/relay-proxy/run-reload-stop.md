@@ -87,7 +87,7 @@ The last log lines wait until whatever reads standard error has taken them. Afte
 
 ## Memory allocator tuning
 
-On Linux you can lower the memory the relay uses when idle by turning off transparent huge pages. The cost is some extra CPU with very large numbers of flag sets. It is on by default; turn it off like this:
+On Linux you can lower the memory the relay uses when idle by turning off transparent huge pages. The cost is some extra CPU with very large numbers of flag sets. Transparent huge pages are on by default; turn them off like this:
 
 ```shell
 MIMALLOC_ALLOW_THP=0 SEMAPHORE_CONFIG=/etc/semaffore/bootstrap.yaml semaffore

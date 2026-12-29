@@ -3,7 +3,7 @@
 //! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
-use http::{HeaderName, HeaderValue};
+use http::HeaderName;
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
@@ -398,7 +398,7 @@ fn headers_set(variables: &Variables, signals: [Option<&str>; 2]) -> (usize, BTr
         });
         // as the exporter: what is no HTTP header is not sent, and the case of a name makes no second one
         names.extend(sent.into_iter().filter_map(|(name, value)| {
-            HeaderValue::from_str(&value).ok()?;
+            semaffore_otel::sends_header_value(&value).then_some(())?;
             HeaderName::from_str(&name).ok()
         }));
     }

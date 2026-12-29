@@ -46,9 +46,7 @@ pub fn as_folder(prefix: &mut String) {
 /// bootstrap file, is told as that file has it, so that the two still match.
 fn unname(name: &mut Option<String>, path: &str, names: &Names, told: &BTreeMap<String, String>) {
     if let Some(name) = name
-        && !name.is_empty()
-        && name != UNWRITTEN
-        && !valid_name(name)
+        && fails_name_rule(name)
     {
         *name = told.get(name).map_or_else(
             || Told::at(names.value_place(path, name)).to_string(),
@@ -56,6 +54,11 @@ fn unname(name: &mut Option<String>, path: &str, names: &Names, told: &BTreeMap<
         );
     }
 }
+/// Whether a written name fails the name rule.
+fn fails_name_rule(name: &str) -> bool {
+    !name.is_empty() && name != UNWRITTEN && !valid_name(name)
+}
+
 // semaphore tells a key or prefix that is not set by the empty string
 fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
@@ -455,8 +458,15 @@ impl SetFile {
             .map_err(|error| settings_fault(text, key_fault(error)))?
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
-        let names = ConfigError::read_names(text);
-        file.unname(&names, &BTreeMap::new(), told);
+        // the text is read a second time for its places only when one is wanted: this is the path of every S3 read
+        let entries = file.flags.iter().chain(&file.segments);
+        let mut written = entries
+            .filter_map(|entry| entry.connection.as_deref())
+            .chain(file.name.as_deref());
+        if written.any(fails_name_rule) {
+            let names = ConfigError::read_names(text);
+            file.unname(&names, &BTreeMap::new(), told);
+        }
         Ok(file)
     }
 

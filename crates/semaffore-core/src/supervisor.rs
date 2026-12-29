@@ -100,7 +100,9 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let limit = tools.env.settings.pass_timeout();
     let abandoned = AtomicBool::new(false);
     let bound = tools.env.bound.wait(limit);
-    let pass = Box::pin(lane.marked_pass(&abandoned));
+    // boxed as `dyn` so that the compiler proves `Send` here: proved from the spawn of the lane, the chain of nested
+    // async bodies is deeper than the recursion limit
+    let pass: BoxFuture<'_, PassReport> = Box::pin(lane.marked_pass(&abandoned));
     tokio::select! {
         done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
             |_| {
