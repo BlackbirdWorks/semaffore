@@ -417,6 +417,21 @@ fn seen(looked: &Looked) -> (Vec<String>, Vec<String>, Vec<String>) {
     (segmented, keys, files)
 }
 
+const fn as_it_is(_: &Bucket) {}
+
+fn not_listed(files: &Bucket) {
+    lock(&files.down).push("one/");
+}
+
+/// A read that fails.
+fn down() -> SourceError {
+    SourceError::failed("down")
+}
+
+fn strings(of: &[&str]) -> Vec<String> {
+    of.iter().map(|&one| one.to_owned()).collect()
+}
+
 fn unparsable(files: &Bucket) {
     lock(&files.files).insert("one/a.yaml".to_owned(), "name: [".to_owned());
 }
@@ -489,7 +504,11 @@ fn put(files: &Bucket, name: &str, text: &str) {
 }
 
 fn set_key() -> String {
-    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap_or_default()).unwrap_or_default();
+    key_of(SET_KEY)
+}
+
+fn key_of(encoded: &str) -> String {
+    let key = String::from_utf8(BASE64.decode(encoded).unwrap_or_default()).unwrap_or_default();
     assert!(!key.is_empty(), "the key decodes");
     key
 }
@@ -529,6 +548,10 @@ fn listed(status: &Status) -> Vec<String> {
 
 /// The key of the flag set file, base64.
 const SET_KEY: &str = "c2V0LWtleQ==";
+
+/// Two keys of the `flags` block, base64.
+const KEY_AAA: &str = "a2V5LWFhYQ==";
+const KEY_BBB: &str = "a2V5LWJiYg==";
 
 /// What happens to a file that a keyed flag set read, in the pass in which its definition becomes public while the
 /// listing marker of the file is the same.

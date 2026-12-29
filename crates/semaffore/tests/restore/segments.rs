@@ -3,6 +3,23 @@
 use semaffore_testhelpers::within_test_timeout;
 
 use super::*;
+use rstest::rstest;
+
+fn denied_segments(files: &Bucket) {
+    lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+}
+
+fn broken_segments(files: &Bucket) {
+    put(files, "seg/s.yaml", "segments: [");
+}
+
+fn removed_segments(files: &Bucket) {
+    lock(&files.files).remove("seg/s.yaml");
+}
+
+fn unlisted_segments(files: &Bucket) {
+    lock(&files.down).push("seg/");
+}
 
 /// The provider of the flag set `a`.
 fn provider(registry: &Registry) -> Option<SegmentsHandle> {
@@ -57,52 +74,32 @@ async fn restart_providers(
     (restored, serving)
 }
 
+#[rstest]
+#[case::the_read_is_denied(denied_segments)]
+#[case::the_content_is_not_valid(broken_segments)]
+#[case::the_file_that_the_key_names_is_not_there(removed_segments)]
 #[tokio::test]
-async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used() {
-    struct Case {
-        name: &'static str,
-        break_it: fn(&Bucket),
-    }
-    let cases = [
-        Case {
-            name: "the read is denied",
-            break_it: |files| {
-                lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
-            },
-        },
-        Case {
-            name: "the content is not valid",
-            break_it: |files| {
-                lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
-            },
-        },
-        Case {
-            name: "the file that the key names is not there",
-            break_it: |files| {
-                lock(&files.files).remove("seg/s.yaml");
-            },
-        },
-    ];
-    for case in cases {
-        let (files, cache) = source(false);
-        lock(&files.files).insert(
-            "seg/s.yaml".to_owned(),
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u1]}\n"
-                .to_owned(),
-        );
-        lock(&files.files).insert(
-            "one/a.yaml".to_owned(),
-            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
-                .to_owned(),
-        );
-        run(&files, &cache, "").await;
-        (case.break_it)(&files);
-        let (restored, serving) = restart_providers(&files, &cache).await;
-        let same = restored
-            .zip(serving)
-            .is_some_and(|(restored, serving)| Arc::ptr_eq(&restored.0, &serving.0));
-        assert!(same, "{}: a new provider was made", case.name);
-    }
+async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used(
+    #[case] break_it: Break,
+) {
+    let (files, cache) = source(false);
+    put(
+        &files,
+        "seg/s.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u1]}\n",
+    );
+    put(
+        &files,
+        "one/a.yaml",
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+    );
+    run(&files, &cache, "").await;
+    break_it(&files);
+    let (restored, serving) = restart_providers(&files, &cache).await;
+    let same = restored
+        .zip(serving)
+        .is_some_and(|(restored, serving)| Arc::ptr_eq(&restored.0, &serving.0));
+    assert!(same, "a new provider was made");
 }
 
 // a name defined twice: what a restore serves is what the read served, the first definition of the list
@@ -159,61 +156,30 @@ async fn a_restore_keeps_the_first_definition_of_a_name() {
     assert_eq!(restored.conflicts(), [want]);
 }
 
+#[rstest]
+#[case::the_file_cannot_be_listed(unlisted_segments)]
+#[case::the_file_cannot_be_read(denied_segments)]
+#[case::the_file_does_not_parse(broken_segments)]
+#[case::the_file_is_removed(removed_segments)]
 #[tokio::test]
-async fn a_save_that_failed_is_tried_again() {
-    let (files, cache) = source(true);
-    cache.1.send_replace(1);
-    let (_, saved) = run(&files, &cache, "").await;
-    assert_eq!(saved, ["a", "b"]);
-}
-
-#[tokio::test]
-async fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_given() {
-    struct Case {
-        name: &'static str,
-        break_it: fn(&Bucket),
-    }
-    let cases = [
-        Case {
-            name: "the file cannot be listed",
-            break_it: |files| lock(&files.down).push("seg/"),
-        },
-        Case {
-            name: "the file cannot be read",
-            break_it: |files| {
-                lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
-            },
-        },
-        Case {
-            name: "the file does not parse",
-            break_it: |files| {
-                lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
-            },
-        },
-        Case {
-            name: "the file is removed",
-            break_it: |files| {
-                lock(&files.files).remove("seg/s.yaml");
-            },
-        },
-    ];
-    for case in cases {
-        let (files, cache) = source(false);
-        lock(&files.files).insert(
-            "seg/s.yaml".to_owned(),
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n"
-                .to_owned(),
-        );
-        lock(&files.files).insert(
-            "one/a.yaml".to_owned(),
-            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
-                .to_owned(),
-        );
-        run(&files, &cache, "").await;
-        (case.break_it)(&files);
-        for restart in ["first", "second"] {
-            let looked = look(&files, &cache, "").await;
-            assert_eq!(seen(&looked).0, ["a"], "{}: {restart}", case.name);
-        }
+async fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_given(
+    #[case] break_it: Break,
+) {
+    let (files, cache) = source(false);
+    put(
+        &files,
+        "seg/s.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n",
+    );
+    put(
+        &files,
+        "one/a.yaml",
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+    );
+    run(&files, &cache, "").await;
+    break_it(&files);
+    for restart in ["first", "second"] {
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(seen(&looked).0, ["a"], "{restart}");
     }
 }

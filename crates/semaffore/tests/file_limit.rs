@@ -7,6 +7,7 @@
 pub mod from_bootstrap;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::SourceError;
 
 const CALLS: usize = 40;
@@ -39,27 +40,13 @@ async fn refused(extra: &str) -> usize {
     refused
 }
 
+#[rstest]
+#[case::no_limit("", 0)]
+#[case::a_limit_of_5_a_second_lets_the_burst_of_5_through(", maxRequestsPerSecond: 5", CALLS - 5)]
 #[tokio::test(start_paused = true)]
-async fn the_request_limit_of_a_file_connection_is_applied() {
-    struct Case {
-        name: &'static str,
-        extra: &'static str,
-        want_refused: usize,
-    }
-    let cases = [
-        Case {
-            name: "no limit",
-            extra: "",
-            want_refused: 0,
-        },
-        Case {
-            name: "a limit of 5 a second lets the burst of 5 through and refuses the rest",
-            extra: ", maxRequestsPerSecond: 5",
-            want_refused: CALLS - 5,
-        },
-    ];
-    for case in cases {
-        let failed = Box::pin(refused(case.extra)).await;
-        assert_eq!(failed, case.want_refused, "{}", case.name);
-    }
+async fn the_request_limit_of_a_file_connection_is_applied(
+    #[case] extra: &str,
+    #[case] want_refused: usize,
+) {
+    assert_eq!(Box::pin(refused(extra)).await, want_refused);
 }
