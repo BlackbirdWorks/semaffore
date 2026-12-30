@@ -46,7 +46,11 @@ fn read_context(lines: &[&str], id: u64) -> Option<(String, Map<String, Value>)>
 /// The metadata as the answer writes it: the flag's own and the name of the rule that answered.
 #[cfg(test)]
 fn written_metadata(got: &Outcome<'_>) -> Value {
-    let mut metadata = got.metadata.clone();
+    let mut metadata: Map<String, Value> = got
+        .metadata
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.clone()))
+        .collect();
     if let Some(name) = got.evaluated_rule_name() {
         metadata.insert("evaluatedRuleName".into(), Value::String(name.to_owned()));
     }

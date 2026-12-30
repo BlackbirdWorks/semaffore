@@ -248,10 +248,11 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
-        // compared before the lock: the sets may be large
+        // compared before the lock, off this thread: the sets may be large
         let was_missing = snap.missing.load(Ordering::Acquire);
         let old = snap.members.load_full();
-        let same = *old == held && (was_missing || !missing);
+        let held = kept_or_new(Arc::clone(&old), held).await?;
+        let same = Arc::ptr_eq(&held, &old) && (was_missing || !missing);
         // published under the lock that `forget` clears under: never loaded with the members forgotten
         let mut seen = lock(&snap.seen_version);
         // the format turned while the set was read: nothing says what was read is in the format read here
@@ -267,7 +268,6 @@ impl Segments {
         let kept =
             same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), &old);
         if !kept {
-            let held = Arc::new(held);
             if held.is_some() {
                 let mut generations = lock(&snap.generations);
                 generations.retain(|old| old.strong_count() > 0);
@@ -328,6 +328,25 @@ impl Segments {
         if seg.absent.load(Ordering::Relaxed) && seg.absent.swap(false, Ordering::Relaxed) {
             Self::tell_back(name);
         }
+    }
+}
+
+/// `held` when it has the members of `read`, else `read`. Comparing two large sets takes long, and so does dropping the
+/// copy just read when it brings nothing new: both are done on a blocking thread, away from the requests. A set that is
+/// replaced is dropped by its last holder, on whichever thread that is.
+async fn kept_or_new(
+    held: Arc<Option<HashSet<String>>>,
+    read: Option<HashSet<String>>,
+) -> Result<Arc<Option<HashSet<String>>>, StoreError> {
+    let compare = move || if *held == read { held } else { Arc::new(read) };
+    match tokio::task::spawn_blocking(compare).await {
+        Ok(kept) => Ok(kept),
+        // cancelled: the runtime shuts down
+        Err(ended) => ended
+            .try_into_panic()
+            .map_or(Err(StoreError::Unavailable), |panic| {
+                std::panic::resume_unwind(panic)
+            }),
     }
 }
 

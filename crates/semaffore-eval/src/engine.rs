@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use semaffore_rules::num::int_to_float;
 
 use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
+use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
 
@@ -318,7 +319,7 @@ pub struct Outcome<'a> {
     /// Metadata of the flag. An answer of a named rule carries `evaluatedRuleName` too, which whoever writes the
     /// answer adds from [`Outcome::evaluated_rule_name`]: a map of its own for each rule would grow as rules times
     /// metadata.
-    pub metadata: &'a Map<String, Value>,
+    pub metadata: &'a AnswerMetadata,
 }
 
 impl Outcome<'_> {
@@ -330,7 +331,7 @@ impl Outcome<'_> {
 
     /// The same answer holding its own copy of what it borrowed from a stage built for it, with the metadata of the
     /// flag that stays.
-    fn into_owned(self, metadata: &Map<String, Value>) -> Outcome<'_> {
+    fn into_owned(self, metadata: &AnswerMetadata) -> Outcome<'_> {
         let owned = |text: Cow<'_, str>| Cow::Owned(text.into_owned());
         Outcome {
             segment_status: self.segment_status,
@@ -372,7 +373,7 @@ pub(crate) struct Stage {
     default_plan: Option<PercentagePlan>,
     values: Values,
     /// The one copy of the flag's metadata: steps do not change it.
-    pub(crate) metadata: Arc<Map<String, Value>>,
+    pub(crate) metadata: Arc<AnswerMetadata>,
 }
 
 /// The query of a rule, settled when the flag is loaded.
@@ -404,7 +405,7 @@ impl Stage {
     pub(crate) fn new(
         flag: Arc<Flag>,
         queries: &Queries,
-        metadata: Arc<Map<String, Value>>,
+        metadata: Arc<AnswerMetadata>,
         values: Values,
     ) -> Self {
         let condition = |rule: &Rule| match rule.query.as_deref() {
@@ -452,7 +453,7 @@ impl Stage {
     }
 
     /// The metadata of the flag.
-    pub(crate) fn metadata(&self) -> &Map<String, Value> {
+    pub(crate) fn metadata(&self) -> &AnswerMetadata {
         &self.metadata
     }
 }

@@ -24,7 +24,6 @@ use std::sync::Arc;
 /// What the segments files of one flag set give its provider.
 #[derive(Default)]
 struct Gathered {
-    definitions: Vec<SegmentDefinition>,
     versions: Vec<String>,
     used: BTreeSet<ObjectId>,
     // the files used, in the order of their definitions
@@ -37,7 +36,6 @@ impl Gathered {
     fn take(&mut self, id: &ObjectId, copy: &SegmentCopy) {
         self.keyed |= copy.keyed;
         self.versions.push(segments_key(id, &copy.version));
-        self.definitions.extend(copy.doc.segments.iter().cloned());
         self.read
             .push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
     }
@@ -419,7 +417,6 @@ impl Loader {
             self.take_listed(owner, &connection, &objects, taken).await;
         }
         let Gathered {
-            definitions,
             versions,
             used,
             read,
@@ -433,7 +430,7 @@ impl Loader {
             build.lacks.segments = true;
         }
         build.made.segment_ids = Some(used);
-        let effective = Segments::effective(&definitions);
+        let effective = Segments::effective(read.iter().flat_map(|(.., doc)| &doc.segments));
         if self.refuse_dynamic(def, owner, &effective, &mut build.lacks) {
             return None;
         }
@@ -441,7 +438,7 @@ impl Loader {
         if versions.is_empty() {
             return None;
         }
-        let parts = (&setup, definitions.as_slice(), read);
+        let parts = (&setup, read);
         Some(
             self.provide(owner, parts, (versions.join("\n"), keyed), &mut build.made)
                 .await,
@@ -505,7 +502,7 @@ impl Loader {
     pub(super) async fn provide(
         &self,
         owner: &Owner<'_>,
-        (setup, definitions, read): (&SegmentSetup, &[SegmentDefinition], Vec<UsedSegments>),
+        (setup, read): (&SegmentSetup, Vec<UsedSegments>),
         (key, keyed): (String, bool),
         made: &mut Made,
     ) -> SegmentsHandle {
@@ -517,11 +514,15 @@ impl Loader {
             made.segments = Some(provider);
             return handle;
         }
+        let definitions: Vec<SegmentDefinition> = read
+            .iter()
+            .flat_map(|(.., doc)| doc.segments.iter().cloned())
+            .collect();
         let files: Vec<_> = read
             .into_iter()
             .map(|(id, digest, doc)| (FileId::digested(id, digest), doc))
             .collect();
-        let built = setup.build(definitions).checked_by_object(setup, &files);
+        let built = setup.build(&definitions).checked_by_object(setup, &files);
         let rejected = built.rejected().count();
         // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
         // from then on, off the pass

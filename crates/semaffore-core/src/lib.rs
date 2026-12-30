@@ -49,7 +49,7 @@ pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
     Transport, Update,
 };
-pub use evaluation::{evaluate_entry_in, evaluate_many_in, evaluate_one_in};
+pub use evaluation::{BulkEvaluation, evaluate_entry_in, evaluate_many_in, evaluate_one_in};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
@@ -357,8 +357,10 @@ struct Table {
     /// Drawn at random: no other generation of a flag set has it, so an answer remembered for one is never taken for
     /// the answer of another.
     generation: u64,
-    /// The flags that are never pre-taggable.
+    /// The flags whose answer the date decides.
     never: HashSet<String>,
+    /// The flags with a segment term that the files do not answer: its members live in a store, or nothing defines it.
+    looked_up: HashSet<String>,
 }
 
 /// The checksum and size of a content.

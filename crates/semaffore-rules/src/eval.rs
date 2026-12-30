@@ -346,7 +346,7 @@ fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
             Some(list.iter().any(|f| float_eq(*f, have)))
         }
         Literal::Strs(list) => match left {
-            Operand::Str(s) => Some(list.iter().any(|item| item == s)),
+            Operand::Str(s) => Some(list.contains(s)),
             Operand::Missing
             | Operand::Bool(_)
             | Operand::Int(_)

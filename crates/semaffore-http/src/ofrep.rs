@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
-use semaffore_eval::{Context, ErrorCode, NoKey, Outcome, Reason};
+use semaffore_eval::{AnswerMetadata, Context, ErrorCode, NoKey, Outcome, Reason};
 use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -27,7 +27,7 @@ use utoipa::ToSchema;
 use semaffore_config::gojson;
 
 use crate::{
-    EVALUATE_ONE, OFREP_TAG, Refused,
+    EVALUATE_ONE, Key, OFREP_TAG, Refused, TagMemo,
     auth::Refusal,
     configsync,
     request::EvaluationRequest,
@@ -35,7 +35,7 @@ use crate::{
     sse,
 };
 use semaffore_core::{
-    Attr, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in, evaluate_many_in,
+    Attr, BulkEvaluation, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in,
 };
 
 const CACHEABLE: &str = "semaphore_cacheable";
@@ -107,7 +107,7 @@ impl Serialize for Added<'_> {
 /// replace a flag entry of the same name. Both are written in the order of the names, as one map would hold them.
 struct Metadata<'a> {
     /// The metadata of the flag.
-    held: &'a Map<String, Value>,
+    held: &'a AnswerMetadata,
     /// The entries of the relay, by the place of their name in [`ADDED`].
     added: [Option<Added<'a>>; 5],
     /// The flag uses a dynamic segment: the cacheable keys it wrote itself are dropped (semaphore
@@ -120,7 +120,6 @@ impl Metadata<'_> {
         self.held
             .iter()
             .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-            .map(|(name, value)| (name.as_str(), value))
             .filter(|(name, _)| {
                 !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
             })
@@ -664,6 +663,35 @@ fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::
     configsync::Target::from_query(uri.query()?)
 }
 
+/// The bulk evaluation of a request that has a flag set.
+async fn prepared<'a, 'c>(
+    set: Option<&'a FlagSetState>,
+    wanted: &'c BTreeSet<String>,
+    ctx: &'c Context,
+    span: &mut Child,
+) -> Option<BulkEvaluation<'a, 'c>> {
+    Some(BulkEvaluation::prepare(set?, wanted, ctx, span).await)
+}
+
+/// Go `noteBulk`: the size of the bulk evaluation on its span.
+fn note_count(span: &mut Child, flags: usize) {
+    span.set(
+        "AllFlagsState.numberEvaluation",
+        Attr::Int(i64::try_from(flags).unwrap_or(i64::MAX)),
+    );
+}
+
+/// A remembered 304, its usage counted as that of the 200 it stands for (Go `noteNotModified`).
+fn counted(
+    state: &AppState,
+    set: Option<&FlagSetState>,
+    wanted: &BTreeSet<String>,
+    response: Response,
+) -> Response {
+    count_usage(state, set, wanted);
+    response
+}
+
 /// One flag of a bulk answer.
 fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
@@ -776,21 +804,32 @@ pub async fn evaluate_bulk(
     // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
     let advertised = state.settings.event_stream.as_deref();
     let caller = advertised.and_then(|_| Admitted::header_key(&headers).map(|(key, _)| key));
-    let memo_key = memo.key(set.as_deref(), &ctx, &wanted, caller);
-    if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
-        && let Some(response) = memo.not_modified(key, &headers)
-    {
-        count_usage(&state, Some(set), &wanted);
-        return response;
+    // with no lookup to make, the memo is asked first: the 304 then has the spans of semaphore's
+    let inputs = || set.as_deref()?.tag_inputs_without_lookups(&wanted);
+    let known = memo.key(inputs, &ctx, &wanted, caller);
+    if let Some(response) = known.and_then(|key| memo.not_modified(key, &headers)) {
+        return counted(&state, set.as_deref(), &wanted, response);
     }
-    let outcomes = match &set {
-        Some(set) => evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await,
+    let bulk = prepared(set.as_deref(), &wanted, &ctx, &mut span).await;
+    let looked_up = match (&bulk, known) {
+        (Some(bulk), None) => memo.key(|| bulk.tag_inputs(), &ctx, &wanted, caller),
+        _ => None,
+    };
+    if let Some(response) = looked_up.and_then(|key| memo.not_modified(key, &headers)) {
+        // semaphore remembers no answer that needs a lookup: it evaluates, and counts the flags on the span
+        note_count(
+            &mut span,
+            bulk.as_ref().map_or(0, BulkEvaluation::flag_count),
+        );
+        drop(span);
+        return counted(&state, set.as_deref(), &wanted, response);
+    }
+    let memo_key = known.or(looked_up);
+    let outcomes = match bulk {
+        Some(bulk) => bulk.evaluate(&*state.clock).await,
         None => Vec::new(),
     };
-    span.set(
-        "AllFlagsState.numberEvaluation",
-        Attr::Int(i64::try_from(outcomes.len()).unwrap_or(i64::MAX)),
-    );
+    note_count(&mut span, outcomes.len());
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
@@ -804,13 +843,19 @@ pub async fn evaluate_bulk(
     };
     let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
     bytes.push(b'\n');
+    tagged(&headers, memo, memo_key, bytes)
+}
+
+/// Go `writeTagged`: the answer with the tag of its body, a 304 when the request holds it. The tag is kept for
+/// `memo_key`.
+fn tagged(headers: &HeaderMap, memo: &TagMemo, memo_key: Option<Key>, bytes: Vec<u8>) -> Response {
     let tag = tag_of(&bytes);
     let tag_value =
         HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
     if let Some(key) = memo_key {
         memo.put(key, &tag_value);
     }
-    if matches_tag(&headers, tag.as_bytes()) {
+    if matches_tag(headers, tag.as_bytes()) {
         let mut response = bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
         response.headers_mut().insert(header::ETAG, tag_value);
         return response;

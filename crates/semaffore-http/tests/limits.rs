@@ -613,6 +613,91 @@ mod rows {
         server.end().await;
     }
 
+    /// The types of HTTP/2 frames, and the flags that end a header block and a stream (RFC 9113 section 6).
+    const HEADERS_FRAME: u8 = 1;
+    const RST_STREAM: u8 = 3;
+    const GOAWAY: u8 = 7;
+    const CONTINUATION: u8 = 9;
+    const END_STREAM: u8 = 1;
+    const END_HEADERS: u8 = 4;
+
+    fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+        let [_, length @ ..] = u32::try_from(payload.len()).expect("length").to_be_bytes();
+        [&length[..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+    }
+
+    /// `GET /stuck`, whose handler never answers: the fields of the static table, then the path as it is.
+    fn asks(stream: u32) -> Vec<u8> {
+        let block = [&[0x82, 0x86, 0x04, 6][..], b"/stuck"].concat();
+        frame(HEADERS_FRAME, END_STREAM | END_HEADERS, stream, &block)
+    }
+
+    /// `count` requests, each on a stream of its own.
+    fn asked(count: usize) -> impl Iterator<Item = (u32, Vec<u8>)> {
+        (1..).step_by(2).take(count).map(|at| (at, asks(at)))
+    }
+
+    fn opened_and_reset(count: usize) -> Vec<u8> {
+        let cancel = [0, 0, 0, 8];
+        asked(count)
+            .flat_map(|(at, ask)| [ask, frame(RST_STREAM, 0, at, &cancel)].concat())
+            .collect()
+    }
+
+    fn opened(count: usize) -> Vec<u8> {
+        asked(count).flat_map(|(_, ask)| ask).collect()
+    }
+
+    /// A header block that does not end, in `count` frames of 16,000 bytes.
+    fn endless_headers(count: usize) -> Vec<u8> {
+        let part = [0, 3, b'x', b'-', b'a', 2, b'1', b'2'].repeat(2000);
+        let mut bytes = frame(HEADERS_FRAME, END_STREAM, 1, &part);
+        bytes.extend(frame(CONTINUATION, 0, 1, &part).repeat(count));
+        bytes
+    }
+
+    /// The type of the first frame that refuses a stream or the connection, and its error code.
+    async fn refused(client: &mut TcpStream) -> (u8, u32) {
+        loop {
+            let mut head = [0_u8; 9];
+            client.read_exact(&mut head).await.expect("a frame");
+            let [a, b, c, kind, ..] = head;
+            let mut payload = vec![0; u32::from_be_bytes([0, a, b, c]).try_into().expect("size")];
+            client.read_exact(&mut payload).await.expect("its payload");
+            if [RST_STREAM, GOAWAY].contains(&kind) {
+                // the code ends the first and follows the last stream of the second
+                let code = payload.get(if kind == GOAWAY { 4.. } else { 0.. });
+                let code = code.and_then(|rest| rest.first_chunk()).expect("a code");
+                return (kind, u32::from_be_bytes(*code));
+            }
+        }
+    }
+
+    /// What one connection can ask for without a key is bounded: resets, a header block and the open streams. The error
+    /// codes are `ENHANCE_YOUR_CALM` (11) and `REFUSED_STREAM` (7).
+    #[rstest]
+    #[case::streams_opened_and_reset_at_once(opened_and_reset(300), (GOAWAY, 11))]
+    #[case::a_header_block_that_does_not_end(endless_headers(100), (GOAWAY, 11))]
+    #[case::one_stream_over_the_limit(opened(251), (RST_STREAM, 7))]
+    #[tokio::test]
+    async fn an_h2_connection_that_asks_for_too_much_is_refused(
+        #[case] bytes: Vec<u8>,
+        #[case] want: (u8, u32),
+    ) {
+        let server = start(ListenLimits::api(true, Duration::ZERO)).await;
+        let mut client = connect(server.address).await;
+        send(
+            &mut client,
+            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0",
+        )
+        .await;
+        // the listener may close while the rest is still on its way
+        let _ = client.write_all(&bytes).await;
+        assert_eq!(refused(&mut client).await, want);
+        drop(client);
+        server.end().await;
+    }
+
     /// The answer of `/words`.
     const WORDS: &str = "a body of forty bytes, sent bit by bit.";
 
@@ -772,17 +857,9 @@ mod rows {
         server.end().await;
     }
 
-    const GOAWAY: u8 = 7;
     const SETTINGS: u8 = 4;
     const PING: u8 = 6;
     const ACK: u8 = 1;
-
-    fn frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
-        let length = u8::try_from(payload.len()).expect("short frame");
-        let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
-        frame.extend_from_slice(payload);
-        frame
-    }
 
     /// How often the raw client pings.
     const CLIENT_PING: Duration = Duration::from_millis(100);
