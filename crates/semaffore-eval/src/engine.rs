@@ -179,6 +179,21 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// Whether the same inputs give this failure again. A bulk answer with a failure for which they do not (a time
+    /// limit, a fault of the process) carries no tag. A new code has to choose.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(semaffore_eval::ErrorCode::General.follows_from_inputs());
+    /// ```
+    #[must_use]
+    pub const fn follows_from_inputs(self) -> bool {
+        match self {
+            Self::TargetingKeyMissing | Self::FlagConfig | Self::General => true,
+        }
+    }
+
     /// The text semaphore uses.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
