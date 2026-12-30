@@ -332,12 +332,6 @@ pub fn reply_code(err: &GlideError) -> Option<String> {
     is_code_word(word).then(|| word.to_owned())
 }
 
-/// Does the reply say that the slot of the command has no primary that answers: it moved to a node the client has no
-/// connection to, or the cluster is down? The failover is not over.
-pub(super) fn is_unowned_code(code: &str) -> bool {
-    matches!(code, "MOVED" | "ASK" | "CLUSTERDOWN")
-}
-
 /// The command a reply text names. A `NOPERM` text is `User <name> has no permissions to run the '<command>' command`
 /// in Valkey 9 (`'<command>|<subcommand>'` for a subcommand): the command is the token after the last `to run the '`
 /// up to the next quote, and the text must go on with `' command`. The user name comes before it, and the server

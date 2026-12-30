@@ -21,7 +21,7 @@ mod usage;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -37,6 +37,7 @@ mod connector;
 mod errors;
 mod lookup;
 mod probe;
+mod recovery;
 mod shards;
 mod slots;
 mod stall;
@@ -49,6 +50,7 @@ pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
+pub use recovery::{Claim, Lifeline, Probed, REVIVE_GAP, Recovery, Told, no_primary};
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
     slot_ranges,
@@ -231,7 +233,7 @@ pub struct ValkeyStore {
     /// The bound of one reconnect (`timeouts.connect`).
     connect_timeout: Duration,
     /// What the reconnect after a lost connection keeps.
-    revival: Arc<Revival>,
+    revival: Arc<Recovery>,
     /// The task of the last reconnect; ended with the store.
     revive: Owned,
     /// Makes the client again when its calls are not answered; its task is ended with the store.
@@ -249,32 +251,6 @@ pub struct ValkeyStore {
     read_only_refusals: AtomicU64,
     refused_while_dialing: AtomicU64,
     sends: AtomicU64,
-}
-
-/// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
-/// `reviveAfterFailures`).
-const REVIVE_AFTER_FAILURES: u32 = 2;
-/// The wait between two tries of a reconnect, and after one before the next may start (semaphore `reviveGap`).
-const REVIVE_GAP: Duration = Duration::from_millis(250);
-
-/// The state of the reconnect of a connection (semaphore `reconnectState`).
-#[derive(Debug, Default)]
-struct Revival {
-    streak: AtomicU32,
-    running: AtomicBool,
-    succeeded: AtomicU64,
-    /// A lookup asked for a reconnect since the last round began: it failed as the ones that start one do, or was told
-    /// that its slot has no primary.
-    owed: AtomicBool,
-}
-
-/// The claim on the one reconnect that runs: given back when its task ends, however it ends.
-struct Reviving(Arc<Revival>);
-
-impl Drop for Reviving {
-    fn drop(&mut self) {
-        self.0.running.store(false, Ordering::Release);
-    }
 }
 
 type Address = (String, u16);

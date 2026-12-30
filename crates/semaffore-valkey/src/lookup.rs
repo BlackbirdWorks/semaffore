@@ -16,10 +16,11 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Address, Client, Endpoint, FAILED, Failure, GlideNode, Link, MAX_CLUSTER_CONCURRENCY,
-    REVIVE_AFTER_FAILURES, REVIVE_GAP, ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent,
-    ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
-    errors::{classify, is_no_primary, is_unowned_code, reply_code},
+    Address, Client, Endpoint, FAILED, Failure, GlideNode, Link, MAX_CLUSTER_CONCURRENCY, ReadFrom,
+    SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via,
+    backoff,
+    errors::{classify, is_no_primary, reply_code},
+    recovery::{Lifeline, Probed, Told, no_primary},
     reply_error,
     shards::primary_in,
     slots::slot_of,
@@ -441,8 +442,8 @@ impl ValkeyStore {
             }
             Ok(Err(err)) => {
                 call.failed(FAILED, "the call failed");
-                if unowned(&err) {
-                    self.revival.owed.store(true, Ordering::Release);
+                if let Some(code) = reply_code(&err) {
+                    self.revival.refused(&code);
                 }
                 Err(Failure::of(&err))
             }
@@ -726,85 +727,47 @@ impl ValkeyStore {
         decode_replies(commands, values?)
     }
 
-    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
-    /// did not answer (one on a cluster), one task sends the commands of the last one until the store answers or the connect timeout
-    /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
-    /// of it when the open breakers let no lookup through.
-    ///
-    /// On a cluster the first one asks: the answers of the other nodes start a count again, and a breaker may open on
-    /// that one failure and send nothing more.
-    ///
-    /// A lookup told that its slot has no primary (`MOVED` to a node the client does not reach, `CLUSTERDOWN`) asks
-    /// for that at once: one such answer can be the probe of a breaker that the last reconnect let through too early
-    /// for its slot, and only another reconnect lets it probe again.
+    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): [`Recovery`] decides, and one task
+    /// sends the commands of the call that started it until the store answers.
     fn revive_after(
         &self,
         commands: &[Command],
         values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
     ) {
-        if !self.revival_due(values)
-            || self.phases.now() != connector::Phase::Up
-            || self.revival.running.swap(true, Ordering::AcqRel)
-        {
+        let call = Told {
+            lost: match values {
+                Ok(replies) => replies
+                    .iter()
+                    .any(|reply| reply.as_ref().is_err_and(unanswered)),
+                Err(err) => unanswered(err),
+            },
+            no_primary: values.as_ref().is_ok_and(|replies| {
+                replies
+                    .iter()
+                    .flatten()
+                    .any(|value| error_code(value).is_some_and(no_primary))
+            }),
+            replied: values.is_ok(),
+        };
+        let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        let up = self.phases.now() == connector::Phase::Up;
+        let Some(claim) = self.revival.claim(call, cluster, up) else {
             return;
-        }
+        };
         let reconnect = Reconnect {
-            claim: Reviving(Arc::clone(&self.revival)),
             pipeline: Self::batch(&commands.iter().collect::<Vec<_>>(), false),
             endpoint: Arc::clone(&self.endpoint),
             waiter: Arc::clone(&self.waiter),
             remake: self.remake.clone(),
             lookup_timeout: self.lookup_timeout,
-            name: self.name.clone(),
             bound: self.connect_timeout,
             link: self.cluster_link.clone(),
             io_bound: self.io_timeout,
         };
-        self.revive.keep(tokio::spawn(reconnect.run()));
-    }
-
-    fn on_cluster(&self) -> bool {
-        matches!(**self.endpoint.client.load(), Client::Cluster(_))
-    }
-
-    /// Does what the call was answered ask for a reconnect?
-    fn revival_due(
-        &self,
-        values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
-    ) -> bool {
-        if let Ok(replies) = values
-            && replies.iter().flatten().any(unowned_reply)
-        {
-            self.revival.owed.store(true, Ordering::Release);
-        }
-        let lost = match values {
-            Ok(replies) => replies
-                .iter()
-                .any(|reply| reply.as_ref().is_err_and(unanswered)),
-            Err(err) => unanswered(err),
-        };
-        let streak = if lost {
-            self.revival
-                .streak
-                .fetch_add(1, Ordering::Relaxed)
-                .saturating_add(1)
-        } else {
-            // a call that failed for another reason says nothing of the connection
-            if values.is_ok() {
-                self.revival.streak.store(0, Ordering::Relaxed);
-            }
-            0
-        };
-        let needed = if self.on_cluster() {
-            1
-        } else {
-            REVIVE_AFTER_FAILURES
-        };
-        // while one runs, one failure is enough: its probe went another way than this call's
-        if streak >= needed || streak > 0 && self.revival.running.load(Ordering::Acquire) {
-            self.revival.owed.store(true, Ordering::Release);
-        }
-        self.revival.owed.load(Ordering::Acquire)
+        let name = self.name.clone();
+        self.revive.keep(tokio::spawn(async move {
+            claim.run(&reconnect, &name).await;
+        }));
     }
 
     /// One send of background work with its client span under the segment pass of this task.
@@ -861,10 +824,7 @@ impl ValkeyStore {
     /// A new client, or a connection that was opened again, may be of a user with other permissions: the commands
     /// that name the server are asked once more.
     fn ask_naming_again(&self, client: &Arc<Client>) {
-        let now = (
-            Arc::as_ptr(client).addr(),
-            self.revival.succeeded.load(Ordering::Acquire),
-        );
+        let now = (Arc::as_ptr(client).addr(), self.revival.succeeded());
         let mut asked = self.asked_on.lock().unwrap_or_else(PoisonError::into_inner);
         if asked.replace(now).is_some_and(|before| before != now) {
             self.client_id_refused.store(false, Ordering::Relaxed);
@@ -1260,7 +1220,7 @@ impl Store for ValkeyStore {
     }
 
     fn reconnects(&self) -> u64 {
-        self.revival.succeeded.load(Ordering::Acquire)
+        self.revival.succeeded()
     }
 
     fn declare(&self, plan: &semaffore_core::ProbePlan) {
@@ -1484,66 +1444,25 @@ fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, 
     (slots.into_values().collect(), plain.into_values().collect())
 }
 
-/// The one reconnect of a connection that runs, with what it needs.
+/// What the reconnect of a connection does, for its [`Claim`].
 struct Reconnect {
-    claim: Reviving,
     pipeline: glide::pipeline::Pipeline,
     endpoint: Arc<Endpoint>,
     waiter: Arc<dyn Waiter>,
     remake: Remaker,
     lookup_timeout: Duration,
-    name: String,
     bound: Duration,
     link: Link,
     io_bound: Duration,
 }
 
-impl Reconnect {
-    /// One round, and one more for as long as a lookup is told in between that its slot has no primary. On a cluster a
-    /// round that the connect timeout ended is followed by the next: a failover may take longer, and the breakers it
-    /// opened send nothing that would start another reconnect.
-    async fn run(self) {
-        tracing::info!(connection = %self.name, "segment store: opening the lost connection again");
-        loop {
-            // what is told from here on owes another round
-            self.claim.0.owed.store(false, Ordering::Release);
-            let answered = tokio::time::timeout(self.bound, self.until_answered())
-                .await
-                .is_ok();
-            if answered {
-                // the lookups go node by node: read the slots before the breakers probe (semaphore `loadShards`)
-                self.load_shards().await;
-                self.claim.0.succeeded.fetch_add(1, Ordering::Release);
-                tracing::info!(connection = %self.name, "segment store: the connection is open again");
-            } else {
-                tracing::info!(connection = %self.name, "segment store: the connection could not be opened again");
-            }
-            self.waiter.wait(REVIVE_GAP).await;
-            let again = if answered {
-                self.claim.0.owed.load(Ordering::Acquire)
-            } else {
-                matches!(**self.endpoint.client.load(), Client::Cluster(_))
-            };
-            if !again {
-                return;
-            }
-        }
+impl Lifeline for Reconnect {
+    fn cluster(&self) -> bool {
+        matches!(**self.endpoint.client.load(), Client::Cluster(_))
     }
 
-    async fn load_shards(&self) {
-        let client = self.endpoint.client.load_full();
-        if matches!(*client, Client::Cluster(_)) && self.endpoint.shards.claim_now() {
-            self.endpoint
-                .shards
-                .load(&self.link, &client, self.io_bound)
-                .await;
-        }
-    }
-
-    /// Sends the lookups until the store answers them: not while the connection fails, and not while a slot of theirs
-    /// has no primary.
-    async fn until_answered(&self) {
-        loop {
+    fn probe(&self) -> BoxFuture<'_, Probed> {
+        Box::pin(async {
             let client = self.endpoint.client.load_full();
             let sent = Instant::now();
             match ValkeyStore::run_on(&client, &self.pipeline, false).await {
@@ -1554,24 +1473,48 @@ impl Reconnect {
                         self.remake
                             .unanswered(&client, sent.elapsed(), self.lookup_timeout);
                     }
+                    Probed::Silent
                 }
-                Err(err) if unowned(&err) => {}
-                Ok(values) if values.iter().any(unowned_reply) => {}
-                Ok(_) | Err(_) => return,
+                Err(err) => Probed::Told(reply_code(&err).into_iter().collect()),
+                Ok(values) => Probed::Told(
+                    values
+                        .iter()
+                        .filter_map(error_code)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
             }
-            self.waiter.wait(REVIVE_GAP).await;
-        }
+        })
+    }
+
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        self.waiter.wait(delay)
+    }
+
+    fn round_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(self.bound))
+    }
+
+    // the lookups go node by node: read the slots before the breakers probe (semaphore `loadShards`)
+    fn answered(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            let client = self.endpoint.client.load_full();
+            if matches!(*client, Client::Cluster(_)) && self.endpoint.shards.claim_now() {
+                self.endpoint
+                    .shards
+                    .load(&self.link, &client, self.io_bound)
+                    .await;
+            }
+        })
     }
 }
 
-/// Is the error a reply that says the slot has no primary?
-fn unowned(err: &GlideError) -> bool {
-    reply_code(err).is_some_and(|code| is_unowned_code(&code))
-}
-
-/// The same of one reply among the others.
-fn unowned_reply(value: &ValkeyValue) -> bool {
-    matches!(value, ValkeyValue::ServerError(err) if is_unowned_code(err.err_code()))
+/// The error code of a reply that is one.
+fn error_code(value: &ValkeyValue) -> Option<&str> {
+    match value {
+        ValkeyValue::ServerError(err) => Some(err.err_code()),
+        _ => None,
+    }
 }
 
 /// What every batch of one lookup call shares.
