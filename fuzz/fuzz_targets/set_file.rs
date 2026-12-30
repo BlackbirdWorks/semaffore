@@ -5,11 +5,11 @@
 #[path = "../shared/marker.rs"]
 mod marker;
 
-use semaffore_testhelpers::set_file_from_yaml;
-use semaffore_testhelpers::sound_entries;
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{FlagSetDocument, SetFile};
 use semaffore_core::MAX_SET_FILE_BYTES;
+use semaffore_testhelpers::set_file_from_yaml;
+use semaffore_testhelpers::sound_entries;
 
 fuzz_target!(|data: &[u8]| {
     // the relay refuses a set file over this size before it reads it
