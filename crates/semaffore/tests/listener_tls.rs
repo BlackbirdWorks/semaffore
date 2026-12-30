@@ -85,12 +85,13 @@ async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
     );
 }
 
-/// A secret written where the name of a variable belongs: the name is told, cut.
+/// An unset variable of the pair is named in the refusal.
 #[rstest]
 #[case::an_unset_variable(
     "tls: {cert: {fromEnv: SEMAFFORE_TEST_UNSET_CERT}, key: {fromEnvB64: SEMAFFORE_TEST_UNSET_KEY}}".to_owned(),
     "SEMAFFORE_TEST_UNSET_CERT".to_owned()
 )]
+// a secret written where the name of a variable belongs: the name is told, cut
 #[case::a_long_name_is_cut(
     format!("tls: {{cert: {{fromEnv: {}zqmarkerqz}}, key: {{fromEnv: B}}}}", "A".repeat(64)),
     "A".repeat(64)

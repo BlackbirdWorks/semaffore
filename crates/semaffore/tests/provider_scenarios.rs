@@ -818,136 +818,102 @@ fn step_failures(
     failures
 }
 
-#[test]
-fn an_empty_body_passes_only_a_step_that_expects_one() {
-    struct Case {
-        name: &'static str,
-        step: Value,
-        want: &'static [&'static str],
-    }
-    let cases = [
-        Case {
-            name: "flag metadata expected",
-            step: json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
-            want: &["the body is empty"],
-        },
-        Case {
-            name: "empty body expected",
-            step: json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
-            want: &[],
-        },
-    ];
-    for case in cases {
-        let step: Step = serde_json::from_value(case.step).unwrap();
-        let answer = Answer {
-            status: 200,
-            etag: None,
-            content_type: None,
-            body: Vec::new(),
-        };
-        let got = step_failures(&answer, &step, None, &Saved::new());
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+#[rstest]
+#[case::flag_metadata_expected(
+    json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
+    &["the body is empty"]
+)]
+#[case::empty_body_expected(
+    json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
+    &[]
+)]
+fn an_empty_body_passes_only_a_step_that_expects_one(#[case] step: Value, #[case] want: &[&str]) {
+    let step: Step = serde_json::from_value(step).unwrap();
+    let answer = Answer {
+        status: 200,
+        etag: None,
+        content_type: None,
+        body: Vec::new(),
+    };
+    let got = step_failures(&answer, &step, None, &Saved::new());
+    assert_eq!(got, want);
 }
 
-#[test]
-fn the_document_check() {
-    struct Case {
-        name: &'static str,
-        single: bool,
-        status: u16,
-        etag: Option<&'static str>,
-        content_type: &'static str,
-        body: &'static str,
-        want: Result<(), Violation>,
-    }
-    let ok = || Case {
-        name: "",
+/// One answer for the document check.
+struct Checked {
+    single: bool,
+    status: u16,
+    etag: Option<&'static str>,
+    content_type: &'static str,
+    body: &'static str,
+    want: Result<(), Violation>,
+}
+
+/// An answer of one flag with `body`, which the document takes.
+fn answered(body: &'static str) -> Checked {
+    Checked {
         single: true,
         status: 200,
         etag: None,
         content_type: "application/json; charset=utf-8",
-        body: "",
+        body,
         want: Ok(()),
-    };
-    let schema = |at: &str| Err(Violation::Schema(vec![at.to_owned()]));
-    let cases = [
-        Case {
-            name: "a boolean",
-            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            ..ok()
-        },
-        Case {
-            name: "a whole number is an integer and a float",
-            body: r#"{"key":"f","reason":"STATIC","value":3}"#,
-            ..ok()
-        },
-        Case {
-            name: "an array as an object value",
-            body: r#"{"key":"f","reason":"STATIC","value":[1]}"#,
-            ..ok()
-        },
-        Case {
-            name: "no value",
-            body: r#"{"key":"f","reason":"DISABLED"}"#,
-            ..ok()
-        },
-        Case {
-            name: "a null value",
-            body: r#"{"key":"f","reason":"STATIC","value":null}"#,
-            want: schema(""),
-            ..ok()
-        },
-        Case {
-            name: "a reason the document lacks",
-            body: r#"{"key":"f","reason":"ERROR","value":true}"#,
-            want: schema("/reason"),
-            ..ok()
-        },
-        Case {
-            name: "metadata that is an object",
-            body: r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
-            want: schema("/metadata/a"),
-            ..ok()
-        },
-        Case {
-            name: "not JSON by its type",
-            content_type: "text/plain",
-            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            want: Err(Violation::ContentType),
-            ..ok()
-        },
-        Case {
-            name: "a status the document lacks",
-            status: 418,
-            want: Err(Violation::Status),
-            ..ok()
-        },
-        Case {
-            name: "a bulk answer",
-            single: false,
-            etag: Some("\"a\""),
-            body: r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#,
-            ..ok()
-        },
-        Case {
-            name: "a bulk answer without a tag",
-            single: false,
-            body: r#"{"flags":[]}"#,
-            want: Err(Violation::Header("ETag".to_owned())),
-            ..ok()
-        },
-    ];
-    for case in cases {
-        let got = ofrep_document::check(&ofrep_document::Response {
-            single: case.single,
-            status: case.status,
-            etag: case.etag,
-            content_type: Some(case.content_type),
-            body: case.body.as_bytes(),
-        });
-        assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+/// The same answer, which breaks the schema at `at`.
+fn off_schema(body: &'static str, at: &str) -> Checked {
+    Checked {
+        want: Err(Violation::Schema(vec![at.to_owned()])),
+        ..answered(body)
+    }
+}
+
+#[rstest]
+#[case::a_boolean(answered(r#"{"key":"f","reason":"STATIC","value":true}"#))]
+#[case::a_whole_number_is_an_integer_and_a_float(answered(
+    r#"{"key":"f","reason":"STATIC","value":3}"#
+))]
+#[case::an_array_as_an_object_value(answered(r#"{"key":"f","reason":"STATIC","value":[1]}"#))]
+#[case::no_value(answered(r#"{"key":"f","reason":"DISABLED"}"#))]
+#[case::a_null_value(off_schema(r#"{"key":"f","reason":"STATIC","value":null}"#, ""))]
+#[case::a_reason_the_document_lacks(off_schema(
+    r#"{"key":"f","reason":"ERROR","value":true}"#,
+    "/reason"
+))]
+#[case::metadata_that_is_an_object(off_schema(
+    r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
+    "/metadata/a"
+))]
+#[case::not_json_by_its_type(Checked {
+    content_type: "text/plain",
+    want: Err(Violation::ContentType),
+    ..answered(r#"{"key":"f","reason":"STATIC","value":true}"#)
+})]
+#[case::a_status_the_document_lacks(Checked {
+    status: 418,
+    want: Err(Violation::Status),
+    ..answered("")
+})]
+#[case::a_bulk_answer(Checked {
+    single: false,
+    etag: Some("\"a\""),
+    ..answered(r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#)
+})]
+#[case::a_bulk_answer_without_a_tag(Checked {
+    single: false,
+    want: Err(Violation::Header("ETag".to_owned())),
+    ..answered(r#"{"flags":[]}"#)
+})]
+fn the_document_check(#[case] case: Checked) {
+    let got = ofrep_document::check(&ofrep_document::Response {
+        single: case.single,
+        status: case.status,
+        etag: case.etag,
+        content_type: Some(case.content_type),
+        body: case.body.as_bytes(),
+    });
+    assert_eq!(got, case.want);
 }
 
 /// What no request of a test can make this relay answer, with the reason. Port of the Go list of exempt requirements.
