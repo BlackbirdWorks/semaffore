@@ -216,8 +216,7 @@ if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
   live_tool set_file "$work/set_file" "$new/set_file_rows.jsonl" || rm -f "$new/set_file_rows.jsonl"
   compare "$config/set_file_rows.jsonl.b64" "$new/set_file_rows.jsonl"
-  python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
-    { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
+  live_tool flag_matrix "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" || rm -f "$new/flag_matrix_rows.jsonl"
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
   python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
     { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
