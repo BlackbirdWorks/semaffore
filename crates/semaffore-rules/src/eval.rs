@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::ast::{CompareOp, Literal, Node, Query};
 use crate::context::EvalContext;
 use crate::jsonlogic::BYTES_PER_STEP;
-use crate::num::{cmp_float_int, float_to_int, int_to_float, is_integral};
+use crate::num::{cmp_float_int, int_to_float};
 
 /// What can go wrong while evaluating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -179,21 +179,11 @@ impl<'a> Operand<'a> {
             None | Some(Value::Null) => Self::Missing,
             Some(Value::Bool(b)) => Self::Bool(*b),
             Some(Value::String(s)) => Self::Str(s),
-            Some(Value::Number(n)) => {
-                n.as_i64().map_or_else(
-                    || {
-                        // a whole number is an integer, as the request conversion of semaphore makes it
-                        match n.as_f64() {
-                            Some(f) if is_integral(f) => {
-                                float_to_int(f).map_or(Self::Float(f), Self::Int)
-                            }
-                            Some(f) => Self::Float(f),
-                            None => Self::Other,
-                        }
-                    },
-                    Self::Int,
-                )
-            }
+            // the variant is kept: a request's whole numbers are integers before the rules see them (semaphore
+            // `ConvertEvaluationCtxFromRequest`), and a float of the enrichment stays one
+            Some(Value::Number(n)) if n.is_f64() => n.as_f64().map_or(Self::Other, Self::Float),
+            // above the signed range semaphore holds a `uint64`, which no operation takes
+            Some(Value::Number(n)) => n.as_i64().map_or(Self::Other, Self::Int),
             Some(Value::Array(_) | Value::Object(_)) => Self::Other,
         }
     }

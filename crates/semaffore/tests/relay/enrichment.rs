@@ -16,6 +16,16 @@ plan-flag:
   targeting:
     - {name: pro, query: 'plan eq \"pro\"', variation: pro}
   defaultRule: {name: default, variation: free}
+in-flag:
+  variations: {listed: listed, other: other}
+  targeting:
+    - {name: listed, query: 'n in [5, 7]', variation: listed}
+  defaultRule: {name: default, variation: other}
+gt-flag:
+  variations: {above: above, other: other}
+  targeting:
+    - {name: above, query: 'n gt 100', variation: above}
+  defaultRule: {name: default, variation: other}
 env-flag:
   variations: {prod: prod, other: other}
   targeting:
@@ -55,6 +65,24 @@ async fn value_of(rig: &Rig, flag: &str, context: &str) -> String {
     "plan-flag",
     r#"{"targetingKey":"u","plan":"free"}"#,
     "pro"
+)]
+#[case::a_whole_number_of_the_request_is_an_integer_in_a_list(
+    "",
+    "in-flag",
+    r#"{"targetingKey":"u","n":5.0}"#,
+    "listed"
+)]
+#[case::a_fraction_of_the_enrichment_stays_one_in_a_list(
+    "evaluation: {contextEnrichment: {n: 5.0}}\n",
+    "in-flag",
+    r#"{"targetingKey":"u"}"#,
+    "other"
+)]
+#[case::an_enrichment_integer_above_the_signed_range_is_not_compared(
+    "evaluation: {contextEnrichment: {n: 18446744073709551615}}\n",
+    "gt-flag",
+    r#"{"targetingKey":"u"}"#,
+    "other"
 )]
 #[case::environment_is_the_env_attribute(
     "evaluation: {environment: prod}\n",
