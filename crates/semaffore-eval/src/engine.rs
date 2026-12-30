@@ -504,9 +504,12 @@ fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
 }
 
 fn bucketing_key<'a>(flag: &PreparedFlag, ctx: &'a Context) -> Result<&'a str, NoKey> {
-    let (value, empty) = match flag.bucketing_key.as_deref() {
-        // semaphore returns the targeting key for an explicit empty bucketing key, empty or not, unchecked
-        Some("") => return Ok(ctx.key.as_str()),
+    // semaphore `GetBucketingKeyValue`: an empty bucketing key is an unset one
+    let named = flag
+        .bucketing_key
+        .as_deref()
+        .filter(|path| !path.is_empty());
+    let (value, empty) = match named {
         Some(path) => {
             let mut current: Option<&'a Value> = None;
             for (i, part) in path.split('.').enumerate() {

@@ -239,6 +239,10 @@ bucketed:
   bucketingKey: companyId
   defaultRule: {percentage: {a: 50, b: 50}}
   metadata: {owner: growth, ticket: 42}
+empty-bucketing-key:
+  variations: {a: 1, b: 2}
+  bucketingKey: ""
+  defaultRule: {percentage: {a: 50, b: 50}}
 "#;
 
 fn hunt_key() -> String {
@@ -281,6 +285,14 @@ fn hunt_cases(one: &str, bulk: &str) -> Vec<Case> {
         single("hunt/dynamic-segment-not-reached", "not-reached"),
         single("hunt/segment-behind-a-text", "behind-text"),
         single("hunt/segment-behind-a-text-jsonlogic", "outside"),
+        single("hunt/empty-bucketing-key", "empty-bucketing-key"),
+        case(
+            "hunt/empty-bucketing-key-without-a-targeting-key",
+            "POST",
+            &format!("{one}empty-bucketing-key"),
+        )
+        .key(&hunt_key())
+        .json(r#"{"context":{"plan":"free"}}"#),
         case(
             "hunt/a-file-named-by-a-folder-and-a-key",
             "POST",
