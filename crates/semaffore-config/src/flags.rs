@@ -364,6 +364,14 @@ impl Variations {
     }
 
     /// The values, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// assert_eq!(Metadata::default().values().count(), 0);
+    /// ```
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, value)| value)
     }
@@ -399,7 +407,7 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// use semaffore_config::{Metadata, gojson};
 ///
 /// let metadata = Metadata::from(BTreeMap::from([("team".to_owned(), "core".into())]));
-/// assert!(metadata.contains_key("team"));
+/// assert_eq!(metadata.iter().count(), 1);
 /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"team":"core"}"#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -407,20 +415,32 @@ impl From<BTreeMap<String, Value>> for Variations {
 pub struct Metadata(Box<[(String, Value)]>);
 
 impl Metadata {
-    /// Whether there is an entry of this name.
-    #[must_use]
-    pub fn contains_key(&self, name: &str) -> bool {
-        self.0
-            .binary_search_by(|(held, _)| held.as_str().cmp(name))
-            .is_ok()
-    }
-
     /// The entries, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use semaffore_config::Metadata;
+    ///
+    /// let metadata = Metadata::from(BTreeMap::from([("b".to_owned(), 2.into()), ("a".to_owned(), 1.into())]));
+    /// let names: Vec<&String> = metadata.iter().map(|(name, _)| name).collect();
+    /// assert_eq!(names, ["a", "b"]);
+    /// ```
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
         self.0.iter().map(|(name, value)| (name, value))
     }
 
     /// The values, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// assert_eq!(Metadata::default().values().count(), 0);
+    /// ```
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, value)| value)
     }
