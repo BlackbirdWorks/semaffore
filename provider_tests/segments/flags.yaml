@@ -1,0 +1,6 @@
+# The flag of the segments suite of the Go image (ofrep-providers go/README.md), served with segments.yaml.
+beta:
+  variations: {"on": true, "off": false}
+  targeting:
+    - {query: 'targetingKey in segment("testers")', variation: "on"}
+  defaultRule: {variation: "off"}

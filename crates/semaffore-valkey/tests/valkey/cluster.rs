@@ -6,7 +6,9 @@ use crate::{
     record, replicated_cluster, seg, segments, segments_bounded, state, tick_next, usage_sink,
 };
 use rstest::rstest;
-use semaffore_core::{Check, ProbePlan, ProbeSegment, Segments, Store, Trace, default_key};
+use semaffore_core::{
+    Check, Members, ProbePlan, ProbeSegment, Segments, Store, Trace, default_key,
+};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::capture_logs;
@@ -777,13 +779,13 @@ impl Parties {
     }
 
     /// The changes made before and after the end of an unfinished migration are read.
-    async fn follows_to_the_end(&self, store: &ValkeyStore, key: &str, mut all: HashSet<String>) {
+    async fn follows_to_the_end(&self, store: &ValkeyStore, key: &str, mut all: Members) {
         for (member, finish) in [("during", false), ("after", true)] {
             if finish {
                 self.finish();
             }
             self.add(key, member);
-            all.insert(member.to_owned());
+            all.insert(member);
             let followed = wait_until(Duration::from_millis(200), async || {
                 store.members(key).await.ok().flatten().as_ref() == Some(&all)
             })
@@ -909,7 +911,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         ],
     );
     assert_eq!(cli_of(&parties.from, &["WAIT", "1", "10000"]), "1");
-    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+    let all: Members = (1..=5000).map(|i| format!("u{i}")).collect();
     let seeds: Vec<String> = nodes
         .iter()
         .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
@@ -959,7 +961,8 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         wire.hand_over.lock().unwrap().is_none(),
         "{tag}: no hand-over"
     );
-    let missing = all.difference(&read.unwrap()).count();
+    let read = read.unwrap();
+    let missing = all.iter().filter(|id| !read.contains(id)).count();
     assert_eq!(missing, 0, "{tag}");
     if !unnamed && matches!(change, Change::Failover | Change::Migration | Change::Cut) {
         // the pages up to the change and then a whole read, not only the rest of one: what was read before the change
@@ -995,13 +998,13 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
     assert!(store.wait_up(Duration::from_secs(30)).await);
     assert_eq!(
         store.members(&key).await,
-        Ok(Some(HashSet::from(["alice".to_owned()])))
+        Ok(Some(std::iter::once("alice").collect()))
     );
 
     wire.silenced
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     cli_of(&parties.from, &["SADD", &key, "bob"]);
-    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let both: Members = ["alice", "bob"].into_iter().collect();
     let followed = wait_until(Duration::from_millis(200), async || {
         store.members(&key).await == Ok(Some(both.clone()))
     })
@@ -1147,7 +1150,7 @@ async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
             server.cli(&["ACL", "SETUSER", "default", rule]);
         }
     };
-    let all = Some(HashSet::from(["alice".to_owned()]));
+    let all = Some(std::iter::once("alice").collect::<Members>());
     assert_eq!(store.members(&key).await, Ok(all.clone()));
 
     acl("-sscan");
@@ -1408,7 +1411,7 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
             &key,
         ],
     );
-    let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+    let all: Members = (1..=5000).map(|i| format!("u{i}")).collect();
     let seeds: Vec<String> = nodes
         .iter()
         .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))

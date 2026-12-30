@@ -1,0 +1,14 @@
+# The provider client drivers of BlackbirdWorks/ofrep-providers (its docs/driver.md), pinned by tag and by the digest of
+# the multi-platform index. crates/semaffore/tests/providers.rs reads the `image:` values and starts them all;
+# Dependabot moves the pins. The file is not meant for `docker compose up`.
+services:
+  dotnet:
+    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet:v0.3.0@sha256:565320ebd73418b7d471306d7aa20a0084066f1df92d51b69ff0601fe350cbf2
+  go:
+    image: ghcr.io/blackbirdworks/ofrep-providers/go:v0.3.0@sha256:fd60c7faa3650bb645a80f6553a2babfd7bdfc77e026abbfa35cdf1ad647d97c
+  java:
+    image: ghcr.io/blackbirdworks/ofrep-providers/java:v0.3.0@sha256:ce746cfb6e05570b5328dc61be137caa2b0645f5754e6fc7c4b6e46b4adbb1cd
+  js:
+    image: ghcr.io/blackbirdworks/ofrep-providers/js:v0.3.0@sha256:8f2d1e841a26ed7aed4778ca4f4af07b20b7c946ee2c6fa5577a37e6c2564aaf
+  python:
+    image: ghcr.io/blackbirdworks/ofrep-providers/python:v0.3.0@sha256:de7631f797146b86b3868c7912ef67cd7dcf5692da3383f6e32fef8ed7524c0d

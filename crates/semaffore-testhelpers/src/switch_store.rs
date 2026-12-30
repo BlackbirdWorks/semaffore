@@ -1,9 +1,8 @@
 //! A segment store whose calls a test counts, holds, fails or leaves unanswered.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use semaffore_core::{BoxFuture, Command, MetaRead, Reply, Store, StoreError};
+use semaffore_core::{BoxFuture, Command, Members, MetaRead, Reply, Store, StoreError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -189,10 +188,7 @@ impl Store for SwitchStore {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.unless_hung(Ok(None))
     }
 

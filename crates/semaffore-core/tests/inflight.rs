@@ -5,14 +5,15 @@
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::watch_pass;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Bindings, BoxFuture, Command, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, Trace,
+    Bindings, BoxFuture, Command, Members, MetaRead, Reply, SegmentSetup, Segments, Store,
+    StoreError, Trace,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -55,10 +56,7 @@ impl Store for Gated {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async move {
             let answer = self.inner.members(key).await;
             self.hold().await;
