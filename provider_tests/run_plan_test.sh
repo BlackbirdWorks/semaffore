@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What run.sh hands to each tool, read from its plan (`task provider-tests-plan`, CI job provider-tests): a setting is
 # there when its variable is set, not there when it is not, and no value is ever printed. Which CA file a tool gets is
-# read from a run with a stub in place of the tool. Needs no toolchain.
+# read from a run with a stub in place of the tool. The Maven settings are read from a real run with stubs for java and mvn. Needs
+# no toolchain.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -103,6 +104,105 @@ trusted() {
 }
 trusted extra.pem 'EXTRA_CA_BUNDLE alone' "EXTRA_CA_BUNDLE=$stubs/extra.pem"
 trusted own.pem 'SSL_CERT_FILE of your own stays' "EXTRA_CA_BUNDLE=$stubs/extra.pem" "SSL_CERT_FILE=$stubs/own.pem"
+
+# the Maven settings are written by a real run only: a mvn stub keeps the file it was handed and what it names
+for tool in cp find sed; do
+  ln -s "$(command -v "$tool")" "$stubs/$tool"
+done
+rm "$stubs/go"
+cat >"$stubs/java" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+cat >"$stubs/mvn" <<'STUB'
+#!/usr/bin/env bash
+# run.sh calls: mvn -B -s <settings> ...
+here=${BASH_SOURCE[0]%/*}
+cp "$3" "$here/settings.xml"
+find "$3" -perm 600 >"$here/private"
+for kind in HTTPS HTTP; do
+  host=SEMAFFORE_PROXY_${kind}_HOST user=SEMAFFORE_PROXY_${kind}_USER word=SEMAFFORE_PROXY_${kind}_PASSWORD
+  if [ -n "${!host:-}" ]; then
+    echo "$kind host=${!host} user=${!user:-} word=${!word:-}"
+  fi
+done >"$here/named"
+STUB
+chmod +x "$stubs/java" "$stubs/mvn"
+mkdir "$stubs/tmp"
+# built from parts: no literal here has the shape of a credential
+word=$mark$(printf '%s' word)
+
+# maven [NAME=value]...: a run of run.sh up to Maven, its output
+maven() {
+  rm -f "$stubs/settings.xml" "$stubs/private" "$stubs/named"
+  env -i PATH="$stubs" TMPDIR="$stubs/tmp" RELAY_BIN=unused "$@" bash "$here/run.sh" 2>&1
+}
+
+# cleared <what>: the work folder, with the settings in it, is gone
+cleared() {
+  [ -z "$(find "$stubs/tmp" -mindepth 1)" ] || fail "$1: the work folder stayed"
+}
+
+# written <NAME> <URL> <port> <host> <user> <word>: the settings Maven gets for this proxy
+written() {
+  local what="Maven settings of $1 with port $3 and host $4" kind=${1%_*} got file named
+  kind=${kind^^}
+  got=$(maven "$1=$2") || fail "$what: run.sh failed"
+  lacks "$got" "$mark" "$what: a value was printed"
+  cleared "$what"
+  if [ ! -f "$stubs/settings.xml" ]; then
+    fail "$what: mvn got no file"
+    return
+  fi
+  file=$(<"$stubs/settings.xml")
+  named=$(<"$stubs/named")
+  has "$file" "<port>$3</port>" "$what"
+  has "$file" "<host>\\\$\{env\.SEMAFFORE_PROXY_${kind}_HOST\}</host>" "$what"
+  lacks "$file" "$mark|$user" "$what: a value is in the file"
+  [ -s "$stubs/private" ] || fail "$what: others can read the file"
+  [ "$named" = "$kind host=$4 user=$5 word=$6" ] || fail "$what: the variables of the file hold other values"
+  if [ -n "$5" ]; then
+    has "$file" "<password>\\\$\{env\.SEMAFFORE_PROXY_${kind}_PASSWORD\}</password>" "$what"
+  else
+    lacks "$file" '<username>|<password>' "$what"
+  fi
+}
+
+host=$mark.example
+for name in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do
+  written "$name" "http://$user:$word@$host:3128" 3128 "$host" "$user" "$word"
+done
+written HTTPS_PROXY "http://$host:3128/" 3128 "$host" '' ''
+written HTTPS_PROXY "$host:3128" 3128 "$host" '' ''
+# no port: the one of the scheme of the URL
+written HTTPS_PROXY "http://$host" 80 "$host" '' ''
+written HTTP_PROXY "https://$host/" 443 "$host" '' ''
+written HTTPS_PROXY "$host:" 80 "$host" '' ''
+# @, : , / and % of a user or password are percent-encoded
+written HTTPS_PROXY "http://$user%40corp:$word%40%3A%2F%25@$host:8080" 8080 "$host" "$user@corp" "$word@:/%"
+written HTTPS_PROXY "http://[2001:db8::1]:3128" 3128 '2001:db8::1' '' ''
+written HTTPS_PROXY "http://$user:$word@[2001:db8::1]" 80 '2001:db8::1' "$user" "$word"
+
+# refused <URL> <message>: the run stops before Maven and names the variable, not its value
+refused() {
+  local what="Maven settings refused: $2" got
+  if got=$(maven "HTTPS_PROXY=$1"); then
+    fail "$what: run.sh passed"
+  fi
+  has "$got" "^HTTPS_PROXY: $2" "$what"
+  lacks "$got" "$mark" "$what: a value was printed"
+  [ ! -e "$stubs/settings.xml" ] || fail "$what: mvn ran"
+  cleared "$what"
+}
+
+refused "http://$host:$word" 'the port is not a number'
+refused "http://$host:65536" 'the port is not a number'
+refused "http://$host:0" 'the port is not a number'
+refused "http://2001:db8::1:3128" 'an IPv6 host needs brackets'
+refused "http://[$host:3128" 'an IPv6 host needs brackets'
+refused "http://$user:$word@:3128" 'no host'
+refused "http://$user:12/$word@$host:3128" 'a / in a user or password is written %2F'
+refused "http://$user:$word%zz@$host:3128" 'a % is followed by two hex digits'
 
 # DRY_RUN=1 is the other spelling
 got=$(env -i PATH="$PATH" DRY_RUN=1 bash "$here/run.sh")

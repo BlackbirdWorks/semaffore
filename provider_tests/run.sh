@@ -225,31 +225,62 @@ decode() {
   printf '%b' "${text//%/\\x}"
 }
 
-# Maven reads no proxy variable. The generated settings name environment variables, so no value is written to a file.
-# proxy_entry <http|https> <URL>
+# proxy_refused <variable> <reason>: names the variable, never its value
+proxy_refused() {
+  echo "$1: $2" >&2
+  exit 1
+}
+
+# Maven reads no proxy variable. The generated settings name environment variables for the host, the user and the
+# password, so that none of them is written to a file. The port is written as it is: Maven reads it as a number before
+# it fills in a variable, and it is no secret.
+# proxy_entry <http|https> <variable that holds the URL>
 proxy_entry() {
-  local kind=$1 url=${2#*://} user='' word='' host port prefix
-  url=${url%%/*}
+  local kind=$1 name=$2 url rest default=80 user='' word='' host port='' prefix
+  local broken='%($|[^0-9A-Fa-f]|[0-9A-Fa-f]($|[^0-9A-Fa-f]))'
+  url=${!name}
+  # without a port: the default of the scheme of the URL, as Go, npm and pip take it
+  if [[ $url == https://* ]]; then
+    default=443
+  fi
+  rest=${url#*://}
+  if [[ $rest == */*@* ]]; then
+    proxy_refused "$name" 'a / in a user or password is written %2F'
+  fi
+  url=${rest%%/*}
   if [[ $url == *@* ]]; then
     user=${url%@*}
     url=${url##*@}
+    if [[ $user =~ $broken ]]; then
+      proxy_refused "$name" 'a % is followed by two hex digits'
+    fi
     if [[ $user == *:* ]]; then
       word=$(decode "${user#*:}")
     fi
     user=$(decode "${user%%:*}")
   fi
-  host=${url%:*}
-  port=${url##*:}
-  if [ "$host" = "$url" ] || [[ $port == *']' ]]; then
-    host=$url
-    port=80
+  if [[ $url =~ ^\[([^][]*)\](:(.*))?$ ]]; then
+    host=${BASH_REMATCH[1]}
+    port=${BASH_REMATCH[3]}
+  elif [[ $url == *:*:* || $url == *[][]* ]]; then
+    proxy_refused "$name" 'an IPv6 host needs brackets'
+  else
+    host=${url%%:*}
+    if [[ $url == *:* ]]; then
+      port=${url#*:}
+    fi
   fi
-  host=${host#[}
-  host=${host%]}
+  if [ -z "$host" ]; then
+    proxy_refused "$name" 'no host'
+  fi
+  port=${port:-$default}
+  if ! [[ $port =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
+    proxy_refused "$name" 'the port is not a number from 1 to 65535'
+  fi
   prefix=SEMAFFORE_PROXY_${kind^^}
-  export "${prefix}_HOST=$host" "${prefix}_PORT=$port" "${prefix}_USER=$user" "${prefix}_PASSWORD=$word"
-  printf '<proxy><id>env-%s</id><protocol>%s</protocol><host>${env.%s_HOST}</host><port>${env.%s_PORT}</port>' \
-    "$kind" "$kind" "$prefix" "$prefix"
+  export "${prefix}_HOST=$host" "${prefix}_USER=$user" "${prefix}_PASSWORD=$word"
+  printf '<proxy><id>env-%s</id><protocol>%s</protocol><host>${env.%s_HOST}</host><port>%s</port>' \
+    "$kind" "$kind" "$prefix" "$port"
   if [ -n "$user" ]; then
     printf '<username>${env.%s_USER}</username><password>${env.%s_PASSWORD}</password>' "$prefix" "$prefix"
   fi
@@ -262,18 +293,25 @@ maven_proxy_settings() {
   # Maven writes "every host below" as *.domain
   skip=${skip//|./|*.}
   export SEMAFFORE_PROXY_SKIP=${skip/#./*.}
+  local https_name=HTTPS_PROXY http_name=HTTP_PROXY mask
+  [ -n "${HTTPS_PROXY:-}" ] || https_name=https_proxy
+  [ -n "${HTTP_PROXY:-}" ] || http_name=http_proxy
+  # not a subshell, which would lose the exports of the entries
+  mask=$(umask)
+  umask 077
   {
     sed '/<\/settings>/d' provider_tests/maven-settings.xml
     echo '<proxies>'
     if [ -n "$https_proxy_url" ]; then
-      proxy_entry https "$https_proxy_url"
+      proxy_entry https "$https_name"
     fi
     if [ -n "$http_proxy_url" ]; then
-      proxy_entry http "$http_proxy_url"
+      proxy_entry http "$http_name"
     fi
     echo '</proxies>'
     echo '</settings>'
   } >"$work/maven-settings.xml"
+  umask "$mask"
 }
 
 if have java && have mvn; then
