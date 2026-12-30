@@ -622,7 +622,7 @@ impl Rig {
         Self::start_set_up(doubles, which, cache, default_set, (reads, None))
     }
 
-    /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, which is also
+    /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, more than
     /// half of the start. `reads` measures it, so it ends at a tick only.
     fn start_timed(double: &Arc<Double>, reads: &Arc<ManualWaiter>) -> Self {
         let reads: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(reads);
@@ -6943,6 +6943,7 @@ async fn read_that_works(rig: &Rig, a: &Double, first: Read, beside: bool) {
     read_again(rig, a).await;
     // one read that works restores `serving`, and the row looks right after it. The exception is the row that abandons
     // beside another source: a tick of the bound that the pass of that source gave back late may fail this read
+    // (no row abandons a read beside a source, so `Abandoned` needs no such wait)
     if beside && matches!(first, Read::Hangs) {
         let status = Arc::clone(&rig.status);
         rig.ticks_until("the read of the block beside a source is merged", || {
@@ -9781,10 +9782,10 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     rig.stopped().await;
 }
 
-const START: Duration = Duration::from_secs(60);
+const START: Duration = Duration::from_secs(40);
 
 /// Half of `START`: how long the start waits for a flag set file that hangs.
-const SET_FILE_BOUND: Duration = Duration::from_secs(30);
+const SET_FILE_BOUND: Duration = Duration::from_secs(20);
 
 /// 100 flag set files, each with a flag file of its own; `x.yaml` is not one of them.
 fn hundred_sets() -> Arc<Double> {
@@ -9827,7 +9828,8 @@ struct OneHungCase {
     hung: "sets/150.yaml",
     answers_in_time: true,
 })]
-#[tokio::test(flavor = "multi_thread")]
+// one thread: what `run_until_idle` shows as idle is every worker
+#[tokio::test]
 async fn one_hung_set_file_among_100_is_waited_for_to_its_bound(#[case] case: OneHungCase) {
     let name = case.name;
     let double = hundred_sets();
