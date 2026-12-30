@@ -248,7 +248,7 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
-        // compared before the lock: the sets may be large
+        // compared before the lock, off this thread: the sets may be large
         let was_missing = snap.missing.load(Ordering::Acquire);
         let old = snap.members.load_full();
         let held = kept_or_new(Arc::clone(&old), held).await?;
@@ -331,8 +331,9 @@ impl Segments {
     }
 }
 
-/// `held` when it has the members of `read`, else `read`. Comparing two large sets, and dropping one, takes long: it is
-/// done on a blocking thread, away from the requests.
+/// `held` when it has the members of `read`, else `read`. Comparing two large sets takes long, and so does dropping the
+/// copy just read when it brings nothing new: both are done on a blocking thread, away from the requests. A set that is
+/// replaced is dropped by its last holder, on whichever thread that is.
 async fn kept_or_new(
     held: Arc<Option<HashSet<String>>>,
     read: Option<HashSet<String>>,
