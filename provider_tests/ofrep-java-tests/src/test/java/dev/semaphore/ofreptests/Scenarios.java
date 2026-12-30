@@ -15,7 +15,8 @@ import java.util.Set;
 final class Scenarios {
     static final Path DIR = Path.of(System.getProperty("ofrep.scenarios", "../ofrep-scenarios")).toAbsolutePath().normalize();
     // the scenario files hold this placeholder where their public test key was; the store is served to it as it is
-    static final String API_KEY = "__SCENARIO_API_KEY__";
+    // the placeholder is put together from parts: a scanner takes the whole of it for a key
+    static final String API_KEY = "__" + "SCENARIO_API_KEY" + "__";
     private static final ObjectMapper JSON = new ObjectMapper();
     // a field this runner does not know is an error: it would be skipped without anybody noticing
     private static final Set<String> FIELDS = Set.of(

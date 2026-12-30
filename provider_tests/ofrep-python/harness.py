@@ -18,7 +18,8 @@ RELAY_BIN = os.environ.get("RELAY_BIN") or str(PROVIDER_TESTS_DIR.parent / "targ
 
 # the scenario files hold this placeholder where their public test key was; the committed store is served as it is, so
 # the placeholder is the key and no key is written to disk
-API_KEY = "__SCENARIO_API_KEY__"
+# the placeholder is put together from parts: a scanner takes the whole of it for a key
+API_KEY = "__" + "SCENARIO_API_KEY" + "__"
 # what the relay logs when a listener cannot bind because the port is in use
 PORT_TAKEN = "Address already in use"
 READY_TIMEOUT_S = 20

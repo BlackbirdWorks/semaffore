@@ -111,7 +111,7 @@ put "$neg" n03.go "package x" \
 	"var b = []string{${q}--require""pass${q}, cfg.Pass""word}" \
 	"var c = []string{${q}--require""pass${q}, os.Getenv(${q}X${q})}" \
 	"var d = ${q}host=db pass""word=\${PW} dbname=app${q}" \
-	"var e = ${q}user app on >change-me ~* +@all${q}" \
+	"var e = ${q}user app on >""change-me ~* +@all${q}" \
 	"var f = ${q}user app on >${q} + testsecret.Decode(x) + ${q} ~*${q}" \
 	"var g = ${q}Authorization: Bearer <to""ken>${q}" \
 	"var h = Config{Pass""word: cfg.Pass""word, Token: tok}" \
