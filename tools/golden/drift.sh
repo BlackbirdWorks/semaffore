@@ -46,16 +46,31 @@ into() {
   "$@" >"$out" || { rm -f "$out"; return 1; }
 }
 
+# store <new file> <recorded file>
+store() {
+  if [[ $2 == *.b64 ]]; then
+    base64 -w 76 "$1" >"$2"
+  else
+    cp "$1" "$2"
+  fi
+}
+
 # compare <recorded file> <new file>
 compare() {
   echo "${1#"$root"/}" >>"$work/compared"
+  # a recording stored as base64 is compared as its rows, and written encoded
+  local recorded=$1
+  if [[ $1 == *.b64 ]]; then
+    recorded="$work/decoded"
+    base64 -d "$1" >"$recorded" || { fail "${1#"$root"/} is not base64"; return; }
+  fi
   if [[ ! -f $2 ]]; then
     fail "no rows were recorded for ${1#"$root"/}"
   elif diff -u --label "recorded ${1#"$root"/}" --label "semaphore $resolved" \
-    <(grep -v '^{"semaphore":' "$1") <(grep -v '^{"semaphore":' "$2") >"$work/diff"; then
+    <(grep -v '^{"semaphore":' "$recorded") <(grep -v '^{"semaphore":' "$2") >"$work/diff"; then
     echo "same: ${1#"$root"/}"
   elif ((record)); then
-    if cp "$2" "$1"; then
+    if store "$2" "$1"; then
       echo "recorded: ${1#"$root"/}"
     else
       fail "${1#"$root"/} could not be written"
@@ -181,17 +196,18 @@ compare "$eval_rows/contexts.jsonl" "$new/contexts.jsonl"
 compare "$eval_rows/eval.jsonl" "$new/eval.jsonl"
 mkdir -p "$tree/internal/relay/bootstrap/zz_golden"
 cp "$tools/bootstrap/main.go" "$tree/internal/relay/bootstrap/zz_golden/"
+base64 -d "$tools/bootstrap/literals.json.b64" >"$work/literals.json" || fail "literals.json.b64 is not base64"
 (cd "$tree" && go run ./internal/relay/bootstrap/zz_golden "$config/bootstrap_base.json" \
-  "$tools/bootstrap/literals.json" "$tools/bootstrap/extra_rows.json" >"$new/bootstrap_rows.jsonl") ||
+  "$work/literals.json" "$tools/bootstrap/extra_rows.json" >"$new/bootstrap_rows.jsonl") ||
   { fail "tools/golden/bootstrap did not run"; rm -f "$new/bootstrap_rows.jsonl"; }
-compare "$config/bootstrap_rows.jsonl" "$new/bootstrap_rows.jsonl"
+compare "$config/bootstrap_rows.jsonl.b64" "$new/bootstrap_rows.jsonl"
 
 # rows that a running relay gives
 if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
   python3 -I -B "$tools/set_file/set_file.py" "$work/relay" "$work/set_file" "$new/set_file_rows.jsonl" ||
     { fail "tools/golden/set_file did not run"; rm -f "$new/set_file_rows.jsonl"; }
-  compare "$config/set_file_rows.jsonl" "$new/set_file_rows.jsonl"
+  compare "$config/set_file_rows.jsonl.b64" "$new/set_file_rows.jsonl"
   python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
     { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"

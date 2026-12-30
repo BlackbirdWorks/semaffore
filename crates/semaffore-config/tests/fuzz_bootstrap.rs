@@ -71,9 +71,10 @@ fn seeds() -> Vec<String> {
     }
     // Under Miri, cutting the lines of this file of megabytes alone takes minutes, and `bootstrap_golden` samples it
     let rows = if cfg!(miri) {
-        ""
+        String::new()
     } else {
-        include_str!("golden/bootstrap_rows.jsonl")
+        semaffore_testhelpers::decoded_corpus(include_str!("golden/bootstrap_rows.jsonl.b64"))
+            .unwrap_or_default()
     };
     for line in rows.lines() {
         let Ok(row) = serde_json::from_str::<Value>(line) else {

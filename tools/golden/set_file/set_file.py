@@ -186,9 +186,11 @@ def main(relay, work, out):
     os.makedirs(work, exist_ok=True)
     with ThreadPoolExecutor(8) as pool:
         rows = list(pool.map(lambda item: serve(relay, work, *item), enumerate(cases())))
-    with open(out, "w") as f:
-        for row in rows:
-            f.write(json.dumps(row) + "\n")
+    text = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    if out.endswith(".b64"):
+        text = base64.encodebytes(text)  # lines of 76, as `base64 -w 76`
+    with open(out, "wb") as f:
+        f.write(text)
 
 
 if __name__ == "__main__":

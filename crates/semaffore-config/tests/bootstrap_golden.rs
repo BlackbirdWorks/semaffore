@@ -1,4 +1,4 @@
-//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` is a document and what
+//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` (stored as base64) is a document and what
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
 use rstest::rstest;
@@ -7,7 +7,27 @@ use yaml_serde::Value;
 
 const BASE: &str = include_str!("golden/bootstrap_base.json");
 
-const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl");
+const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl.b64");
+
+#[cfg(not(miri))]
+#[test]
+fn the_encoded_corpora_hold_the_recorded_bytes() {
+    // the SHA-256 of each plain file; a refresh that changes a corpus changes its value here
+    let corpora = [
+        (
+            ROWS,
+            "92b82ecdc816a7a26826e00b5897fbbe36886eb4ba88c624d0af2ec77577d413",
+        ),
+        (
+            include_str!("../../../tools/golden/bootstrap/literals.json.b64"),
+            "353a743e720c2c4150568ea6204cd5ccae1dc60b24f096d88f47ae18ce38391a",
+        ),
+    ];
+    for (encoded, want) in corpora {
+        let plain = semaffore_testhelpers::decoded_corpus(encoded).unwrap();
+        assert_eq!(semaffore_testhelpers::sha256_hex(&plain), want);
+    }
+}
 
 fn step<'a>(node: &'a mut Value, key: &Value) -> Option<&'a mut Value> {
     match (node, key) {
@@ -127,7 +147,7 @@ fn sample() -> Option<usize> {
 }
 
 /// Every row, or about `sample()` rows spread over the whole corpus.
-fn corpus_rows(text: &'static str) -> Vec<&'static str> {
+fn corpus_rows(text: &str) -> Vec<&str> {
     sample().map_or_else(
         || text.lines().collect(),
         |rows| semaffore_testhelpers::spread_lines(text, rows),
@@ -206,7 +226,8 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         }
         found
     };
-    let rows = corpus_rows(ROWS);
+    let text = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    let rows = corpus_rows(&text);
     let parts = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let size = rows.len().div_ceil(parts).max(1);
     let found: Vec<Found> = std::thread::scope(|scope| {
