@@ -90,10 +90,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request
-   path. Four exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
+   path. Three exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
    of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
-   both a concurrent `DashMap`, which locks its shards inside, and the bulk tag memo (`semaffore-http/src/pretag.rs`,
-   a bounded LRU behind sharded locks).
+   both a concurrent `DashMap`, which locks its shards inside.
    With tracing on, the `Mutex` of a round of that check (`refresh.rs`) is excepted too: held only to hand over its
    links, never across a wait. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes
    it only when a rule failed to evaluate, never across a wait.

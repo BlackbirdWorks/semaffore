@@ -33,6 +33,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `connections`: `name`, `open`, and `max` for listeners with `maxConnections`.
 - `rules`: `failures`, `overBudget`, `mostSteps`, and `mostNodes` (omitted when all rules are cheap and succeed).
 - `publications`: `snapshots` and `setsRebuilt` counters.
+- `flagsetDigests`: a content digest of each flag set served. Two relays with the same digest hold the same flags and static segments; if they differ, their bulk evaluation `ETag`s differ too.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
 ## OpenAPI document

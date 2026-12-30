@@ -212,6 +212,31 @@ async fn a_bulk_answer_varies_without_an_origin() {
     rig.stop().await;
 }
 
+/// The 304 by the tag of the inputs, as a browser of another origin reads it.
+#[tokio::test]
+async fn a_bulk_304_exposes_its_tag_and_has_no_content_type() {
+    let rig = Box::pin(standard()).await;
+    let ask = || {
+        rig.client
+            .post(rig.url("/ofrep/v1/evaluate/flags"))
+            .header("x-api-key", super::decode(super::TENANT))
+            .header("content-type", "application/json")
+            .header("origin", "https://app.example")
+            // a list that no dated flag is in
+            .body("{\"context\":{\"semaphore\":{\"flagList\":[\"none\"]}}}")
+    };
+    let first = ask().send().await.unwrap();
+    let tag = first.headers().get("etag").unwrap().clone();
+    assert!(tag.to_str().unwrap().starts_with("\"in-"));
+    let second = ask().header("if-none-match", &tag).send().await.unwrap();
+    assert_eq!(second.status().as_u16(), 304);
+    assert_eq!(second.headers().get("etag"), Some(&tag));
+    let exposed = second.headers().get("access-control-expose-headers");
+    assert_eq!(exposed.unwrap(), "ETag, Retry-After");
+    assert!(second.headers().get("content-type").is_none());
+    rig.stop().await;
+}
+
 #[rstest]
 #[case::of_a_route("/ofrep/v1/evaluate/flags")]
 #[case::of_an_unknown_path("/nope")]

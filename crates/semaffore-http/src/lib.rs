@@ -29,12 +29,12 @@ mod flag_routes;
 mod listen;
 mod ofrep;
 mod otel_info;
-mod pretag;
 mod request;
 mod server;
 mod spanattr;
 mod sse;
 mod streams;
+mod tag;
 mod tls;
 mod traced;
 mod ws;
@@ -58,7 +58,6 @@ pub use listen::{
 };
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
-pub use pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 pub use request::{
     BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_context,
     decode_flag_list,
@@ -220,7 +219,3 @@ struct RefusedInfo {
     key_cap: u64,
     anonymous_cap: u64,
 }
-
-/// The 128-bit hash of everything that decides the body of a bulk answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Key([u64; 2]);
