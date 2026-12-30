@@ -1,22 +1,14 @@
-# The test images of BlackbirdWorks/ofrep-providers, one per provider client, pinned by tag and by the digest of the
-# multi-platform index. run.sh reads the `image:` lines and runs them in this order; Dependabot moves the pins.
-# The file is not meant for `docker compose up`: the relay, its keys and the mounts come from run.sh.
+# The provider client drivers of BlackbirdWorks/ofrep-providers (its docs/driver.md), pinned by tag and by the digest of
+# the multi-platform index. crates/semaffore/tests/providers.rs reads the `image:` values and starts them all;
+# Dependabot moves the pins. The file is not meant for `docker compose up`.
 services:
-  go:
-    image: ghcr.io/blackbirdworks/ofrep-providers/go:main@sha256:5630ce60db463f28f7f0d9550cd6e9d9a91c03a1187d2bd6a0e500cb52bd0a2d
-  python:
-    image: ghcr.io/blackbirdworks/ofrep-providers/python:main@sha256:d5fd75699742000c0758208ea35d2588729158951a4e7dbae4b49dd3220bccf2
-  js-server:
-    image: ghcr.io/blackbirdworks/ofrep-providers/js-server:main@sha256:1218c44bd0aeeccd8da1d5db3cbbf10c4a17298ba7687e064d75343e7ae6346f
-  js-web:
-    image: ghcr.io/blackbirdworks/ofrep-providers/js-web:main@sha256:f98ac3b2d436a8d2af19e7e9940ea2f7e1f79dd768d587d42c8e042ef9bb389b
-  js-goff:
-    image: ghcr.io/blackbirdworks/ofrep-providers/js-goff:main@sha256:502b65e24f40da063e596de19016d0d52754838a16e84f8a72517ec353315d98
-  java:
-    image: ghcr.io/blackbirdworks/ofrep-providers/java:main@sha256:2a345f83dc53fc4adc2cadc96cd53fea6c5a0cc4ae0c9969ce13916e8abfa1b0
   dotnet:
-    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet:main@sha256:fe88a0ec2da7c211e2a5a5241725ee74bcbf3c2da54dbf3edbffda4a26f6b953
-  dotnet-goff:
-    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet-goff:main@sha256:e0fe564993240ffcfb8c795249f6e9572603d95efab964952497965a7fcd39ac
-  dotnet-inprocess:
-    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet-inprocess:main@sha256:1897c736153bb07b790f72d54314aee148ae681a521e59ae5c06ad41d0d61940
+    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet:v0.2.0@sha256:4d91d9b446ae252a4263f75f79385ecc854a03cd2b12707a3fe9052ef698a81d
+  go:
+    image: ghcr.io/blackbirdworks/ofrep-providers/go:v0.2.0@sha256:7b6b84d6621eba243b58f6f0bfca397ce7a756dfa10a054e5301fd572808672c
+  java:
+    image: ghcr.io/blackbirdworks/ofrep-providers/java:v0.2.0@sha256:933fc72d45607a537f7a52567224f4697e7d4c4f2cd8dffaadfcd8920167093d
+  js:
+    image: ghcr.io/blackbirdworks/ofrep-providers/js:v0.2.0@sha256:49594daa4a46a677347b0514c4959b824841b60bc5b39b04f64d31d08dc25229
+  python:
+    image: ghcr.io/blackbirdworks/ofrep-providers/python:v0.2.0@sha256:a59dd0d540d326c2eeaa9ca99c764e759a95a83f534938984d1b1da0ae537481

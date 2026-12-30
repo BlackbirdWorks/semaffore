@@ -22,12 +22,11 @@ failing the run, use `cargo clippy --workspace --all-targets --all-features -- -
 functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code. The one
 exception is `unsafe_code` in `crates/semaffore-yaml`.
 
-## Provider suites
+## Provider tests
 
-`task provider-tests` runs the OpenFeature providers against the built relay: the test images of
-[ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker) and the web provider tests that
-control their own relays (needs Node.js). Its settings for a restricted network are
-in [Behind a proxy or a private mirror](../../provider_tests/README.md#behind-a-proxy-or-a-private-mirror).
+`task provider-tests` runs every provider client against the built relay, in the driver images of
+[ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker). See
+[provider_tests/README.md](../../provider_tests/README.md).
 
 ## Test timeouts
 
