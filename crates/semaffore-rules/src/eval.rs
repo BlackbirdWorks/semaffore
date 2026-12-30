@@ -356,7 +356,7 @@ fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
             Some(list.iter().any(|f| float_eq(*f, have)))
         }
         Literal::Strs(list) => match left {
-            Operand::Str(s) => Some(list.binary_search_by(|item| item.as_str().cmp(s)).is_ok()),
+            Operand::Str(s) => Some(list.contains(s)),
             Operand::Missing
             | Operand::Bool(_)
             | Operand::Int(_)

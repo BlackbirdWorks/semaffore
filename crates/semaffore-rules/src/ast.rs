@@ -56,7 +56,67 @@ pub enum Literal {
     /// A list of decimals.
     Floats(Vec<f64>),
     /// A list of strings.
-    Strs(Vec<String>),
+    Strs(StrList),
+}
+
+/// The strings of a list literal. They are sorted when the list is made, since a membership is searched by halves; repeats
+/// stay, as each element is a step of the budget of an evaluation.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::StrList;
+///
+/// let list = StrList::from(vec!["b".to_owned(), "a".to_owned(), "b".to_owned()]);
+/// assert!(list.contains("a") && !list.contains("c"));
+/// assert_eq!(list.len(), 3);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrList(Vec<String>);
+
+impl StrList {
+    /// Whether `item` is in the list, in this case of letters.
+    #[must_use]
+    pub fn contains(&self, item: &str) -> bool {
+        self.0
+            .binary_search_by(|held| held.as_str().cmp(item))
+            .is_ok()
+    }
+
+    /// The number of elements, repeats included.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::StrList;
+    ///
+    /// assert_eq!(StrList::from(vec!["a".to_owned()]).len(), 1);
+    /// ```
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the list has no element.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::StrList;
+    ///
+    /// assert!(StrList::from(Vec::new()).is_empty());
+    /// ```
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<String>> for StrList {
+    fn from(mut list: Vec<String>) -> Self {
+        list.sort_unstable();
+        Self(list)
+    }
 }
 
 /// A `segment("name")` term: the attribute that is looked up, and the segment.
