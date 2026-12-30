@@ -333,103 +333,55 @@ impl Remaker {
 #[cfg(test)]
 mod tests {
     use super::Stall;
+    use rstest::rstest;
     use std::time::Duration;
     use tokio::time::Instant;
 
     const BOUND: Duration = Duration::from_millis(100);
 
-    #[test]
-    fn the_rules_of_an_unanswered_call() {
-        struct Case {
-            name: &'static str,
-            /// Each call: seconds after the first, milliseconds waited, and whether the server answered instead.
-            calls: &'static [(u64, u64, bool)],
-            want: &'static [bool],
-        }
-        let cases = [
-            Case {
-                name: "three calls",
-                calls: &[(0, 100, false), (0, 100, false), (1, 100, false)],
-                want: &[false, false, true],
-            },
-            Case {
-                name: "one long call",
-                calls: &[(0, 5000, false)],
-                want: &[true],
-            },
-            Case {
-                name: "calls of one short pause are not a stall",
-                calls: &[(0, 100, false), (0, 100, false), (0, 100, false)],
-                want: &[false, false, false],
-            },
-            Case {
-                name: "many calls within a second are not one either",
-                calls: &[
+    /// Each call: seconds after the first, milliseconds waited, and whether the server answered instead.
+    #[rstest]
+    #[case::three_calls(&[(0, 100, false), (0, 100, false), (1, 100, false)], &[false, false, true])]
+    #[case::one_long_call(&[(0, 5000, false)], &[true])]
+    #[case::calls_of_one_short_pause_are_not_a_stall(&[(0, 100, false), (0, 100, false), (0, 100, false)], &[false, false, false])]
+    #[case::many_calls_within_a_second_are_not_one_either(&[
                     (0, 100, false),
                     (0, 100, false),
                     (0, 100, false),
                     (0, 100, false),
-                ],
-                want: &[false, false, false, false],
-            },
-            Case {
-                name: "a call dropped just under its deadline counts",
-                calls: &[(0, 99, false), (0, 99, false), (1, 99, false)],
-                want: &[false, false, true],
-            },
-            Case {
-                name: "calls given up early say nothing",
-                calls: &[(0, 10, false), (0, 10, false), (0, 10, false)],
-                want: &[false, false, false],
-            },
-            Case {
-                name: "an answer starts the count again",
-                calls: &[
+                ], &[false, false, false, false])]
+    #[case::a_call_dropped_just_under_its_deadline_counts(&[(0, 99, false), (0, 99, false), (1, 99, false)], &[false, false, true])]
+    #[case::calls_given_up_early_say_nothing(&[(0, 10, false), (0, 10, false), (0, 10, false)], &[false, false, false])]
+    #[case::an_answer_starts_the_count_again(&[
                     (0, 100, false),
                     (0, 100, false),
                     (0, 0, true),
                     (1, 100, false),
-                ],
-                want: &[false, false, false, false],
-            },
-            Case {
-                name: "calls far apart are not one stall",
-                calls: &[(0, 100, false), (1, 100, false), (602, 100, false)],
-                want: &[false, false, false],
-            },
-            Case {
-                name: "a segment read every few minutes",
-                calls: &[(0, 100, false), (300, 100, false), (600, 100, false)],
-                want: &[false, false, true],
-            },
-            Case {
-                name: "no second client within the pause",
-                calls: &[(0, 5000, false), (9, 5000, false), (10, 100, false)],
-                want: &[true, false, true],
-            },
-        ];
-        for case in cases {
-            let stall = Stall::default();
-            let start = Instant::now();
-            let got: Vec<bool> = case
-                .calls
-                .iter()
-                .map(|&(at, waited, answered)| {
-                    let waited = Duration::from_millis(waited);
-                    if answered {
-                        stall.answered();
-                        return false;
-                    }
-                    let made = Stall::counts(waited, BOUND)
-                        && stall.unanswered(start + Duration::from_secs(at), waited);
-                    if made {
-                        stall.done();
-                    }
-                    made
-                })
-                .collect();
-            assert_eq!(got, case.want, "{}", case.name);
-        }
+                ], &[false, false, false, false])]
+    #[case::calls_far_apart_are_not_one_stall(&[(0, 100, false), (1, 100, false), (602, 100, false)], &[false, false, false])]
+    #[case::a_segment_read_every_few_minutes(&[(0, 100, false), (300, 100, false), (600, 100, false)], &[false, false, true])]
+    #[case::no_second_client_within_the_pause(&[(0, 5000, false), (9, 5000, false), (10, 100, false)], &[true, false, true])]
+    fn the_rules_of_an_unanswered_call(#[case] calls: &[(u64, u64, bool)], #[case] want: &[bool]) {
+        let stall = Stall::default();
+        let start = Instant::now();
+        let got: Vec<bool> = calls
+            .iter()
+            .map(|&(at, waited, answered)| {
+                let waited = Duration::from_millis(waited);
+                if answered {
+                    stall.answered();
+                    return false;
+                }
+                let made = Stall::counts(waited, BOUND)
+                    && stall
+                        .unanswered(start.checked_add(Duration::from_secs(at)).unwrap(), waited);
+                if made {
+                    stall.done();
+                }
+                made
+            })
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]

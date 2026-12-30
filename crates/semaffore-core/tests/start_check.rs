@@ -5,7 +5,6 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -106,26 +105,31 @@ async fn check_one(
     run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
+// `after`: what the check waited on the injected timer
 #[rstest]
-#[case::auth(Class::Auth)]
-#[case::tls(Class::Tls(TlsFault::Other))]
-#[case::permission(Class::Permission)]
+#[case::auth_is_not_cured_by_waiting(vec![Check::Failed(Class::Auth, "SSCAN")], 1, Duration::ZERO)]
+#[case::tls_is_not_cured_by_waiting(vec![Check::Failed(Class::Tls(TlsFault::Other), "SSCAN")], 1, Duration::ZERO)]
+#[case::permission_is_not_cured_by_waiting(vec![Check::Failed(Class::Permission, "SSCAN")], 1, Duration::ZERO)]
+#[case::a_store_that_recovers_passes(vec![REFUSED, REFUSED, Check::Passed], 3, CHECK_RETRY_EVERY.saturating_mul(2))]
 #[tokio::test]
-async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure(
-    #[case] class: Class,
+async fn a_wait_check_ends_with_the_first_answer_that_waiting_does_not_cure(
+    #[case] answers: Vec<Check>,
+    #[case] attempts: u32,
+    #[case] after: Duration,
 ) {
-    let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);
+    let check = answers.last().copied().unwrap_or(Check::Passed);
+    let store = Scripted::new(answers);
     let timer = Virtual::default();
     let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
     assert_eq!(
         verdict,
         Verdict {
-            check: Check::Failed(class, "SSCAN"),
-            attempts: 1,
+            check,
+            attempts,
             skipped: false,
         }
     );
-    assert_eq!(timer.elapsed(), Duration::ZERO, "no wait");
+    assert_eq!(timer.elapsed(), after);
 }
 
 #[rstest]
@@ -151,22 +155,6 @@ async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected
 }
 
 #[tokio::test]
-async fn a_wait_check_that_recovers_passes() {
-    let store = Scripted::new(vec![REFUSED, REFUSED, Check::Passed]);
-    let timer = Virtual::default();
-    let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
-    assert_eq!(
-        verdict,
-        Verdict {
-            check: Check::Passed,
-            attempts: 3,
-            skipped: false,
-        }
-    );
-    assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY * 2);
-}
-
-#[tokio::test]
 async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
     let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
     let timer = Virtual::default();
@@ -174,66 +162,74 @@ async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
     assert_eq!(verdict.check, Check::Passed);
 }
 
-#[tokio::test]
-async fn a_skip_check_stops_at_once_for_a_class_that_only_the_wait_rule_cures() {
-    let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
-    let store = Scripted::new(vec![Check::Failed(Class::Other, "")]);
-    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
-    assert_eq!(store.tries(), 1);
-    assert_eq!(log.lines_with("connection check failed"), 1);
+/// What a `startup: skip` check asked of its store and told the log.
+struct Skipped {
+    tries: std::ops::RangeInclusive<usize>,
+    /// The least time the injected timer moved.
+    waited: Duration,
+    /// Lines `connection check passed`, `failed` and `skipped`.
+    lines: [usize; 3],
+    /// A text that one line holds.
+    said: Option<&'static str>,
 }
 
+/// A `startup: skip` connection: one bounded check, and at most one line.
+#[rstest]
+#[case::stops_at_once_for_a_class_that_only_the_wait_rule_cures(
+    vec![Check::Failed(Class::Other, "")],
+    false,
+    Skipped { tries: 1..=1, waited: Duration::ZERO, lines: [0, 1, 0], said: None }
+)]
+#[case::tells_one_line_when_its_bound_ends_and_nothing_after(
+    vec![REFUSED],
+    false,
+    Skipped { tries: 2..=usize::MAX, waited: CHECK_BOUND, lines: [0, 1, 0], said: Some("nothing listens at the address") }
+)]
+#[case::ends_when_the_store_passes(
+    vec![REFUSED, Check::Passed],
+    false,
+    Skipped { tries: 2..=2, waited: Duration::ZERO, lines: [1, 0, 0], said: None }
+)]
+#[case::tells_a_refused_login_once_and_ends(
+    vec![REFUSED, AUTH],
+    false,
+    Skipped { tries: 2..=2, waited: Duration::ZERO, lines: [0, 1, 0], said: Some("the credentials were refused") }
+)]
+// Port of the skipped target of semaphore `connectcheck` (`run.go`: "connection check skipped: nothing uses the
+// connection", at debug): a connection that no segment or exporter uses is not reported as passed.
+#[case::of_a_connection_nothing_uses_says_skipped_not_passed(
+    vec![Check::Failed(Class::NotUsed, "")],
+    false,
+    Skipped {
+        tries: 1..=usize::MAX,
+        waited: Duration::ZERO,
+        lines: [0, 0, 1],
+        said: Some("connection check skipped: nothing uses the connection"),
+    }
+)]
+#[case::that_is_stopped_ends_with_no_line(
+    vec![REFUSED],
+    true,
+    Skipped { tries: 0..=1, waited: Duration::ZERO, lines: [0, 0, 0], said: None }
+)]
 #[tokio::test]
-async fn a_skip_check_tells_one_line_when_its_bound_ends_and_nothing_after() {
-    let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
-    let store = Scripted::new(vec![REFUSED]);
-    let timer = Virtual::default();
-    check_one("v", &store, CHECK_BOUND, &timer, stopped).await;
-    assert!(timer.elapsed() >= CHECK_BOUND);
-    assert!(store.tries() > 1, "retried within the bound");
-    assert_eq!(log.lines_with("connection check failed"), 1);
-    assert_eq!(log.lines_with("nothing listens at the address"), 1);
-    assert_eq!(log.lines_with("connection check passed"), 0);
-}
-
-#[tokio::test]
-async fn a_skip_check_ends_when_the_store_passes() {
-    let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
-    let store = Scripted::new(vec![REFUSED, Check::Passed]);
-    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
-    assert_eq!(log.lines_with("connection check passed"), 1);
-    assert_eq!(log.lines_with("connection check failed"), 0);
-}
-
-#[tokio::test]
-async fn a_skip_check_tells_a_refused_login_once_and_ends() {
-    let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
-    let store = Scripted::new(vec![REFUSED, AUTH]);
-    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
-    assert_eq!(store.tries(), 2);
-    assert_eq!(log.lines_with("connection check failed"), 1);
-    assert_eq!(log.lines_with("the credentials were refused"), 1);
-}
-
-#[tokio::test]
-async fn a_stop_ends_a_check_with_no_line() {
+async fn a_skip_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[case] want: Skipped) {
     let log = capture_logs();
     let (stop, stopped) = watch::channel(false);
-    let store = Arc::new(Scripted::new(vec![REFUSED]));
-    stop.send(true).unwrap();
-    check_one(
-        "v",
-        store.as_ref(),
-        CHECK_BOUND,
-        &Virtual::default(),
-        stopped,
-    )
-    .await;
-    assert_eq!(log.lines_with("connection check"), 0);
+    if stopping {
+        stop.send(true).unwrap();
+    }
+    let store = Scripted::new(answers);
+    let timer = Virtual::default();
+    check_one("v", &store, CHECK_BOUND, &timer, stopped).await;
+    assert!(want.tries.contains(&store.tries()), "{}", store.tries());
+    assert!(timer.elapsed() >= want.waited);
+    let lines = ["passed", "failed", "skipped"]
+        .map(|end| log.lines_with(&format!("connection check {end}")));
+    assert_eq!(lines, want.lines);
+    if let Some(said) = want.said {
+        assert_eq!(log.lines_with(said), 1, "{said}");
+    }
 }
 
 /// Port of semaphore `TestGate` (`gate_test.go`): the error of the start names the connection, its kind and endpoint, the
@@ -255,21 +251,6 @@ fn the_error_of_the_start_is_the_text_of_gate_record(#[case] class: Class, #[cas
         class,
     };
     assert_eq!(failed.text(), want);
-}
-
-/// Port of the skipped target of semaphore `connectcheck` (`run.go`: "connection check skipped: nothing uses the
-/// connection", at debug): a `startup: skip` connection that no segment or exporter uses is not reported as passed.
-#[tokio::test]
-async fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
-    let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
-    let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
-    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
-    assert_eq!(
-        log.lines_with("connection check skipped: nothing uses the connection"),
-        1
-    );
-    assert_eq!(log.lines_with("connection check passed"), 0);
 }
 
 /// Port of semaphore `TestRunOutcomes` (`run_test.go`): one result line per connection with the connection, kind and

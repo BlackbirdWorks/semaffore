@@ -6,6 +6,7 @@ use super::refused_exporters;
 use super::refused_s3;
 use super::run;
 use super::run_with_variables;
+use rstest::rstest;
 use semaffore::app;
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
@@ -27,73 +28,38 @@ pub fn with_connection(connection: &str) -> String {
     )
 }
 
-/// Bootstrap files the start refuses before it asks for a secret, a socket or a store. A rule added to the start
-/// gets its row here, or in the lists the tests of the start read too.
-#[must_use]
-pub fn refused() -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String)> = [
-        (
-            "a Valkey server name",
-            "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], tls: {enable: true, serverName: x}}\n",
-        ),
-        (
-            "a Valkey sentinel",
-            "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], sentinel: {masterName: m}}\n",
-        ),
-        ("a Valkey connection with no address", "  v: {type: valkey}\n"),
-        (
-            "a Valkey address with no port",
-            "  v: {type: valkey, addresses: [\"localhost\"]}\n",
-        ),
-        (
-            "an S3 CA bundle",
-            "  s: {type: s3, region: r, bucket: b, caBundleFile: /ca.pem}\n",
-        ),
-        (
-            "an S3 retry mode",
-            "  s: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\n",
-        ),
-        (
-            "an S3 connection with no bucket that nothing reads",
-            "  s: {type: s3, region: r}\n",
-        ),
-        (
-            "S3 attempts out of range",
-            "  s: {type: s3, region: r, bucket: b, retry: {maxAttempts: 4294967296}}\n",
-        ),
-        (
-            "S3 static credentials with no key",
-            "  s: {type: s3, region: r, bucket: b, credentials: {type: static}}\n",
-        ),
-        (
-            "S3 web identity with no role",
-            "  s: {type: s3, region: r, bucket: b, credentials: {type: webIdentity}}\n",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, connection)| (name.to_owned(), with_connection(connection)))
-    .collect();
-    rows.extend(refused_s3::BAD_RETRY_MODES.map(|mode| {
-        (
-            format!("retry mode {mode}"),
-            refused_s3::s3_source(&format!("client: {{retryMode: {mode}}}")),
-        )
-    }));
-    rows.extend(refused_exporters::EXPORTERS.map(|(name, exporter, _)| {
-        (
-            name.to_owned(),
-            format!("{}{exporter}", refused_exporters::EXPORTER_BASE),
-        )
-    }));
-    rows.push((
-        "a key that is not served".to_owned(),
-        "version: 2\nserver:\n  unixSocketPath: /run/s\n".to_owned(),
-    ));
-    rows.push((
-        "a value of the wrong kind".to_owned(),
-        "version: 2\nserver:\n  listeners: nothing\n".to_owned(),
-    ));
-    rows
+/// A bootstrap file the start refuses, with `more` after the places.
+fn base(more: &str) -> String {
+    format!("version: 2\nconnections:\n  control: {{type: file, path: .}}\n{PLACES}{more}")
+}
+
+/// A Valkey exporter `name` with the settings `more`.
+fn exporter(name: &str, more: &str) -> String {
+    base(&format!("exporters:\n  {name}: {{kind: valkey, {more}}}\n"))
+}
+
+/// One S3 source for each retry mode that the lists of the tests of the start hold.
+fn retry_mode(at: usize) -> String {
+    const {
+        assert!(
+            refused_s3::BAD_RETRY_MODES.len() == 4,
+            "a new mode needs its case"
+        );
+    };
+    let mode = refused_s3::BAD_RETRY_MODES.get(at).unwrap();
+    refused_s3::s3_source(&format!("client: {{retryMode: {mode}}}"))
+}
+
+/// One exporter entry that the tests of the start read too.
+fn exporter_row(at: usize) -> String {
+    const {
+        assert!(
+            refused_exporters::EXPORTERS.len() == 2,
+            "a new entry needs its case"
+        );
+    };
+    let (_, exporter, _) = refused_exporters::EXPORTERS.get(at).unwrap();
+    format!("{}{exporter}", refused_exporters::EXPORTER_BASE)
 }
 
 /// What the start of the relay says when it refuses the file.
@@ -110,82 +76,104 @@ async fn start_refusal(file: &Path) -> String {
         .report()
 }
 
+/// A rule added to the start gets its row here, or in the lists the tests of the start read too.
+#[rstest]
+#[case::a_mistyped_key_is_named_its_value_is_not(base(&format!("colour: {}\n", marker())), true)]
+#[case::an_unknown_key_with_a_line_break(base("\"co\\nwarning: forged\": 1\n"), false)]
+#[case::a_connection_name(format!("version: 2\nconnections:\n  Con_1: {{type: file, path: .}}\n{PLACES}")
+                .replace("connection: control", "connection: Con_1"), false)]
+#[case::an_exporter_name(exporter("Usage_1", "eventType: usage, connection: control"), false)]
+#[case::an_exporter_of_no_usage(exporter("usage", "eventType: other, connection: control"), false)]
+#[case::an_exporter_on_a_file_connection(
+    exporter("usage", "eventType: usage, connection: control"),
+    false
+)]
+#[case::the_body_limit_of_the_collector(base("server:\n  collector: {maxBodySize: 0}\n"), false)]
+#[case::two_api_listeners(
+    base("server:\n  listeners:\n    - {address: \":1\"}\n    - {address: \":2\"}\n"),
+    false
+)]
+#[case::a_connection_cap(
+    base("server:\n  listeners:\n    - {address: \":1\", maxConnections: -1}\n"),
+    false
+)]
+#[case::a_valkey_server_name(
+    with_connection(
+        "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], tls: {enable: true, serverName: x}}\n"
+    ),
+    false
+)]
+#[case::a_valkey_sentinel(
+    with_connection(
+        "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], sentinel: {masterName: m}}\n"
+    ),
+    false
+)]
+#[case::a_valkey_connection_with_no_address(with_connection("  v: {type: valkey}\n"), false)]
+#[case::a_valkey_address_with_no_port(
+    with_connection("  v: {type: valkey, addresses: [\"localhost\"]}\n"),
+    false
+)]
+#[case::an_s3_ca_bundle(
+    with_connection("  s: {type: s3, region: r, bucket: b, caBundleFile: /ca.pem}\n"),
+    false
+)]
+#[case::an_s3_retry_mode(
+    with_connection("  s: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\n"),
+    false
+)]
+#[case::an_s3_connection_with_no_bucket_that_nothing_reads(
+    with_connection("  s: {type: s3, region: r}\n"),
+    false
+)]
+#[case::s3_attempts_out_of_range(
+    with_connection("  s: {type: s3, region: r, bucket: b, retry: {maxAttempts: 4294967296}}\n"),
+    false
+)]
+#[case::s3_static_credentials_with_no_key(
+    with_connection("  s: {type: s3, region: r, bucket: b, credentials: {type: static}}\n"),
+    false
+)]
+#[case::s3_web_identity_with_no_role(
+    with_connection("  s: {type: s3, region: r, bucket: b, credentials: {type: webIdentity}}\n"),
+    false
+)]
+#[case::retry_mode_bogus(retry_mode(0), false)]
+#[case::retry_mode_capital_standard(retry_mode(1), false)]
+#[case::retry_mode_three(retry_mode(2), false)]
+#[case::retry_mode_legacy(retry_mode(3), false)]
+#[case::both_usage_buckets_off(exporter_row(0), false)]
+#[case::a_brace_in_the_key_prefix(exporter_row(1), false)]
+#[case::a_key_that_is_not_served("version: 2\nserver:\n  unixSocketPath: /run/s\n".to_owned(), false)]
+#[case::a_value_of_the_wrong_kind("version: 2\nserver:\n  listeners: nothing\n".to_owned(), false)]
 #[tokio::test(flavor = "multi_thread")]
-async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
-    let base = |more: &str| {
-        format!("version: 2\nconnections:\n  control: {{type: file, path: .}}\n{PLACES}{more}")
-    };
-    let exporter =
-        |name: &str, more: &str| base(&format!("exporters:\n  {name}: {{kind: valkey, {more}}}\n"));
-    let marker = marker();
-    let rows = [
-        (
-            "a mistyped key is named, its value is not",
-            base(&format!("colour: {marker}\n")),
-        ),
-        (
-            "an unknown key with a line break",
-            base("\"co\\nwarning: forged\": 1\n"),
-        ),
-        (
-            "a connection name",
-            format!("version: 2\nconnections:\n  Con_1: {{type: file, path: .}}\n{PLACES}")
-                .replace("connection: control", "connection: Con_1"),
-        ),
-        (
-            "an exporter name",
-            exporter("Usage_1", "eventType: usage, connection: control"),
-        ),
-        (
-            "an exporter of no usage",
-            exporter("usage", "eventType: other, connection: control"),
-        ),
-        (
-            "an exporter on a file connection",
-            exporter("usage", "eventType: usage, connection: control"),
-        ),
-        (
-            "the body limit of the collector",
-            base("server:\n  collector: {maxBodySize: 0}\n"),
-        ),
-        (
-            "two api listeners",
-            base("server:\n  listeners:\n    - {address: \":1\"}\n    - {address: \":2\"}\n"),
-        ),
-        (
-            "a connection cap",
-            base("server:\n  listeners:\n    - {address: \":1\", maxConnections: -1}\n"),
-        ),
-    ];
-    let rows = rows
-        .map(|(name, bootstrap)| (name.to_owned(), bootstrap))
-        .into_iter()
-        .chain(refused());
-    for (name, bootstrap) in rows {
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "bootstrap.yaml", &bootstrap);
-        let file = dir.path().join("bootstrap.yaml");
-        let ran = run(&[file.to_str().unwrap()]);
-        let want = Box::pin(start_refusal(&file)).await;
-        assert_eq!(ran.code, Some(1), "{name}: {}", ran.err);
-        for line in want.lines() {
-            assert!(ran.err.contains(line), "{name}: {line}: {}", ran.err);
-        }
-        assert!(!ran.err.contains(&marker), "{name}: {}", ran.err);
+async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start(
+    #[case] bootstrap: String,
+    #[case] names_the_unknown_field: bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "bootstrap.yaml", &bootstrap);
+    let file = dir.path().join("bootstrap.yaml");
+    let ran = run(&[file.to_str().unwrap()]);
+    let want = Box::pin(start_refusal(&file)).await;
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    for line in want.lines() {
+        assert!(ran.err.contains(line), "{line}: {}", ran.err);
+    }
+    assert!(!ran.err.contains(&marker()), "{}", ran.err);
+    assert!(
+        ran.err
+            .lines()
+            .all(|line| !line.starts_with("warning: forged")),
+        "{}",
+        ran.err
+    );
+    if names_the_unknown_field {
         assert!(
-            ran.err
-                .lines()
-                .all(|line| !line.starts_with("warning: forged")),
-            "{name}: {}",
+            ran.err.contains("unknown field `<name on line "),
+            "{}",
             ran.err
         );
-        if name.starts_with("a mistyped key") {
-            assert!(
-                ran.err.contains("unknown field `<name on line "),
-                "{}",
-                ran.err
-            );
-        }
     }
 }
 

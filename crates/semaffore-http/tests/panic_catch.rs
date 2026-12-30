@@ -6,7 +6,7 @@ use common::app_state;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::{Ready, ready};
+use std::future::ready;
 use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex};
 
@@ -82,34 +82,29 @@ fn check(response: &Response, body: &str, marker: &str) {
     }
 }
 
-#[tokio::test]
-async fn a_panic_in_the_future_is_a_500_and_the_service_keeps_serving() {
-    let log = capture_logs();
-    let inner = service_fn(|_request: Request| async {
-        if true {
-            resume_unwind(Box::new("panic text with a marker"));
-        }
-        Ok::<Response, Infallible>(Response::new(Body::empty()))
-    });
-    let mut service = MainService::keyed(inner, &state());
-    for marker in ["first", "second"] {
-        let (response, body) = answer(&mut service, marker).await;
-        check(&response, &body, marker);
-    }
-    assert_eq!(
-        (
-            log.lines_with("a request handler panicked"),
-            log.lines_with("panic text with a marker")
-        ),
-        (2, 0)
-    );
+/// Where the inner service panics.
+#[derive(Clone, Copy)]
+enum PanicsIn {
+    Future,
+    Call,
 }
 
+#[rstest]
+#[case::in_the_future(PanicsIn::Future)]
+#[case::while_the_inner_service_is_called(PanicsIn::Call)]
 #[tokio::test]
-async fn a_panic_while_the_inner_service_is_called_is_a_500() {
+async fn a_panic_is_a_500_and_the_service_keeps_serving(#[case] at: PanicsIn) {
     let log = capture_logs();
-    let inner = service_fn(|_request: Request| -> Ready<Result<Response, Infallible>> {
-        resume_unwind(Box::new("panic text with a marker"))
+    let inner = service_fn(move |_request: Request| {
+        if matches!(at, PanicsIn::Call) {
+            resume_unwind(Box::new("panic text with a marker"));
+        }
+        async {
+            if true {
+                resume_unwind(Box::new("panic text with a marker"));
+            }
+            Ok::<Response, Infallible>(Response::new(Body::empty()))
+        }
     });
     let mut service = MainService::keyed(inner, &state());
     for marker in ["first", "second"] {

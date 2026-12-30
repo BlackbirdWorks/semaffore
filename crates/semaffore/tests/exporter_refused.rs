@@ -9,19 +9,30 @@ pub mod refused_exporters;
 
 use from_bootstrap::from_bootstrap;
 use refused_exporters::EXPORTER_BASE;
+use rstest::rstest;
 use semaffore::wire::WireError;
 
+#[rstest]
+#[case::both_usage_buckets_off(0)]
+#[case::a_brace_in_the_key_prefix(1)]
 #[tokio::test]
-async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message() {
-    for (row, exporters, text) in refused_exporters::EXPORTERS {
-        let bootstrap =
-            semaffore_testhelpers::bootstrap(&format!("{EXPORTER_BASE}{exporters}")).unwrap();
-        let Err(err) = from_bootstrap(&bootstrap, &|_| None).await else {
-            panic!("{row}: the start was not refused");
-        };
-        assert!(matches!(err, WireError::Exporter(..)), "{row}: {err}");
-        assert!(err.to_string().contains(text), "{row}: {err}");
-    }
+async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message(
+    #[case] at: usize,
+) {
+    const {
+        assert!(
+            refused_exporters::EXPORTERS.len() == 2,
+            "a new entry needs its case"
+        );
+    };
+    let (row, exporters, text) = refused_exporters::EXPORTERS.get(at).unwrap();
+    let bootstrap =
+        semaffore_testhelpers::bootstrap(&format!("{EXPORTER_BASE}{exporters}")).unwrap();
+    let Err(err) = from_bootstrap(&bootstrap, &|_| None).await else {
+        panic!("{row}: the start was not refused");
+    };
+    assert!(matches!(err, WireError::Exporter(..)), "{row}: {err}");
+    assert!(err.to_string().contains(text), "{row}: {err}");
 }
 
 /// `meta` is a key of every exporter in semaphore and only its webhook exporter uses it: a Valkey usage exporter takes

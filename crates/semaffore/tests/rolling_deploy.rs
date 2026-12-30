@@ -5,6 +5,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -411,21 +412,22 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
 }
 
 /// `net/http` `Shutdown` leaves a connection younger than 5 s that has sent nothing yet, and answers its request.
+#[rstest]
+#[case::http1("")]
+#[case::h2c(", protocols: [h2c]")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_connection_that_has_not_asked_yet_is_still_answered() {
-    for protocols in ["", ", protocols: [h2c]"] {
-        let relay = Relay::start(protocols, UNASKED_DRAIN).await;
-        let mut late = Http1::connect(relay.port).await.unwrap();
-        // accepts are in order: once a later connection is answered, `late` is accepted
-        assert_eq!(readiness(relay.port).await, Some(StatusCode::OK));
-        relay.terminate().await;
-        relay.closed().await;
-        let answer = late.evaluate().await;
-        assert!(
-            matches!(answer, Ok(StatusCode::OK)),
-            "{protocols:?}: {answer:?} {}",
-            relay.output()
-        );
-        relay.ended_cleanly().await;
-    }
+async fn a_new_connection_that_has_not_asked_yet_is_still_answered(#[case] protocols: &str) {
+    let relay = Relay::start(protocols, UNASKED_DRAIN).await;
+    let mut late = Http1::connect(relay.port).await.unwrap();
+    // accepts are in order: once a later connection is answered, `late` is accepted
+    assert_eq!(readiness(relay.port).await, Some(StatusCode::OK));
+    relay.terminate().await;
+    relay.closed().await;
+    let answer = late.evaluate().await;
+    assert!(
+        matches!(answer, Ok(StatusCode::OK)),
+        "{protocols:?}: {answer:?} {}",
+        relay.output()
+    );
+    relay.ended_cleanly().await;
 }
