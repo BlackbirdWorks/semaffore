@@ -7,9 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use rstest::rstest;
-use semaffore_core::{BoxFuture, Command};
-use semaffore_valkey::{Claim, Lifeline, Probed, REVIVE_GAP, Recovery, Told, probes, slot_of};
+use semaffore_core::{BoxFuture, Breaker, BreakerTuning, CallOutcome, Command};
+use semaffore_valkey::{
+    Claim, Lifeline, LoadGate, Probed, REVIVE_GAP, Recovery, Told, probes, slot_of,
+};
 
 const LOST: Told = Told {
     lost: true,
@@ -104,6 +107,10 @@ fn what_counts_as_the_store_answers(#[case] probed: Probed, #[case] answers: boo
     assert_eq!(probed.answers(), answers);
 }
 
+fn one_node(_: u16) -> usize {
+    0
+}
+
 /// A scripted store: what each probe is told, what happens in a gap, and what was asked of it.
 #[derive(Default)]
 struct Script {
@@ -132,7 +139,7 @@ impl Lifeline for Script {
         self.cluster
     }
 
-    fn probe(&self) -> BoxFuture<'_, Probed> {
+    fn probe(&self, _: Command) -> BoxFuture<'_, Probed> {
         self.note("probe");
         let next = self
             .probed
@@ -148,6 +155,10 @@ impl Lifeline for Script {
         })
     }
 
+    fn probe_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
         assert_eq!(delay, REVIVE_GAP);
         self.note("wait");
@@ -160,6 +171,7 @@ impl Lifeline for Script {
             && reloaded
             && !self.failed_late.swap(true, Ordering::SeqCst)
         {
+            recovery.heard([(&members("a"), true)], one_node);
             assert!(recovery.claim(NO_PRIMARY, self.cluster, true).is_none());
         }
         Box::pin(async {})
@@ -207,6 +219,7 @@ async fn the_reconnect_runs(
     #[case] counted: u64,
 ) {
     let recovery = Arc::new(Recovery::default());
+    recovery.heard([(&members("a"), true)], one_node);
     let claim = claims(&recovery, NO_PRIMARY, cluster).unwrap();
     let script = Script {
         cluster,
@@ -243,6 +256,11 @@ fn exists(key: &str) -> Command {
 #[case::set_layout(members("semaphore:segment:{vip}"))]
 #[case::existence_of_a_set(exists("semaphore:segment:{vip}"))]
 #[case::keys_layout(exists("semaphore:segment:vip:alice"))]
+#[case::a_closing_brace_in_the_id(exists("semaphore:segment:vip:a}b"))]
+#[case::an_opening_brace_in_the_id(exists("semaphore:segment:vip:a{b"))]
+#[case::an_empty_tag_in_the_id(exists("semaphore:segment:vip:a{}b"))]
+#[case::braces_after_an_empty_tag(exists("semaphore:segment:vip:{}{x}"))]
+#[case::a_tag_in_the_id(exists("semaphore:segment:vip:{x}y"))]
 fn a_probe_never_sends_a_lookup_of_the_request(#[case] lookup: Command) {
     let key = |command: &Command| match command {
         Command::Members { key, .. } | Command::Exists { key } => key.clone(),
@@ -268,4 +286,297 @@ fn one_probe_for_each_slot() {
         members("semaphore:segment:{beta}"),
     ];
     assert_eq!(probes(&lookups).len(), 2);
+}
+
+/// How the store of [`Traffic`] behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Store {
+    /// Nothing is answered.
+    Down,
+    /// It answers after a lookup has given up: a probe is bounded as a lookup is.
+    Slow,
+    /// A probe is answered in time and every lookup is lost.
+    OnlyProbesPass,
+    /// Of two nodes the second answers nothing; the first answers, and lost one call at the start.
+    OtherNodeDown,
+}
+
+const TICK: Duration = Duration::from_millis(250);
+const PERIOD: u32 = 120;
+
+struct Seen {
+    ticks: u32,
+    now: Duration,
+    guard: Breaker,
+    last_count: u64,
+    sent: u32,
+    claim: Option<Claim>,
+}
+
+/// Lookups of one segment, one each [`REVIVE_GAP`] of a clock of its own, against a store that stays down: its breaker
+/// decides what is sent, as in the relay. The clock moves in the waits of the reconnect.
+struct Traffic {
+    store: Store,
+    cluster: bool,
+    breaks: bool,
+    recovery: Arc<Recovery>,
+    seen: Mutex<Seen>,
+}
+
+fn second_node(slot: u16) -> usize {
+    usize::from(slot == slot_of("b"))
+}
+
+impl Traffic {
+    fn lookup(&self, seen: &mut Seen) {
+        let reconnects = self.recovery.succeeded();
+        if reconnects != seen.last_count {
+            seen.last_count = reconnects;
+            seen.guard.revive();
+        }
+        let generation = if self.breaks {
+            seen.guard.allow(seen.now)
+        } else {
+            Some(0)
+        };
+        let Some(generation) = generation else {
+            return;
+        };
+        seen.sent = seen.sent.saturating_add(1);
+        if self.breaks {
+            seen.guard
+                .record(generation, CallOutcome::Failure, seen.now);
+        }
+        let key = match self.store {
+            Store::OtherNodeDown => "b",
+            _ => "a",
+        };
+        self.recovery.heard([(&members(key), false)], second_node);
+        if let Some(claim) = self.recovery.claim(LOST, self.cluster, true) {
+            assert!(seen.claim.replace(claim).is_none());
+        }
+    }
+
+    fn tick(&self) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.ticks == PERIOD {
+            return false;
+        }
+        seen.ticks = seen.ticks.saturating_add(1);
+        seen.now = seen.now.saturating_add(TICK);
+        self.lookup(&mut seen);
+        drop(seen);
+        true
+    }
+}
+
+impl Lifeline for Traffic {
+    fn cluster(&self) -> bool {
+        self.cluster
+    }
+
+    fn probe(&self, command: Command) -> BoxFuture<'_, Probed> {
+        let answers = match self.store {
+            Store::Down | Store::Slow => false,
+            Store::OnlyProbesPass => true,
+            Store::OtherNodeDown => command == probes(&[members("a")])[0],
+        };
+        Box::pin(async move {
+            match (answers, self.store) {
+                (true, _) => reply(),
+                (false, Store::Slow) => std::future::pending().await,
+                (false, _) => Probed::Silent,
+            }
+        })
+    }
+
+    fn probe_over(&self) -> BoxFuture<'_, ()> {
+        let slow = self.store == Store::Slow;
+        Box::pin(async move {
+            if !slow {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        let goes_on = self.tick();
+        Box::pin(async move {
+            if !goes_on {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+
+    fn round_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
+    fn answered(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// What a store that stays down costs in 30 s of lookups: what is sent to it is what the breaker settings say (the
+/// failures that open it, then one probe each cool-down), and the reconnect is counted at most once.
+#[rstest]
+#[case::down_default(Store::Down, true, Some((5, 10)), 7, 0)]
+#[case::down_one_failure(Store::Down, true, Some((1, 2)), 15, 0)]
+#[case::down_breaker_off(Store::Down, true, None, 120, 0)]
+#[case::down_one_server(Store::Down, false, Some((5, 10)), 7, 0)]
+#[case::slow(Store::Slow, true, Some((1, 2)), 15, 0)]
+#[case::slow_one_server(Store::Slow, false, Some((5, 10)), 7, 0)]
+#[case::only_probes_pass(Store::OnlyProbesPass, true, Some((5, 10)), 7, 1)]
+#[case::only_probes_pass_one_failure(Store::OnlyProbesPass, true, Some((1, 2)), 16, 1)]
+#[case::only_probes_pass_one_server(Store::OnlyProbesPass, false, Some((5, 10)), 7, 1)]
+#[case::another_node_down(Store::OtherNodeDown, true, Some((5, 10)), 7, 1)]
+fn a_store_that_stays_down_is_tried_at_the_breakers_pace(
+    #[case] store: Store,
+    #[case] cluster: bool,
+    #[case] breaker: Option<(u32, u64)>,
+    #[case] sent: u32,
+    #[case] counted: u64,
+) {
+    let (failures, cooldown) = breaker.unwrap_or((1, 1));
+    let tuning = BreakerTuning::new(
+        Some(i64::from(failures)),
+        Some(Duration::from_secs(cooldown)),
+    );
+    let traffic = Traffic {
+        store,
+        cluster,
+        breaks: breaker.is_some(),
+        recovery: Arc::default(),
+        seen: Mutex::new(Seen {
+            ticks: 0,
+            now: Duration::ZERO,
+            guard: Breaker::new(tuning),
+            last_count: 0,
+            sent: 0,
+            claim: None,
+        }),
+    };
+    if store == Store::OtherNodeDown {
+        traffic
+            .recovery
+            .heard([(&members("a"), false)], second_node);
+        let claim = traffic.recovery.claim(LOST, cluster, true);
+        traffic.seen.lock().unwrap().claim = claim;
+    }
+    loop {
+        let claim = traffic.seen.lock().unwrap().claim.take();
+        // the reconnect runs until it ends or the clock does; with none, the clock runs on the lookups
+        match claim {
+            Some(claim) => {
+                let _ = claim.run(&traffic, "v").now_or_never();
+            }
+            None if traffic.tick() => {}
+            None => break,
+        }
+        if traffic.seen.lock().unwrap().ticks == PERIOD {
+            break;
+        }
+    }
+    let got = traffic.seen.lock().unwrap().sent;
+    assert_eq!((got, traffic.recovery.succeeded()), (sent, counted));
+}
+
+/// A node that comes back while another stays down is counted at once; one that came back after it did not answer is
+/// counted again, served or not.
+#[rstest]
+#[case::the_second_node_returns_while_the_first_is_down(&[[false, false], [false, true]], &[0, 1])]
+#[case::both_return_together(&[[false, false], [true, true]], &[0, 1])]
+#[case::one_after_the_other(&[[false, false], [true, false], [true, true]], &[0, 1, 2])]
+fn each_node_is_counted_when_it_answers(
+    #[case] tries: &[[bool; 2]],
+    #[case] counted_after: &[u64],
+) {
+    struct Nodes<'a> {
+        tries: &'a [[bool; 2]],
+        round: AtomicUsize,
+        recovery: Arc<Recovery>,
+        counted: Mutex<Vec<u64>>,
+    }
+    impl Lifeline for Nodes<'_> {
+        fn cluster(&self) -> bool {
+            true
+        }
+        fn probe(&self, command: Command) -> BoxFuture<'_, Probed> {
+            let node = usize::from(command != probes(&[members("a")])[0]);
+            let answers = self.tries[self.round.load(Ordering::SeqCst)][node];
+            Box::pin(async move { if answers { reply() } else { Probed::Silent } })
+        }
+        fn probe_over(&self) -> BoxFuture<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+            self.counted.lock().unwrap().push(self.recovery.succeeded());
+            let more =
+                self.round.fetch_add(1, Ordering::SeqCst).saturating_add(1) < self.tries.len();
+            Box::pin(async move {
+                if !more {
+                    std::future::pending::<()>().await;
+                }
+            })
+        }
+        fn round_over(&self) -> BoxFuture<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn answered(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard([(&members("a"), false)], second_node);
+    let claim = claims(&recovery, LOST, true).unwrap();
+    // the second node's lookup is lost while the reconnect runs
+    recovery.heard([(&members("b"), false)], second_node);
+    let nodes = Nodes {
+        tries,
+        round: AtomicUsize::new(0),
+        recovery: Arc::clone(&recovery),
+        counted: Mutex::default(),
+    };
+    let _ = claim.run(&nodes, "v").now_or_never();
+    assert_eq!(*nodes.counted.lock().unwrap(), counted_after);
+}
+
+/// A served lookup makes the next answer of its node news again.
+#[rstest]
+#[case::not_served(false, 1)]
+#[case::served(true, 2)]
+#[tokio::test]
+async fn a_served_lookup_lets_the_node_be_counted_again(
+    #[case] served: bool,
+    #[case] counted: u64,
+) {
+    let recovery = Arc::new(Recovery::default());
+    for again in [false, true] {
+        if again && served {
+            recovery.served([&members("a")], one_node);
+        }
+        recovery.heard([(&members("a"), false)], one_node);
+        let script = Script {
+            cluster: true,
+            probed: Mutex::new([Some(reply())].into()),
+            ..Script::default()
+        };
+        claims(&recovery, LOST, true)
+            .unwrap()
+            .run(&script, "v")
+            .await;
+    }
+    assert_eq!(recovery.succeeded(), counted);
+}
+
+/// The claim on the read of the slots waits for the read that runs.
+#[test]
+fn a_read_of_the_slots_waits_for_the_one_that_runs() {
+    let gate = LoadGate::default();
+    assert!(gate.claim_now());
+    let mut next = Box::pin(gate.claim_after_running());
+    assert!((&mut next).now_or_never().is_none());
+    gate.finish();
+    assert!(next.now_or_never().is_some());
+    assert!(!gate.claim_now(), "the one that waited holds it");
 }

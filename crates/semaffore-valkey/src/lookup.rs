@@ -20,7 +20,7 @@ use super::{
     SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via,
     backoff,
     errors::{classify, is_no_primary, reply_code},
-    recovery::{Lifeline, Probed, Told, no_primary, probes},
+    recovery::{Lifeline, Probed, Told, no_primary},
     reply_error,
     shards::primary_in,
     slots::slot_of,
@@ -728,34 +728,67 @@ impl ValkeyStore {
     }
 
     /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): [`Recovery`] decides, and one task
-    /// asks with [`probes`] until the store answers.
+    /// asks each node that lookups failed at until it answers.
     fn revive_after(
         &self,
         commands: &[Command],
         values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
     ) {
-        let call = Told {
-            lost: match values {
-                Ok(replies) => replies
-                    .iter()
-                    .any(|reply| reply.as_ref().is_err_and(unanswered)),
-                Err(err) => unanswered(err),
-            },
-            no_primary: values.as_ref().is_ok_and(|replies| {
-                replies
-                    .iter()
-                    .flatten()
-                    .any(|value| error_code(value).is_some_and(no_primary))
-            }),
-            replied: values.is_ok(),
-        };
         let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        // the node of a slot; one server is one node, and with no slot table each slot stands for one
+        let node = |slot: u16| {
+            if cluster {
+                let owner = self.endpoint.shards.owner(slot);
+                owner.map_or_else(|| usize::from(slot), |shard| Arc::as_ptr(&shard).addr())
+            } else {
+                usize::MAX
+            }
+        };
+        let (mut failed, mut served) = (Vec::new(), Vec::new());
+        let mut call = Told {
+            replied: values.is_ok(),
+            ..Told::default()
+        };
+        match values {
+            Ok(replies) => {
+                for (command, reply) in commands.iter().zip(replies) {
+                    match reply {
+                        Ok(value) => match error_code(value) {
+                            Some(code) if no_primary(code) => {
+                                call.no_primary = true;
+                                failed.push((command, true));
+                            }
+                            Some(_) => {}
+                            None => served.push(command),
+                        },
+                        Err(err) if unanswered(err) => {
+                            call.lost = true;
+                            failed.push((command, false));
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Err(err) if unanswered(err) => {
+                call.lost = true;
+                failed.extend(commands.iter().map(|command| (command, false)));
+            }
+            Err(_) => {}
+        }
+        if !failed.is_empty() {
+            self.revival.heard(failed, node);
+        }
+        self.revival.served(served, node);
         let up = self.phases.now() == connector::Phase::Up;
         let Some(claim) = self.revival.claim(call, cluster, up) else {
             return;
         };
+        // asked for by a reply outside the lookups (`Recovery::refused`): these lookups say what to ask
+        if self.revival.idle() {
+            self.revival
+                .heard(commands.iter().map(|command| (command, true)), node);
+        }
         let reconnect = Reconnect {
-            pipeline: Self::batch(&probes(commands).iter().collect::<Vec<_>>(), false),
             endpoint: Arc::clone(&self.endpoint),
             waiter: Arc::clone(&self.waiter),
             remake: self.remake.clone(),
@@ -1444,9 +1477,25 @@ fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, 
     (slots.into_values().collect(), plain.into_values().collect())
 }
 
+/// One probe: dropped while it still holds the reconnect (given up by its bound, or timed out in the client), it had
+/// no answer.
+struct Unheard<'a> {
+    remake: Option<&'a Remaker>,
+    client: &'a Arc<Client>,
+    sent: Instant,
+    bound: Duration,
+}
+
+impl Drop for Unheard<'_> {
+    fn drop(&mut self) {
+        if let Some(remake) = self.remake {
+            remake.unanswered(self.client, self.sent.elapsed(), self.bound);
+        }
+    }
+}
+
 /// What the reconnect of a connection does, for its [`Claim`].
 struct Reconnect {
-    pipeline: glide::pipeline::Pipeline,
     endpoint: Arc<Endpoint>,
     waiter: Arc<dyn Waiter>,
     remake: Remaker,
@@ -1461,20 +1510,24 @@ impl Lifeline for Reconnect {
         matches!(**self.endpoint.client.load(), Client::Cluster(_))
     }
 
-    fn probe(&self) -> BoxFuture<'_, Probed> {
-        Box::pin(async {
+    fn probe(&self, command: Command) -> BoxFuture<'_, Probed> {
+        Box::pin(async move {
+            let pipeline = ValkeyStore::batch(&[&command], false);
             let client = self.endpoint.client.load_full();
-            let sent = Instant::now();
-            match ValkeyStore::run_on(&client, &self.pipeline, false).await {
-                Err(err) if unanswered(&classify(&err)) => {
-                    // a silent connection is not opened again by sending on it: these sends count towards a new client,
-                    // which the next turn takes
-                    if matches!(err, GlideError::Timeout(_)) {
-                        self.remake
-                            .unanswered(&client, sent.elapsed(), self.lookup_timeout);
-                    }
-                    Probed::Silent
-                }
+            let mut call = Unheard {
+                remake: Some(&self.remake),
+                client: &client,
+                sent: Instant::now(),
+                bound: self.lookup_timeout,
+            };
+            let result = ValkeyStore::run_on(&client, &pipeline, false).await;
+            // a silent connection is not opened again by sending on it: the sends that were given up or timed out
+            // count towards a new client, which the next turn takes
+            if !matches!(result, Err(GlideError::Timeout(_))) {
+                call.remake = None;
+            }
+            match result {
+                Err(err) if unanswered(&classify(&err)) => Probed::Silent,
                 Err(err) => Probed::Told(reply_code(&err).into_iter().collect()),
                 Ok(values) => Probed::Told(
                     values
@@ -1485,6 +1538,10 @@ impl Lifeline for Reconnect {
                 ),
             }
         })
+    }
+
+    fn probe_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(self.lookup_timeout))
     }
 
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
@@ -1499,7 +1556,9 @@ impl Lifeline for Reconnect {
     fn answered(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
             let client = self.endpoint.client.load_full();
-            if matches!(*client, Client::Cluster(_)) && self.endpoint.shards.claim_now() {
+            if matches!(*client, Client::Cluster(_)) {
+                // a read that runs may have asked before the failover was over: read once more after it
+                self.endpoint.shards.claim_after_running().await;
                 self.endpoint
                     .shards
                     .load(&self.link, &client, self.io_bound)

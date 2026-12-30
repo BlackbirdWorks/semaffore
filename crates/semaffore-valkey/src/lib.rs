@@ -50,7 +50,9 @@ pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
-pub use recovery::{Claim, Lifeline, Probed, REVIVE_GAP, Recovery, Told, no_primary, probes};
+pub use recovery::{
+    Claim, Lifeline, LoadGate, Probed, REVIVE_GAP, Recovery, Told, no_primary, probes,
+};
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
     slot_ranges,
@@ -280,7 +282,7 @@ struct Table {
 struct Shards {
     table: ArcSwapOption<Table>,
     stale: AtomicBool,
-    loading: AtomicBool,
+    loading: LoadGate,
     loaded: Mutex<Option<Instant>>,
     waiter: Arc<dyn Waiter>,
 }
