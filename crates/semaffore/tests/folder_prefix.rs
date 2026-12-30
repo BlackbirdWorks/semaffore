@@ -97,23 +97,23 @@ fn folders() -> tempfile::TempDir {
 
 #[rstest]
 #[case::a_flag_set_file(
-    "public: true\nflags:\n  - prefix: team\nsegments:\n  - prefix: seg\n",
+    Some("public: true\nflags:\n  - prefix: team\nsegments:\n  - prefix: seg\n"),
     "flagSets:\n  sources:\n    - {connection: c, prefix: sets}\n",
     "x"
 )]
 #[case::the_flags_block(
-    "",
+    None,
     "flags:\n  sources:\n    - {connection: c, prefix: team}\n  segments:\n    - {connection: c, prefix: seg}\n",
     "default"
 )]
 #[tokio::test]
 async fn the_prefix_entries_are_folders(
-    #[case] set_file: &str,
+    #[case] set_file: Option<&str>,
     #[case] bootstrap: &str,
     #[case] name: &str,
 ) {
     let dir = folders();
-    if !set_file.is_empty() {
+    if let Some(set_file) = set_file {
         write_file(dir.path(), "sets/x.yaml", set_file);
     }
     let got = served(dir.path(), bootstrap).await;
