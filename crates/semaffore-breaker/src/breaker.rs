@@ -37,7 +37,15 @@ impl BreakerTuning {
 
 impl BreakerTuning {
     /// These settings with those given in their place; one that is unset or zero stays.
-    pub(super) fn overridden(self, failures: Option<i64>, cooldown: Option<Duration>) -> Self {
+    ///
+    /// ```
+    /// use semaffore_breaker::BreakerTuning;
+    ///
+    /// let tuning = BreakerTuning::new(Some(3), None).overridden(None, None);
+    /// assert_eq!(tuning.failures(), 3);
+    /// ```
+    #[must_use]
+    pub fn overridden(self, failures: Option<i64>, cooldown: Option<Duration>) -> Self {
         Self {
             failures: failures
                 .filter(|n| *n > 0)
@@ -49,7 +57,7 @@ impl BreakerTuning {
     /// The consecutive failed calls that open the breaker.
     ///
     /// ```
-    /// use semaffore_core::BreakerTuning;
+    /// use semaffore_breaker::BreakerTuning;
     ///
     /// assert_eq!(BreakerTuning::new(Some(3), None).failures(), 3);
     /// ```
@@ -62,7 +70,7 @@ impl BreakerTuning {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use semaffore_core::BreakerTuning;
+    /// use semaffore_breaker::BreakerTuning;
     ///
     /// let second = Duration::from_secs(1);
     /// assert_eq!(BreakerTuning::new(None, Some(second)).cooldown(), second);
@@ -104,30 +112,56 @@ pub enum CallOutcome {
 }
 
 /// Why a breaker refuses a call, for the span of the lookup it refused.
+///
+/// ```
+/// use std::time::Duration;
+/// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome, Refusal};
+///
+/// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
+/// breaker.record(0, CallOutcome::Failure, Duration::ZERO);
+/// let refused: Option<Refusal> = breaker.would_refuse(Duration::ZERO);
+/// assert_eq!(refused.map(|why| why.failures), Some(1));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Refusal {
-    pub(super) state: BreakerState,
+pub struct Refusal {
+    /// The state that refused.
+    pub state: BreakerState,
     /// The class of the failure that opened it.
-    pub(super) timed_out: bool,
+    pub timed_out: bool,
     /// The consecutive failed calls, failed probes counted.
-    pub(super) failures: u32,
+    pub failures: u32,
     /// The time since it opened.
-    pub(super) open_for: Duration,
+    pub open_for: Duration,
     /// The time until a probe may go; zero in half open, where the probe is out.
-    pub(super) probe_in: Duration,
+    pub probe_in: Duration,
 }
 
 /// A state change that an operator is told of. A failed probe is none: the outage that opened the breaker goes on.
+///
+/// ```
+/// use std::time::Duration;
+/// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome, Turn};
+///
+/// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
+/// let (_, turn) = breaker.record_turn(0, CallOutcome::Failure, Duration::ZERO);
+/// assert!(matches!(turn, Some(Turn::Opened { failures: 1, .. })));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Turn {
+pub enum Turn {
     /// A closed breaker opened.
     Opened {
+        /// Did the failure that opened it run out of time?
         timed_out: bool,
+        /// The consecutive failed calls.
         failures: u32,
+        /// How long it stays open.
         cooldown: Duration,
     },
     /// A probe closed it; `open_for` is counted from the opening, failed probes included.
-    Closed { open_for: Duration },
+    Closed {
+        /// The time since it first opened.
+        open_for: Duration,
+    },
 }
 
 /// Counts consecutive failed calls. Every change of state starts a new generation: a call carries the generation it was
@@ -137,7 +171,7 @@ pub(super) enum Turn {
 ///
 /// ```
 /// use std::time::Duration;
-/// use semaffore_core::{Breaker, BreakerState, BreakerTuning, CallOutcome};
+/// use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 ///
 /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
 /// let generation = breaker.allow(Duration::ZERO);
@@ -196,7 +230,15 @@ impl Breaker {
     }
 
     /// The settings it was made with.
-    pub(super) const fn tuning(&self) -> BreakerTuning {
+    ///
+    /// ```
+    /// use semaffore_breaker::{Breaker, BreakerTuning};
+    ///
+    /// let breaker = Breaker::new(BreakerTuning::default());
+    /// assert_eq!(breaker.tuning(), BreakerTuning::default());
+    /// ```
+    #[must_use]
+    pub const fn tuning(&self) -> BreakerTuning {
         self.tuning
     }
 
@@ -207,7 +249,16 @@ impl Breaker {
     }
 
     /// The refusal [`Breaker::admit`] would give at `now`, with nothing changed: no probe is taken.
-    pub(super) fn would_refuse(&self, now: Duration) -> Option<Refusal> {
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_breaker::{Breaker, BreakerTuning};
+    ///
+    /// let breaker = Breaker::new(BreakerTuning::default());
+    /// assert_eq!(breaker.would_refuse(Duration::ZERO), None);
+    /// ```
+    #[must_use]
+    pub fn would_refuse(&self, now: Duration) -> Option<Refusal> {
         let mut machine = **self.machine.load();
         machine.allow(now, self.tuning).err()
     }
@@ -238,7 +289,19 @@ impl Breaker {
 
     /// [`Breaker::allow`], with the state this call made the breaker enter. A refusal is of the very state that
     /// refused, so what the breaker does afterwards changes nothing of it.
-    pub(super) fn admit(&self, now: Duration) -> (Result<u64, Refusal>, Option<BreakerState>) {
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] when no call may go: open before its cool-down has passed, or the probe is out.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_breaker::{Breaker, BreakerTuning};
+    ///
+    /// let breaker = Breaker::new(BreakerTuning::default());
+    /// assert_eq!(breaker.admit(Duration::ZERO), (Ok(0), None));
+    /// ```
+    pub fn admit(&self, now: Duration) -> (Result<u64, Refusal>, Option<BreakerState>) {
         self.change(|machine| machine.allow(now, self.tuning))
     }
 
@@ -253,9 +316,25 @@ impl Breaker {
         });
     }
 
-    /// [`Breaker::revive`], once for each reconnect of the store: `reconnects` is how often it has opened its lost
-    /// connection again.
-    pub(super) fn revive_after(&self, reconnects: u64) {
+    /// [`Breaker::revive`], once for each reconnect of the store: `reconnects` tells how often it has opened its lost
+    /// connection again (`None`: there is no store to ask). It is asked only while the breaker is open.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome};
+    ///
+    /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
+    /// breaker.record(0, CallOutcome::Failure, Duration::ZERO);
+    /// breaker.revive_after(|| Some(1));
+    /// assert!(breaker.allow(Duration::ZERO).is_some());
+    /// ```
+    pub fn revive_after(&self, reconnects: impl FnOnce() -> Option<u64>) {
+        if self.state() != BreakerState::Open {
+            return;
+        }
+        let Some(reconnects) = reconnects() else {
+            return;
+        };
         if self.reconnects_seen.swap(reconnects, Ordering::Relaxed) != reconnects {
             self.revive();
         }
@@ -273,7 +352,15 @@ impl Breaker {
     }
 
     /// [`Breaker::record`], with the change to tell of. The compare and swap gives each change to one caller.
-    pub(super) fn record_turn(
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome};
+    ///
+    /// let breaker = Breaker::new(BreakerTuning::default());
+    /// assert_eq!(breaker.record_turn(0, CallOutcome::Success, Duration::ZERO), (None, None));
+    /// ```
+    pub fn record_turn(
         &self,
         generation: u64,
         outcome: CallOutcome,
@@ -387,33 +474,5 @@ impl Machine {
         self.probing = false;
         self.revived = false;
         self.next_generation();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! An admission with its refusal is not public.
-
-    use super::{Breaker, BreakerState, BreakerTuning, CallOutcome, Refusal};
-    use std::time::Duration;
-
-    /// A probe that succeeds right after a lookup was refused changes nothing of what that lookup was told.
-    #[test]
-    fn a_refusal_is_of_the_admission_that_got_it() {
-        let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
-        let at = Duration::from_secs;
-        breaker.record(0, CallOutcome::TimedOut, at(0));
-        let probe = breaker.allow(at(10)).unwrap();
-        let (refused, _) = breaker.admit(at(12));
-        breaker.record(probe, CallOutcome::Success, at(12));
-        assert_eq!(breaker.state(), BreakerState::Closed);
-        let want = Refusal {
-            state: BreakerState::HalfOpen,
-            timed_out: true,
-            failures: 1,
-            open_for: at(12),
-            probe_in: Duration::ZERO,
-        };
-        assert_eq!(refused, Err(want));
     }
 }

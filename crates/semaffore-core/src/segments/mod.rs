@@ -6,7 +6,6 @@
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
 use crate::{Definition, HeldMembers, PassLine, ReadClass};
-mod breaker;
 mod build;
 mod call;
 mod flight;
@@ -52,7 +51,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-pub use breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{
     Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
@@ -63,6 +61,8 @@ pub use members::Members;
 pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
+pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
+use semaffore_breaker::{Refusal, Turn};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
     WriterHints,
@@ -360,7 +360,7 @@ struct Refused {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
     /// The breaker of the segment, as it was at the refusal.
-    Open(breaker::Refusal),
+    Open(Refusal),
     /// The connection had this many calls out, its cap.
     Capped(usize),
 }
@@ -373,7 +373,7 @@ struct Permit {
     /// `None`: refused, or the segment has no breaker.
     generation: Option<u64>,
     /// Why, when the breaker refused.
-    refusal: Option<breaker::Refusal>,
+    refusal: Option<Refusal>,
     clock: Arc<dyn Ticker>,
 }
 
@@ -392,10 +392,10 @@ impl Permit {
     }
 
     /// The line of an opening or a closing, once for each: only the call that made the change gets it.
-    fn tell(&self, turn: breaker::Turn) {
+    fn tell(&self, turn: Turn) {
         let (segment, connection) = (&self.name, &self.segment.spec.connection);
         match turn {
-            breaker::Turn::Opened {
+            Turn::Opened {
                 timed_out,
                 failures,
                 cooldown,
@@ -408,7 +408,7 @@ impl Permit {
                 "the circuit breaker of a segment opened: its lookups are not sent to the store and follow the \
                  onError of the segment"
             ),
-            breaker::Turn::Closed { open_for } => tracing::info!(
+            Turn::Closed { open_for } => tracing::info!(
                 segment = segment.as_str(),
                 connection = connection.as_str(),
                 open_for = ?open_for,

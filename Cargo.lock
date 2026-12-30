@@ -3590,6 +3590,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-breaker"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "futures",
+ "rstest",
+ "tokio",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
@@ -3627,6 +3637,7 @@ dependencies = [
  "proptest",
  "radix_fmt",
  "rstest",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
@@ -3862,6 +3873,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-webpki",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-core",
  "semaffore-rules",
