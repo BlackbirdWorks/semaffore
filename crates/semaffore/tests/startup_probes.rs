@@ -48,7 +48,7 @@ async fn probes_answer_503_before_the_first_pass_while_a_connection_is_awaited()
     let (base, _stop) = start(Arc::clone(&status)).await;
     // `TestReadiness_StartWaiting`: the liveness and the start follow the wait; `/readyz` follows the flag sources until
     // the first pull is complete (`Readiness.Ready`: `starting`). The states after the first pass are rows of the
-    // running poll loop (`relay/reload.rs`: `a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_loaded`)
+    // running poll loop (`relay/reload/start.rs`: `a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_loaded`)
     for (path, key, reason) in [
         ("/livez", "live", "waiting-for-connections"),
         ("/readyz", "ready", "starting"),
