@@ -342,3 +342,35 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
     let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     assert_eq!(saved, ["a"], "the copy is kept");
 }
+
+/// A file that a folder entry and a key entry both name is restored as it was built: once, at its first place.
+#[rstest]
+#[case::a_folder_then_a_file_of_it("[{prefix: n/}, {key: n/a.yaml}]", "b")]
+#[case::a_file_then_its_folder("[{key: n/b.yaml}, {prefix: n/}]", "a")]
+#[tokio::test]
+async fn a_repeated_flag_file_is_restored_at_its_first_place(
+    #[case] entries: &str,
+    #[case] want: &str,
+) {
+    let (files, cache) = source(false);
+    for variation in ["a", "b"] {
+        let flag = format!(
+            "n:\n  variations: {{{variation}: {variation}}}\n  defaultRule: {{variation: {variation}}}\n"
+        );
+        put(&files, &format!("n/{variation}.yaml"), &flag);
+    }
+    put(
+        &files,
+        "one/a.yaml",
+        &format!("public: true\nflags: {entries}\n"),
+    );
+    let served = async || {
+        let snapshot = look(&files, &cache, "").await.registry.load();
+        let set = snapshot.public()?;
+        Some(format!("{:?}", set.flags.get("n")?.flag().variations()))
+    };
+    let want = format!("Some(Variations([({want:?}, String({want:?}))]))");
+    assert_eq!(served().await, Some(want.clone()), "built");
+    lock(&files.down).push("one/");
+    assert_eq!(served().await, Some(want), "restored");
+}
