@@ -249,6 +249,22 @@ impl Drop for Begun<'_> {
     }
 }
 
+/// The pass about to run answers what was asked of this place.
+fn begin_asked(lane: &mut Loader, gate: &Refresher) {
+    let (asked, causes) = gate.begin();
+    if asked {
+        lane.forget_missing();
+    }
+    lane.link_next_pass(causes);
+}
+
+/// No further pass answers an ask of this place.
+fn stop_gate(gate: Option<&Refresher>) {
+    if let Some(gate) = gate {
+        gate.stop();
+    }
+}
+
 /// A pass of the lane told to its place. `None` when the lane stopped, else whether the pass had failures.
 async fn gated_pass(
     lane: &mut Loader,
@@ -258,20 +274,14 @@ async fn gated_pass(
     follow_definition(lane, tools);
     lane.keep(&tools.gather);
     if let Some(gate) = gate {
-        let (asked, causes) = gate.begin();
-        if asked {
-            lane.forget_missing();
-        }
-        lane.link_next_pass(causes);
+        begin_asked(lane, gate);
     }
     let _begun = Begun(gate);
     let failed = match bounded_pass(lane, tools).await {
         Ended::Done(report) => {
             let merge = deliver(lane, tools).await;
             if matches!(merge, Merge::Stopped) {
-                if let Some(gate) = gate {
-                    gate.stop();
-                }
+                stop_gate(gate);
                 return None;
             }
             lane.keep(&tools.gather);
@@ -279,17 +289,13 @@ async fn gated_pass(
         }
         Ended::Failed => {
             if !deliver_failure(lane, tools).await {
-                if let Some(gate) = gate {
-                    gate.stop();
-                }
+                stop_gate(gate);
                 return None;
             }
             true
         }
         Ended::Stopped => {
-            if let Some(gate) = gate {
-                gate.stop();
-            }
+            stop_gate(gate);
             return None;
         }
     };
@@ -318,14 +324,53 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
     }
 }
 
+/// What the wait after a pass depends on.
+#[derive(Default)]
+struct PassCounts {
+    failures: u32,
+    // also the passes that only the request limit cut, which are no failures: the start waits for them all the same
+    passes: u32,
+    // the pass that runs next was scheduled by a retry of the start
+    retried: bool,
+}
+
+impl PassCounts {
+    /// The wait before the next scheduled pass, after one that `failed` or not.
+    fn delay_after(
+        &mut self,
+        failed: bool,
+        lane: &Loader,
+        env: &Env,
+        spread: &mut Spread,
+    ) -> Duration {
+        self.failures = match (failed, self.retried) {
+            (false, _) => 0,
+            // the retries of the start do not count towards the backoff
+            (true, true) => self.failures.max(1),
+            (true, false) => self.failures.saturating_add(1),
+        };
+        self.passes = self.passes.saturating_add(1);
+        let unit = spread.next_unit();
+        let mut delay = env.settings.delay(self.failures, unit);
+        if self.passes == 1 && !failed {
+            let phase = env.settings.start_phase(spread.next_unit());
+            delay = delay
+                .saturating_sub(phase)
+                .max(MIN_POLL_INTERVAL.min(delay));
+        }
+        // with the jitter turned off the retries of the start are exact too
+        let exact = env.settings.jitter <= 0.0;
+        let spent = env.since_start.elapsed();
+        let retry = lane.start_retry(self.passes, if exact { 1.0 } else { unit }, spent);
+        self.retried = retry.is_some();
+        retry.map_or(delay, |retry| retry.min(delay))
+    }
+}
+
 /// The passes and waits of one lane, until it is told to stop.
 async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) {
     let gate = gate_of(lane, &tools.env);
-    let mut failures: u32 = 0;
-    // also the passes that only the request limit cut, which are no failures: the start waits for them all the same
-    let mut passes: u32 = 0;
-    // the pass that runs next was scheduled by a retry of the start
-    let mut retried = false;
+    let mut schedule = PassCounts::default();
     // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
@@ -334,27 +379,7 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
         };
-        failures = match (failed, retried) {
-            (false, _) => 0,
-            // the retries of the start do not count towards the backoff
-            (true, true) => failures.max(1),
-            (true, false) => failures.saturating_add(1),
-        };
-        passes = passes.saturating_add(1);
-        let unit = spread.next_unit();
-        let mut delay = tools.env.settings.delay(failures, unit);
-        if passes == 1 && !failed {
-            let phase = tools.env.settings.start_phase(spread.next_unit());
-            delay = delay
-                .saturating_sub(phase)
-                .max(MIN_POLL_INTERVAL.min(delay));
-        }
-        // with the jitter turned off the retries of the start are exact too
-        let exact = tools.env.settings.jitter <= 0.0;
-        let spent = tools.env.since_start.elapsed();
-        let retry = lane.start_retry(passes, if exact { 1.0 } else { unit }, spent);
-        retried = retry.is_some();
-        let delay = retry.map_or(delay, |retry| retry.min(delay));
+        let delay = schedule.delay_after(failed, lane, &tools.env, spread);
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
         // steady asks for this place cannot starve its own scheduled reads.
         let due = tokio::time::Instant::now()

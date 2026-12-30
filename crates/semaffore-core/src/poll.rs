@@ -1,6 +1,7 @@
 //! The poll loop: a pass of the loader, then a wait of the interval with jitter, or a backoff after a failed pass.
 //! The wait is a [`Waiter`], so a test drives the loop tick by tick without a timer.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use futures_util::stream::FuturesUnordered;
@@ -1314,6 +1315,55 @@ pub struct Checked<'a> {
     pub used_elsewhere: bool,
 }
 
+/// A connection nothing used within the bound of its check: count it for the start, then wait for its use. `Break`
+/// when a stop came first.
+async fn wait_for_late_use(
+    checked: &Checked<'_>,
+    waiter: &dyn Waiter,
+    stop: &mut watch::Receiver<bool>,
+    (tally, began): (&CheckTally, tokio::time::Instant),
+) -> ControlFlow<()> {
+    let Checked {
+        name,
+        store,
+        bound,
+        used_elsewhere,
+    } = *checked;
+    // the count of the start does not wait for a use that may never come
+    let later = if used_elsewhere {
+        let dial = DialOnly(store);
+        let verdict = tokio::select! {
+            verdict = run_bounded(&dial, bound, false, waiter) => verdict,
+            _ = stop.changed() => return ControlFlow::Break(()),
+        };
+        tally.record(log_verdict(
+            name,
+            &store.target(),
+            &verdict,
+            began.elapsed(),
+        ));
+        store.used_by_segments()
+    } else {
+        let skipped = Verdict {
+            check: Check::Passed,
+            attempts: 1,
+            skipped: true,
+        };
+        tally.record(log_verdict(
+            name,
+            &store.target(),
+            &skipped,
+            began.elapsed(),
+        ));
+        store.used()
+    };
+    // a use that comes after the bound is still checked and told
+    tokio::select! {
+        () = later => ControlFlow::Continue(()),
+        _ = stop.changed() => ControlFlow::Break(()),
+    }
+}
+
 /// The check of a `startup: skip` connection: it never holds the start, it only reports.
 ///
 /// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
@@ -1331,10 +1381,7 @@ pub async fn run_check(
     tally: &CheckTally,
 ) {
     let Checked {
-        name,
-        store,
-        bound,
-        used_elsewhere,
+        name, store, bound, ..
     } = checked;
     let began = tokio::time::Instant::now();
     // nothing is asked of a connection before something uses it
@@ -1344,40 +1391,12 @@ pub async fn run_check(
         () = waiter.wait(bound) => false,
         _ = stop.changed() => return,
     };
-    if !used {
-        // the count of the start does not wait for a use that may never come
-        let later = if used_elsewhere {
-            let dial = DialOnly(store);
-            let verdict = tokio::select! {
-                verdict = run_bounded(&dial, bound, false, waiter) => verdict,
-                _ = stop.changed() => return,
-            };
-            tally.record(log_verdict(
-                name,
-                &store.target(),
-                &verdict,
-                began.elapsed(),
-            ));
-            store.used_by_segments()
-        } else {
-            let skipped = Verdict {
-                check: Check::Passed,
-                attempts: 1,
-                skipped: true,
-            };
-            tally.record(log_verdict(
-                name,
-                &store.target(),
-                &skipped,
-                began.elapsed(),
-            ));
-            store.used()
-        };
-        // a use that comes after the bound is still checked and told
-        tokio::select! {
-            () = later => {}
-            _ = stop.changed() => return,
-        }
+    if !used
+        && wait_for_late_use(&checked, waiter, &mut stop, (tally, began))
+            .await
+            .is_break()
+    {
+        return;
     }
     // its whole bound and its duration from here: the time nothing used the connection is not the store's
     let began = tokio::time::Instant::now();
