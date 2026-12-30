@@ -779,7 +779,7 @@ impl Asked<'_> {
     async fn not_found(&self, unmet: &mut Vec<String>) {
         for flag in self.gone() {
             let got = self.ask(flag, Type::String).await;
-            if got.error_code != "FLAG_NOT_FOUND" {
+            if got.error_code != "FLAG_NOT_FOUND" || !worded(&got) {
                 unmet.push(format!("{flag}: want FLAG_NOT_FOUND, got {got:?}"));
             }
         }
