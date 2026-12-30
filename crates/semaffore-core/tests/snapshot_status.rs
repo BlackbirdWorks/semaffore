@@ -88,7 +88,7 @@ async fn then(setup: Setup, store: &MemoryStore, segments: &Segments) {
             let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
                 std::time::Duration::ZERO
             });
-            assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 1,);
+            assert_eq!(watch_pass(segments, "a", Due::ALL, None).await, 1,);
         }
         Setup::Overdue => {
             let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {

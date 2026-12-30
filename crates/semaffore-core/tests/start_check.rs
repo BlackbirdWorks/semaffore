@@ -5,7 +5,6 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -111,7 +110,7 @@ async fn check_one(
 #[case::auth_is_not_cured_by_waiting(vec![Check::Failed(Class::Auth, "SSCAN")], 1, Duration::ZERO)]
 #[case::tls_is_not_cured_by_waiting(vec![Check::Failed(Class::Tls(TlsFault::Other), "SSCAN")], 1, Duration::ZERO)]
 #[case::permission_is_not_cured_by_waiting(vec![Check::Failed(Class::Permission, "SSCAN")], 1, Duration::ZERO)]
-#[case::a_store_that_recovers_passes(vec![REFUSED, REFUSED, Check::Passed], 3, CHECK_RETRY_EVERY * 2)]
+#[case::a_store_that_recovers_passes(vec![REFUSED, REFUSED, Check::Passed], 3, CHECK_RETRY_EVERY.saturating_mul(2))]
 #[tokio::test]
 async fn a_wait_check_ends_with_the_first_answer_that_waiting_does_not_cure(
     #[case] answers: Vec<Check>,

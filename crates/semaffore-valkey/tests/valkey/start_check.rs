@@ -648,7 +648,7 @@ async fn the_start_check_of_the_metadata(
     segments.declare_uses();
     let before = server.calls("hmget");
     assert_eq!(store.probe().await, Check::Passed);
-    assert_eq!(server.calls("hmget") - before, hmget);
+    assert_eq!(server.calls("hmget").saturating_sub(before), hmget);
     assert_eq!(segments.follow_meta().await, 0);
     // a denial known at the check: no read of the metadata was sent, and none followed
     assert_eq!(segments.stats().meta_reads, u64::from(followed));
