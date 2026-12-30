@@ -244,6 +244,7 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => "unavailable",
         };

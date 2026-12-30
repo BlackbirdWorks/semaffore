@@ -105,6 +105,12 @@ pub enum SourceError {
         /// The code and message of the answer, without addresses, identities and keys.
         answer: String,
     },
+    /// The store asked for a wait (`Retry-After`): nothing was asked of it.
+    #[error("source failed: the store asked for a wait: no request before {until}")]
+    Waiting {
+        /// When the wait ends, in whole seconds.
+        until: jiff::Timestamp,
+    },
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
     #[error("source failed: {reason}", reason = crate::REFUSED)]
     Throttled,
@@ -157,8 +163,23 @@ impl SourceError {
     }
 }
 
+/// A wait that a store asked for and that still runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// How long it still lasts.
+    pub left: std::time::Duration,
+    /// When it ends, in whole seconds.
+    pub until: jiff::Timestamp,
+}
+
 /// A place that holds flag set files and flag files.
 pub trait Source: Send + Sync {
+    /// The wait that the store asked for and that still runs: until its end the source sends nothing, and no pass of
+    /// a place of it is scheduled.
+    fn asked_wait(&self) -> Option<Asked> {
+        None
+    }
+
     /// The objects whose key starts with `prefix`, sorted by key.
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
 

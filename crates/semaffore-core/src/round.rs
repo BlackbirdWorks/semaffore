@@ -163,6 +163,7 @@ impl Round {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => return,
         };
@@ -248,6 +249,7 @@ impl Round {
             }
             Err(
                 SourceError::Failed { .. }
+                | SourceError::Waiting { .. }
                 | SourceError::Unseen { .. }
                 | SourceError::BadKey
                 | SourceError::RootUnavailable,

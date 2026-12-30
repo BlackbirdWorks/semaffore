@@ -6,7 +6,7 @@
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
 use rstest::rstest;
-use semaffore_core::{PassTrace, START_CUT, SharedTracer};
+use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,8 @@ struct Double {
     fail: AtomicBool,
     /// A prefix that can never be listed.
     denied: Mutex<Option<&'static str>>,
+    /// The wait that the store asked for: every listing answers it, unless `fail` is set.
+    wait: Mutex<Option<Asked>>,
     /// More prefixes whose listing is denied.
     unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
@@ -181,6 +183,7 @@ impl Double {
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
             denied: Mutex::new(None),
+            wait: Mutex::new(None),
             unlisted: Mutex::new(Vec::new()),
             panics: AtomicBool::new(false),
             gated: AtomicBool::new(false),
@@ -343,6 +346,10 @@ impl Source for Double {
         })
     }
 
+    fn asked_wait(&self) -> Option<Asked> {
+        *self.wait.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn request_limit(&self) -> Option<u32> {
         let throttled = self
             .throttled
@@ -353,6 +360,11 @@ impl Source for Double {
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            let failing = self.fail.load(Ordering::SeqCst);
+            if let Some(asked) = self.asked_wait().filter(|_| !failing) {
+                self.lists.send_modify(|n| *n = n.saturating_add(1));
+                return Err(SourceError::Waiting { until: asked.until });
+            }
             let held = *self
                 .hang_list
                 .lock()
@@ -10913,4 +10925,71 @@ async fn a_lost_flag_set_file_takes_its_own_files_only(
     hand.read(0).await;
     hand.read(1).await;
     assert_listed(&hand, want);
+}
+
+struct AskedCase {
+    seconds: u64,
+    fail: bool,
+    /// The least wait before the next pass.
+    wait: u64,
+}
+
+/// The pass after a wait that a store asked for is not scheduled before its end (the backoff still applies when it is
+/// longer), and a refresh is told of the wait unless the pass also failed for another reason.
+#[rstest]
+#[case::a_wait_longer_than_the_backoff(AskedCase { seconds: 86_400, fail: false, wait: 86_400 })]
+#[case::a_wait_shorter_than_the_backoff(AskedCase { seconds: 1, fail: false, wait: 60 })]
+#[case::another_failure_is_named(AskedCase { seconds: 86_400, fail: true, wait: 86_400 })]
+#[tokio::test]
+async fn a_wait_that_a_store_asked_for(#[case] case: AskedCase) {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let until = jiff::Timestamp::UNIX_EPOCH;
+    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+        left: Duration::from_secs(case.seconds),
+        until,
+    });
+    double.fail.store(case.fail, Ordering::SeqCst);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let gate = rig.places.get(0).unwrap();
+    let told = tokio::time::timeout(test_timeout(), gate.refresh_for(None))
+        .await
+        .unwrap();
+    let want = if case.fail {
+        RefreshError::Pass
+    } else {
+        RefreshError::Waiting { until }
+    };
+    assert_eq!(told, Err(want));
+    let first = rig.schedule.delays()[0];
+    assert!(first >= Duration::from_secs(case.wait), "{first:?}");
+    // one line for the wait, however many passes meet it
+    assert_eq!(
+        logs.lines_with("flag source: waiting, as its store asked"),
+        1
+    );
+}
+
+/// A wait that ends after `startTimeout` is told as one that fails the start, and the next pass still waits for it.
+#[tokio::test]
+async fn a_wait_past_the_start_deadline_is_told_as_one() {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let wait = Duration::from_hours(24);
+    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+        left: wait,
+        until: jiff::Timestamp::UNIX_EPOCH,
+    });
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_timed(&double, &reads);
+    rig.passes(1).await;
+    assert!(wait_until(Duration::from_millis(1), async || rig.schedule.waits() >= 1).await);
+    assert_eq!(
+        (
+            logs.lines_with("past the start deadline"),
+            rig.schedule.delays().first().copied()
+        ),
+        (1, Some(wait))
+    );
 }

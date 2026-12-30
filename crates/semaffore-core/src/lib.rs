@@ -99,7 +99,7 @@ pub use segments::{
     normalize_id, segment_id, sent_span,
 };
 pub use source::{
-    BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
+    Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
     SourceError, Version,
 };
 pub use state::{

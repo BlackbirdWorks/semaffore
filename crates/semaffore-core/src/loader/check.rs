@@ -143,6 +143,7 @@ fn unread(error: &SourceError) -> String {
         SourceError::NotFound => "cannot be read: the object does not exist".to_owned(),
         SourceError::Failed { .. }
         | SourceError::Throttled
+        | SourceError::Waiting { .. }
         | SourceError::TooLarge
         | SourceError::NotStarted
         | SourceError::Unseen { .. }

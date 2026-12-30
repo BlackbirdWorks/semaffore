@@ -37,6 +37,7 @@ impl ReadEnd {
                 | SourceError::Denied
                 | SourceError::ListingDenied { .. }
                 | SourceError::Unseen { .. }
+                | SourceError::Waiting { .. }
                 | SourceError::Failed { .. },
             ) => Self::Empty,
         }

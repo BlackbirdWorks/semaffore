@@ -481,6 +481,7 @@ impl Reads {
                         | SourceError::Denied
                         | SourceError::ListingDenied { .. }
                         | SourceError::Unseen { .. }
+                        | SourceError::Waiting { .. }
                         | SourceError::Failed { .. }
                         | SourceError::StillRunning(_)
                         | SourceError::StartCut

@@ -254,6 +254,8 @@ pub enum Class {
     Permission,
     /// What the check asks for does not exist: a bucket, or one of another region.
     NotFound,
+    /// The check was not sent: the store asked for a wait that ends at this time.
+    Waiting(jiff::Timestamp),
     /// Any other failure.
     Other,
     /// No segment uses the connection (yet): the check waits for a use, and ends as passed when its bound ends
@@ -279,6 +281,9 @@ impl Class {
             Self::NotFound => {
                 "the bucket, table or database does not exist: check its name and the region"
             }
+            Self::Waiting(_) => {
+                "the service asked for a wait: the check was not sent, nothing is asked before the time it names"
+            }
             Self::Other => "the check failed",
             Self::NotUsed => "nothing uses the connection",
         }
@@ -295,6 +300,7 @@ impl Class {
             Self::Auth => "auth",
             Self::Permission => "permission",
             Self::NotFound => "not_found",
+            Self::Waiting(_) => "waiting",
             Self::Other => "other",
             Self::NotUsed => "not_used",
         }
@@ -1287,10 +1293,10 @@ fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration
             CheckOutcome::Passed
         }
         Check::Failed(class, detail) => {
-            let cause = if class == Class::Other && !detail.is_empty() {
-                format!("{} ({detail})", class.cause())
-            } else {
-                class.cause().to_owned()
+            let cause = match class {
+                Class::Other if !detail.is_empty() => format!("{} ({detail})", class.cause()),
+                Class::Waiting(until) => format!("{} (no request before {until})", class.cause()),
+                _ => class.cause().to_owned(),
             };
             tracing::warn!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, error = %class.word(), cause, "connection check failed");
             CheckOutcome::Failed
