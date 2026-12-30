@@ -11,6 +11,8 @@ mod rows {
     use std::process::{Child, Command, Stdio};
     use std::time::Instant;
 
+    use rstest::rstest;
+
     use semaffore::app::listen_queue;
     use semaffore_testhelpers::{free_port, test_timeout};
 
@@ -30,95 +32,98 @@ mod rows {
         }
     }
 
-    #[test]
-    fn every_listener_queues_as_many_connections_as_the_system_allows() {
+    /// The hosts of the main and of the ops listener, as the file writes them.
+    #[rstest]
+    #[case::an_address_and_no_host("127.0.0.1", "")]
+    #[case::no_host_and_a_name("", "localhost")]
+    fn every_listener_queues_as_many_connections_as_the_system_allows(
+        #[case] main_host: &str,
+        #[case] ops_host: &str,
+    ) {
         let most: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
             .expect("somaxconn")
             .trim()
             .parse()
             .expect("a number");
         let count = most.min(MANY);
-        // the host of the main and of the ops listener, as the file writes it
-        for (main_host, ops_host) in [("127.0.0.1", ""), ("", "localhost")] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            std::fs::create_dir(dir.path().join("flagsets")).expect("dir");
-            std::fs::write(dir.path().join("flagsets").join("s.yaml"), SET).expect("set");
-            let (main, ops) = (free_port(), free_port());
-            let config = dir.path().join("bootstrap.yaml");
-            std::fs::write(
-                &config,
-                format!(
-                    "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"{main_host}:{main}\"}}\n    - {{name: ops, role: ops, address: \"{ops_host}:{ops}\"}}\n",
-                    dir.path().display()
-                ),
-            )
-            .expect("bootstrap");
-            let log = dir.path().join("relay.log");
-            let out = std::fs::File::create(&log).expect("log");
-            let relay = Relay(
-                Command::new(env!("CARGO_BIN_EXE_semaffore"))
-                    .env_clear()
-                    .env("SEMAPHORE_CONFIG", &config)
-                    .stdout(Stdio::from(out.try_clone().expect("log")))
-                    .stderr(Stdio::from(out))
-                    .spawn()
-                    .expect("start"),
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("flagsets")).expect("dir");
+        std::fs::write(dir.path().join("flagsets").join("s.yaml"), SET).expect("set");
+        let (main, ops) = (free_port(), free_port());
+        let config = dir.path().join("bootstrap.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"{main_host}:{main}\"}}\n    - {{name: ops, role: ops, address: \"{ops_host}:{ops}\"}}\n",
+                dir.path().display()
+            ),
+        )
+        .expect("bootstrap");
+        let log = dir.path().join("relay.log");
+        let out = std::fs::File::create(&log).expect("log");
+        let relay = Relay(
+            Command::new(env!("CARGO_BIN_EXE_semaffore"))
+                .env_clear()
+                .env("SEMAPHORE_CONFIG", &config)
+                .stdout(Stdio::from(out.try_clone().expect("log")))
+                .stderr(Stdio::from(out))
+                .spawn()
+                .expect("start"),
+        );
+        let started = Instant::now();
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("ops listening")
+        {
+            assert!(
+                started.elapsed() < test_timeout(),
+                "no start: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
             );
-            let started = Instant::now();
-            while !std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .contains("ops listening")
-            {
-                assert!(
-                    started.elapsed() < test_timeout(),
-                    "no start: {}",
-                    std::fs::read_to_string(&log).unwrap_or_default()
-                );
-                std::thread::yield_now();
-            }
-            for (port, host) in [(main, main_host), (ops, ops_host)] {
-                let pid = relay.0.id().to_string();
-                assert_eq!(
-                    queue_of(port),
-                    most,
-                    "host {host:?}: the queue of the listening socket"
-                );
-                signal("STOP", &pid);
-                // `localhost` may be either loopback address: the one the relay took answers
-                let address: SocketAddr = ["127.0.0.1", "[::1]"]
-                    .iter()
-                    .filter_map(|ip| format!("{ip}:{port}").parse().ok())
-                    .find(|address| TcpStream::connect_timeout(address, test_timeout()).is_ok())
-                    .expect("the listener takes a connection");
-                let mut waiting = Vec::new();
-                let mut refused = None;
-                while waiting.len() + 1 < count {
-                    match TcpStream::connect_timeout(&address, test_timeout()) {
-                        Ok(stream) => waiting.push(stream),
-                        Err(error) => {
-                            refused = Some(error);
-                            break;
-                        }
+            std::thread::yield_now();
+        }
+        for (port, host) in [(main, main_host), (ops, ops_host)] {
+            let pid = relay.0.id().to_string();
+            assert_eq!(
+                queue_of(port),
+                most,
+                "host {host:?}: the queue of the listening socket"
+            );
+            signal("STOP", &pid);
+            // `localhost` may be either loopback address: the one the relay took answers
+            let address: SocketAddr = ["127.0.0.1", "[::1]"]
+                .iter()
+                .filter_map(|ip| format!("{ip}:{port}").parse().ok())
+                .find(|address| TcpStream::connect_timeout(address, test_timeout()).is_ok())
+                .expect("the listener takes a connection");
+            let mut waiting = Vec::new();
+            let mut refused = None;
+            while waiting.len().saturating_add(1) < count {
+                match TcpStream::connect_timeout(&address, test_timeout()) {
+                    Ok(stream) => waiting.push(stream),
+                    Err(error) => {
+                        refused = Some(error);
+                        break;
                     }
                 }
-                signal("CONT", &pid);
-                assert_eq!(
-                    waiting.len() + 1,
-                    count,
-                    "host {host:?}: connections queued while nothing is accepted: {refused:?}"
-                );
-                // the listener still serves once it goes on
-                let mut stream = TcpStream::connect(address).expect("connect");
-                stream
-                    .set_read_timeout(Some(test_timeout()))
-                    .expect("timeout");
-                stream
-                    .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                    .expect("write");
-                let mut answer = String::new();
-                stream.read_to_string(&mut answer).expect("read");
-                assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
             }
+            signal("CONT", &pid);
+            assert_eq!(
+                waiting.len().saturating_add(1),
+                count,
+                "host {host:?}: connections queued while nothing is accepted: {refused:?}"
+            );
+            // the listener still serves once it goes on
+            let mut stream = TcpStream::connect(address).expect("connect");
+            stream
+                .set_read_timeout(Some(test_timeout()))
+                .expect("timeout");
+            stream
+                .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .expect("write");
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).expect("read");
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         }
     }
 
@@ -135,20 +140,19 @@ mod rows {
             .unwrap_or_else(|| panic!("no listener on {port}: {text}"))
     }
 
-    #[test]
-    fn the_queue_asked_for_is_the_system_value_with_go_s_fallback() {
-        let cases: [(&str, Option<&str>, i32); 7] = [
-            ("the value of the file", Some("4096\n"), 4096),
-            ("above 16 bits", Some("1048576\n"), 1_048_576),
-            ("no file", None, 128),
-            ("an empty file", Some(""), 128),
-            ("zero", Some("0\n"), 128),
-            ("not a number", Some("many\n"), 128),
-            ("too large for Go", Some("16777215\n"), 128),
-        ];
-        for (name, somaxconn, want) in cases {
-            assert_eq!(listen_queue(somaxconn), want, "{name}");
-        }
+    #[rstest]
+    #[case::the_value_of_the_file(Some("4096\n"), 4096)]
+    #[case::above_16_bits(Some("1048576\n"), 1_048_576)]
+    #[case::no_file(None, 128)]
+    #[case::an_empty_file(Some(""), 128)]
+    #[case::zero(Some("0\n"), 128)]
+    #[case::not_a_number(Some("many\n"), 128)]
+    #[case::too_large_for_go(Some("16777215\n"), 128)]
+    fn the_queue_asked_for_is_the_system_value_with_go_s_fallback(
+        #[case] somaxconn: Option<&str>,
+        #[case] want: i32,
+    ) {
+        assert_eq!(listen_queue(somaxconn), want);
     }
 
     fn signal(name: &str, pid: &str) {
