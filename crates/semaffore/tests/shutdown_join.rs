@@ -2,7 +2,7 @@
 //! `joinLoops`), so nothing of a task that was cut runs while the telemetry stops.
 #![cfg(test)]
 
-use rstest::rstest;
+use rstest::{fixture, rstest};
 use semaffore_testhelpers::count;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -59,174 +59,141 @@ impl UsageSink for StuckSink {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_run_on() {
-    struct Case {
-        name: &'static str,
-        want_calls: usize,
-    }
-    let cases = [Case {
-        name: "one store call that never returns",
-        want_calls: 1,
-    }];
-    for case in cases {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let inside = Arc::new(Notify::new());
-        let gone = Arc::new(AtomicBool::new(false));
-        let ledger = Arc::new(UsageLedger::new());
-        let flusher = Arc::new(Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::new(StuckSink {
-                calls: Arc::clone(&calls),
-                inside: Arc::clone(&inside),
-                gone: Arc::clone(&gone),
-            }),
-            FlushSettings::default(),
-        ));
-        let waiter = Arc::new(ManualWaiter::new());
-        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-        let (stop, stopped) = watch::channel(false);
-        count(&ledger, "s", "a", 100);
-        let task = spawn_flusher(flusher, ticking, stopped);
-        waiter.tick();
-        inside.notified().await;
-        assert!(
-            !gone.load(Ordering::SeqCst),
-            "{}: the call is still held open",
-            case.name
-        );
-        let _ = stop.send(true);
-        assert!(
-            !join_bounded(task, BOUND).await,
-            "{}: the bound cut the task",
-            case.name
-        );
-        // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
-        assert!(
-            gone.load(Ordering::SeqCst),
-            "{}: the store call was dropped with the task",
-            case.name
-        );
-        waiter.tick();
-        tokio::task::yield_now().await;
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            case.want_calls,
-            "{}: no call after the abort",
-            case.name
-        );
+/// A sink that never answers, and what it tells.
+#[derive(Default)]
+struct Stuck {
+    calls: Arc<AtomicUsize>,
+    inside: Arc<Notify>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Stuck {
+    fn sink(&self) -> Arc<StuckSink> {
+        Arc::new(StuckSink {
+            calls: Arc::clone(&self.calls),
+            inside: Arc::clone(&self.inside),
+            gone: Arc::clone(&self.gone),
+        })
     }
 }
 
+#[fixture]
+fn stuck() -> Stuck {
+    Stuck::default()
+}
+
+/// A ledger with one evaluation counted.
+#[fixture]
+fn counted() -> Arc<UsageLedger> {
+    let ledger = Arc::new(UsageLedger::new());
+    count(&ledger, "s", "a", 100);
+    ledger
+}
+
+#[rstest]
 #[tokio::test(start_paused = true)]
-async fn a_task_is_joined_at_the_bound_or_ended_by_itself() {
-    struct Case {
-        name: &'static str,
-        stuck: bool,
-        want: bool,
-    }
-    let cases = [
-        Case {
-            name: "a task that ends by itself",
-            stuck: false,
-            want: true,
-        },
-        Case {
-            name: "a task that never ends",
-            stuck: true,
-            want: false,
-        },
-    ];
-    for case in cases {
-        let gone = Arc::new(AtomicBool::new(false));
-        let guard = Gone(Arc::clone(&gone));
-        let stuck = case.stuck;
-        let task = tokio::spawn(async move {
-            let _guard = guard;
-            if stuck {
-                std::future::pending::<()>().await;
-            }
-        });
-        assert_eq!(join_bounded(task, BOUND).await, case.want, "{}", case.name);
-        assert!(
-            gone.load(Ordering::SeqCst),
-            "{}: the task is gone when the join returns",
-            case.name
-        );
-    }
+async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_run_on(
+    stuck: Stuck,
+    counted: Arc<UsageLedger>,
+) {
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        counted,
+        stuck.sink(),
+        FlushSettings::default(),
+    ));
+    let waiter = Arc::new(ManualWaiter::new());
+    let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+    let (stop, stopped) = watch::channel(false);
+    let task = spawn_flusher(flusher, ticking, stopped);
+    waiter.tick();
+    stuck.inside.notified().await;
+    assert!(
+        !stuck.gone.load(Ordering::SeqCst),
+        "the call is still held open"
+    );
+    let _ = stop.send(true);
+    assert!(!join_bounded(task, BOUND).await, "the bound cut the task");
+    // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
+    assert!(
+        stuck.gone.load(Ordering::SeqCst),
+        "the store call was dropped with the task"
+    );
+    waiter.tick();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        stuck.calls.load(Ordering::SeqCst),
+        1,
+        "no call after the abort"
+    );
+}
+
+#[rstest]
+#[case::a_task_that_ends_by_itself(false, true)]
+#[case::a_task_that_never_ends(true, false)]
+#[tokio::test(start_paused = true)]
+async fn a_task_is_joined_at_the_bound_or_ended_by_itself(#[case] stuck: bool, #[case] want: bool) {
+    let gone = Arc::new(AtomicBool::new(false));
+    let guard = Gone(Arc::clone(&gone));
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        if stuck {
+            std::future::pending::<()>().await;
+        }
+    });
+    assert_eq!(join_bounded(task, BOUND).await, want);
+    assert!(
+        gone.load(Ordering::SeqCst),
+        "the task is gone when the join returns"
+    );
 }
 
 /// The second signal ends the window in which the background tasks are stopped (Go
 /// `TestShutdownSecondSignalEndsTheExporterWindow`): the flusher sits in a store call that never returns, the bound is
 /// a minute, and the second signal ends the stage at once.
+#[rstest]
 #[tokio::test(start_paused = true)]
-async fn a_second_signal_ends_the_exporter_window() {
-    struct Case {
-        name: &'static str,
-        bound: Duration,
-    }
-    let cases = [Case {
-        name: "a store call that never returns, a bound of a minute",
-        bound: Duration::from_secs(60),
-    }];
-    for case in cases {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let inside = Arc::new(Notify::new());
-        let gone = Arc::new(AtomicBool::new(false));
-        let ledger = Arc::new(UsageLedger::new());
-        let flusher = Arc::new(Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::new(StuckSink {
-                calls,
-                inside: Arc::clone(&inside),
-                gone: Arc::clone(&gone),
-            }),
-            FlushSettings {
-                drain_timeout: case.bound,
-                ..FlushSettings::default()
-            },
-        ));
-        let waiter = Arc::new(ManualWaiter::new());
-        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-        let (stop, stopped) = watch::channel(false);
-        let (hard, mut hard_rx) = watch::channel(false);
-        count(&ledger, "s", "a", 100);
-        let task = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
-        waiter.tick();
-        inside.notified().await;
-        let _ = stop.send(true);
-        let window = cut_by_hard_stop(
-            stop_tasks(
-                vec![(task, flusher)],
-                Vec::new(),
-                Held::default(),
-                case.bound,
-            ),
-            &mut hard_rx,
-        );
-        tokio::pin!(window);
-        // the window is open: nothing ends it but the second signal
-        let timed_out = tokio::time::timeout(BOUND, &mut window).await;
-        assert!(
-            matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
-            "{}: the window ended by itself: {timed_out:?}",
-            case.name
-        );
-        let _ = hard.send(true);
-        let ended = tokio::time::timeout(Duration::from_secs(20), window)
-            .await
-            .expect("the second signal did not end the window");
-        assert_eq!(ended, None, "{}: the stage was cut", case.name);
-        // the aborted task is queued ahead of this one: it is dropped by the time this one runs again
-        tokio::task::yield_now().await;
-        assert!(
-            gone.load(Ordering::SeqCst),
-            "{}: the store call was dropped at the cut",
-            case.name
-        );
-    }
+async fn a_second_signal_ends_the_exporter_window(stuck: Stuck, counted: Arc<UsageLedger>) {
+    let bound = Duration::from_secs(60);
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        counted,
+        stuck.sink(),
+        FlushSettings {
+            drain_timeout: bound,
+            ..FlushSettings::default()
+        },
+    ));
+    let waiter = Arc::new(ManualWaiter::new());
+    let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+    let (stop, stopped) = watch::channel(false);
+    let (hard, mut hard_rx) = watch::channel(false);
+    let task = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
+    waiter.tick();
+    stuck.inside.notified().await;
+    let _ = stop.send(true);
+    let window = cut_by_hard_stop(
+        stop_tasks(vec![(task, flusher)], Vec::new(), Held::default(), bound),
+        &mut hard_rx,
+    );
+    tokio::pin!(window);
+    // the window is open: nothing ends it but the second signal
+    let timed_out = tokio::time::timeout(BOUND, &mut window).await;
+    assert!(
+        matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
+        "the window ended by itself: {timed_out:?}"
+    );
+    let _ = hard.send(true);
+    let ended = tokio::time::timeout(Duration::from_secs(20), window)
+        .await
+        .expect("the second signal did not end the window");
+    assert_eq!(ended, None, "the stage was cut");
+    // the aborted task is queued ahead of this one: it is dropped by the time this one runs again
+    tokio::task::yield_now().await;
+    assert!(
+        stuck.gone.load(Ordering::SeqCst),
+        "the store call was dropped at the cut"
+    );
 }
 
 /// A store that takes `delay` for each write and counts the records it was given.
@@ -285,68 +252,47 @@ fn stopping_flusher(
 /// The final usage flush has the window of the exporter, not what the timeout left (Go `drainEvents`): the store is
 /// slow, the timeout is shorter than the window, and every count is written; a flusher that never ends is cut at its
 /// own window and takes nothing from the time the other tasks have.
+#[rstest]
+#[case::a_slow_store_with_a_window_longer_than_the_timeout(
+    Some(Duration::from_secs(5)),
+    Duration::from_secs(10),
+    false,
+    (5, true, Duration::from_secs(5))
+)]
+#[case::a_stuck_store_is_cut_at_the_window_and_a_stuck_task_at_the_timeout_after_it(
+    None,
+    Duration::from_secs(4),
+    true,
+    (0, false, Duration::from_secs(6))
+)]
 #[tokio::test(start_paused = true)]
-async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
-    struct Case {
-        name: &'static str,
-        delay: Option<Duration>,
-        window: Duration,
-        remaining: Duration,
-        stuck_task: bool,
-        want: (usize, bool, Duration),
-    }
-    let cases = [
-        Case {
-            name: "a slow store, window longer than the timeout",
-            delay: Some(Duration::from_secs(5)),
-            window: Duration::from_secs(10),
-            remaining: Duration::from_secs(2),
-            stuck_task: false,
-            want: (5, true, Duration::from_secs(5)),
-        },
-        Case {
-            name: "a stuck store is cut at the window, a stuck task at the timeout after it",
-            delay: None,
-            window: Duration::from_secs(4),
-            remaining: Duration::from_secs(2),
-            stuck_task: true,
-            want: (0, false, Duration::from_secs(6)),
-        },
-    ];
-    for case in cases {
-        let written = Arc::new(AtomicUsize::new(0));
-        let sink: Arc<dyn UsageSink> = match case.delay {
-            Some(delay) => Arc::new(SlowSink {
-                delay,
-                written: Arc::clone(&written),
-            }),
-            None => Arc::new(StuckSink {
-                calls: Arc::new(AtomicUsize::new(0)),
-                inside: Arc::new(Notify::new()),
-                gone: Arc::new(AtomicBool::new(false)),
-            }),
-        };
-        let (task, flusher) = stopping_flusher(sink, case.window);
-        let tasks = if case.stuck_task {
-            vec![tokio::spawn(std::future::pending::<()>())]
-        } else {
-            Vec::new()
-        };
-        let started = tokio::time::Instant::now();
-        let all = stop_tasks(
-            vec![(task, flusher)],
-            tasks,
-            Held::default(),
-            case.remaining,
-        )
-        .await;
-        assert_eq!(
-            (written.load(Ordering::SeqCst), all, started.elapsed()),
-            case.want,
-            "{}",
-            case.name
-        );
-    }
+async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
+    stuck: Stuck,
+    #[case] delay: Option<Duration>,
+    #[case] window: Duration,
+    #[case] stuck_task: bool,
+    #[case] want: (usize, bool, Duration),
+) {
+    let written = Arc::new(AtomicUsize::new(0));
+    let sink: Arc<dyn UsageSink> = match delay {
+        Some(delay) => Arc::new(SlowSink {
+            delay,
+            written: Arc::clone(&written),
+        }),
+        None => stuck.sink(),
+    };
+    let (task, flusher) = stopping_flusher(sink, window);
+    let tasks = stuck_task
+        .then(|| tokio::spawn(std::future::pending::<()>()))
+        .into_iter()
+        .collect();
+    let started = tokio::time::Instant::now();
+    let remaining = Duration::from_secs(2);
+    let all = stop_tasks(vec![(task, flusher)], tasks, Held::default(), remaining).await;
+    assert_eq!(
+        (written.load(Ordering::SeqCst), all, started.elapsed()),
+        want
+    );
 }
 
 fn hard_stop_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
@@ -408,29 +354,14 @@ async fn a_second_signal_ends_either_last_stage_with_an_error(#[case] hold_tasks
 
 #[tokio::test(start_paused = true)]
 async fn a_stop_that_is_never_polled_aborts_its_tasks() {
-    struct Case {
-        name: &'static str,
-        want_aborted: bool,
-    }
-    let cases = [Case {
-        name: "one task that never ends",
-        want_aborted: true,
-    }];
-    for case in cases {
-        let (ends, ended) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let _ends = ends;
-            std::future::pending::<()>().await;
-        });
-        drop(stop_tasks(Vec::new(), vec![task], Held::default(), BOUND));
-        let gone = tokio::time::timeout(BOUND, ended).await;
-        assert_eq!(
-            matches!(gone, Ok(Err(_))),
-            case.want_aborted,
-            "{}: {gone:?}",
-            case.name
-        );
-    }
+    let (ends, ended) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _ends = ends;
+        std::future::pending::<()>().await;
+    });
+    drop(stop_tasks(Vec::new(), vec![task], Held::default(), BOUND));
+    let gone = tokio::time::timeout(BOUND, ended).await;
+    assert!(matches!(gone, Ok(Err(_))), "{gone:?}");
 }
 
 /// A store whose lookup answers only when the gate is opened; it writes down what happened to it, in order.
@@ -511,78 +442,68 @@ impl Awaited for OrderStore {
 }
 
 /// A lookup call whose request left is ended and joined before the stores close; within the bound it finishes.
+#[rstest]
+#[case::a_call_that_runs_past_the_bound(false, (vec!["call ended", "close"], false, BOUND))]
+#[case::a_call_that_answers_within_the_bound(
+    true,
+    (vec!["call answered", "close"], true, Duration::ZERO)
+)]
 #[tokio::test(start_paused = true)]
-async fn no_lookup_call_uses_a_store_once_its_close_began() {
-    struct Case {
-        name: &'static str,
-        answers: bool,
-        want: (Vec<&'static str>, bool, Duration),
-    }
-    let cases = [
-        Case {
-            name: "a call that runs past the bound",
-            answers: false,
-            want: (vec!["call ended", "close"], false, BOUND),
-        },
-        Case {
-            name: "a call that answers within the bound",
-            answers: true,
-            want: (vec!["call answered", "close"], true, Duration::ZERO),
-        },
-    ];
-    for case in cases {
-        let store = Arc::new(OrderStore {
-            gate: Semaphore::new(0),
-            began: Semaphore::new(0),
-            seen: Mutex::new(Vec::new()),
-        });
-        let lookups = ConnStates::default();
-        let dynamic: Arc<dyn Store> = Arc::<OrderStore>::clone(&store);
-        let setup = SegmentSetup {
-            stores: BTreeMap::from([("c".to_owned(), dynamic)]),
-            prefixes: BTreeMap::new(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            max_id: 0,
-            normalize: semaffore_core::Normalize::None,
-            states: lookups.clone(),
-            call: CallBound::new(Some(Duration::from_secs(3600)), Arc::new(TimerWaiter)),
-        };
-        let definitions =
-            semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
-                "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
-            ))
-            .unwrap()
-            .segments;
-        let segments = setup.build(&definitions);
-        let trace = Trace::off();
-        {
-            // the request goes away while its lookup waits for the store
-            let ids = [("s", "alice")];
-            let asked = std::pin::pin!(segments.prefetch_traced(&ids, &trace));
-            tokio::select! {
-                biased;
-                _ = asked => {}
-                () = std::future::ready(()) => {}
-            }
+async fn no_lookup_call_uses_a_store_once_its_close_began(
+    #[case] answers: bool,
+    #[case] want: (Vec<&str>, bool, Duration),
+) {
+    let store = Arc::new(OrderStore {
+        gate: Semaphore::new(0),
+        began: Semaphore::new(0),
+        seen: Mutex::new(Vec::new()),
+    });
+    let lookups = ConnStates::default();
+    let dynamic: Arc<dyn Store> = Arc::<OrderStore>::clone(&store);
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::Normalize::None,
+        states: lookups.clone(),
+        call: CallBound::new(Some(Duration::from_secs(3600)), Arc::new(TimerWaiter)),
+    };
+    let definitions =
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
+            "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
+        ))
+        .unwrap()
+        .segments;
+    let segments = setup.build(&definitions);
+    let trace = Trace::off();
+    {
+        // the request goes away while its lookup waits for the store
+        let ids = [("s", "alice")];
+        let asked = std::pin::pin!(segments.prefetch_traced(&ids, &trace));
+        tokio::select! {
+            biased;
+            _ = asked => {}
+            () = std::future::ready(()) => {}
         }
-        store.began.acquire().await.unwrap().forget();
-        if case.answers {
-            store.gate.add_permits(1);
-        }
-        let held = Held {
-            stores: vec![Arc::<OrderStore>::clone(&store)],
-            lookups,
-        };
-        let started = tokio::time::Instant::now();
-        let all = stop_tasks(Vec::new(), Vec::new(), held, BOUND).await;
-        let seen = store
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        assert_eq!((seen, all, started.elapsed()), case.want, "{}", case.name);
     }
+    store.began.acquire().await.unwrap().forget();
+    if answers {
+        store.gate.add_permits(1);
+    }
+    let held = Held {
+        stores: vec![Arc::<OrderStore>::clone(&store)],
+        lookups,
+    };
+    let started = tokio::time::Instant::now();
+    let all = stop_tasks(Vec::new(), Vec::new(), held, BOUND).await;
+    let seen = store
+        .seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!((seen, all, started.elapsed()), want);
 }
 
 /// The virtual time at which the future that held it was dropped.

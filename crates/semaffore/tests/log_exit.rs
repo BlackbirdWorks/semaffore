@@ -158,14 +158,7 @@ impl Write for Gate {
 /// took is written when it returns.
 #[tokio::test]
 async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
-    let (entered, in_write) = mpsc::channel();
-    let (release, held) = mpsc::channel();
-    let written = Arc::new(Mutex::new(Vec::new()));
-    let gate = Gate {
-        entered,
-        release: held,
-        written: Arc::clone(&written),
-    };
+    let (gate, in_write, release, written) = gate();
     let output = Output::new(gate, 1);
     // declared after `output`, so dropped before it when an assertion fails
     let release = release;
@@ -473,8 +466,16 @@ async fn a_second_signal_during_the_runtime_shutdown_bounds_the_wait_for_the_rea
 const RUN_WITH_CHILD: &str = "SEMAFFORE_TEST_RUN_WITH_CHILD";
 
 /// `run_with` waits about a second at most for its lines, however the run ends: after one signal and after a second one.
+#[rstest]
+#[case::after_one_signal("case_1_after_one_signal", "0s", false, 0)]
+#[case::after_a_second_signal("case_2_after_a_second_signal", "10m", true, 3)]
 #[tokio::test]
-async fn run_with_returns_with_a_reader_that_takes_nothing() {
+async fn run_with_returns_with_a_reader_that_takes_nothing(
+    #[case] case: &str,
+    #[case] drain_delay: &str,
+    #[case] second: bool,
+    #[case] exit: i32,
+) {
     if let Ok(file) = std::env::var(RUN_WITH_CHILD) {
         let file = std::path::PathBuf::from(file);
         let result = Box::pin(run_with(
@@ -491,13 +492,13 @@ async fn run_with_returns_with_a_reader_that_takes_nothing() {
             Err(_) => 2,
         });
     }
-    let (one, two) = tokio::join!(run_with_child("0s", false), run_with_child("10m", true));
-    assert_eq!((one, two), ((true, Some(0)), (true, Some(3))));
+    let got = run_with_child(case, drain_delay, second).await;
+    assert_eq!(got, (true, Some(exit)), "{STEPS}");
 }
 
-/// Run `run_with` in a child with an unread standard error, send one signal once it serves, a second one in the drain
+/// Run `run_with` of the case `case` in a child with an unread standard error, send one signal once it serves, a second one in the drain
 /// when `second`; whether it served, and how it exited.
-async fn run_with_child(drain_delay: &str, second: bool) -> (bool, Option<i32>) {
+async fn run_with_child(case: &str, drain_delay: &str, second: bool) -> (bool, Option<i32>) {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let config = dir.path().join("bootstrap.yaml");
@@ -515,7 +516,7 @@ async fn run_with_child(drain_delay: &str, second: bool) -> (bool, Option<i32>) 
     let (_reader, stderr) = full_stderr();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "run_with_returns_with_a_reader_that_takes_nothing",
+            &format!("run_with_returns_with_a_reader_that_takes_nothing::{case}"),
             "--exact",
             "--nocapture",
         ])

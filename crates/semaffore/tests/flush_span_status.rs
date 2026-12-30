@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
+use rstest::rstest;
 use semaffore_core::{
     AttemptId, BoxFuture, FlushSettings, Flusher, Settlement, SharedTracer, UsageError,
     UsageLedger, UsageRecord, UsageSink,
@@ -112,81 +113,44 @@ async fn flush_span_of(sink: Sink) -> opentelemetry_sdk::trace::SpanData {
     spans[0].clone()
 }
 
+#[rstest]
+#[case::writes(Sink::Writes, Status::Unset, Vec::new())]
+#[case::read_only(Sink::ReadOnly, Status::error("flush failed"), Vec::new())]
+#[case::refused(Sink::Refuses, Status::error("flush failed"), Vec::new())]
+#[case::panics(
+    Sink::Panics,
+    Status::error("flush failed"),
+    vec![("exception".to_owned(), Some("panic".to_owned()))]
+)]
 #[tokio::test]
-async fn the_flush_span_status_follows_the_flush() {
-    struct Case {
-        name: &'static str,
-        sink: Sink,
-        want_error: bool,
-        want_panic_event: bool,
-    }
-    let cases = [
-        Case {
-            name: "writes",
-            sink: Sink::Writes,
-            want_error: false,
-            want_panic_event: false,
-        },
-        Case {
-            name: "read-only",
-            sink: Sink::ReadOnly,
-            want_error: true,
-            want_panic_event: false,
-        },
-        Case {
-            name: "refused",
-            sink: Sink::Refuses,
-            want_error: true,
-            want_panic_event: false,
-        },
-        Case {
-            name: "panics",
-            sink: Sink::Panics,
-            want_error: true,
-            want_panic_event: true,
-        },
-    ];
-    let mut tasks = Vec::new();
-    for case in cases {
-        tasks.push(tokio::spawn(async move {
-            let span = flush_span_of(case.sink).await;
-            (case, span)
-        }));
-    }
-    for task in tasks {
-        let (case, span) = task.await.unwrap();
-        assert_eq!(span.name, "exporter flush", "{}", case.name);
-        assert_eq!(attr_map(&span), want_attrs("1"), "{}", case.name);
-        if case.want_error {
-            assert_eq!(span.status, Status::error("flush failed"), "{}", case.name);
-        } else {
-            assert_eq!(span.status, Status::Unset, "{}", case.name);
-        }
-        if case.want_panic_event {
-            assert_eq!(span.events.events.len(), 1, "{}", case.name);
-            let event = &span.events.events[0];
-            assert_eq!(event.name, "exception", "{}", case.name);
-            let event_attrs: std::collections::BTreeMap<String, String> = event
+async fn the_flush_span_status_follows_the_flush(
+    #[case] sink: Sink,
+    #[case] status: Status,
+    #[case] events: Vec<(String, Option<String>)>,
+) {
+    let span = flush_span_of(sink).await;
+    assert_eq!(span.name, "exporter flush");
+    assert_eq!(attr_map(&span), want_attrs("1"));
+    assert_eq!(span.status, status);
+    let got: Vec<(String, Option<String>)> = span
+        .events
+        .events
+        .iter()
+        .map(|event| {
+            let kind = event
                 .attributes
                 .iter()
-                .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string()))
-                .collect();
-            assert_eq!(
-                event_attrs.get("exception.type").map(String::as_str),
-                Some("panic"),
-                "{}",
-                case.name
-            );
-            let rendered = format!("{span:?}");
-            assert!(
-                !rendered.contains("the sink double panics"),
-                "{}: panic payload must not leak into span",
-                case.name
-            );
-        } else {
-            assert!(span.events.events.is_empty(), "{}", case.name);
-        }
-    }
+                .find(|kv| kv.key.as_str() == "exception.type")
+                .map(|kv| kv.value.to_string());
+            (event.name.to_string(), kind)
+        })
+        .collect();
+    assert_eq!(got, events);
+    let rendered = format!("{span:?}");
+    assert!(
+        !rendered.contains("the sink double panics"),
+        "panic payload must not leak into span"
+    );
 }
 
 /// A flush whose only work is a flag set that the store cannot settle sends nothing and is an error, as the flush that
