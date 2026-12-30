@@ -1,7 +1,6 @@
 //! The recovery of a lost connection (semaphore `reviveAfter`): when a lookup starts the reconnect, when another round
 //! of it is due, when it ends and what counts as "the store answers again". It has no client, socket, task or clock of
 //! its own: what has to be done is handed in ([`Lifeline`]).
-
 //!
 //! A reconnect asks about every node that a lookup failed at since it was last answered, and is counted (which lets the
 //! open breakers probe at once) when such a node answers. An answer of a node that was silent, or had no primary, at a
@@ -49,7 +48,7 @@ const OWED: u8 = 2;
 pub struct Told {
     /// A command of it had no answer of the store.
     pub lost: bool,
-    /// A reply said that its slot has no primary ([`no_primary`]).
+    /// A reply said that its slot has no primary.
     pub no_primary: bool,
     /// The call gave replies.
     pub replied: bool,
