@@ -114,6 +114,8 @@ pub(super) struct BuildState {
     pub(super) records: Vec<ObjectRecord>,
     /// The flag files that an entry has given: a later entry that names one adds nothing.
     given: BTreeSet<ObjectId>,
+    /// A folder of flag files held JSON or TOML files, which are not read.
+    pub(super) other_format: bool,
     /// Why the set may not be served.
     pub(super) lacks: Lacks,
     /// What becomes served with the set (see [`Loader::commit_made`]).
@@ -486,6 +488,10 @@ impl Loader {
                 }
             };
             all_listed &= missed.is_none();
+            if let Some(prefix) = &entry.prefix {
+                let place = (connection.clone(), prefix.clone());
+                build.other_format |= self.pass.left_out.contains_key(&place);
+            }
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)

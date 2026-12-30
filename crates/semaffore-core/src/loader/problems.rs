@@ -2,9 +2,10 @@
 
 use super::set_file::Refused;
 use super::{
-    Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
-    SetAnswer, SetDef, SetRead, Standing, build::BuildState, child_label, label,
-    listing::MAX_PREFIX_KEYS, listing::refused_entries, unusable_reason, without_files_reason,
+    Child, FileKind, Lacks, ListingFailure, Loader, MAX_PROBLEMS, NO_SOURCE, NO_YAML, NotListed,
+    Owner, SetAnswer, SetDef, SetRead, Standing, build::BuildState, child_label, label,
+    listing::MAX_PREFIX_KEYS, listing::refused_entries, passes::LeftOut, unusable_reason,
+    without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
@@ -40,6 +41,9 @@ pub(super) const NOT_LISTED: &str =
     "flag data: a source could not be listed, its flag sets stay as they are";
 
 /// semaphore `noteIncomplete`, for a place that was never read.
+const LEFT_OUT: &str =
+    "flag data: JSON and TOML files are not read (only YAML is read): rewrite them as YAML";
+
 pub(super) const NEVER_READ: &str = "flag data: a flag source cannot be read and has never been read: the relay is not ready until it is read once (check the access of its connection)";
 
 pub(super) const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
@@ -309,6 +313,8 @@ pub(super) struct Told {
     problems: Box<Telling>,
     /// The listings that failed, as last told.
     listing: Vec<ListingFailure>,
+    /// The files that folders left out for their format, as last told.
+    left_out: LeftOut,
     /// The never-read places whose flag set files could not be read, as last told: place, code and reason.
     unread_places: Vec<UnreadPlace>,
 }
@@ -903,6 +909,20 @@ impl Loader {
         self.told.problems.told = next;
         self.told.problems.settling = settling;
         self.tell_recovered_files();
+        self.tell_left_out();
+    }
+
+    /// One line for each folder that leaves out JSON or TOML files, again only when those files change.
+    fn tell_left_out(&mut self) {
+        let now = std::mem::take(&mut self.pass.left_out);
+        for (place, keys) in &now {
+            if self.told.left_out.get(place) != Some(keys) {
+                let (connection, prefix) = place;
+                let files = named_flags(keys.iter().map(String::as_str));
+                tracing::warn!(connection = %connection, prefix = %prefix, count = keys.len(), files = %files, "{LEFT_OUT}");
+            }
+        }
+        self.told.left_out = now;
     }
 
     /// The problems of this pass to tell now, as file and key: those told before go to `next`, those that still
@@ -1155,7 +1175,13 @@ impl Loader {
             || (none_fresh && never_served)
             || (build.lacks.flag_file && (never_served || !had_problem))
         {
-            self.fail_set_whole(def, build.lacks.flag_file, listing != NotListed::No);
+            let none = if build.other_format {
+                NO_YAML
+            } else {
+                NO_SOURCE
+            };
+            let no_flag_file = build.lacks.flag_file.then_some(none);
+            self.fail_set_whole(def, no_flag_file, listing != NotListed::No);
         }
         // semaphore keeps the whole last good version while a prefix cannot be listed, whatever the last listing named
         build.lacks.segments
@@ -1166,7 +1192,13 @@ impl Loader {
             || unlisted
     }
 
-    pub(super) fn fail_set_whole(&mut self, def: &SetDef, no_flag_file: bool, unlisted: bool) {
+    /// `no_flag_file` says why there is no flag file, when that is what the set lacks.
+    pub(super) fn fail_set_whole(
+        &mut self,
+        def: &SetDef,
+        no_flag_file: Option<&str>,
+        unlisted: bool,
+    ) {
         let prefix = format!("{} / ", def.label);
         let first = self
             .pass
@@ -1198,8 +1230,10 @@ impl Loader {
             self.pass.unlisted_problems.insert(def.label.clone());
         }
         let reason = first.or_else(|| {
-            no_flag_file.then(|| {
-                format!("flag set: flagspec: invalid document: documents[0].flagSets[0].sources: {NO_SOURCE}")
+            no_flag_file.map(|why| {
+                format!(
+                    "flag set: flagspec: invalid document: documents[0].flagSets[0].sources: {why}"
+                )
             })
         });
         // semaphore: a flag set with an entry that could not be listed is an unusable one too
