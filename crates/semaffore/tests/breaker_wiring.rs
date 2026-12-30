@@ -8,6 +8,7 @@ pub mod from_bootstrap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Store, Trace};
 use semaffore_testhelpers::MemoryStore;
 
@@ -43,16 +44,16 @@ async fn calls(breaker: &str) -> u64 {
     store.calls()
 }
 
+#[rstest]
+#[case::no_setting("{}", 5)]
+#[case::two_failures("{breaker: {failures: 2, cooldown: 1h}}", 2)]
+// the cool-down has passed by the next lookup, which probes
+#[case::a_cool_down_that_is_over_at_once("{breaker: {failures: 1, cooldown: 1ns}}", 8)]
+#[case::disabled("{breaker: {enabled: false, failures: 1}}", 8)]
 #[tokio::test]
-async fn the_breaker_settings_of_the_bootstrap_file_reach_the_breaker() {
-    let rows = [
-        ("{}", 5),
-        ("{breaker: {failures: 2, cooldown: 1h}}", 2),
-        // the cool-down has passed by the next lookup, which probes
-        ("{breaker: {failures: 1, cooldown: 1ns}}", 8),
-        ("{breaker: {enabled: false, failures: 1}}", 8),
-    ];
-    for (breaker, want) in rows {
-        assert_eq!(calls(breaker).await, want, "{breaker}");
-    }
+async fn the_breaker_settings_of_the_bootstrap_file_reach_the_breaker(
+    #[case] breaker: &str,
+    #[case] want: u64,
+) {
+    assert_eq!(calls(breaker).await, want);
 }
