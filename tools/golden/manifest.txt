@@ -35,7 +35,7 @@ recorded crates/semaffore-core/tests/golden_segments/eval.jsonl segments/main.go
 recorded crates/semaffore-eval/tests/golden/contexts.jsonl main.go
 recorded crates/semaffore-eval/tests/golden/eval.jsonl main.go
 recorded crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 bootstrap/main.go
-recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64 set_file/set_file.py
+recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64 live/set_file/main.go
 recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl flag_matrix/flag_matrix.py
 recorded crates/semaffore/tests/fixtures/if_none_match.jsonl http/http_parity.py
 recorded crates/semaffore/tests/fixtures/unauthorized.jsonl http/http_parity.py

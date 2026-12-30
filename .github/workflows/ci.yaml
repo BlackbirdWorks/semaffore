@@ -641,6 +641,11 @@ jobs:
         with:
           go-version-file: tools/golden/data_contract/go.mod
           cache-dependency-path: tools/golden/*/go.sum
+      - name: Test the helpers of the recorders that ask a running relay
+        working-directory: tools/golden/live
+        env:
+          GOWORK: "off"
+        run: go vet ./... && go test -race ./...
       - name: Record the vectors at the pinned semaphore commit and compare
         run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
 

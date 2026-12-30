@@ -203,11 +203,18 @@ base64 -d "$tools/bootstrap/literals.json.b64" >"$work/literals.json" || fail "l
   { fail "tools/golden/bootstrap did not run"; rm -f "$new/bootstrap_rows.jsonl"; }
 compare "$config/bootstrap_rows.jsonl.b64" "$new/bootstrap_rows.jsonl"
 
+# live_tool <tool> <args>: a recorder of tools/golden/live, which asks the built relay
+live_tool() {
+  local tool=$1
+  shift
+  (cd "$tools/live" && go run "./$tool" "$work/relay" "$@") ||
+    { fail "tools/golden/live/$tool did not run"; return 1; }
+}
+
 # rows that a running relay gives
 if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
-  python3 -I -B "$tools/set_file/set_file.py" "$work/relay" "$work/set_file" "$new/set_file_rows.jsonl" ||
-    { fail "tools/golden/set_file did not run"; rm -f "$new/set_file_rows.jsonl"; }
+  live_tool set_file "$work/set_file" "$new/set_file_rows.jsonl" || rm -f "$new/set_file_rows.jsonl"
   compare "$config/set_file_rows.jsonl.b64" "$new/set_file_rows.jsonl"
   python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
     { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
