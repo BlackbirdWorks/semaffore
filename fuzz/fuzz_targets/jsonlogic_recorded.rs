@@ -58,7 +58,7 @@ enum Around {
 }
 
 impl Around {
-    fn wrap(self, rule: Value) -> Value {
+    fn wrap(self, rule: &Value) -> Value {
         match self {
             Self::NotNot => json!({ "!!": [rule] }),
             Self::And => json!({ "and": [true, rule] }),
@@ -76,11 +76,10 @@ fuzz_target!(|data: &[u8]| {
     let Ok(row) = input.choose(&ROWS) else { return };
     let around: Vec<Around> = input
         .arbitrary_iter()
-        .map(|all| all.flatten().take(12).collect())
-        .unwrap_or_default();
+        .map_or_default(|all| all.flatten().take(12).collect());
     let rule = around
         .into_iter()
-        .fold(row.rule.clone(), |rule, around| around.wrap(rule));
+        .fold(row.rule.clone(), |rule, around| around.wrap(&rule));
     let Ok(query) = Query::parse(&rule.to_string()) else {
         panic!("a recorded rule does not parse: {rule}");
     };

@@ -7,6 +7,7 @@
 #[path = "../shared/marker.rs"]
 mod marker;
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,28 +28,28 @@ const MAX_BUILT: usize = 64;
 /// The longest id a lookup takes by default is above this.
 const MAX_ASKED_BYTES: usize = 256;
 
-fn mode(mode: Mode) -> &'static str {
+const fn mode(mode: Mode) -> &'static str {
     match mode {
         Mode::Snapshot => "snapshot",
         Mode::Lookup => "lookup",
     }
 }
 
-fn layout(layout: Layout) -> &'static str {
+const fn layout(layout: Layout) -> &'static str {
     match layout {
         Layout::Set => "set",
         Layout::Keys => "keys",
     }
 }
 
-fn missing(missing: MissingKey) -> &'static str {
+const fn missing(missing: MissingKey) -> &'static str {
     match missing {
         MissingKey::NotMember => "notMember",
         MissingKey::Unknown => "unknown",
     }
 }
 
-fn on_error(on_error: SegmentOnError) -> &'static str {
+const fn on_error(on_error: SegmentOnError) -> &'static str {
     match on_error {
         SegmentOnError::NotMember => "notMember",
         SegmentOnError::Unknown => "unknown",
@@ -136,7 +137,7 @@ fn builds_and_answers(definitions: &[SegmentDefinition]) {
             .filter_map(|def| def.connection.clone())
             .map(|connection| (connection, Arc::clone(&store)))
             .collect(),
-        prefixes: Default::default(),
+        prefixes: BTreeMap::default(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,

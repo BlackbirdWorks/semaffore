@@ -116,13 +116,16 @@ fn serves_nobody(rule: &Rule) -> bool {
         };
         return date(&rollout.end) <= date(&rollout.initial);
     }
-    match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
-        Some(shares) => {
-            let buckets = shares.values().sum::<f64>() * MULTIPLIER;
-            !(1.0..=f64::from(u32::MAX)).contains(&buckets)
-        }
-        None => rule.variation.is_none(),
-    }
+    rule.percentage
+        .as_ref()
+        .filter(|shares| !shares.is_empty())
+        .map_or_else(
+            || rule.variation.is_none(),
+            |shares| {
+                let buckets = shares.values().sum::<f64>() * MULTIPLIER;
+                !(1.0..=f64::from(u32::MAX)).contains(&buckets)
+            },
+        )
 }
 
 fn evaluates(flags: &Flags) {

@@ -27,7 +27,8 @@ fn events(input: &[u8]) -> Option<Vec<Placed>> {
                     | Event::SequenceStart { .. }
                     | Event::MappingStart { .. } => open += 1,
                     Event::DocumentEnd | Event::SequenceEnd | Event::MappingEnd => {
-                        open = open.checked_sub(1).expect("an end without a start");
+                        assert!(open > 0, "an end without a start");
+                        open -= 1;
                     }
                     Event::StreamStart => assert!(read.is_empty(), "a second stream"),
                     Event::StreamEnd | Event::Alias { .. } | Event::Scalar { .. } => {}

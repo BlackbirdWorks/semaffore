@@ -48,7 +48,7 @@ fn app() -> &'static MainService<Router> {
             Vec::new(),
             (Arc::default(), Arc::default()),
             "v".to_owned(),
-            Arc::new(RuleFailureLog::new(Default::default())),
+            Arc::new(RuleFailureLog::new(Arc::default())),
         )]));
         let state = AppState {
             registry,
@@ -60,7 +60,7 @@ fn app() -> &'static MainService<Router> {
     })
 }
 
-fn header_name(tag: u8) -> HeaderName {
+const fn header_name(tag: u8) -> HeaderName {
     match tag % 8 {
         0 => header::IF_NONE_MATCH,
         1 => header::IF_MODIFIED_SINCE,

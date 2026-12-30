@@ -4,7 +4,7 @@ use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
 /// The word written where a value goes.
-pub const MARKER: &str = "zqmarkerqz";
+pub(crate) const MARKER: &str = "zqmarkerqz";
 /// Lists whose items are secrets: nothing the relay prints may hold one, a refusal by the validation included.
 const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 
@@ -15,7 +15,7 @@ const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 /// that names it then names a word of the document, not what was put in. libFuzzer learns the marker from the
 /// comparisons of the checks, so its inputs do hold it.
 #[must_use]
-pub fn document(text: &str) -> Option<Value> {
+pub(crate) fn document(text: &str) -> Option<Value> {
     if text.contains('*') && text.contains('&') {
         return None;
     }
@@ -25,17 +25,17 @@ pub fn document(text: &str) -> Option<Value> {
 }
 
 /// A document with the marker in the place of one of its values.
-pub struct Marked {
+pub(crate) struct Marked {
     /// The YAML text.
-    pub text: String,
+    pub(crate) text: String,
     /// The marker stands where a secret goes.
-    pub secret: bool,
+    pub(crate) secret: bool,
 }
 
 impl Marked {
     /// `text` with one scalar value, chosen by the bytes of the text, replaced. `None` for a text without a
     /// [`document`] with a value in it.
-    pub fn of(text: &str) -> Option<Self> {
+    pub(crate) fn of(text: &str) -> Option<Self> {
         let mut document = document(text)?;
         let count = values(&mut document, false, &mut |_, _| {});
         let sum: usize = text.bytes().map(usize::from).sum();
@@ -62,7 +62,7 @@ impl Marked {
     ///
     /// # Panics
     /// When a value is shown.
-    pub fn check<T: std::fmt::Debug>(&self, case: &str, read: &Result<T, ConfigError>) {
+    pub(crate) fn check<T: std::fmt::Debug>(&self, case: &str, read: &Result<T, ConfigError>) {
         let hidden =
             self.secret || matches!(read, Err(ConfigError::Yaml(_) | ConfigError::Read(_)));
         if !hidden {

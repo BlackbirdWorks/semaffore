@@ -232,13 +232,21 @@ fn allowed(headers: &HeaderMap, public: Option<&'static str>) -> Option<&'static
     if lines == 0 { public } else { None }
 }
 
-/// The flag key of the single route, still escaped; `Some(None)` for the bulk route, `None` for no evaluation route.
-fn route(path: &str) -> Option<Option<&str>> {
+/// An evaluation route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Bulk,
+    /// The flag key, still escaped.
+    Single(&'a str),
+}
+
+/// The evaluation route of a path, `None` for no evaluation route.
+fn route(path: &str) -> Option<Route<'_>> {
     if path == EVALUATE_BULK {
-        return Some(None);
+        return Some(Route::Bulk);
     }
     let key = path.strip_prefix(EVALUATE_BULK)?.strip_prefix('/')?;
-    (!key.is_empty() && !key.contains('/')).then_some(Some(key))
+    (!key.is_empty() && !key.contains('/')).then_some(Route::Single(key))
 }
 
 fn text<'a>(answer: &'a Value, name: &str) -> &'a str {
@@ -300,17 +308,21 @@ fn check_no_key(path: &str, headers: &HeaderMap, body: &[u8]) {
 }
 
 fn check_not_modified(cleaned: &str, body: &[u8], allowed: Option<&str>) {
-    assert_eq!(route(cleaned), Some(None), "304 on another route than bulk");
+    assert_eq!(
+        route(cleaned),
+        Some(Route::Bulk),
+        "304 on another route than bulk"
+    );
     assert!(body.is_empty(), "304 with a body");
     assert!(allowed.is_some());
 }
 
 /// The answer to a request that reached an evaluation route with a right to it.
-fn check_evaluation(status: StatusCode, flag: Option<&str>, answer: &Value, used: &[UsageRecord]) {
-    match (status, flag) {
-        (StatusCode::OK, None) => check_bulk_items(answer),
-        (StatusCode::OK, Some(_)) => check_one_evaluated(answer, used),
-        (StatusCode::BAD_REQUEST, _) | (StatusCode::NOT_FOUND, Some(_)) => {
+fn check_evaluation(status: StatusCode, route: Route<'_>, answer: &Value, used: &[UsageRecord]) {
+    match (status, route) {
+        (StatusCode::OK, Route::Bulk) => check_bulk_items(answer),
+        (StatusCode::OK, Route::Single(_)) => check_one_evaluated(answer, used),
+        (StatusCode::BAD_REQUEST, _) | (StatusCode::NOT_FOUND, Route::Single(_)) => {
             check_failed(status, answer, used);
         }
         _ => panic!("the status {status} is not one of an evaluation"),
@@ -351,7 +363,7 @@ fn check(relay: &Relay, input: &Input) {
         return;
     }
     let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
-    let Some(flag) = route(&cleaned) else {
+    let Some(route) = route(&cleaned) else {
         assert_eq!(status, StatusCode::NOT_FOUND, "a path that is no route");
         assert!(used.is_empty(), "a path that is no route counts usage");
         return;
@@ -365,7 +377,7 @@ fn check(relay: &Relay, input: &Input) {
         used.iter().all(|record| record.flag_set == set),
         "the usage of another flag set"
     );
-    check_evaluation(status, flag, &answer, &used);
+    check_evaluation(status, route, &answer, &used);
 }
 
 fuzz_target!(|data: &[u8]| {

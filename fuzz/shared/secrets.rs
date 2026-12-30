@@ -12,7 +12,7 @@ use crate::marker::{MARKER, Marked, document};
 ///
 /// # Panics
 /// When the marker is told.
-pub fn check_markers(case: &str, text: &str) {
+pub(crate) fn check_markers(case: &str, text: &str) {
     if let Some(marked) = nested_key(text) {
         let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
         for lines in [&checked.faults, &checked.rules, &checked.lost] {
@@ -43,7 +43,7 @@ pub fn check_markers(case: &str, text: &str) {
 /// The marker stands in its place, in a wrong shape, as a map key, or as the user information of an address. `None`
 /// without such a setting.
 #[must_use]
-pub fn secret_setting(text: &str) -> Option<Marked> {
+pub(crate) fn secret_setting(text: &str) -> Option<Marked> {
     let mut document = document(text)?;
     let count = settings(&mut document, "", &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
@@ -63,7 +63,7 @@ pub fn secret_setting(text: &str) -> Option<Marked> {
 /// `text`, a bootstrap file, with the marker written as a key below one of its settings that takes no mapping of
 /// settings, at some depth. No line about the file may name it. `None` without such a setting.
 #[must_use]
-pub fn nested_key(text: &str) -> Option<Marked> {
+pub(crate) fn nested_key(text: &str) -> Option<Marked> {
     let mut document = document(text)?;
     let count = values(&mut document, BOOTSTRAP, &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
