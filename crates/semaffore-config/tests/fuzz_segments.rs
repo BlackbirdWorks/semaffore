@@ -1,6 +1,8 @@
 //! Property tests of the segments document reader (`FuzzSegmentsDocument` in semaphore): no panic, no hang, a document
 //! read twice reads the same. A crash found by a run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use std::time::Duration;
 
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
@@ -19,6 +21,7 @@ fn read(text: String) -> bool {
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
         first.is_ok()
     })
+    .unwrap()
 }
 
 fn seeds() -> Vec<String> {

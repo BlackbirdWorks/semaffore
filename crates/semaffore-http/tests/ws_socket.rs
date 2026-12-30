@@ -390,7 +390,9 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         };
-        semaffore_testhelpers::within_test_timeout("the close frame", told).await;
+        semaffore_testhelpers::within_test_timeout("the close frame", told)
+            .await
+            .unwrap();
         assert_eq!(client.closed_with.get(), Some(&1001));
         assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
         assert_eq!(rig.limiter.open(), 0, "its place is free for another");

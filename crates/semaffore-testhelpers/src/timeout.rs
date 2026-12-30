@@ -2,6 +2,7 @@
 //! its own, so a slow machine does not turn it red; the guard only ends a test that would never end. It is never what a
 //! test asserts. Read here, in the test harness only, never in the relay.
 
+use std::fmt;
 use std::str::FromStr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -57,22 +58,41 @@ pub fn test_timeout_from(var: impl FnOnce(&str) -> Option<String>) -> Duration {
 /// What `future` gives, awaited under [`test_timeout`]. The guard is a thread and no timer of tokio, so a paused clock
 /// does not run into it.
 ///
-/// # Panics
+/// # Errors
 ///
-/// When the guard is over first, naming `what` was awaited.
+/// [`NoAnswer::TimedOut`], naming `what` was awaited, when the guard is over first.
 ///
 /// ```
 /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-/// let got = runtime.block_on(semaffore_testhelpers::within_test_timeout("a number", async { 7 }));
+/// let got = runtime.block_on(semaffore_testhelpers::within_test_timeout("a number", async { 7 }))?;
 /// assert_eq!(got, 7);
-/// # Ok::<(), std::io::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[expect(clippy::panic, reason = "a helper of tests fails its test by a panic")]
-pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> F::Output {
+pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> Result<F::Output, NoAnswer> {
     guarded(future)
         .await
-        .unwrap_or_else(|| panic!("{what}: nothing within TEST_TIMEOUT"))
+        .ok_or_else(|| NoAnswer::TimedOut(format!("{what}: nothing within TEST_TIMEOUT")))
 }
+
+/// Why work run under a guard gave no answer.
+#[derive(Debug)]
+pub enum NoAnswer {
+    /// The guard was over first; the text says what was waited for.
+    TimedOut(String),
+    /// No thread could be started for the work.
+    NoThread(std::io::Error),
+}
+
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TimedOut(what) => f.write_str(what),
+            Self::NoThread(error) => write!(f, "no thread for the work: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NoAnswer {}
 
 /// What `future` gives, or `None` when [`test_timeout`] is over first.
 async fn guarded<F: Future>(future: F) -> Option<F::Output> {

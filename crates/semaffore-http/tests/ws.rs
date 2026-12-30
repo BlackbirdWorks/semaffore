@@ -463,7 +463,7 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         };
-        within_test_timeout("the close frame", sent).await;
+        within_test_timeout("the close frame", sent).await.unwrap();
         for write in ["the first", "the second"] {
             let pong = client.send(Message::Pong("p".into())).await;
             assert!(pong.is_ok(), "{write} write: {pong:?}");

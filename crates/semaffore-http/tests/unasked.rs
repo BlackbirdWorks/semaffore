@@ -151,7 +151,7 @@ mod rows {
             "the relay closes the connection",
             client.read_to_end(&mut rest),
         );
-        drop(read.await);
+        drop(read.await.unwrap());
     }
 
     /// The limits are `prefaceTimeout` and `firstSettingsTimeout` of the Go `http2` server.
@@ -177,7 +177,8 @@ mod rows {
             client.flush().await.expect("flush");
             client
         })
-        .await;
+        .await
+        .unwrap();
         drop(clock);
         closed(&mut client).await;
         let held = begun.elapsed();

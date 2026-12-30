@@ -2,6 +2,8 @@
 //! `FlagSetDocument::from_yaml`): no panic, no hang, and a file is read to what it says or refused. A crash found by a
 //! run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use rstest::rstest;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -49,7 +51,8 @@ fn read(text: String) {
             FlagSetDocument::from_yaml(&text).ok(),
             "unstable for {text:?}"
         );
-    });
+    })
+    .unwrap();
 }
 
 fn damaged() -> impl Strategy<Value = String> {

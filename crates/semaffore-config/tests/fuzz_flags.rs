@@ -2,6 +2,8 @@
 //! semaphore): arbitrary bytes and generated YAML with anchors, aliases and merges: no panic, no hang. A crash found by
 //! a run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use rstest::rstest;
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ fn read(text: String) -> bool {
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
         first.is_ok()
     })
+    .unwrap()
 }
 
 fn seeds() -> Vec<String> {

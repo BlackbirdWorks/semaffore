@@ -2,6 +2,8 @@
 //! (`FuzzCollectEvalData_Handle` is the Go fuzz target of the neighbouring body decoder, its entry is a seed here) and
 //! the configuration parameters of a query. A crash found by a run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,9 +22,14 @@ const STACK: usize = 2 * 1024 * 1024;
 /// Bodies that crashed or hung a run, by name.
 const REGRESSIONS: &[(&str, &[u8])] = &[];
 
+/// What `work` gives on a bounded thread; a hang fails the test.
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    gofuzz::bounded(LIMIT, STACK, work).unwrap()
+}
+
 /// Decode `body` on a bounded thread; the answer is a context or the one error class.
 fn decode(body: Vec<u8>) -> Result<Option<Map<String, Value>>, ()> {
-    gofuzz::bounded(LIMIT, STACK, move || decode_context(&body).map_err(|_| ()))
+    in_time(move || decode_context(&body).map_err(|_| ()))
 }
 
 fn json_value() -> impl Strategy<Value = Value> {
@@ -130,7 +137,7 @@ proptest! {
 
     #[test]
     fn a_query_is_a_target_or_nothing(raw in "\\PC{0,200}") {
-        let target = gofuzz::bounded(LIMIT, STACK, move || Target::from_query(&raw));
+        let target = gofuzz::bounded(LIMIT, STACK, move || Target::from_query(&raw)).unwrap();
         if let Some(target) = target {
             // asking the question never panics, whatever the version and the date
             let _ = target.behind("v1", None);

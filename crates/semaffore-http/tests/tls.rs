@@ -157,6 +157,7 @@ mod rows {
             }
             within_test_timeout("the listener ends", self.task)
                 .await
+                .unwrap()
                 .expect("task");
         }
     }
@@ -315,7 +316,8 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         })
-        .await;
+        .await
+        .unwrap();
     }
 
     /// What the client offers.
@@ -486,6 +488,7 @@ mod rows {
         let _ = stop.send(());
         within_test_timeout("the listener ends", task)
             .await
+            .unwrap()
             .expect("task")
             .expect("served");
     }
@@ -502,6 +505,7 @@ mod rows {
         let mut answer = Vec::new();
         within_test_timeout("closed", stream.read_to_end(&mut answer))
             .await
+            .unwrap()
             .expect("read");
         assert_eq!(
             String::from_utf8_lossy(&answer),
@@ -534,13 +538,15 @@ mod rows {
                 tokio::time::advance(Duration::from_secs(1)).await;
             }
         })
-        .await;
+        .await
+        .unwrap();
         let mut rest = Vec::new();
         let read = within_test_timeout(
             "the server closes the connection",
             stalled.read_to_end(&mut rest),
         )
-        .await;
+        .await
+        .unwrap();
         assert!(matches!(read, Ok(0)), "{read:?}");
         assert_eq!(running.failures.load(Ordering::Relaxed), 1);
         // the accept loop is still up
@@ -643,8 +649,9 @@ mod rows {
         // the client takes the place of the oldest; the listener is full again, so the other silent one goes too
         for silent in [&mut oldest, &mut newer] {
             let mut rest = Vec::new();
-            let read =
-                within_test_timeout("the server closes it", silent.read_to_end(&mut rest)).await;
+            let read = within_test_timeout("the server closes it", silent.read_to_end(&mut rest))
+                .await
+                .unwrap();
             assert!(matches!(read, Ok(0)), "{read:?}");
         }
         let answer = request.await.expect("task").expect("answer");
@@ -972,7 +979,9 @@ mod rows {
         let client = client(&authority.pem, running.address, false);
         let slow = url(running.address, "/slow");
         let request = tokio::spawn(async move { client.get(slow).send().await?.text().await });
-        within_test_timeout("the handler is entered", gate.entered.notified()).await;
+        within_test_timeout("the handler is entered", gate.entered.notified())
+            .await
+            .unwrap();
         let Running {
             stop,
             task,
@@ -997,11 +1006,13 @@ mod rows {
         gate.release.notify_one();
         let body = within_test_timeout("the request ends", request)
             .await
+            .unwrap()
             .expect("task")
             .expect("answer");
         assert_eq!(body, "slow");
         within_test_timeout("the listener ends", task)
             .await
+            .unwrap()
             .expect("task");
     }
 
@@ -1058,7 +1069,9 @@ mod rows {
             Client::SilentAfterHandshake => {
                 let mut client = connector.connect(name, tcp).await.expect("handshake");
                 stop.send(()).expect("stop");
-                let ended = within_test_timeout("the listener ends", task).await;
+                let ended = within_test_timeout("the listener ends", task)
+                    .await
+                    .unwrap();
                 ended.expect("task").expect("served");
                 let mut rest = Vec::new();
                 let _ = client.read_to_end(&mut rest).await;
@@ -1080,16 +1093,21 @@ mod rows {
                 let mut answer = Vec::new();
                 within_test_timeout("the connection ends", client.read_to_end(&mut answer))
                     .await
+                    .unwrap()
                     .expect("answer");
                 let answer = String::from_utf8_lossy(&answer);
                 assert!(answer.ends_with("pong"), "{answer}");
-                let ended = within_test_timeout("the listener ends", task).await;
+                let ended = within_test_timeout("the listener ends", task)
+                    .await
+                    .unwrap();
                 ended.expect("task").expect("served");
                 return;
             }
         };
         stop.send(()).expect("stop");
-        let ended = within_test_timeout("the listener ends", task).await;
+        let ended = within_test_timeout("the listener ends", task)
+            .await
+            .unwrap();
         ended.expect("task").expect("served");
         drop(held);
     }
@@ -1235,7 +1253,8 @@ mod rows {
                     .await;
             }
         })
-        .await;
+        .await
+        .unwrap();
         // virtual time: the limit of one write, with room for what the sockets still take meanwhile
         let cut = began.elapsed();
         let limit = semaffore_http::STREAM_WRITE_TIMEOUT;
@@ -1263,7 +1282,7 @@ mod rows {
             while taken < 1 << 16 {
                 // the held clock fires no limit of the relay: only the guard ends a stream that stops sending
                 let part = tokio::select! {
-                    part = within_test_timeout("the next part of the stream", stream.body.data()) => part.expect("open").expect("read"),
+                    part = within_test_timeout("the next part of the stream", stream.body.data()) => part.unwrap().expect("open").expect("read"),
                     ended = &mut stream.client => panic!("ended: {ended:?} after {:?}", began.elapsed()),
                 };
                 taken = taken.saturating_add(part.len());
@@ -1330,7 +1349,9 @@ mod rows {
             if read.contains(&b'!') {
                 break;
             }
-            let Ok(n @ 1..) = within_test_timeout("more or an end", tcp.read(&mut chunk)).await
+            let Ok(n @ 1..) = within_test_timeout("more or an end", tcp.read(&mut chunk))
+                .await
+                .unwrap()
             else {
                 break;
             };
@@ -1402,7 +1423,9 @@ mod rows {
             .await
             .expect("request");
         client.flush().await.expect("flush");
-        within_test_timeout("a write that waits", waiting.notified()).await;
+        within_test_timeout("a write that waits", waiting.notified())
+            .await
+            .unwrap();
         revoked.store(true, Ordering::SeqCst);
 
         let (arrived, read) = drain(client).await;
@@ -1628,7 +1651,8 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         })
-        .await;
+        .await
+        .unwrap();
 
         let order: Vec<_> = (0..CLIENTS)
             .map(|turn| &clients[turn.saturating_mul(STRIDE) % CLIENTS])

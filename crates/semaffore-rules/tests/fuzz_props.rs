@@ -2,6 +2,8 @@
 //! no stack overflow on any text, and the answers are stable. The seed is the Go corpus entry plus the queries of the
 //! Go table rows; a crash found by a run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use std::time::Duration;
 
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
@@ -32,7 +34,8 @@ fn exercise(text: String, context: Map<String, Value>) {
                 }
             }
         }
-    });
+    })
+    .unwrap();
 }
 
 fn json_value() -> impl Strategy<Value = Value> {

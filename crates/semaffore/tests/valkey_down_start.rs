@@ -132,6 +132,7 @@ async fn first_pass(yaml: &str) -> AppState {
         )),
     )
     .await
+    .unwrap()
     .unwrap();
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
@@ -145,7 +146,9 @@ async fn first_pass(yaml: &str) -> AppState {
         )
         .with_segments(parts.segment_setup),
     );
-    within_test_timeout("the first pass", loader.pass()).await;
+    within_test_timeout("the first pass", loader.pass())
+        .await
+        .unwrap();
     AppState {
         registry,
         status,
@@ -213,13 +216,16 @@ impl Served {
                 .send(),
         )
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(answer.status(), 200);
         answer
     }
 
     async fn refused(&self) -> u64 {
-        within_test_timeout("/info", refused(&self.http, &self.info)).await
+        within_test_timeout("/info", refused(&self.http, &self.info))
+            .await
+            .unwrap()
     }
 
     async fn stop(self) {

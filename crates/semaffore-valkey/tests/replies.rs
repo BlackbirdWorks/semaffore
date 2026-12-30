@@ -1105,7 +1105,9 @@ async fn an_unanswered_retentions_note_is_tried_once_and_takes_no_time_from_a_fl
     let flush = async || {
         for index in 0..3 {
             let export = sink.export(&records, index);
-            let got = semaffore_testhelpers::within_test_timeout("flush", export).await;
+            let got = semaffore_testhelpers::within_test_timeout("flush", export)
+                .await
+                .unwrap();
             assert_eq!(got, Ok(()), "chunk {index}");
         }
     };

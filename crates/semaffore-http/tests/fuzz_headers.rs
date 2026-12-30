@@ -84,6 +84,7 @@ mod rows {
                 }
             })
         })
+        .unwrap()
     }
 
     fn current_tag() -> String {
