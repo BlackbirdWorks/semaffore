@@ -55,6 +55,11 @@ pub fn check(text: &str) {
     ]);
     let context = EvalContext::new(&attributes, "user-1", false);
 
+    check_query(text, &context, &attributes);
+    check_jsonlogic(text, &context);
+}
+
+fn check_query(text: &str, context: &EvalContext<'_>, attributes: &Map<String, Value>) {
     let parsed = Query::parse(text);
     assert!(parsed == Query::parse(text), "parsed differently twice");
     if let Ok(query) = parsed {
@@ -66,12 +71,14 @@ pub fn check(text: &str) {
         // no lexer here: each term is 3 tokens or more, a pair of parentheses 2, an `and` or `or` 1
         assert!(tokens <= MAX_TOKENS, "{tokens} tokens or more");
         assert!(elements <= MAX_LIST_ELEMENTS, "{elements} elements");
-        let first = query.evaluate_counted(&context, &NoSegments);
-        assert_eq!(first, query.evaluate_counted(&context, &NoSegments));
-        let most = step_bound(&query, context_text(&attributes, "user-1"));
+        let first = query.evaluate_counted(context, &NoSegments);
+        assert_eq!(first, query.evaluate_counted(context, &NoSegments));
+        let most = step_bound(&query, context_text(attributes, "user-1"));
         assert!(first.1 <= most, "{} of {most} steps", first.1);
     }
+}
 
+fn check_jsonlogic(text: &str, context: &EvalContext<'_>) {
     if let Ok((logic, terms)) = JsonLogic::compile(text) {
         assert!(text.len() <= MAX_JSONLOGIC_BYTES, "{} bytes", text.len());
         assert!(terms.len() <= MAX_SEGMENT_TERMS);
@@ -89,7 +96,7 @@ pub fn check(text: &str) {
             "nested {depth:?} levels"
         );
         let run = || {
-            logic.evaluate_counted(&context, &mut |index| {
+            logic.evaluate_counted(context, &mut |index| {
                 assert!(index < terms.len(), "a term nobody named");
                 Ok(Match::No)
             })
