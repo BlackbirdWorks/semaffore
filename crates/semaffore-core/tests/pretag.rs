@@ -130,6 +130,31 @@ fn flag_set_pre_taggable(
     assert_eq!(got.is_some(), want);
 }
 
+#[rstest]
+#[case::plain_flag(FLAGS, true, &["plain-flag"], true)]
+#[case::static_segment(FLAGS, true, &["static-flag"], true)]
+#[case::dynamic_segment(FLAGS, true, &["dynamic-flag"], false)]
+#[case::static_and_dynamic_segment(FLAGS, true, &["mixed-flag"], false)]
+#[case::segment_that_the_flag_set_cannot_resolve(FLAGS, false, &["static-flag"], false)]
+#[case::list_without_the_flag_that_asks_a_store(FLAGS, true, &["plain-flag", "static-flag"], true)]
+#[case::list_with_a_time_flag(FLAGS, true, &["plain-flag", "scheduled-flag"], false)]
+#[case::every_flag_of_a_flag_set_that_has_no_segment(CLEAN, true, &[], true)]
+fn tag_inputs_known_without_a_lookup(
+    #[case] yaml: &str,
+    #[case] segments: bool,
+    #[case] keys: &[&str],
+    #[case] want: bool,
+) {
+    let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
+    let set = set(yaml, segments);
+    let got = set.tag_inputs_without_lookups(&wanted);
+    let want = want.then(|| (set.pre_tag(&wanted), String::new()));
+    assert_eq!(
+        got.map(|(generation, asked)| (Some(generation), asked)),
+        want
+    );
+}
+
 #[test]
 fn each_generation_of_a_flag_set_has_its_own_tag_inputs() {
     let none = BTreeSet::new();

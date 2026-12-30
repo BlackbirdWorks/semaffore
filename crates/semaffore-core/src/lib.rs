@@ -356,6 +356,8 @@ struct Table {
     generation: u64,
     /// The flags whose answer the date decides.
     never: HashSet<String>,
+    /// The flags with a segment term that the files do not answer: its members live in a store, or nothing defines it.
+    looked_up: HashSet<String>,
 }
 
 /// The checksum and size of a content.

@@ -394,10 +394,14 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     }
 
     /// What decides the answer beside the context and the list of flags: the generation of the flag set, and what each
-    /// segment term of the flags was answered, in the order of the flags. `None` when the date decides too
+    /// segment term of the flags was answered, in the order of the flags; no memberships when the segments files answer
+    /// every term ([`FlagSetState::tag_inputs_without_lookups`]). `None` when the date decides too
     /// ([`FlagSetState::pre_tag`]).
     #[must_use]
     pub fn tag_inputs(&self) -> Option<(u64, String)> {
+        if let Some(inputs) = self.set.tag_inputs_without_lookups(self.wanted) {
+            return Some(inputs);
+        }
         let generation = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
         let mut memberships = String::new();

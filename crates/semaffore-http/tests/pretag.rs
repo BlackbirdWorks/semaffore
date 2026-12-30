@@ -325,6 +325,7 @@ async fn the_answers_of_the_segment_store_are_part_of_the_key(
 #[case::another_tag("\"another\"", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
 #[case::no_tag("", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
 #[case::flag_set_that_is_not_pre_taggable("TAG", SCHEDULED, DEFAULT_BULK_TAG_MEMO, EVALUATED)]
+#[case::plain_flag_set("TAG", SECOND, DEFAULT_BULK_TAG_MEMO, HIT)]
 #[case::no_memo("TAG", FLAGS, 0, EVALUATED)]
 #[tokio::test]
 async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
