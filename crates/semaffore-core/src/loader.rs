@@ -216,7 +216,8 @@ pub struct PassReport {
     pub sets: usize,
     /// Flags served, over all flag sets.
     pub flags: usize,
-    /// Reads or listings that failed (an object that does not exist is not a failure).
+    /// Reads or listings that failed and delay the next pass. An object that does not exist, one that the store
+    /// refuses or the relay cannot use, and a refused listing of one entry of a flag set are not counted.
     pub failures: usize,
 }
 
@@ -1432,14 +1433,14 @@ impl Loader {
             && self.pass.listing_failures.len() >= self.cfg.set_sources.len()
     }
 
-    /// The failures that delay the next pass: one that only the request limit cut is not failed, so the next comes
-    /// after the interval, not a backoff.
+    /// The failures that delay the next pass. Not the refusal of one object or of one entry's listing (semaphore
+    /// `troubleOf`), and not what only the request limit cut: the next pass comes after the interval, not a backoff.
     const fn failed(&self, failures: usize, unlisted: bool) -> usize {
-        if unlisted {
-            failures
-        } else {
-            failures.saturating_sub(self.round.refused())
-        }
+        let limited = if unlisted { 0 } else { self.round.refused() };
+        failures
+            .saturating_sub(limited)
+            .saturating_sub(self.pass.refusal_failures)
+            .saturating_sub(self.pass.refused_listings)
     }
 }
 

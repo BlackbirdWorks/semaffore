@@ -1,7 +1,7 @@
 //! Conditional headers and 401 answers, byte for byte as the Go relay reads and writes them.
 //!
 //! `fixtures/if_none_match.jsonl` and `fixtures/unauthorized.jsonl` were recorded from a real Go relay by
-//! `tools/golden/http/http_parity.py`. The requests are written by hand on a socket, because a client library refuses
+//! `tools/golden/live/http`. The requests are written by hand on a socket, because a client library refuses
 //! some of the header bytes.
 
 use base64::Engine;

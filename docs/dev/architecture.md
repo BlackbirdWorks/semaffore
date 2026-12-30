@@ -562,6 +562,12 @@ lines to 1 s.
   relay has no such limit, and at 1 GiB of answers not yet taken it only reads no further ahead of the pass.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
+- The wait of a flag source backs off only for a place it cannot list and a read that the store failed, as semaphore's
+  `troubleOf` does. A refused, oversized or invalid object, and a refused listing of one entry of a flag set, concern
+  their flag set alone: the next pass comes after the interval.
+- Reconnect on a Valkey cluster, measured with both relays on 3 primaries and 3 replicas with one primary shut down:
+  the last `STORE_ERROR` came after 12.9 to 20.2 s from Semaffore without its own probes and 3.8 to 4.6 s from semaphore
+  1.17.0.
 - A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to 30 s and at most
   half of what is left of `startTimeout` (not under 1 s), each with jitter, as on semaphore. These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
