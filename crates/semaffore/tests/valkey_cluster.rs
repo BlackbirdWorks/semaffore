@@ -608,6 +608,11 @@ fn member_key(name: &str) -> String {
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
 /// cached, so each request reads the store. Every timeout of a lookup is a minute, the longest there is, and the answer
 /// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
+///
+/// The count is of the commands of a request. Semaffore, unlike semaphore, also reconnects on `CLUSTERDOWN`, and asks
+/// the slot of the lookup that started it with a command of the same name, which the nodes count the same. So one
+/// request for a slot of the second node goes first: the one reconnect then asks that node for as long as the cluster
+/// is down, and the requests that follow are counted on the seed node, where only they arrive.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     // the nodes call a stopped one failed after this; the default of 15 s is all wait
@@ -634,11 +639,19 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
             }
         }
     }
+    let other = name_in(SEED_SLOTS_END + 1..=10922, "other-", set_key);
+    writeln!(
+        segments,
+        "  - {{name: {other}, connection: v, mode: lookup, layout: set, lru: {{enabled: false}}}}"
+    )
+    .unwrap();
     let connection = format!(
         "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}",
         nodes.first().unwrap().address()
     );
-    let flags = flags_of(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut flagged = names.iter().map(String::as_str).collect::<Vec<_>>();
+    flagged.push(&other);
+    let flags = flags_of(&flagged);
     let more = "segments:\n  resolver: {callTimeout: 1m}\n";
     let relay = Relay::with_documents(&connection, "tenant", more, [flags, segments]).await;
     let mut up = Vec::new();
@@ -660,14 +673,17 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         .await;
         assert!(down, "cluster not down");
     }
-    let alive = nodes.get(..2).unwrap();
+    // the second node owns the slots between the seed's and the stopped one's
+    let body = relay.evaluate(&format!("/{other}")).await;
+    assert_eq!(body["value"].as_str(), Some("B"), "{other}");
+    let counted = nodes.get(..1).unwrap();
     for (name, up) in names.iter().zip(up) {
-        let before = lookups_sent(alive).await;
+        let before = lookups_sent(counted).await;
         let path = format!("/{name}");
         let body = tokio::time::timeout(Duration::from_secs(30), relay.evaluate(&path))
             .await
             .unwrap_or_else(|_| panic!("{name}: the answer waited for a timeout"));
-        let sent = lookups_sent(alive).await.saturating_sub(before);
+        let sent = lookups_sent(counted).await.saturating_sub(before);
         assert!(
             sent <= up,
             "{name}: {sent} commands, {up} before the outage"

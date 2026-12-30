@@ -20,7 +20,7 @@ use super::{
     SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via,
     backoff,
     errors::{classify, is_no_primary, reply_code},
-    recovery::{Lifeline, Probed, Told, no_primary},
+    recovery::{Lifeline, Probed, Told, no_primary, probes},
     reply_error,
     shards::primary_in,
     slots::slot_of,
@@ -728,7 +728,7 @@ impl ValkeyStore {
     }
 
     /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): [`Recovery`] decides, and one task
-    /// sends the commands of the call that started it until the store answers.
+    /// asks with [`probes`] until the store answers.
     fn revive_after(
         &self,
         commands: &[Command],
@@ -755,7 +755,7 @@ impl ValkeyStore {
             return;
         };
         let reconnect = Reconnect {
-            pipeline: Self::batch(&commands.iter().collect::<Vec<_>>(), false),
+            pipeline: Self::batch(&probes(commands).iter().collect::<Vec<_>>(), false),
             endpoint: Arc::clone(&self.endpoint),
             waiter: Arc::clone(&self.waiter),
             remake: self.remake.clone(),
