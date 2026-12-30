@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Command, Normalize, Segments, Store, Trace, normalize_id};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::MemoryStore;
@@ -48,80 +49,61 @@ const TRIM_LOWER: &str = "segments:\n  resolver:\n    default: {normalize: trimL
 const NONE: &str = "segments:\n  resolver:\n    default: {normalize: none}\n";
 const UNSET: &str = "";
 
+/// The ids the store was asked for, from the command `skip` on.
+fn asked(store: &MemoryStore, skip: usize) -> Vec<String> {
+    store
+        .commands()
+        .into_iter()
+        .skip(skip)
+        .flat_map(|command| match command {
+            Command::Members { ids, .. } => ids,
+            Command::Exists { .. } => Vec::new(),
+        })
+        .collect()
+}
+
+#[rstest]
+#[case::trimlower(TRIM_LOWER, "  Ada\u{a0}", &["ada"])]
+#[case::trimlower_final_sigma(TRIM_LOWER, "Σ", &["σ"])]
+#[case::trimlower_stored_form(TRIM_LOWER, "ada", &["ada"])]
+#[case::trimlower_only_white_space(TRIM_LOWER, " \u{85}\t", &[])]
+#[case::none(NONE, "  Ada ", &["  Ada "])]
+#[case::none_only_white_space(NONE, "  ", &["  "])]
+#[case::unset(UNSET, "Ada", &["Ada"])]
 #[tokio::test]
-async fn a_lookup_asks_the_store_for_the_id_of_the_bootstrap_setting() {
-    struct Case {
-        name: &'static str,
-        resolver: &'static str,
-        id: &'static str,
-        want: &'static [&'static str],
-    }
-    let case = |name, resolver, id, want| Case {
-        name,
-        resolver,
-        id,
-        want,
-    };
-    let cases = [
-        case("trimLower", TRIM_LOWER, "  Ada\u{a0}", &["ada"]),
-        case("trimLower, final sigma", TRIM_LOWER, "Σ", &["σ"]),
-        case("trimLower, stored form", TRIM_LOWER, "ada", &["ada"]),
-        case("trimLower, only white space", TRIM_LOWER, " \u{85}\t", &[]),
-        case("none", NONE, "  Ada ", &["  Ada "]),
-        case("none, only white space", NONE, "  ", &["  "]),
-        case("unset", UNSET, "Ada", &["Ada"]),
-    ];
-    for case in cases {
-        let store = Arc::new(MemoryStore::new());
-        let segments = segments(case.resolver, &store).await;
-        let got = state(&segments, "looked", case.id).await;
-        assert_eq!(got, SegmentState::NotMember, "{}", case.name);
-        let asked: Vec<String> = store
-            .commands()
-            .into_iter()
-            .flat_map(|command| match command {
-                Command::Members { ids, .. } => ids,
-                Command::Exists { .. } => Vec::new(),
-            })
-            .collect();
-        assert_eq!(asked, case.want, "{}", case.name);
-    }
+async fn a_lookup_asks_the_store_for_the_id_of_the_bootstrap_setting(
+    #[case] resolver: &str,
+    #[case] id: &str,
+    #[case] want: &[&str],
+) {
+    let store = Arc::new(MemoryStore::new());
+    let segments = segments(resolver, &store).await;
+    let got = state(&segments, "looked", id).await;
+    assert_eq!(got, SegmentState::NotMember);
+    assert_eq!(asked(&store, 0), want);
 }
 
 /// Go `normalized.Answer`: the normalised and the raw id against the one held set; an id with no key is not asked.
+#[rstest]
+#[case::the_writers_form(TRIM_LOWER, " ADA ", SegmentState::Member)]
+#[case::loaded_by_hand(TRIM_LOWER, "Bob", SegmentState::Member)]
+#[case::neither_form(TRIM_LOWER, "BOB", SegmentState::NotMember)]
+#[case::only_white_space_though_held(TRIM_LOWER, "  ", SegmentState::NotMember)]
+#[case::empty_though_held(TRIM_LOWER, "", SegmentState::NotMember)]
+#[case::none_takes_the_raw_id(NONE, "ADA", SegmentState::NotMember)]
+#[case::none_white_space_held(NONE, "  ", SegmentState::Member)]
+#[case::unset(UNSET, "ADA", SegmentState::NotMember)]
 #[tokio::test]
-async fn a_snapshot_is_asked_for_the_normalised_and_the_raw_id() {
-    struct Case {
-        name: &'static str,
-        resolver: &'static str,
-        id: &'static str,
-        want: SegmentState,
-    }
-    let case = |name, resolver, id, want| Case {
-        name,
-        resolver,
-        id,
-        want,
-    };
-    let (member, not) = (SegmentState::Member, SegmentState::NotMember);
-    let cases = [
-        case("the writer's form", TRIM_LOWER, " ADA ", member),
-        case("loaded by hand", TRIM_LOWER, "Bob", member),
-        case("neither form", TRIM_LOWER, "BOB", not),
-        case("only white space, though held", TRIM_LOWER, "  ", not),
-        case("empty, though held", TRIM_LOWER, "", not),
-        case("none takes the raw id", NONE, "ADA", not),
-        case("none, white space held", NONE, "  ", member),
-        case("unset", UNSET, "ADA", not),
-    ];
-    for case in cases {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set("semaphore:segment:{held}", &["ada", "Bob", "  ", ""]);
-        let segments = segments(case.resolver, &store).await;
-        assert_eq!(segments.refresh().await, 0, "{}", case.name);
-        let got = state(&segments, "held", case.id).await;
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+async fn a_snapshot_is_asked_for_the_normalised_and_the_raw_id(
+    #[case] resolver: &str,
+    #[case] id: &str,
+    #[case] want: SegmentState,
+) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{held}", &["ada", "Bob", "  ", ""]);
+    let segments = segments(resolver, &store).await;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(state(&segments, "held", id).await, want);
 }
 
 /// Two raw ids of one evaluation with one key: the second lookup waits on the flight that its own evaluation leads. Both
@@ -143,59 +125,43 @@ async fn two_raw_ids_of_one_evaluation_with_one_key_are_one_lookup() {
             "{id}"
         );
     }
-    let asked: Vec<String> = store
-        .commands()
-        .into_iter()
-        .flat_map(|command| match command {
-            Command::Members { ids, .. } => ids,
-            Command::Exists { .. } => Vec::new(),
-        })
-        .collect();
-    assert_eq!(asked, ["ada"]);
+    assert_eq!(asked(&store, 0), ["ada"]);
 }
+
+const AT_MOST_3: &str =
+    "segments:\n  resolver:\n    maxIdBytes: 3\n    default: {normalize: trimLower}\n";
 
 /// Go takes a static segment as written: `memberSets` (`internal/relay/flagruntime/segcatalog.go:188`) makes the set
 /// from `members`, and `Catalog` asks it for the id as it is (`modules/core/segment/segment.go:302`, `memory.go:97`).
 /// Only the live holders are wrapped with the setting (`internal/relay/segmentruntime/segview.go:261-262`).
+#[rstest]
+#[case::as_written("ada", SegmentState::Member)]
+#[case::not_trimmed_or_lowered(" Ada ", SegmentState::NotMember)]
+#[case::written_with_spaces(" Bob ", SegmentState::Member)]
+#[case::without_the_written_spaces("bob", SegmentState::NotMember)]
+#[case::over_the_longest_id("adas", SegmentState::Member)]
 #[tokio::test]
-async fn a_static_segment_takes_neither_the_setting_nor_the_longest_id() {
-    let resolver =
-        "segments:\n  resolver:\n    maxIdBytes: 3\n    default: {normalize: trimLower}\n";
+async fn a_static_segment_takes_neither_the_setting_nor_the_longest_id(
+    #[case] id: &str,
+    #[case] want: SegmentState,
+) {
     let store = Arc::new(MemoryStore::new());
-    let segments = segments(resolver, &store).await;
-    let (member, not) = (SegmentState::Member, SegmentState::NotMember);
-    let cases = [
-        ("ada", member),
-        (" Ada ", not),
-        (" Bob ", member),
-        ("bob", not),
-        ("adas", member),
-    ];
-    for (id, want) in cases {
-        assert_eq!(state(&segments, "listed", id).await, want, "{id:?}");
-    }
+    let segments = segments(AT_MOST_3, &store).await;
+    assert_eq!(state(&segments, "listed", id).await, want);
     assert!(store.commands().is_empty(), "no store is asked");
 }
 
 /// Go `KeyWithin`: the length that counts is that of the normalised id.
+#[rstest]
+#[case::trimmed_to_the_limit("  ADA  ", SegmentState::Member)]
+#[case::over_the_limit("adas", SegmentState::NotMember)]
 #[tokio::test]
-async fn the_longest_id_is_counted_after_normalising() {
-    let resolver =
-        "segments:\n  resolver:\n    maxIdBytes: 3\n    default: {normalize: trimLower}\n";
+async fn the_longest_id_is_counted_after_normalising(#[case] id: &str, #[case] want: SegmentState) {
     let store = Arc::new(MemoryStore::new());
     store.put_set("semaphore:segment:{held}", &["ada", "  ADA  ", "adas"]);
-    let segments = segments(resolver, &store).await;
+    let segments = segments(AT_MOST_3, &store).await;
     assert_eq!(segments.refresh().await, 0);
-    assert_eq!(
-        state(&segments, "held", "  ADA  ").await,
-        SegmentState::Member,
-        "trimmed to the limit"
-    );
-    assert_eq!(
-        state(&segments, "held", "adas").await,
-        SegmentState::NotMember,
-        "over the limit"
-    );
+    assert_eq!(state(&segments, "held", id).await, want);
 }
 
 /// The lines of a file of `tools/golden/segment_ids` after the first, which names the semaphore version.
@@ -244,15 +210,7 @@ async fn the_store_is_asked_for_the_key_semaphore_gives() {
         let (segments, store) = relays.get(&setting).unwrap();
         let before = store.commands().len();
         state(segments, "looked", &row.id).await;
-        let asked: Vec<String> = store
-            .commands()
-            .into_iter()
-            .skip(before)
-            .flat_map(|command| match command {
-                Command::Members { ids, .. } => ids,
-                Command::Exists { .. } => Vec::new(),
-            })
-            .collect();
+        let asked = asked(store, before);
         assert_eq!(
             row.key.is_none(),
             row.refused.is_some(),

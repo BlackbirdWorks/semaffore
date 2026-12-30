@@ -31,21 +31,19 @@ const KEY: &str = "cm91dGUtbW9kZXMta2V5";
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const NOT_APPLIED: &str = "server.collector is not applied";
 
-const IN_PROCESS: [(Method, &str); 3] = [
-    (Method::POST, "/v1/data/collector"),
-    (Method::GET, "/v1/flag/change"),
-    (Method::POST, "/v1/flag/configuration"),
-];
-const SSE: (Method, &str) = (Method::GET, "/stream/v1/sse/flag/change");
-const WEBSOCKET: (Method, &str) = (Method::GET, "/stream/v1/ws/flag/change");
-const ALWAYS: [(Method, &str); 6] = [
-    (Method::POST, "/ofrep/v1/evaluate/flags"),
-    (Method::POST, "/ofrep/v1/evaluate/flags/f"),
-    (Method::GET, "/health"),
-    (Method::GET, "/livez"),
-    (Method::GET, "/readyz"),
-    (Method::GET, "/startupz"),
-];
+type Route = (Method, &'static str);
+
+const COLLECTOR: Route = (Method::POST, "/v1/data/collector");
+const CHANGE: Route = (Method::GET, "/v1/flag/change");
+const CONFIGURATION: Route = (Method::POST, "/v1/flag/configuration");
+const SSE: Route = (Method::GET, "/stream/v1/sse/flag/change");
+const WEBSOCKET: Route = (Method::GET, "/stream/v1/ws/flag/change");
+const BULK: Route = (Method::POST, "/ofrep/v1/evaluate/flags");
+const ONE_FLAG: Route = (Method::POST, "/ofrep/v1/evaluate/flags/f");
+const HEALTH: Route = (Method::GET, "/health");
+const LIVEZ: Route = (Method::GET, "/livez");
+const READYZ: Route = (Method::GET, "/readyz");
+const STARTUPZ: Route = (Method::GET, "/startupz");
 
 struct Relay {
     main: MainService<Router>,
@@ -141,204 +139,131 @@ struct Modes {
     websocket: bool,
 }
 
-#[tokio::test]
-async fn each_switch_turns_on_exactly_its_routes() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: Modes,
-    }
-    let cases = [
-        Case {
-            name: "by default OFREP, the health and the probes alone",
-            input: "",
-            want: Modes {
-                in_process: false,
-                sse: false,
-                websocket: false,
-            },
-        },
-        Case {
-            name: "in-process evaluation",
-            input: "server: {inProcessEvaluation: true}\n",
-            want: Modes {
-                in_process: true,
-                sse: false,
-                websocket: false,
-            },
-        },
-        Case {
-            name: "both streams written off",
-            input: "server: {streams: {sse: {enabled: false}, websocket: {enabled: false}}}\n",
-            want: Modes {
-                in_process: false,
-                sse: false,
-                websocket: false,
-            },
-        },
-        Case {
-            name: "the SSE stream",
-            input: "server: {streams: {sse: {enabled: true}}}\n",
-            want: Modes {
-                in_process: false,
-                sse: true,
-                websocket: false,
-            },
-        },
-        Case {
-            name: "the WebSocket stream",
-            input: "server: {streams: {websocket: {enabled: true}}}\n",
-            want: Modes {
-                in_process: false,
-                sse: false,
-                websocket: true,
-            },
-        },
-        Case {
-            name: "everything",
-            input: "server: {inProcessEvaluation: true, streams: {sse: {enabled: true}, websocket: {enabled: true}}}\n",
-            want: Modes {
-                in_process: true,
-                sse: true,
-                websocket: true,
-            },
-        },
-    ];
-    for Case { name, input, want } in cases {
-        let Modes {
-            in_process,
-            sse,
-            websocket,
-        } = want;
-        let relay = relay(input).await;
-        let routes = IN_PROCESS
-            .into_iter()
-            .map(|route| (route, in_process))
-            .chain([(SSE, sse), (WEBSOCKET, websocket)])
-            .chain(ALWAYS.into_iter().map(|route| (route, true)));
-        for (route, on) in routes {
-            for key in [false, true] {
-                let got = relay.ask(route.clone(), key).await;
-                let case = format!("{name} {route:?} key={key}");
-                if on {
-                    assert_ne!(got.status, StatusCode::NOT_FOUND, "{case}");
-                } else {
-                    let unknown = relay.ask((route.0.clone(), "/nowhere"), key).await;
-                    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{case}");
-                    assert_eq!(unknown.body_polls, 0, "{case}");
-                    assert_eq!(got, unknown, "{case}");
-                }
-            }
-        }
-        assert_eq!(
-            relay.modes().await,
-            serde_json::json!({
-                "inProcessEvaluation": in_process,
-                "streams": {"sse": {"enabled": sse}, "websocket": {"enabled": websocket}},
-            }),
-            "{name}"
-        );
+const IN_PROCESS_ON: &str = "server: {inProcessEvaluation: true}\n";
+const STREAMS_OFF: &str =
+    "server: {streams: {sse: {enabled: false}, websocket: {enabled: false}}}\n";
+const SSE_ON: &str = "server: {streams: {sse: {enabled: true}}}\n";
+const WEBSOCKET_ON: &str = "server: {streams: {websocket: {enabled: true}}}\n";
+const EVERYTHING: &str = "server: {inProcessEvaluation: true, streams: {sse: {enabled: true}, websocket: {enabled: true}}}\n";
+
+const fn modes(in_process: bool, sse: bool, websocket: bool) -> Modes {
+    Modes {
+        in_process,
+        sse,
+        websocket,
     }
 }
 
+#[rstest]
+#[case::by_default_ofrep_the_health_and_the_probes_alone("", modes(false, false, false))]
+#[case::in_process_evaluation(IN_PROCESS_ON, modes(true, false, false))]
+#[case::both_streams_written_off(STREAMS_OFF, modes(false, false, false))]
+#[case::the_sse_stream(SSE_ON, modes(false, true, false))]
+#[case::the_websocket_stream(WEBSOCKET_ON, modes(false, false, true))]
+#[case::everything(EVERYTHING, modes(true, true, true))]
 #[tokio::test]
-async fn collector_settings_that_are_not_applied_are_told_once() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: usize,
+async fn each_switch_turns_on_exactly_its_routes(
+    #[case] input: &str,
+    #[case] want: Modes,
+    #[values(
+        COLLECTOR,
+        CHANGE,
+        CONFIGURATION,
+        SSE,
+        WEBSOCKET,
+        BULK,
+        ONE_FLAG,
+        HEALTH,
+        LIVEZ,
+        READYZ,
+        STARTUPZ
+    )]
+    route: Route,
+    #[values(false, true)] key: bool,
+) {
+    let Modes {
+        in_process,
+        sse,
+        websocket,
+    } = want;
+    let on = match route {
+        COLLECTOR | CHANGE | CONFIGURATION => in_process,
+        SSE => sse,
+        WEBSOCKET => websocket,
+        _ => true,
+    };
+    let relay = relay(input).await;
+
+    let got = relay.ask(route.clone(), key).await;
+
+    if on {
+        assert_ne!(got.status, StatusCode::NOT_FOUND);
+    } else {
+        let unknown = relay.ask((route.0, "/nowhere"), key).await;
+        assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+        assert_eq!(unknown.body_polls, 0);
+        assert_eq!(got, unknown);
     }
-    let cases = [
-        Case {
-            name: "a setting with in-process evaluation absent",
-            input: "server: {collector: {maxEvents: 5}}\n",
-            want: 1,
-        },
-        Case {
-            name: "a setting with in-process evaluation off",
-            input: "server: {collector: {maxBodySize: 1MiB}, inProcessEvaluation: false}\n",
-            want: 1,
-        },
-        Case {
-            name: "a setting that is applied",
-            input: "server: {collector: {maxEvents: 5}, inProcessEvaluation: true}\n",
-            want: 0,
-        },
-        Case {
-            name: "an empty block",
-            input: "server: {collector: {}}\n",
-            want: 0,
-        },
-        Case {
-            name: "no block",
-            input: "",
-            want: 0,
-        },
-    ];
-    for Case { name, input, want } in cases {
-        let log = capture_logs();
-        relay(input).await;
-        warn_ignored(input);
-        let text = log.text();
-        assert_eq!(text.matches(NOT_APPLIED).count(), want, "{name}: {text}");
-        assert!(
-            !text.contains("not supported by this relay"),
-            "{name}: {text}"
-        );
-    }
+    assert_eq!(
+        relay.modes().await,
+        serde_json::json!({
+            "inProcessEvaluation": in_process,
+            "streams": {"sse": {"enabled": sse}, "websocket": {"enabled": websocket}},
+        })
+    );
 }
 
+const STREAMS_LINE: &str = "server.streams is not applied";
+
+/// Collector settings with in-process evaluation off, and stream settings with no stream on.
+#[rstest]
+#[case::a_collector_setting_with_in_process_evaluation_absent(
+    "server: {collector: {maxEvents: 5}}\n",
+    NOT_APPLIED,
+    1
+)]
+#[case::a_collector_setting_with_in_process_evaluation_off(
+    "server: {collector: {maxBodySize: 1MiB}, inProcessEvaluation: false}\n",
+    NOT_APPLIED,
+    1
+)]
+#[case::a_collector_setting_that_is_applied(
+    "server: {collector: {maxEvents: 5}, inProcessEvaluation: true}\n",
+    NOT_APPLIED,
+    0
+)]
+#[case::an_empty_collector_block("server: {collector: {}}\n", NOT_APPLIED, 0)]
+#[case::no_collector_block("", NOT_APPLIED, 0)]
+#[case::a_stream_cap_alone("server: {streams: {maxConnections: 5}}\n", STREAMS_LINE, 1)]
+#[case::origins_with_the_stream_off(
+    "server: {streams: {sse: {enabled: false}, allowedOrigins: []}}\n",
+    STREAMS_LINE,
+    1
+)]
+#[case::websocket_on(
+    "server: {streams: {reconnectMin: 2s, websocket: {enabled: true}}}\n",
+    STREAMS_LINE,
+    0
+)]
+#[case::sse_on(
+    "server: {streams: {sse: {enabled: true}, maxConnectionsPerKey: 5}}\n",
+    STREAMS_LINE,
+    0
+)]
+#[case::the_stream_switches_alone(STREAMS_OFF, STREAMS_LINE, 0)]
+#[case::no_streams_block("", STREAMS_LINE, 0)]
 #[tokio::test]
-async fn stream_settings_with_no_stream_on_are_told_once() {
-    const LINE: &str = "server.streams is not applied";
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: usize,
-    }
-    let cases = [
-        Case {
-            name: "a cap alone",
-            input: "server: {streams: {maxConnections: 5}}\n",
-            want: 1,
-        },
-        Case {
-            name: "origins with the stream off",
-            input: "server: {streams: {sse: {enabled: false}, allowedOrigins: []}}\n",
-            want: 1,
-        },
-        Case {
-            name: "WebSocket on",
-            input: "server: {streams: {reconnectMin: 2s, websocket: {enabled: true}}}\n",
-            want: 0,
-        },
-        Case {
-            name: "SSE on",
-            input: "server: {streams: {sse: {enabled: true}, maxConnectionsPerKey: 5}}\n",
-            want: 0,
-        },
-        Case {
-            name: "the switches alone",
-            input: "server: {streams: {sse: {enabled: false}, websocket: {enabled: false}}}\n",
-            want: 0,
-        },
-        Case {
-            name: "no block",
-            input: "",
-            want: 0,
-        },
-    ];
-    for Case { name, input, want } in cases {
-        let log = capture_logs();
-        relay(input).await;
-        warn_ignored(input);
-        let text = log.text();
-        assert_eq!(text.matches(LINE).count(), want, "{name}: {text}");
-        assert!(
-            !text.contains("not supported by this relay"),
-            "{name}: {text}"
-        );
-    }
+async fn a_setting_that_is_not_applied_is_told_once(
+    #[case] input: &str,
+    #[case] line: &str,
+    #[case] want: usize,
+) {
+    let log = capture_logs();
+    relay(input).await;
+    warn_ignored(input);
+    let text = log.text();
+    assert_eq!(text.matches(line).count(), want, "{text}");
+    assert!(!text.contains("not supported by this relay"), "{text}");
 }
 
 const OPS: &str = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n    - {name: ops, address: \":1032\", role: ops}\n  ops: {swagger: ";
