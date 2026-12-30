@@ -118,6 +118,9 @@ segments:
 ```
 
 - Each lookup segment has its own breaker, with or without an override: one failing segment does not open the others'.
+- When Valkey does not answer, the relay reconnects in the background and lets the open breakers probe as soon as it
+  does. On a Valkey cluster this starts with the first failed lookup and goes on until the failover is over, so a segment
+  answers again without waiting for the rest of `cooldown`.
 - `enabled: true` turns the breaker on for a segment when the settings above turn it off.
 - `failures` must be 1 or more and `cooldown` above zero: leave a key out to take the value above.
 - An unknown key in the block, a bad value, or the block on a static or `snapshot` segment refuses the segments file.

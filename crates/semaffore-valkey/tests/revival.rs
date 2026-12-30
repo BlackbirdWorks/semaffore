@@ -10,7 +10,7 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Connection;
 use semaffore_core::{Command, Store};
-use semaffore_testhelpers::{free_port, test_timeout, wait_until};
+use semaffore_testhelpers::{capture_logs, free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -92,6 +92,13 @@ async fn serve(mut socket: TcpStream, node: Arc<Node>) {
     }
 }
 
+/// Serves every connection that comes.
+async fn listen(listener: TcpListener, node: Arc<Node>) {
+    while let Ok((socket, _)) = listener.accept().await {
+        tokio::spawn(serve(socket, Arc::clone(&node)));
+    }
+}
+
 /// The words of the first command of `text` and its length, `None` while it is not whole.
 fn parse(text: &str) -> Option<(Vec<String>, usize)> {
     let mut lines = text
@@ -110,9 +117,9 @@ fn parse(text: &str) -> Option<(Vec<String>, usize)> {
     Some((words, used))
 }
 
-async fn cluster_store(port: u16) -> Arc<ValkeyStore> {
+async fn cluster_store(port: u16, connect: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 1m, timeouts: {{connect: {connect}, io: 1m}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -147,13 +154,8 @@ async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'sta
         failed_over: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
     });
-    let served = Arc::clone(&node);
-    let fake = tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(serve(socket, Arc::clone(&served)));
-        }
-    });
-    let store = cluster_store(node.live).await;
+    let fake = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let store = cluster_store(node.live, "1m").await;
     let key = (0..1000)
         .map(|n| format!("set-{n}"))
         .find(|key| slot_of(key) > LAST_LIVE_SLOT)
@@ -174,4 +176,49 @@ async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'sta
     let counted = wait_until(EVERY, async || store.reconnects() > 0).await;
     fake.abort();
     assert_eq!((refused, early, counted), (true, 0, true));
+}
+
+/// One lookup of a node that takes no connection is enough to start the reconnect: a breaker may open on that one
+/// failure and send nothing after it, and the answers of the other nodes start the count of failures again. It goes on
+/// past the connect timeout for the same reason: nothing else would start another one.
+#[rstest]
+#[case::back_within_the_connect_timeout("1m", None)]
+#[case::back_after_the_connect_timeout("500ms", Some("could not be opened again"))]
+#[tokio::test]
+async fn one_unanswered_lookup_of_a_node_is_followed_until_the_node_answers(
+    #[case] connect: &str,
+    #[case] back_after: Option<&str>,
+) {
+    let log = capture_logs();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(Node {
+        live: listener.local_addr().unwrap().port(),
+        dead: free_port(),
+        refusal: "MOVED",
+        failed_over: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+    });
+    let live = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let store = cluster_store(node.live, connect).await;
+    let key = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|key| slot_of(key) > LAST_LIVE_SLOT)
+        .unwrap();
+    let lookup = [Command::Members {
+        key,
+        ids: vec!["alice".to_owned()],
+    }];
+    let answer = store.round_trip(&lookup).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    if let Some(line) = back_after {
+        assert!(wait_until(EVERY, async || log.lines_with(line) > 0).await);
+    }
+    // the node is back, with no further lookup to tell of it
+    let back = TcpListener::bind(("127.0.0.1", node.dead)).await.unwrap();
+    node.failed_over.store(true, Ordering::SeqCst);
+    let returned = tokio::spawn(listen(back, Arc::clone(&node)));
+    let counted = wait_until(EVERY, async || store.reconnects() > 0).await;
+    live.abort();
+    returned.abort();
+    assert!(counted, "no reconnect after one unanswered lookup");
 }

@@ -727,9 +727,12 @@ impl ValkeyStore {
     }
 
     /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
-    /// did not answer, one task sends the commands of the last one until the store answers or the connect timeout
+    /// did not answer (one on a cluster), one task sends the commands of the last one until the store answers or the connect timeout
     /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
     /// of it when the open breakers let no lookup through.
+    ///
+    /// On a cluster the first one asks: the answers of the other nodes start a count again, and a breaker may open on
+    /// that one failure and send nothing more.
     ///
     /// A lookup told that its slot has no primary (`MOVED` to a node the client does not reach, `CLUSTERDOWN`) asks
     /// for that at once: one such answer can be the probe of a breaker that the last reconnect let through too early
@@ -760,6 +763,10 @@ impl ValkeyStore {
         self.revive.keep(tokio::spawn(reconnect.run()));
     }
 
+    fn on_cluster(&self) -> bool {
+        matches!(**self.endpoint.client.load(), Client::Cluster(_))
+    }
+
     /// Does what the call was answered ask for a reconnect?
     fn revival_due(
         &self,
@@ -788,10 +795,13 @@ impl ValkeyStore {
             }
             0
         };
+        let needed = if self.on_cluster() {
+            1
+        } else {
+            REVIVE_AFTER_FAILURES
+        };
         // while one runs, one failure is enough: its probe went another way than this call's
-        if streak >= REVIVE_AFTER_FAILURES
-            || streak > 0 && self.revival.running.load(Ordering::Acquire)
-        {
+        if streak >= needed || streak > 0 && self.revival.running.load(Ordering::Acquire) {
             self.revival.owed.store(true, Ordering::Release);
         }
         self.revival.owed.load(Ordering::Acquire)
@@ -1489,7 +1499,9 @@ struct Reconnect {
 }
 
 impl Reconnect {
-    /// One round, and one more for as long as a lookup is told in between that its slot has no primary.
+    /// One round, and one more for as long as a lookup is told in between that its slot has no primary. On a cluster a
+    /// round that the connect timeout ended is followed by the next: a failover may take longer, and the breakers it
+    /// opened send nothing that would start another reconnect.
     async fn run(self) {
         tracing::info!(connection = %self.name, "segment store: opening the lost connection again");
         loop {
@@ -1507,7 +1519,12 @@ impl Reconnect {
                 tracing::info!(connection = %self.name, "segment store: the connection could not be opened again");
             }
             self.waiter.wait(REVIVE_GAP).await;
-            if !answered || !self.claim.0.owed.load(Ordering::Acquire) {
+            let again = if answered {
+                self.claim.0.owed.load(Ordering::Acquire)
+            } else {
+                matches!(**self.endpoint.client.load(), Client::Cluster(_))
+            };
+            if !again {
                 return;
             }
         }
