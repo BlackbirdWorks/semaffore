@@ -10,6 +10,7 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use semaffore::wire::WireError;
@@ -35,72 +36,34 @@ fn bootstrap(api: &str, ops: &str) -> Bootstrap {
     .expect("bootstrap")
 }
 
+#[rstest]
+#[case::cleartext("protocols: [http1]", "", (false, false), false)]
+#[case::h2_alone_generated_certificate("protocols: [http1, h2]", "", (true, false), true)]
+#[case::empty_tls_block("tls: {}", "", (true, false), false)]
+#[case::ops_with_tls_api_without("", "tls: {selfSigned: {hosts: [localhost]}}", (false, true), false)]
 #[tokio::test]
-async fn only_a_listener_with_tls_or_h2_gets_a_certificate() {
-    struct Case {
-        name: &'static str,
-        api: &'static str,
-        ops: &'static str,
-        want: (bool, bool),
-        http2: bool,
-    }
-    let cases = [
-        Case {
-            name: "cleartext",
-            api: "protocols: [http1]",
-            ops: "",
-            want: (false, false),
-            http2: false,
-        },
-        Case {
-            name: "h2 alone: generated certificate",
-            api: "protocols: [http1, h2]",
-            ops: "",
-            want: (true, false),
-            http2: true,
-        },
-        Case {
-            name: "empty tls block",
-            api: "tls: {}",
-            ops: "",
-            want: (true, false),
-            http2: false,
-        },
-        Case {
-            name: "ops with tls, api without",
-            api: "",
-            ops: "tls: {selfSigned: {hosts: [localhost]}}",
-            want: (false, true),
-            http2: false,
-        },
-    ];
-    for case in cases {
-        let parts = from_bootstrap(&bootstrap(case.api, case.ops), &|_| None)
-            .await
-            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
-        assert_eq!(
-            (parts.main_tls.is_some(), parts.ops_tls.is_some()),
-            case.want,
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            parts
-                .main_tls
-                .as_ref()
-                .is_some_and(semaffore_http::Identity::http2),
-            case.http2,
-            "{}",
-            case.name
-        );
-        let listeners = parts.settings.certificates.snapshot();
-        assert_eq!(
-            listeners.len(),
-            usize::from(case.want.0) + usize::from(case.want.1),
-            "{}",
-            case.name
-        );
-    }
+async fn only_a_listener_with_tls_or_h2_gets_a_certificate(
+    #[case] api: &str,
+    #[case] ops: &str,
+    #[case] want: (bool, bool),
+    #[case] http2: bool,
+) {
+    let parts = from_bootstrap(&bootstrap(api, ops), &|_| None)
+        .await
+        .unwrap();
+    assert_eq!((parts.main_tls.is_some(), parts.ops_tls.is_some()), want);
+    assert_eq!(
+        parts
+            .main_tls
+            .as_ref()
+            .is_some_and(semaffore_http::Identity::http2),
+        http2
+    );
+    let listeners = parts.settings.certificates.snapshot();
+    assert_eq!(
+        listeners.len(),
+        usize::from(want.0).saturating_add(usize::from(want.1))
+    );
 }
 
 #[tokio::test]
@@ -120,27 +83,22 @@ async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
         ),
         "{error:?}"
     );
-    let unset = bootstrap(
-        "tls: {cert: {fromEnv: SEMAFFORE_TEST_UNSET_CERT}, key: {fromEnvB64: SEMAFFORE_TEST_UNSET_KEY}}",
-        "",
-    );
-    let text = from_bootstrap(&unset, &|_| None)
-        .await
-        .err()
-        .map(|e| e.to_string());
-    assert_eq!(
-        text.as_deref(),
-        Some(
-            "server.listeners[0].tls: cert: environment variable SEMAFFORE_TEST_UNSET_CERT is not set"
-        )
-    );
-    // a secret written where the name belongs: the name is told, cut
-    let name = "A".repeat(64);
-    let long = bootstrap(
-        &format!("tls: {{cert: {{fromEnv: {name}zqmarkerqz}}, key: {{fromEnv: B}}}}"),
-        "",
-    );
-    let text = from_bootstrap(&long, &|_| None)
+}
+
+/// An unset variable of the pair is named in the refusal.
+#[rstest]
+#[case::an_unset_variable(
+    "tls: {cert: {fromEnv: SEMAFFORE_TEST_UNSET_CERT}, key: {fromEnvB64: SEMAFFORE_TEST_UNSET_KEY}}".to_owned(),
+    "SEMAFFORE_TEST_UNSET_CERT".to_owned()
+)]
+// a secret written where the name of a variable belongs: the name is told, cut
+#[case::a_long_name_is_cut(
+    format!("tls: {{cert: {{fromEnv: {}zqmarkerqz}}, key: {{fromEnv: B}}}}", "A".repeat(64)),
+    "A".repeat(64)
+)]
+#[tokio::test]
+async fn an_unset_variable_of_the_pair_is_named(#[case] tls: String, #[case] name: String) {
+    let text = from_bootstrap(&bootstrap(&tls, ""), &|_| None)
         .await
         .err()
         .map(|e| e.to_string());
@@ -223,78 +181,70 @@ async fn presented(tls: &str, env: HashMap<&'static str, String>, ca: &str) -> V
     certificate
 }
 
+fn as_written(text: &str) -> String {
+    text.to_owned()
+}
+
+fn standard(text: &str) -> String {
+    STANDARD.encode(text)
+}
+
+fn url_safe(text: &str) -> String {
+    URL_SAFE_NO_PAD.encode(text)
+}
+
+const PLAIN: &str = "tls: {cert: {fromEnv: C}, key: {fromEnv: K}}";
+const ENCODED: &str = "tls: {cert: {fromEnvB64: C}, key: {fromEnvB64: K}}";
+
+// the forms semaphore's `decodeBase64` takes
+#[rstest]
+#[case::from_env(PLAIN, as_written)]
+#[case::from_env_b64(ENCODED, standard)]
+#[case::from_env_b64_in_lines(ENCODED, wrapped)]
+#[case::from_env_b64_url_alphabet_without_padding(ENCODED, url_safe)]
 #[tokio::test]
-async fn a_pair_from_the_environment_is_served() {
+async fn a_pair_from_the_environment_is_served(
+    #[case] tls: &str,
+    #[case] written: fn(&str) -> String,
+) {
     let (cert, key) = pair();
     let want = CertificateDer::from_pem_slice(cert.as_bytes())
         .expect("pem")
         .as_ref()
         .to_vec();
-    let plain = "tls: {cert: {fromEnv: C}, key: {fromEnv: K}}";
-    let encoded = "tls: {cert: {fromEnvB64: C}, key: {fromEnvB64: K}}";
-    // the forms semaphore's `decodeBase64` takes
-    let cases = [
-        ("fromEnv", plain, cert.clone(), key.clone()),
-        (
-            "fromEnvB64",
-            encoded,
-            STANDARD.encode(&cert),
-            STANDARD.encode(&key),
-        ),
-        (
-            "fromEnvB64 in lines",
-            encoded,
-            wrapped(&cert),
-            wrapped(&key),
-        ),
-        (
-            "fromEnvB64, URL alphabet without padding",
-            encoded,
-            URL_SAFE_NO_PAD.encode(&cert),
-            URL_SAFE_NO_PAD.encode(&key),
-        ),
-    ];
-    for (name, tls, cert_value, key_value) in cases {
-        let env = HashMap::from([("C", cert_value), ("K", key_value)]);
-        assert_eq!(presented(tls, env, &cert).await, want, "{name}");
-    }
+    let env = HashMap::from([("C", written(&cert)), ("K", written(&key))]);
+    assert_eq!(presented(tls, env, &cert).await, want);
 }
 
+const NOT_BASE64: &str = "environment variable C is not valid base64";
+const EMPTY: &str = "environment variable C is empty";
+
+/// `at` is the half of the pair that holds `value`, the other half is as it was made.
+#[rstest]
+#[case::not_base64("fromEnvB64", "!!!".to_owned(), NOT_BASE64)]
+#[case::bad_padding("fromEnvB64", "YWI=Y".to_owned(), NOT_BASE64)]
+#[case::empty("fromEnv", String::new(), EMPTY)]
+#[case::white_space("fromEnv", " \n".to_owned(), EMPTY)]
+#[case::empty_encoded("fromEnvB64", String::new(), EMPTY)]
+#[case::white_space_encoded("fromEnvB64", STANDARD.encode(" \n"), EMPTY)]
 #[tokio::test]
-async fn a_value_of_the_pair_that_cannot_be_used_ends_the_start() {
+async fn a_value_of_the_pair_that_cannot_be_used_ends_the_start(
+    #[case] form: &str,
+    #[case] value: String,
+    #[case] want: &str,
+    #[values("cert", "key")] at: &str,
+) {
     let (cert, key) = pair();
-    let not_base64 = "environment variable C is not valid base64";
-    let empty = "environment variable C is empty";
-    let cases = [
-        ("not base64", "fromEnvB64", "!!!".to_owned(), not_base64),
-        ("bad padding", "fromEnvB64", "YWI=Y".to_owned(), not_base64),
-        ("empty", "fromEnv", String::new(), empty),
-        ("white space", "fromEnv", " \n".to_owned(), empty),
-        ("empty, encoded", "fromEnvB64", String::new(), empty),
-        (
-            "white space, encoded",
-            "fromEnvB64",
-            STANDARD.encode(" \n"),
-            empty,
-        ),
-    ];
-    for (name, form, value, want) in cases {
-        for (at, other) in [("cert", &key), ("key", &cert)] {
-            let tls = if at == "cert" {
-                format!("tls: {{cert: {{{form}: C}}, key: {{fromEnv: O}}}}")
-            } else {
-                format!("tls: {{cert: {{fromEnv: O}}, key: {{{form}: C}}}}")
-            };
-            let env = HashMap::from([("C", value.clone()), ("O", other.clone())]);
-            let text = from_bootstrap(&bootstrap(&tls, ""), &move |n| env.get(n).cloned())
-                .await
-                .err()
-                .map(|e| e.to_string());
-            assert_eq!(
-                text,
-                Some(format!("server.listeners[0].tls: {at}: {want}")),
-                "{name} {at}"
-            );
-        }
-    }
+    let other = if at == "cert" { &key } else { &cert };
+    let tls = if at == "cert" {
+        format!("tls: {{cert: {{{form}: C}}, key: {{fromEnv: O}}}}")
+    } else {
+        format!("tls: {{cert: {{fromEnv: O}}, key: {{{form}: C}}}}")
+    };
+    let env = HashMap::from([("C", value.clone()), ("O", other.clone())]);
+    let text = from_bootstrap(&bootstrap(&tls, ""), &move |n| env.get(n).cloned())
+        .await
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(text, Some(format!("server.listeners[0].tls: {at}: {want}")));
 }

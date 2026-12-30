@@ -146,6 +146,7 @@ async fn listen_ops(state: AppState) -> (String, oneshot::Sender<()>) {
     (base, served)
 }
 
+#[derive(Default)]
 struct Setup {
     /// The segments file `seg.yaml` of the flag set `s`, when it has one from the start.
     segments: Option<String>,
@@ -416,13 +417,7 @@ type Step<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>, &'a str);
 
 #[tokio::test]
 async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     let flags = "f.yaml";
     let set = "flagsets/s.yaml";
     let secret = STANDARD.encode("key-one");
@@ -471,34 +466,29 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     relay.stop().await;
 }
 
+#[rstest]
+#[case::limit(false, Some(50), fixture!("limit"))]
+#[case::two(true, None, fixture!("two"))]
 #[tokio::test]
-async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does() {
-    let cases = [
-        ("limit", false, Some(50), fixture!("limit")),
-        ("two", true, None, fixture!("two")),
-    ];
-    for (state, two, limit, want) in cases {
-        let relay = Relay::start(Setup {
-            segments: None,
-            two,
-            limit,
-            admin: Vec::new(),
-        })
-        .await;
-        assert_as_semaphore(state, &relay.config().await, want);
-        relay.stop().await;
-    }
+async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does(
+    #[case] two: bool,
+    #[case] limit: Option<u32>,
+    #[case] want: &str,
+) {
+    let relay = Relay::start(Setup {
+        two,
+        limit,
+        ..Setup::default()
+    })
+    .await;
+    let state = if two { "two" } else { "limit" };
+    assert_as_semaphore(state, &relay.config().await, want);
+    relay.stop().await;
 }
 
 #[tokio::test]
 async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     let before = relay.config().await;
     relay.deny.store(true, Ordering::SeqCst);
     relay.pass().await;
@@ -531,10 +521,8 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
 #[tokio::test]
 async fn refused_requests_and_cache_saves_are_counted() {
     let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
         limit: Some(4),
-        admin: Vec::new(),
+        ..Setup::default()
     })
     .await;
     relay.pass().await;
@@ -559,10 +547,9 @@ async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() 
     let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
     let admin = ApiKey::from(String::from_utf8(secret).unwrap());
     let relay = Relay::start(Setup {
-        segments: None,
         two: true,
-        limit: None,
         admin: vec![admin],
+        ..Setup::default()
     })
     .await;
     let other = serde_json::json!({
@@ -622,7 +609,6 @@ const FIRST: &str = "a2V5LW9uZQ==";
 const ROTATED: &str = "a2V5LXJvdGF0ZWQtbG9uZ2Vy";
 
 struct Rotation {
-    name: &'static str,
     /// The API key of the flag set file after the change, in base64.
     key: &'static str,
     flags: &'static str,
@@ -631,9 +617,10 @@ struct Rotation {
     /// The answer to the first key after the change.
     first_key: u16,
 }
+
 async fn change_and_compare(relay: &Relay, case: &Rotation) {
     let before = relay.config().await;
-    assert_eq!(relay.status_of(&decoded(FIRST)).await, 200, "{}", case.name);
+    assert_eq!(relay.status_of(&decoded(FIRST)).await, 200);
     write_file(relay.dir.path(), "f.yaml", case.flags);
     write_file(
         relay.dir.path(),
@@ -646,78 +633,57 @@ async fn change_and_compare(relay: &Relay, case: &Rotation) {
     assert_eq!(
         content != new_content,
         !case.changed.is_empty(),
-        "{}: contentChecksum",
-        case.name
+        "contentChecksum"
     );
     let changed: Vec<&str> = objects
         .iter()
         .filter(|(kind, shown)| new_objects.get(*kind) != Some(*shown))
         .map(|(kind, _)| kind.as_str())
         .collect();
-    assert_eq!(changed, case.changed, "{}: objects", case.name);
+    assert_eq!(changed, case.changed, "objects");
     assert_eq!(
         after["generation"].as_u64(),
         before["generation"].as_u64().map(|n| n.saturating_add(1)),
-        "{}: generation",
-        case.name
+        "generation"
     );
     assert_eq!(
         relay.status_of(&decoded(case.key)).await,
         200,
-        "{}: the key of the file",
-        case.name
+        "the key of the file"
     );
     assert_eq!(
         relay.status_of(&decoded(FIRST)).await,
         case.first_key,
-        "{}: the first key",
-        case.name
+        "the first key"
     );
 }
 
 /// Nothing `/info` shows comes from an API key; a change of a key still takes effect and is a new generation.
+#[rstest]
+#[case::only_the_key_changes_to_one_of_another_length(Rotation {
+    key: ROTATED,
+    flags: FLAG_A,
+    changed: &[],
+    first_key: 401,
+})]
+#[case::only_a_flag_value_changes(Rotation {
+    key: FIRST,
+    flags: FLAG_B,
+    changed: &["flags"],
+    first_key: 200,
+})]
 #[tokio::test]
-async fn info_checksums_take_nothing_from_the_api_keys() {
-    let cases = [
-        Rotation {
-            name: "only the key changes, to one of another length",
-            key: ROTATED,
-            flags: FLAG_A,
-            changed: &[],
-            first_key: 401,
-        },
-        Rotation {
-            name: "only a flag value changes",
-            key: FIRST,
-            flags: FLAG_B,
-            changed: &["flags"],
-            first_key: 200,
-        },
-    ];
-    for case in cases {
-        let relay = Relay::start(Setup {
-            segments: None,
-            two: false,
-            limit: None,
-            admin: Vec::new(),
-        })
-        .await;
-        change_and_compare(&relay, &case).await;
-        relay.stop().await;
-    }
+async fn info_checksums_take_nothing_from_the_api_keys(#[case] case: Rotation) {
+    let relay = Relay::start(Setup::default()).await;
+    change_and_compare(&relay, &case).await;
+    relay.stop().await;
 }
 
 #[tokio::test]
 async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     // not a subscriber of this thread only: another test can then leave the line of the problem disabled
     let logged = capture_logs();
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     // the first API key
     let key = decoded("a2V5LW9uZQ==");
     write_file(
@@ -753,13 +719,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
 async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it() {
     const ASKS: &str = "asks:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n  \
                         spanAttributes: {requestHeaders: [x-team]}\n";
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     let states = [
         (format!("{FLAG_A}{ASKS}"), "degraded", "degraded", 1),
         (FLAG_A.to_owned(), "serving", "ready", 0),
@@ -810,13 +770,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
 /// nothing and a change that was applied does not bring the older one back.
 #[tokio::test(flavor = "multi_thread")]
 async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     // later than every stamp of the clock of the loader
     let late = Timestamp::from_second(4_000_000_000).unwrap();
     relay.status.count_ignored_reload(late);
@@ -825,74 +779,57 @@ async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     assert_eq!(relay.config().await["lastReload"]["outcome"], "applied");
 }
 
+#[derive(Clone, Copy)]
+enum Event {
+    Ignored(i64),
+    Rejected(i64),
+    Applied,
+}
+
+// the stamps are later than every one of the clock of the loader, so those given after them step back. `want` is the
+// outcome of `lastReload`, and of `lastRejected` (empty when there is none)
+#[rstest]
+#[case::a_rejection_after_an_ignored_round_with_a_later_stamp(
+    &[Event::Ignored(4_000_000_001), Event::Rejected(4_000_000_000)],
+    ("rejected", "rejected")
+)]
+#[case::a_rejection_stamped_before_the_round_that_applied(
+    &[Event::Rejected(1)],
+    ("rejected", "rejected")
+)]
+#[case::a_round_applied_after_a_rejection_with_a_later_stamp(
+    &[Event::Rejected(4_000_000_000), Event::Applied],
+    ("applied", "")
+)]
+#[case::an_ignored_round_after_a_rejection_with_a_later_stamp(
+    &[Event::Rejected(4_000_000_000), Event::Ignored(1)],
+    ("ignored", "rejected")
+)]
 #[tokio::test]
-async fn a_rejected_reload_is_told_by_the_order_of_events_when_the_clock_moves_back() {
-    #[derive(Clone, Copy)]
-    enum Event {
-        Ignored(i64),
-        Rejected(i64),
-        Applied,
-    }
-    struct Case {
-        name: &'static str,
-        events: &'static [Event],
-        /// The outcome of `lastReload`, and of `lastRejected` (empty when there is none).
-        want: (&'static str, &'static str),
-    }
-    // the stamps are later than every one of the clock of the loader, so those given after them step back
-    let cases = [
-        Case {
-            name: "a rejection after an ignored round with a later stamp",
-            events: &[
-                Event::Ignored(4_000_000_001),
-                Event::Rejected(4_000_000_000),
-            ],
-            want: ("rejected", "rejected"),
-        },
-        Case {
-            name: "a rejection stamped before the round that applied",
-            events: &[Event::Rejected(1)],
-            want: ("rejected", "rejected"),
-        },
-        Case {
-            name: "a round applied after a rejection with a later stamp",
-            events: &[Event::Rejected(4_000_000_000), Event::Applied],
-            want: ("applied", ""),
-        },
-        Case {
-            name: "an ignored round after a rejection with a later stamp",
-            events: &[Event::Rejected(4_000_000_000), Event::Ignored(1)],
-            want: ("ignored", "rejected"),
-        },
-    ];
-    for case in cases {
-        let relay = Relay::start(Setup {
-            segments: None,
-            two: false,
-            limit: None,
-            admin: Vec::new(),
-        })
-        .await;
-        for event in case.events {
-            match *event {
-                Event::Ignored(at) => relay
-                    .status
-                    .count_ignored_reload(Timestamp::from_second(at).unwrap()),
-                Event::Rejected(at) => relay
-                    .status
-                    .count_rejected_reload(Timestamp::from_second(at).unwrap()),
-                Event::Applied => {
-                    write_file(relay.dir.path(), "f.yaml", FLAG_B);
-                    relay.pass().await;
-                }
+async fn a_rejected_reload_is_told_by_the_order_of_events_when_the_clock_moves_back(
+    #[case] events: &[Event],
+    #[case] want: (&str, &str),
+) {
+    let relay = Relay::start(Setup::default()).await;
+    for event in events {
+        match *event {
+            Event::Ignored(at) => relay
+                .status
+                .count_ignored_reload(Timestamp::from_second(at).unwrap()),
+            Event::Rejected(at) => relay
+                .status
+                .count_rejected_reload(Timestamp::from_second(at).unwrap()),
+            Event::Applied => {
+                write_file(relay.dir.path(), "f.yaml", FLAG_B);
+                relay.pass().await;
             }
         }
-        let config = relay.config().await;
-        let outcome = |field: &str| config[field]["outcome"].as_str().unwrap_or_default();
-        let got = (outcome("lastReload"), outcome("lastRejected"));
-        assert_eq!(got, case.want, "{}", case.name);
-        relay.stop().await;
     }
+    let config = relay.config().await;
+    let outcome = |field: &str| config[field]["outcome"].as_str().unwrap_or_default();
+    let got = (outcome("lastReload"), outcome("lastRejected"));
+    assert_eq!(got, want);
+    relay.stop().await;
 }
 
 /// `segmentBindings` of a relay with one snapshot segment in each segments file: `x.yaml` (3 members), `y.yaml` (2).
@@ -1031,104 +968,63 @@ async fn config_over_http(registry: Arc<Registry>, status: Arc<Status>) -> Value
 
 // Go keeps one binding for each segments object (connection, key and content of the file) and connection
 // (`flagdata.objectName`, `segmentruntime.Bindings`), however many flag sets and places name it
+#[rstest]
+#[case::two_places_name_one_file(
+    &[("flagsets/s", &["x.yaml"][..]), ("more/t", &["x.yaml"][..])],
+    r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}]}"#
+)]
+#[case::one_set_names_a_file_of_another_and_a_file_more(
+    &[("flagsets/s", &["x.yaml"][..]), ("flagsets/t", &["x.yaml", "y.yaml"][..])],
+    r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}]}"#
+)]
 #[tokio::test]
-async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_it() {
-    struct Case {
-        name: &'static str,
-        sets: &'static [(&'static str, &'static [&'static str])],
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "two places name one file",
-            sets: &[("flagsets/s", &["x.yaml"]), ("more/t", &["x.yaml"])],
-            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}]}"#,
-        },
-        Case {
-            name: "one set names a file of another and a file more",
-            sets: &[
-                ("flagsets/s", &["x.yaml"]),
-                ("flagsets/t", &["x.yaml", "y.yaml"]),
-            ],
-            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}]}"#,
-        },
-    ];
-    for case in cases {
-        let want: Value = serde_json::from_str(case.want).unwrap();
-        let mut got = bindings_of(case.sets).await;
-        // `heldMembers` is this relay's own (semaphore has no such key): a set that flag sets share counts once
-        let held = got.as_object_mut().unwrap().remove("heldMembers");
-        assert_eq!(
-            held.as_ref(),
-            Some(&want["snapshots"][0]["members"]),
-            "{}",
-            case.name
-        );
-        assert_eq!(got, want, "{}", case.name);
-    }
+async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_it(
+    #[case] sets: &[(&str, &[&str])],
+    #[case] want: &str,
+) {
+    let want: Value = serde_json::from_str(want).unwrap();
+    let mut got = bindings_of(sets).await;
+    // `heldMembers` is this relay's own (semaphore has no such key): a set that flag sets share counts once
+    let held = got.as_object_mut().unwrap().remove("heldMembers");
+    assert_eq!(held.as_ref(), Some(&want["snapshots"][0]["members"]));
+    assert_eq!(got, want);
 }
 
 // `entries` of each lookup segment is this relay's own on `/info` (semaphore keeps the number as
-// `SegmentLookupState.Entries`): a cache that flag sets share is told once, by connection and name
+// `SegmentLookupState.Entries`): a cache that flag sets share is told once, by connection and name. `second` is the
+// segment that `y.yaml` defines; `x.yaml` defines `a`
+#[rstest]
+#[case::nothing_asked("b", &[], &[("a", 0), ("b", 0)])]
+#[case::two_distinct_ids_one_of_them_twice("b", &["1", "2", "1"], &[("a", 2), ("b", 2)])]
+#[case::a_later_definition_of_a_name_is_not_loaded_and_not_listed("a", &["1"], &[("a", 1)])]
 #[tokio::test]
-async fn info_tells_the_entries_of_each_lookup_cache() {
-    struct Case {
-        name: &'static str,
-        /// The segment that `y.yaml` defines; `x.yaml` defines `a`.
-        second: &'static str,
-        asked: &'static [&'static str],
-        want: &'static [(&'static str, u64)],
-    }
-    let cases = [
-        Case {
-            name: "nothing asked",
-            second: "b",
-            asked: &[],
-            want: &[("a", 0), ("b", 0)],
-        },
-        Case {
-            name: "two distinct ids, one of them twice",
-            second: "b",
-            asked: &["1", "2", "1"],
-            want: &[("a", 2), ("b", 2)],
-        },
-        Case {
-            name: "a later definition of a name is not loaded and not listed",
-            second: "a",
-            asked: &["1"],
-            want: &[("a", 1)],
-        },
-    ];
-    for case in cases {
-        // `s` lists `x.yaml` alone and `t` both files: the cache of `x.yaml` is one for the two of them
-        let config = config_after(
-            &[
-                ("flagsets/s", &["x.yaml"]),
-                ("flagsets/t", &["x.yaml", "y.yaml"]),
-            ],
-            &[("y.yaml", case.second), ("x.yaml", "a")],
-            "lookup",
-            case.asked,
-        )
-        .await;
-        let want: Vec<Value> = case
-            .want
-            .iter()
-            .map(|(name, entries)| {
-                // neither definition writes a `breaker`: the defaults are in force
-                serde_json::json!({
-                    "connection": "v", "name": name, "entries": entries,
-                    "breaker": {"enabled": true, "failures": 5, "cooldown": "10s"},
-                })
+async fn info_tells_the_entries_of_each_lookup_cache(
+    #[case] second: &str,
+    #[case] asked: &[&str],
+    #[case] want: &[(&str, u64)],
+) {
+    // `s` lists `x.yaml` alone and `t` both files: the cache of `x.yaml` is one for the two of them
+    let config = config_after(
+        &[
+            ("flagsets/s", &["x.yaml"]),
+            ("flagsets/t", &["x.yaml", "y.yaml"]),
+        ],
+        &[("y.yaml", second), ("x.yaml", "a")],
+        "lookup",
+        asked,
+    )
+    .await;
+    let want: Vec<Value> = want
+        .iter()
+        .map(|(name, entries)| {
+            // neither definition writes a `breaker`: the defaults are in force
+            serde_json::json!({
+                "connection": "v", "name": name, "entries": entries,
+                "breaker": {"enabled": true, "failures": 5, "cooldown": "10s"},
             })
-            .collect();
-        assert_eq!(
-            config["segmentBindings"]["lookups"],
-            Value::Array(want),
-            "{}",
-            case.name
-        );
-    }
+        })
+        .collect();
+    assert_eq!(config["segmentBindings"]["lookups"], Value::Array(want));
 }
 
 // the first definition of a name stands; the later one is told in the log and on `/info`, by names and files alone
@@ -1280,57 +1176,57 @@ fn beta(members: &[&str]) -> String {
 
 // one file that defines a name twice is served: the first definition stands, the later one is warned of once and
 // listed on `/info`, at a cold start and at a reload
+#[rstest]
+#[case::cold_start(&["u", "other"], false)]
+#[case::reload(&["u"], true)]
 #[tokio::test]
-async fn a_file_that_defines_a_name_twice_is_served_and_told() {
-    for (start, segments) in [
-        ("cold start", beta(&["u", "other"])),
-        ("reload", beta(&["u"])),
-    ] {
-        let logs = capture_logs();
-        let relay = Relay::start(Setup {
-            segments: Some(segments),
-            two: false,
-            limit: None,
-            admin: Vec::new(),
-        })
-        .await;
-        if start == "reload" {
-            write_file(relay.dir.path(), "seg.yaml", &beta(&["u", "other"]));
-        }
-        // more passes: the warn is not written again
-        relay.pass().await;
-        relay.pass().await;
-        assert_eq!(relay.status_of("key-one").await, 200, "{start}");
-        let segments = relay.config().await["flagSets"][0]["segments"].clone();
-        let got = serde_json::json!({
-            "conflicts": segments["conflicts"],
-            "conflictCount": segments["conflictCount"],
-            "static": segments["static"],
-        });
-        let want = serde_json::json!({
-            "conflicts": [{"name": "beta", "kept": "control/seg.yaml", "skipped": "control/seg.yaml"}],
-            "conflictCount": 1,
-            "static": 1,
-        });
-        assert_eq!(got, want, "{start}");
-        // the file counts each name once, as semaphore's object does
-        let objects = relay.config().await["objects"].clone();
-        let counted: Vec<&Value> = objects
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|object| object["kind"] == "segments")
-            .map(|object| &object["flags"])
-            .collect();
-        assert_eq!(counted, [1], "{start}: {objects}");
-        let told = logs.text();
-        assert_eq!(
-            told.matches("a segment name is defined twice").count(),
-            1,
-            "{start}: {told}"
-        );
-        relay.stop().await;
+async fn a_file_that_defines_a_name_twice_is_served_and_told(
+    #[case] members: &[&str],
+    #[case] reload: bool,
+) {
+    let segments = beta(members);
+    let logs = capture_logs();
+    let relay = Relay::start(Setup {
+        segments: Some(segments),
+        ..Setup::default()
+    })
+    .await;
+    if reload {
+        write_file(relay.dir.path(), "seg.yaml", &beta(&["u", "other"]));
     }
+    // more passes: the warn is not written again
+    relay.pass().await;
+    relay.pass().await;
+    assert_eq!(relay.status_of("key-one").await, 200);
+    let segments = relay.config().await["flagSets"][0]["segments"].clone();
+    let got = serde_json::json!({
+        "conflicts": segments["conflicts"],
+        "conflictCount": segments["conflictCount"],
+        "static": segments["static"],
+    });
+    let want = serde_json::json!({
+        "conflicts": [{"name": "beta", "kept": "control/seg.yaml", "skipped": "control/seg.yaml"}],
+        "conflictCount": 1,
+        "static": 1,
+    });
+    assert_eq!(got, want);
+    // the file counts each name once, as semaphore's object does
+    let objects = relay.config().await["objects"].clone();
+    let counted: Vec<&Value> = objects
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|object| object["kind"] == "segments")
+        .map(|object| &object["flags"])
+        .collect();
+    assert_eq!(counted, [1], "{objects}");
+    let told = logs.text();
+    assert_eq!(
+        told.matches("a segment name is defined twice").count(),
+        1,
+        "{told}"
+    );
+    relay.stop().await;
 }
 
 /// The relay's loader over the files of a folder, a step at a time.
@@ -1359,38 +1255,37 @@ fn listed(segments: &str) -> String {
     format!("{set}{segments}")
 }
 
-// a flag set, or its `segments` list, that goes and comes back is told of its conflict again
+// a flag set, or its `segments` list, that goes and comes back is told of its conflict again. `gone` is the flag set
+// file without the list, or none when the file itself goes
+#[rstest]
+#[case::the_segments_list(Some(""))]
+#[case::the_flag_set(None)]
 #[tokio::test]
-async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again() {
+async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again(#[case] gone: Option<&str>) {
     let with = listed("segments: [{connection: control, key: x.yaml}]\n");
     // each content has a length of its own, so the file source sees every change
-    for (name, gone) in [
-        ("the segments list", Some(listed(""))),
-        ("the flag set", None),
-    ] {
-        let logs = capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "f.yaml", FLAG_A);
-        write_file(dir.path(), "x.yaml", &beta(&["u", "v"]));
-        write_file(dir.path(), "flagsets/s.yaml", &with);
-        let (mut steps, _registry) = steps_over(dir.path());
-        steps.pass().await;
-        match gone {
-            Some(text) => write_file(dir.path(), "flagsets/s.yaml", &text),
-            None => std::fs::remove_file(dir.path().join("flagsets/s.yaml")).unwrap(),
-        }
-        steps.pass().await;
-        steps.pass().await;
-        write_file(dir.path(), "flagsets/s.yaml", &with);
-        steps.pass().await;
-        steps.pass().await;
-        let told = logs.text();
-        assert_eq!(
-            told.matches("a segment name is defined twice").count(),
-            2,
-            "{name}: {told}"
-        );
+    let logs = capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "x.yaml", &beta(&["u", "v"]));
+    write_file(dir.path(), "flagsets/s.yaml", &with);
+    let (mut steps, _registry) = steps_over(dir.path());
+    steps.pass().await;
+    match gone {
+        Some(segments) => write_file(dir.path(), "flagsets/s.yaml", &listed(segments)),
+        None => std::fs::remove_file(dir.path().join("flagsets/s.yaml")).unwrap(),
     }
+    steps.pass().await;
+    steps.pass().await;
+    write_file(dir.path(), "flagsets/s.yaml", &with);
+    steps.pass().await;
+    steps.pass().await;
+    let told = logs.text();
+    assert_eq!(
+        told.matches("a segment name is defined twice").count(),
+        2,
+        "{told}"
+    );
 }
 
 #[tokio::test]
@@ -1429,9 +1324,7 @@ async fn the_conflicts_that_are_named_are_bounded_and_the_rest_counted() {
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{}",
             defined.concat()
         )),
-        two: false,
-        limit: None,
-        admin: Vec::new(),
+        ..Setup::default()
     })
     .await;
     relay.pass().await;
@@ -1474,63 +1367,47 @@ fn listing_both(dir: &Path, count: usize) {
     }
 }
 
+const FIVE: &str = r#"flagSetCount=40 flagSets=["s00","s01","s02","s03","s04"]"#;
+const ONE: &str = r#"flagSetCount=1 flagSets=["s00"]"#;
+const TWO: &str = r#"flagSetCount=2 flagSets=["s00","s01"]"#;
+
 // one line for a skipped definition, however many flag sets have it: it counts them and names the first five. It is
-// not written again while one of them has it, and is written again when it went away and returns
+// not written again while one of them has it, and is written again when it went away and returns. `counts` are the
+// flag sets that have the conflict, step by step
+#[rstest]
+#[case::more_than_are_named(&[40], &[FIVE])]
+#[case::a_flag_set_joins(&[1, 2], &[ONE])]
+#[case::the_conflict_returns(&[2, 0, 2], &[TWO, TWO])]
 #[tokio::test]
-async fn a_conflict_of_many_flag_sets_is_one_line() {
-    struct Case {
-        name: &'static str,
-        // the flag sets that have the conflict, step by step
-        counts: &'static [usize],
-        lines: &'static [&'static str],
+async fn a_conflict_of_many_flag_sets_is_one_line(
+    #[case] counts: &[usize],
+    #[case] lines: &[&str],
+) {
+    let logs = capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "f.yaml", FLAG_A);
+    write_file(dir.path(), "x.yaml", &segments_with("beta", "a"));
+    write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
+    let (mut steps, _registry) = steps_over(dir.path());
+    let mut had = 0;
+    for &count in counts {
+        for at in count..had {
+            std::fs::remove_file(dir.path().join(format!("flagsets/s{at:02}.yaml"))).unwrap();
+        }
+        listing_both(dir.path(), count);
+        had = count;
+        steps.pass().await;
+        steps.pass().await;
     }
-    const FIVE: &str = r#"flagSetCount=40 flagSets=["s00","s01","s02","s03","s04"]"#;
-    const ONE: &str = r#"flagSetCount=1 flagSets=["s00"]"#;
-    const TWO: &str = r#"flagSetCount=2 flagSets=["s00","s01"]"#;
-    let cases = [
-        Case {
-            name: "more than are named",
-            counts: &[40],
-            lines: &[FIVE],
-        },
-        Case {
-            name: "a flag set joins",
-            counts: &[1, 2],
-            lines: &[ONE],
-        },
-        Case {
-            name: "the conflict returns",
-            counts: &[2, 0, 2],
-            lines: &[TWO, TWO],
-        },
-    ];
-    for case in cases {
-        let logs = capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "f.yaml", FLAG_A);
-        write_file(dir.path(), "x.yaml", &segments_with("beta", "a"));
-        write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
-        let (mut steps, _registry) = steps_over(dir.path());
-        let mut had = 0;
-        for &count in case.counts {
-            for at in count..had {
-                std::fs::remove_file(dir.path().join(format!("flagsets/s{at:02}.yaml"))).unwrap();
-            }
-            listing_both(dir.path(), count);
-            had = count;
-            steps.pass().await;
-            steps.pass().await;
-        }
-        let told = logs.text();
-        let got: Vec<&str> = told
-            .lines()
-            .filter(|line| line.contains("a segment name is defined twice"))
-            .collect();
-        assert_eq!(got.len(), case.lines.len(), "{}: {told}", case.name);
-        for (line, want) in got.iter().zip(case.lines) {
-            let named = format!("segment=beta kept=control/x.yaml skipped=control/y.yaml {want}");
-            assert!(line.ends_with(&named), "{}: {line}", case.name);
-        }
+    let told = logs.text();
+    let got: Vec<&str> = told
+        .lines()
+        .filter(|line| line.contains("a segment name is defined twice"))
+        .collect();
+    assert_eq!(got.len(), lines.len(), "{told}");
+    for (line, want) in got.iter().zip(lines) {
+        let named = format!("segment=beta kept=control/x.yaml skipped=control/y.yaml {want}");
+        assert!(line.ends_with(&named), "{line}");
     }
 }
 
@@ -1618,13 +1495,7 @@ async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
 async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     const ROUNDS: usize = 10;
     const EACH: usize = 100;
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     let name = |n: usize| format!("churn-{n:04}");
     let mut sizes = Vec::new();
     for round in 0..ROUNDS {
@@ -1724,13 +1595,7 @@ async fn the_answers_of_a_running_relay_match_its_document(
     #[case] status: u16,
     #[case] schema: &str,
 ) {
-    let relay = Relay::start(Setup {
-        segments: None,
-        two: false,
-        limit: None,
-        admin: Vec::new(),
-    })
-    .await;
+    let relay = Relay::start(Setup::default()).await;
     let url = format!("{}{path}", relay.api);
     let client = reqwest::Client::new();
     let mut request = match body {

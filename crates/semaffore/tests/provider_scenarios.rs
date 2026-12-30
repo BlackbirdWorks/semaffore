@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
+use rstest::rstest;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -268,6 +269,8 @@ impl Answer {
 
 /// One evaluation: the bulk route, or the route of the flag `single`.
 struct Call<'a> {
+    /// Names the step in a panic.
+    at: &'a str,
     base: &'a str,
     single: Option<&'a str>,
     key: &'a str,
@@ -296,22 +299,32 @@ impl Call<'_> {
         if let Some(tag) = &self.if_none_match {
             request = request.header("if-none-match", tag);
         }
-        Answer::read(request.send().await.unwrap(), self.single.is_some()).await
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", self.at));
+        Answer::read(response, self.single.is_some(), self.at).await
     }
 }
 
 impl Answer {
     /// The answer as sent, checked against the OFREP document.
-    async fn read(response: reqwest::Response, single: bool) -> Self {
+    async fn read(response: reqwest::Response, single: bool, at: &str) -> Self {
         let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .map(|value| value.to_str().unwrap().to_owned())
+            response.headers().get(name).map(|value| {
+                let text = value
+                    .to_str()
+                    .unwrap_or_else(|error| panic!("{at}: {name}: {error}"));
+                text.to_owned()
+            })
         };
         let (etag, content_type) = (header("etag"), header("content-type"));
         let status = response.status().as_u16();
-        let body = response.bytes().await.unwrap().to_vec();
+        let body = response
+            .bytes()
+            .await
+            .unwrap_or_else(|error| panic!("{at}: {error}"))
+            .to_vec();
         let answer = Self {
             status,
             etag,
@@ -319,7 +332,7 @@ impl Answer {
             body,
         };
         let checked = ofrep_document::check(&answer.to_check(single));
-        assert_eq!(checked, Ok(()), "against the OFREP document");
+        assert_eq!(checked, Ok(()), "{at}: against the OFREP document");
         answer
     }
 }
@@ -467,6 +480,7 @@ async fn every_scenario_single_and_bulk() {
     let mut ran = 0;
     for scenario in &file.scenarios {
         let mut call = Call {
+            at: &scenario.name,
             base: &relay.api,
             single: Some(&scenario.flag),
             key: &key,
@@ -804,136 +818,102 @@ fn step_failures(
     failures
 }
 
-#[test]
-fn an_empty_body_passes_only_a_step_that_expects_one() {
-    struct Case {
-        name: &'static str,
-        step: Value,
-        want: &'static [&'static str],
-    }
-    let cases = [
-        Case {
-            name: "flag metadata expected",
-            step: json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
-            want: &["the body is empty"],
-        },
-        Case {
-            name: "empty body expected",
-            step: json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
-            want: &[],
-        },
-    ];
-    for case in cases {
-        let step: Step = serde_json::from_value(case.step).unwrap();
-        let answer = Answer {
-            status: 200,
-            etag: None,
-            content_type: None,
-            body: Vec::new(),
-        };
-        let got = step_failures(&answer, &step, None, &Saved::new());
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+#[rstest]
+#[case::flag_metadata_expected(
+    json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
+    &["the body is empty"]
+)]
+#[case::empty_body_expected(
+    json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
+    &[]
+)]
+fn an_empty_body_passes_only_a_step_that_expects_one(#[case] step: Value, #[case] want: &[&str]) {
+    let step: Step = serde_json::from_value(step).unwrap();
+    let answer = Answer {
+        status: 200,
+        etag: None,
+        content_type: None,
+        body: Vec::new(),
+    };
+    let got = step_failures(&answer, &step, None, &Saved::new());
+    assert_eq!(got, want);
 }
 
-#[test]
-fn the_document_check() {
-    struct Case {
-        name: &'static str,
-        single: bool,
-        status: u16,
-        etag: Option<&'static str>,
-        content_type: &'static str,
-        body: &'static str,
-        want: Result<(), Violation>,
-    }
-    let ok = || Case {
-        name: "",
+/// One answer for the document check.
+struct Checked {
+    single: bool,
+    status: u16,
+    etag: Option<&'static str>,
+    content_type: &'static str,
+    body: &'static str,
+    want: Result<(), Violation>,
+}
+
+/// An answer of one flag with `body`, which the document takes.
+fn answered(body: &'static str) -> Checked {
+    Checked {
         single: true,
         status: 200,
         etag: None,
         content_type: "application/json; charset=utf-8",
-        body: "",
+        body,
         want: Ok(()),
-    };
-    let schema = |at: &str| Err(Violation::Schema(vec![at.to_owned()]));
-    let cases = [
-        Case {
-            name: "a boolean",
-            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            ..ok()
-        },
-        Case {
-            name: "a whole number is an integer and a float",
-            body: r#"{"key":"f","reason":"STATIC","value":3}"#,
-            ..ok()
-        },
-        Case {
-            name: "an array as an object value",
-            body: r#"{"key":"f","reason":"STATIC","value":[1]}"#,
-            ..ok()
-        },
-        Case {
-            name: "no value",
-            body: r#"{"key":"f","reason":"DISABLED"}"#,
-            ..ok()
-        },
-        Case {
-            name: "a null value",
-            body: r#"{"key":"f","reason":"STATIC","value":null}"#,
-            want: schema(""),
-            ..ok()
-        },
-        Case {
-            name: "a reason the document lacks",
-            body: r#"{"key":"f","reason":"ERROR","value":true}"#,
-            want: schema("/reason"),
-            ..ok()
-        },
-        Case {
-            name: "metadata that is an object",
-            body: r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
-            want: schema("/metadata/a"),
-            ..ok()
-        },
-        Case {
-            name: "not JSON by its type",
-            content_type: "text/plain",
-            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            want: Err(Violation::ContentType),
-            ..ok()
-        },
-        Case {
-            name: "a status the document lacks",
-            status: 418,
-            want: Err(Violation::Status),
-            ..ok()
-        },
-        Case {
-            name: "a bulk answer",
-            single: false,
-            etag: Some("\"a\""),
-            body: r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#,
-            ..ok()
-        },
-        Case {
-            name: "a bulk answer without a tag",
-            single: false,
-            body: r#"{"flags":[]}"#,
-            want: Err(Violation::Header("ETag".to_owned())),
-            ..ok()
-        },
-    ];
-    for case in cases {
-        let got = ofrep_document::check(&ofrep_document::Response {
-            single: case.single,
-            status: case.status,
-            etag: case.etag,
-            content_type: Some(case.content_type),
-            body: case.body.as_bytes(),
-        });
-        assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+/// The same answer, which breaks the schema at `at`.
+fn off_schema(body: &'static str, at: &str) -> Checked {
+    Checked {
+        want: Err(Violation::Schema(vec![at.to_owned()])),
+        ..answered(body)
+    }
+}
+
+#[rstest]
+#[case::a_boolean(answered(r#"{"key":"f","reason":"STATIC","value":true}"#))]
+#[case::a_whole_number_is_an_integer_and_a_float(answered(
+    r#"{"key":"f","reason":"STATIC","value":3}"#
+))]
+#[case::an_array_as_an_object_value(answered(r#"{"key":"f","reason":"STATIC","value":[1]}"#))]
+#[case::no_value(answered(r#"{"key":"f","reason":"DISABLED"}"#))]
+#[case::a_null_value(off_schema(r#"{"key":"f","reason":"STATIC","value":null}"#, ""))]
+#[case::a_reason_the_document_lacks(off_schema(
+    r#"{"key":"f","reason":"ERROR","value":true}"#,
+    "/reason"
+))]
+#[case::metadata_that_is_an_object(off_schema(
+    r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
+    "/metadata/a"
+))]
+#[case::not_json_by_its_type(Checked {
+    content_type: "text/plain",
+    want: Err(Violation::ContentType),
+    ..answered(r#"{"key":"f","reason":"STATIC","value":true}"#)
+})]
+#[case::a_status_the_document_lacks(Checked {
+    status: 418,
+    want: Err(Violation::Status),
+    ..answered("")
+})]
+#[case::a_bulk_answer(Checked {
+    single: false,
+    etag: Some("\"a\""),
+    ..answered(r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#)
+})]
+#[case::a_bulk_answer_without_a_tag(Checked {
+    single: false,
+    want: Err(Violation::Header("ETag".to_owned())),
+    ..answered(r#"{"flags":[]}"#)
+})]
+fn the_document_check(#[case] case: Checked) {
+    let got = ofrep_document::check(&ofrep_document::Response {
+        single: case.single,
+        status: case.status,
+        etag: case.etag,
+        content_type: Some(case.content_type),
+        body: case.body.as_bytes(),
+    });
+    assert_eq!(got, case.want);
 }
 
 /// What no request of a test can make this relay answer, with the reason. Port of the Go list of exempt requirements.
@@ -983,11 +963,13 @@ async fn every_requirement_of_the_document_is_reached() {
 
     let mut calls = Vec::new();
     for scenario in &file.scenarios {
-        calls.push((Some(scenario.flag.as_str()), &scenario.context));
-        calls.push((None, &scenario.context));
+        let at = scenario.name.as_str();
+        calls.push((at, Some(scenario.flag.as_str()), &scenario.context));
+        calls.push((at, None, &scenario.context));
     }
-    for (single, context) in calls {
+    for (at, single, context) in calls {
         let answer = Call {
+            at,
             base: &relay.api,
             single,
             key: &key,
@@ -1007,6 +989,7 @@ async fn every_requirement_of_the_document_is_reached() {
     let flag = Some(file.scenarios[0].flag.as_str());
     for single in [flag, None] {
         let mut call = Call {
+            at: "a context that is none, then no key",
             base: &relay.api,
             single,
             key: &key,
@@ -1023,6 +1006,7 @@ async fn every_requirement_of_the_document_is_reached() {
         }
     }
     let mut bulk = Call {
+        at: "the tag and the sync parameters",
         base: &relay.api,
         single: None,
         key: &key,
@@ -1047,7 +1031,7 @@ async fn every_requirement_of_the_document_is_reached() {
         .send()
         .await
         .unwrap();
-    let bearer = Answer::read(bearer, false).await;
+    let bearer = Answer::read(bearer, false, "a bearer token").await;
     assert_eq!(bearer.status, StatusCode::OK.as_u16(), "a bearer token");
     reached.insert("security BearerAuth".to_owned());
     relay.stop().await;
@@ -1067,14 +1051,15 @@ async fn every_requirement_of_the_document_is_reached() {
 }
 
 /// The steps of a run by kind: requests, publishes, stream steps.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq, Eq)]
 struct Ran {
     requests: usize,
     publishes: usize,
     stream: usize,
 }
 
-async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -> Vec<String> {
+async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<String>) {
+    let mut ran = Ran::default();
     let not_served = NOT_SERVED.contains(&sequence.name.as_str());
     let client = http_client();
     let mut store = LiveStore::new();
@@ -1120,6 +1105,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
                     other => other,
                 };
                 let call = Call {
+                    at: &at,
                     base: &relays[step.relay.as_str()].api,
                     single: step.single.as_deref(),
                     key: &step.key,
@@ -1159,28 +1145,78 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
     for relay in relays.into_values() {
         relay.stop().await;
     }
-    failures
+    (ran, failures)
 }
 
-#[tokio::test]
-async fn every_sequence_step() {
+/// One case of `every_sequence_step` for each sequence of the file, with its request, publish and stream steps. The
+/// cases are listed too, for the check that the file holds no other sequence.
+macro_rules! sequence_cases {
+    ($($case:ident: $name:literal => ($requests:literal, $publishes:literal, $stream:literal),)*) => {
+        const CASES: &[(&str, (usize, usize, usize))] =
+            &[$(($name, ($requests, $publishes, $stream))),*];
+
+        // each case has its own store and relays, and the cases run side by side: a publish is seen at the next poll,
+        // a second of real time, so one after another the sequences would add up those waits
+        #[rstest]
+        $(#[case::$case($name, Ran { requests: $requests, publishes: $publishes, stream: $stream })])*
+        #[tokio::test]
+        async fn every_sequence_step(#[case] name: &str, #[case] steps: Ran) {
+            let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+            let sequence = file
+                .sequences
+                .iter()
+                .find(|sequence| sequence.name == name)
+                .unwrap_or_else(|| panic!("no sequence: {name}"));
+            let (ran, failures) = run_sequence(sequence, &file).await;
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+            assert_eq!(ran, steps, "steps run");
+        }
+    };
+}
+
+sequence_cases! {
+    same_context_twice: "bulk ETag: the same context twice, and If-None-Match" => (3, 0, 0),
+    flag_value_changed: "bulk ETag: a flag value changed and published" => (5, 1, 0),
+    change_without_effect: "bulk ETag: a change that cannot affect the result of this context keeps the tag" => (5, 1, 0),
+    change_outside_flag_list: "bulk ETag: a change outside the requested flag list keeps the tag" => (3, 1, 0),
+    other_flag_set_and_reload: "bulk ETag: another flag set changing, and a reload with no change for this one" => (5, 1, 0),
+    tag_of_another_context: "bulk ETag: a tag of one context never validates another context whose result differs" => (4, 0, 0),
+    disabled_and_removed_flag: "bulk ETag: a disabled flag, and a removed flag" => (5, 2, 0),
+    flag_sets_isolated: "flag sets are isolated, single and bulk" => (17, 0, 0),
+    replica_behind: "a replica that is behind answers a change-triggered refetch from the new configuration" => (4, 1, 2),
+    replica_behind_date_only: "a replica that is behind, notified with the date only" => (2, 1, 2),
+    made_up_identity: "a made up configuration identity is answered with what the relay has" => (4, 0, 0),
+    event_stream_loop: "the event stream loop: connect, change, notification, refetch" => (3, 2, 3),
+    response_and_flag_metadata: "response level and flag metadata" => (1, 0, 0),
+    keyless_flag_set_loop: "a keyless flag set follows the same loop" => (2, 1, 2),
+}
+
+/// A sequence of the file cannot be left without a case, nor a case without a sequence.
+#[test]
+fn every_sequence_has_a_case() {
     let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+    let mut held: Vec<&str> = file
+        .sequences
+        .iter()
+        .map(|sequence| sequence.name.as_str())
+        .collect();
+    held.sort_unstable();
+    let mut listed: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, held, "sequence_cases! and sequences.json");
     for name in NOT_SERVED {
-        assert!(
-            file.sequences.iter().any(|sequence| sequence.name == name),
-            "NOT_SERVED names no sequence: {name}"
-        );
+        assert!(held.contains(&name), "NOT_SERVED names no sequence: {name}");
     }
-    let mut ran = Ran::default();
-    let mut failures = Vec::new();
-    for sequence in &file.sequences {
-        failures.extend(run_sequence(sequence, &file, &mut ran).await);
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(file.sequences.len(), SEQUENCES, "sequences");
-    assert_eq!(
-        (ran.requests, ran.publishes, ran.stream),
-        STEPS,
-        "steps run"
+    assert_eq!(listed.len(), SEQUENCES, "sequences");
+    let total = CASES.iter().fold(
+        (0_usize, 0_usize, 0_usize),
+        |sum, (_, (requests, publishes, stream))| {
+            (
+                sum.0.saturating_add(*requests),
+                sum.1.saturating_add(*publishes),
+                sum.2.saturating_add(*stream),
+            )
+        },
     );
+    assert_eq!(total, STEPS, "steps of all cases");
 }
