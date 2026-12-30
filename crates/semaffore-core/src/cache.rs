@@ -285,13 +285,12 @@ async fn run_writer(
             // keys of the running block, or is a public one, which is restored under its own definition only. It does not
             // wait until every source was read: a set that is removed, renamed, not valid or without its claim leaves the
             // copy although another source is unread. A source that is down takes nothing away while its restored flag
-            // sets are served. The `flags` block is the exception: cut at the start bound, it is served no more and leaves
-            // the copy too, as in semaphore. Only a save that fails leaves an older copy: it is tried again after 0, 1, 3,
-            // 7 ... passes, at most `MOST_PASSES` apart, while the content stays the same, at once when the content
-            // changes and always at the stop; content that no try can save waits for a change. A copy that holds an API
-            // key that is served no more, or a public flag set that now asks for a key, is not held back: it is tried at
-            // every pass, so it is replaced as soon as the disk works. (semaphore does not wait for an unread source
-            // either, #838.)
+            // sets are served, and neither does a `flags` block whose read the start bound cuts. Only a save that fails
+            // leaves an older copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while
+            // the content stays the same, at once when the content changes and always at the stop; content that no try
+            // can save waits for a change. A copy that holds an API key that is served no more, or a public flag set
+            // that now asks for a key, is not held back: it is tried at every pass, so it is replaced as soon as the
+            // disk works. (semaphore does not wait for an unread source either, #838.)
             let mut now: Vec<Arc<SetRecord>> = registry
                 .load()
                 .sets()

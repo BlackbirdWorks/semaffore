@@ -342,7 +342,7 @@ fn unread(fault: Step, served: Option<i64>) -> Vec<Step> {
 #[case::given_up_by_a_denied_read(given_up(Deny(Some("sets/s.yaml"))))]
 #[tokio::test]
 async fn a_pass_reads_a_set_file_again_after_it_was_refused_for_its_keys(#[case] steps: Vec<Step>) {
-    run(Start::Plain, one_flag_file(), steps).await;
+    run(Start::Plain, one_flag_file(SET), steps).await;
 }
 
 /// A problem of a flag set file says that the previous version is kept only when one is served (semaphore

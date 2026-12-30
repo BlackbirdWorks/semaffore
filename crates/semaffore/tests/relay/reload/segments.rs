@@ -6,7 +6,8 @@ use semaffore_core::Readiness;
 use super::steps::Obs::{Beta, Flag, Held, Ready, Served, Under};
 use super::steps::Step::{Delete, Down, FailList, Pass, See, Throttle};
 use super::steps::{Obs, Start, Step, put, run};
-use super::{BOTH, BROKEN, ENTRY_SET, KEY, REFUSED_WITH_OTHER_SEGMENTS, RULED, SEGMENTS_SET, SET};
+use super::{BOTH, BROKEN, ENTRY_SET, KEY, NOT_SERVED, REFUSED_WITH_OTHER_SEGMENTS, RULED};
+use super::{SEGMENTS_SET, SET};
 use super::{STATIC_SEGMENTS, flag_file, members, named, one_flag_file, segments_files};
 
 fn flag(value: Option<i64>) -> Step {
@@ -468,7 +469,7 @@ fn shared_file() -> Vec<Step> {
 #[case::a_cut_build_keeps_the_served_segments_file(Start::Segments, segments_files(), cut_build())]
 #[case::a_shared_flag_file_stands_in_for_each_set_with_what_it_served(
     Start::Segments,
-    one_flag_file(),
+    one_flag_file(SET),
     shared_file()
 )]
 #[tokio::test]
@@ -574,15 +575,9 @@ async fn a_pass_reads_a_segments_file_as_the_go_relay_reads_it(
     run(Start::Segments, files, vec![Pass, See(want)]).await;
 }
 
-const NOT_SERVED: &str = "the flag set is not served until the file is fixed";
-
 /// The files of a row whose segments file is not there.
 fn no_segments_file() -> Vec<(&'static str, String)> {
-    one_flag_file_named(SEGMENTS_SET)
-}
-
-fn one_flag_file_named(set: &str) -> Vec<(&'static str, String)> {
-    vec![("sets/s.yaml", set.to_owned()), ("f.yaml", flag_file(1))]
+    one_flag_file(SEGMENTS_SET)
 }
 
 fn bad_flag_file(text: &str) -> Vec<(&'static str, String)> {

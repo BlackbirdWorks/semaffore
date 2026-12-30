@@ -78,15 +78,6 @@ impl Served {
             .chain(taken)
     }
 
-    /// Forget what was served and read, but for what was taken over and what each entry listed.
-    pub(super) fn forget_but_copies(&mut self) {
-        *self = Self {
-            taken: self.taken.take(),
-            listed: std::mem::take(&mut self.listed),
-            ..Self::default()
-        };
-    }
-
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();

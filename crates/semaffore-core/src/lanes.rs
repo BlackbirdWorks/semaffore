@@ -407,7 +407,7 @@ struct Slots {
     /// The connections whose flag set sources a restored copy covered (semaphore `Consumer.cached`).
     cached: BTreeSet<String>,
     /// The read of the `flags` block that the start bound cut, as `/info` names it; none once the block answers or
-    /// goes. While it is set, nothing restored for the block is served.
+    /// goes. Set only for a block that nothing was restored for.
     cut: Option<String>,
     counter: Counter,
     /// The passes of each place, by its name.
@@ -1088,7 +1088,7 @@ impl Gather {
     }
 
     /// The start bound is over and the `flags` block has not answered (semaphore `Consumer.expire`): its read counts
-    /// as cut, and what was restored for it is served no more until the block is read.
+    /// as cut. A restored copy says what the block held and stays served: no pass ended, so nothing is taken as gone.
     pub(crate) fn cut_at_bound(&self) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         // a pass that was merging when the bound fell has told the readiness without it: said again under the merge lock
@@ -1099,17 +1099,11 @@ impl Gather {
         {
             self.status.degraded_at_bound();
         }
-        let Some(read) = start_places(&slots).block_waiting else {
+        let places = start_places(&slots);
+        let Some(read) = places.block_waiting.filter(|_| places.block_restored == 0) else {
             return;
         };
         slots.cut = Some(read);
-        let Slots { order, outs, .. } = &mut *slots;
-        for ((key, _), out) in order.iter().zip(outs) {
-            if let (LaneKey::Default(_), Some(out)) = (key, out) {
-                out.entries.clear();
-                out.modified.clear();
-            }
-        }
         self.status.publish_start_places(start_places(&slots));
         // no pass ended and nothing is announced: the snapshot and `/info` alone change
         self.serve(&mut slots, None, None, |_, _, _| {});
@@ -1160,14 +1154,14 @@ impl Gather {
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
-        // the bound fell while the copy was being made ready: nothing restored for the block is served
-        let cut = matches!(key, LaneKey::Default(_)) && slots.cut.is_some();
-        if let (Some(slot), Some(mut out)) = (slots.outs.get_mut(index), restored.out) {
-            if cut {
-                out.entries.clear();
-                out.modified.clear();
+        if let Some(out) = restored.out {
+            // the bound fell while the copy was being made ready: the block is no longer one that holds nothing
+            if matches!(key, LaneKey::Default(_)) && !out.entries.is_empty() {
+                slots.cut = None;
             }
-            *slot = Some(out);
+            if let Some(slot) = slots.outs.get_mut(index) {
+                *slot = Some(out);
+            }
         }
         for ghost in restored.ghosts {
             slots.cached.insert(ghost.connection.clone());
@@ -1182,12 +1176,6 @@ impl Gather {
             tell_public(public);
         });
         drop(slots);
-    }
-
-    /// Whether the start bound cut the `flags` block and nothing of it was read since.
-    pub(crate) fn block_cut(&self) -> bool {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        slots.cut.is_some()
     }
 
     /// What a removed place served that the place `key` is to cover.
