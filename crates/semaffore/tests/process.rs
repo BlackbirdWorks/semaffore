@@ -1727,71 +1727,47 @@ fn a_bad_flag_value_is_refused_with_its_source(#[case] arg: &str, #[case] want: 
     assert!(relay.output().contains(want), "{}", relay.output());
 }
 
-#[rstest]
-#[case::unknown_flag(&["--nope"], "unknown flag --nope")]
-#[case::unknown_flag_after_help(&["--help", "--nope=x"], "unknown flag --nope")]
-#[case::missing_value(
-    &["--config"],
-    "--config: invalid command line: --config=FILE needs a value"
-)]
-#[case::positional(&["serve"], "unexpected argument")]
-#[case::an_empty_argument(&[""], "unexpected argument")]
-#[case::version_with_a_value_that_is_no_bool(
-    &["--version=maybe"],
-    "--version: bool value must be true, 1, yes, false, 0 or no"
-)]
-#[case::version_with_an_empty_value(
-    &["--version="],
-    "--version: bool value must be true, 1, yes, false, 0 or no"
-)]
-fn a_command_line_that_does_not_parse_is_refused(#[case] args: &[&str], #[case] want: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(dir.path(), args, &[]);
-    assert_eq!(relay.code(), Some(2), "{}", relay.output());
-    let usage = include_str!("fixtures/help.txt");
-    assert_eq!(
-        relay.output(),
-        format!("semaffore: invalid command line: {want}\n\n{usage}")
-    );
+/// What a command line that does not parse is told, before the flags.
+fn refused(want: &str) -> String {
+    format!("semaffore: invalid command line: {want}\n\n{}", help())
 }
 
-#[rstest]
-#[case::long_help(&["--help"])]
-#[case::short_help(&["-h"])]
-#[case::help_wins_over_version(&["--help", "--version"])]
-#[case::short_flags_together(&["-vh"])]
-#[case::help_wins_over_a_config(&["--version", "--config=x.yaml", "-h"])]
-fn help_prints_the_flags(#[case] args: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(dir.path(), args, &[]);
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
-    assert_eq!(relay.output(), include_str!("fixtures/help.txt"));
+fn help() -> String {
+    include_str!("fixtures/help.txt").to_owned()
 }
 
-/// The release check reads this line, so it is held byte for byte.
-#[rstest]
-#[case::long_version(&["--version"])]
-#[case::short_version(&["-v"])]
-#[case::version_after_a_config(&["--config=x.yaml", "--version"])]
-fn version_prints_the_version(#[case] args: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(dir.path(), args, &[]);
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
-    assert_eq!(
-        relay.output(),
-        format!("semaffore {}\n", semaffore_http::VERSION)
-    );
+fn version() -> String {
+    format!("semaffore {}\n", semaffore_http::VERSION)
 }
 
-#[test]
-fn a_start_with_no_bootstrap_file_names_both_ways_to_give_it() {
+/// A command line that starts no relay ends with its code and writes exactly its output.
+#[rstest]
+#[case::unknown_flag(&["--nope"], 2, refused("unknown flag --nope"))]
+#[case::unknown_flag_after_help(&["--help", "--nope=x"], 2, refused("unknown flag --nope"))]
+#[case::missing_value(&["--config"], 2, refused("--config: invalid command line: --config=FILE needs a value"))]
+#[case::positional(&["serve"], 2, refused("unexpected argument"))]
+#[case::an_empty_argument(&[""], 2, refused("unexpected argument"))]
+#[case::version_with_a_value_that_is_no_bool(&["--version=maybe"], 2, refused("--version: bool value must be true, 1, yes, false, 0 or no"))]
+#[case::version_with_an_empty_value(&["--version="], 2, refused("--version: bool value must be true, 1, yes, false, 0 or no"))]
+#[case::long_help(&["--help"], 0, help())]
+#[case::short_help(&["-h"], 0, help())]
+#[case::help_wins_over_version(&["--help", "--version"], 0, help())]
+#[case::short_flags_together(&["-vh"], 0, help())]
+#[case::help_wins_over_a_config(&["--version", "--config=x.yaml", "-h"], 0, help())]
+// the release check reads this line, so it is held byte for byte
+#[case::long_version(&["--version"], 0, version())]
+#[case::short_version(&["-v"], 0, version())]
+#[case::version_after_a_config(&["--config=x.yaml", "--version"], 0, version())]
+#[case::no_bootstrap_file(&[], 1, "semaffore: no bootstrap file given: use --config or SEMAPHORE_CONFIG\n".to_owned())]
+fn a_command_line_ends_with_its_code_and_output(
+    #[case] args: &[&str],
+    #[case] code: i32,
+    #[case] output: String,
+) {
     let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(dir.path(), &[], &[]);
-    assert_eq!(relay.code(), Some(1), "{}", relay.output());
-    assert_eq!(
-        relay.output(),
-        "semaffore: no bootstrap file given: use --config or SEMAPHORE_CONFIG\n"
-    );
+    let mut relay = Relay::start(dir.path(), args, &[]);
+    assert_eq!(relay.code(), Some(code), "{}", relay.output());
+    assert_eq!(relay.output(), output);
 }
 
 /// A server that takes every connection and never answers: a call into it is held open. The row reads how many

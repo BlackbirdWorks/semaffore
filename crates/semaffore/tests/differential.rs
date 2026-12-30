@@ -2611,25 +2611,26 @@ fn a_start_timed_out_that_no_relay_writes_is_refused() {
 /// `invalid` entry of a failed listing (semaphore names the section of the bootstrap file, semaffore the flag set), and
 /// the pass counts and `lastError`, which semaphore takes from the read it cuts at the start bound while semaffore
 /// leaves that read running.
+#[rstest]
+#[case::the_first_listing_fails(BlockRead::Refused, false)]
+#[case::the_read_never_answers(BlockRead::Silent, true)]
 #[tokio::test]
-async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read() {
+async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read(
+    #[case] read: BlockRead,
+    #[case] timed_out: bool,
+) {
     if without_go_image() {
         return;
     }
-    for (name, read, timed_out) in [
-        ("the first listing fails", BlockRead::Refused, false),
-        ("the read never answers", BlockRead::Silent, true),
-    ] {
-        let [mut go, mut semaffore] = block_only_answers(read).await;
-        // semaphore may leave it out, see `Bound::Cut`
-        let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| said_timed_out(&mut answer.2));
-        assert_eq!(ours, timed_out, "{name}");
-        assert!(timed_out || !theirs, "{name}");
-        assert_eq!(semaffore, go, "{name}");
-        assert_eq!(go.0, 200, "{name}");
-        assert_eq!(go.1, r#"{"state":"degraded","ready":true}"#, "{name}");
-        assert_eq!(go.2["invalidCount"], 1, "{name}");
-    }
+    let [mut go, mut semaffore] = block_only_answers(read).await;
+    // semaphore may leave it out, see `Bound::Cut`
+    let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| said_timed_out(&mut answer.2));
+    assert_eq!(ours, timed_out);
+    assert!(timed_out || !theirs);
+    assert_eq!(semaffore, go);
+    assert_eq!(go.0, 200);
+    assert_eq!(go.1, r#"{"state":"degraded","ready":true}"#);
+    assert_eq!(go.2["invalidCount"], 1);
 }
 
 /// The blocks of an event stream as they arrive, each ended by an empty line.
@@ -3928,8 +3929,21 @@ fn without_go_image() -> bool {
 
 /// Issue #278: a `flags` block, restored from `cacheDir` or cold, whose store hangs on the flag file or refuses every
 /// request.
+#[rstest]
+#[case::restored_the_read_hangs(StoreCase { name: RESTORED_HUNG_BLOCK, cached: true, fault: Fault::Hang("/diff/flags.yaml"), places: THE_BLOCK_POLLED })]
+#[case::restored_the_store_refuses(StoreCase { name: "restored, the store refuses", cached: true, fault: Fault::Refuse("/diff"), places: THE_BLOCK_POLLED })]
+#[case::cold_the_read_hangs(StoreCase { name: "cold, the read hangs", cached: false, fault: Fault::Hang("/diff/flags.yaml"), places: THE_BLOCK_POLLED })]
+#[case::cold_the_store_refuses(StoreCase { name: "cold, the store refuses", cached: false, fault: Fault::Refuse("/diff"), places: THE_BLOCK_POLLED })]
+#[case::cold_the_get_hangs(StoreCase { name: "cold, the GET hangs", cached: false, fault: Fault::Hang("/diff/flags.yaml?x-id=GetObject"), places: THE_BLOCK_POLLED })]
+#[case::cold_the_listing_of_a_prefix_hangs(StoreCase { name: "cold, the listing of a prefix hangs", cached: false, fault: Fault::Hang("list-type=2"), places: THE_PREFIX_BLOCK_POLLED })]
+#[case::restored_the_listing_of_a_prefix_is_refused(StoreCase { name: "restored, the listing of a prefix is refused", cached: true, fault: Fault::Refuse("list-type=2"), places: THE_PREFIX_BLOCK_POLLED })]
+#[case::cold_the_listing_of_a_prefix_is_refused(StoreCase { name: "cold, the listing of a prefix is refused", cached: false, fault: Fault::Refuse("list-type=2"), places: THE_PREFIX_BLOCK_POLLED })]
+#[case::restored_source_the_set_file_hangs(StoreCase { name: "restored source, the set file hangs", cached: true, fault: Fault::Hang("/diff/sets/s.yaml"), places: ONE_SOURCE_POLLED })]
+#[case::restored_source_a_flag_file_hangs(StoreCase { name: "restored source, a flag file hangs", cached: true, fault: Fault::Hang("/diff/flags.yaml"), places: ONE_SOURCE_POLLED })]
 #[tokio::test]
-async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses() {
+async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses(
+    #[case] case: StoreCase,
+) {
     if without_go_image() {
         return;
     }
@@ -3942,67 +3956,19 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
     )
     .await;
-    let case = |name, cached, fault| StoreCase {
-        name,
-        cached,
-        fault,
-        places: THE_BLOCK_POLLED,
-    };
-    let source = |name, marker| StoreCase {
-        name,
-        cached: true,
-        fault: Fault::Hang(marker),
-        places: ONE_SOURCE_POLLED,
-    };
-    for case in [
-        case(RESTORED_HUNG_BLOCK, true, Fault::Hang("/diff/flags.yaml")),
-        case("restored, the store refuses", true, Fault::Refuse("/diff")),
-        case(
-            "cold, the read hangs",
-            false,
-            Fault::Hang("/diff/flags.yaml"),
-        ),
-        case("cold, the store refuses", false, Fault::Refuse("/diff")),
-        case(
-            "cold, the GET hangs",
-            false,
-            Fault::Hang("/diff/flags.yaml?x-id=GetObject"),
-        ),
-        StoreCase {
-            name: "cold, the listing of a prefix hangs",
-            cached: false,
-            fault: Fault::Hang("list-type=2"),
-            places: THE_PREFIX_BLOCK_POLLED,
-        },
-        StoreCase {
-            name: "restored, the listing of a prefix is refused",
-            cached: true,
-            fault: Fault::Refuse("list-type=2"),
-            places: THE_PREFIX_BLOCK_POLLED,
-        },
-        StoreCase {
-            name: "cold, the listing of a prefix is refused",
-            cached: false,
-            fault: Fault::Refuse("list-type=2"),
-            places: THE_PREFIX_BLOCK_POLLED,
-        },
-        source("restored source, the set file hangs", "/diff/sets/s.yaml"),
-        source("restored source, a flag file hangs", "/diff/flags.yaml"),
-    ] {
-        let mut answers = Vec::new();
-        for go in [true, false] {
-            let dir = shared_dir();
-            let side = behind.side(
-                dir.path(),
-                go,
-                &format!("startTimeout: 10s\n{}", case.places),
-            );
-            answers.push(under_fault(&mut behind, &side, &case).await);
-        }
-        assert_eq!(answers[1], answers[0], "{}", case.name);
-        if case.name == RESTORED_HUNG_BLOCK {
-            assert_eq!(answers[1], restored_hung_block(), "{}", case.name);
-        }
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(
+            dir.path(),
+            go,
+            &format!("startTimeout: 10s\n{}", case.places),
+        );
+        answers.push(under_fault(&mut behind, &side, &case).await);
+    }
+    assert_eq!(answers[1], answers[0], "{}", case.name);
+    if case.name == RESTORED_HUNG_BLOCK {
+        assert_eq!(answers[1], restored_hung_block(), "{}", case.name);
     }
 }
 
@@ -4041,8 +4007,12 @@ async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
 }
 
 /// semaphore `noteIncomplete`: a place that could never be listed is an error, not the warning of one that was.
+// the listing is refused; the listing works and the read of the only flag set file is refused
+#[rstest]
+#[case::the_listing_is_refused("prefix=sets")]
+#[case::the_only_flag_set_file_is_refused("/diff/sets/a.yaml")]
 #[tokio::test]
-async fn both_relays_tell_a_source_that_was_never_read_as_an_error() {
+async fn both_relays_tell_a_source_that_was_never_read_as_an_error(#[case] fault: &'static str) {
     if without_go_image() {
         return;
     }
@@ -4053,35 +4023,38 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error() {
         "public: true\nflags: [{key: flags.yaml}]\n",
     )
     .await;
-    // the listing is refused; the listing works and the read of the only flag set file is refused
-    for fault in ["prefix=sets", "/diff/sets/a.yaml"] {
-        let mut told = Vec::new();
-        for go in [true, false] {
-            let dir = shared_dir();
-            let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
-            behind.proxy.set(Fault::Refuse(fault));
-            behind.run(&side);
-            let unlisted = || {
-                lines_of(&side, |message| {
-                    message.starts_with("flag data: a flag source cannot be read")
-                        || message.starts_with("flag data: a source could not be listed")
-                })
-            };
-            wait_for("the refused source", String::new, async || {
-                !unlisted().is_empty()
+    let mut told = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.proxy.set(Fault::Refuse(fault));
+        behind.run(&side);
+        let unlisted = || {
+            lines_of(&side, |message| {
+                message.starts_with("flag data: a flag source cannot be read")
+                    || message.starts_with("flag data: a source could not be listed")
             })
-            .await;
-            told.push(unlisted());
-            behind.halt(&side);
-        }
-        assert_eq!(told[1], told[0], "{fault}");
+        };
+        wait_for("the refused source", String::new, async || {
+            !unlisted().is_empty()
+        })
+        .await;
+        told.push(unlisted());
+        behind.halt(&side);
     }
+    assert_eq!(told[1], told[0]);
 }
 
 /// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
 /// applied.
+// the GET alone, and every request for the object, its `HeadObject` included
+#[rstest]
+#[case::the_get_alone("/diff/flags.yaml?x-id=GetObject")]
+#[case::every_request_for_the_object("/diff/flags.yaml")]
 #[tokio::test]
-async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
+async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer(
+    #[case] marker: &'static str,
+) {
     const FIELDS: &[&str] = &[
         "slowReads",
         "invalid",
@@ -4094,12 +4067,7 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
     }
     let mut behind = Behind::start().await;
     let mut answers = Vec::new();
-    // the GET alone, and every request for the object, its `HeadObject` included
-    let held = ["/diff/flags.yaml?x-id=GetObject", "/diff/flags.yaml"];
-    for (marker, go) in held
-        .into_iter()
-        .flat_map(|marker| [(marker, true), (marker, false)])
-    {
+    for go in [true, false] {
         behind.proxy.set(Fault::None);
         put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
         let dir = shared_dir();
@@ -4141,9 +4109,7 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         behind.halt(&side);
         answers.push([slow, late]);
     }
-    for (marker, pair) in held.iter().zip(answers.chunks(2)) {
-        assert_eq!(pair.last(), pair.first(), "{marker}");
-    }
+    assert_eq!(answers.last(), answers.first());
 }
 
 /// Issue #250: a flag file named by its key, which `HeadObject` stops describing: it is read, the answer of the read
@@ -4189,7 +4155,9 @@ async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
         let passes = behind.sources(&side).await["passes"].as_u64().unwrap();
         behind
             .until(&side, "two passes", |s| {
-                s["passes"].as_u64().is_some_and(|n| n >= passes + 2)
+                s["passes"]
+                    .as_u64()
+                    .is_some_and(|n| n >= passes.saturating_add(2))
             })
             .await;
         let asked = behind.proxy.take_requests();
@@ -4301,100 +4269,99 @@ fn asked_of(requests: &[String], names: &[&str]) -> Vec<String> {
     asked
 }
 
+/// One `flags` block of named keys and the fault of its store.
+struct NamedKeys {
+    name: &'static str,
+    sources: &'static str,
+    present: &'static [&'static str],
+    fault: Fault,
+    asked: &'static [&'static str],
+}
+
 /// semaphore `probe`, `confirmAbsent`: what a `flags` block of named keys asks a store that refuses a key or a listing,
 /// and what `/info` then says. A refused listing also stands for an identity that may not list the bucket.
+#[rstest]
+#[case::the_first_key_refused_the_second_missing(NamedKeys {
+    name: "the first key refused, the second missing",
+    sources: "{connection: s, key: a1.yaml}, {connection: s, key: a2.yaml}",
+    present: &["a1.yaml"],
+    fault: Fault::Refuse("/diff/a1.yaml"),
+    asked: &["a1.yaml", "a2.yaml"],
+})]
+#[case::two_missing_keys_listing_refused(NamedKeys {
+    name: "two missing keys, listing refused",
+    sources: "{connection: s, key: b1.yaml}, {connection: s, key: b2.yaml}",
+    present: &[],
+    fault: Fault::Refuse("list-type=2"),
+    asked: &["b1.yaml", "b2.yaml"],
+})]
+#[case::a_refused_and_a_missing_key_in_two_folders(NamedKeys {
+    name: "a refused key and a missing one, each in a folder of its own",
+    sources: "{connection: s, key: r1/e1.yaml}, {connection: s, key: r2/e2.yaml}",
+    present: &["r1/e1.yaml"],
+    fault: Fault::Refuse("/diff/r1/e1.yaml"),
+    asked: &["e1.yaml", "e2.yaml"],
+})]
+#[case::two_missing_keys_in_two_folders_listing_refused(NamedKeys {
+    name: "two missing keys in two folders, listing refused",
+    sources: "{connection: s, key: d1/f1.yaml}, {connection: s, key: d2/f2.yaml}",
+    present: &[],
+    fault: Fault::Refuse("list-type=2"),
+    asked: &["f1.yaml", "f2.yaml"],
+})]
+#[case::two_keys_listing_refused(NamedKeys {
+    name: "two keys, listing refused",
+    sources: "{connection: s, key: c1.yaml}, {connection: s, key: c2.yaml}",
+    present: &["c1.yaml", "c2.yaml"],
+    fault: Fault::Refuse("list-type=2"),
+    asked: &["c1.yaml", "c2.yaml"],
+})]
 #[tokio::test]
-async fn both_relays_ask_the_same_of_named_keys_and_count_the_same() {
-    struct Case {
-        name: &'static str,
-        sources: &'static str,
-        present: &'static [&'static str],
-        fault: Fault,
-        asked: &'static [&'static str],
-    }
+async fn both_relays_ask_the_same_of_named_keys_and_count_the_same(#[case] case: NamedKeys) {
     if without_go_image() {
         return;
     }
-    let cases = [
-        Case {
-            name: "the first key refused, the second missing",
-            sources: "{connection: s, key: a1.yaml}, {connection: s, key: a2.yaml}",
-            present: &["a1.yaml"],
-            fault: Fault::Refuse("/diff/a1.yaml"),
-            asked: &["a1.yaml", "a2.yaml"],
-        },
-        Case {
-            name: "two missing keys, listing refused",
-            sources: "{connection: s, key: b1.yaml}, {connection: s, key: b2.yaml}",
-            present: &[],
-            fault: Fault::Refuse("list-type=2"),
-            asked: &["b1.yaml", "b2.yaml"],
-        },
-        Case {
-            name: "a refused key and a missing one, each in a folder of its own",
-            sources: "{connection: s, key: r1/e1.yaml}, {connection: s, key: r2/e2.yaml}",
-            present: &["r1/e1.yaml"],
-            fault: Fault::Refuse("/diff/r1/e1.yaml"),
-            asked: &["e1.yaml", "e2.yaml"],
-        },
-        Case {
-            name: "two missing keys in two folders, listing refused",
-            sources: "{connection: s, key: d1/f1.yaml}, {connection: s, key: d2/f2.yaml}",
-            present: &[],
-            fault: Fault::Refuse("list-type=2"),
-            asked: &["f1.yaml", "f2.yaml"],
-        },
-        Case {
-            name: "two keys, listing refused",
-            sources: "{connection: s, key: c1.yaml}, {connection: s, key: c2.yaml}",
-            present: &["c1.yaml", "c2.yaml"],
-            fault: Fault::Refuse("list-type=2"),
-            asked: &["c1.yaml", "c2.yaml"],
-        },
-    ];
     let mut behind = Behind::start().await;
-    for case in cases {
-        for key in case.present {
-            put(&behind.admin, key, BLOCK_FLAGS).await;
-        }
-        let mut answers = Vec::new();
-        for go in [true, false] {
-            behind.proxy.set(case.fault.clone());
-            drop(behind.proxy.take_requests());
-            let dir = shared_dir();
-            let places = format!("flags: {{sources: [{}]}}\n", case.sources);
-            let side = behind.side(dir.path(), go, &places);
-            behind.run(&side);
-            behind
-                .settled(
-                    &side,
-                    case.name,
-                    |s| s["passes"] == 1 || s["failures"] == 1,
-                    |s| Shows {
-                        ready: true,
-                        value: (s["flags"].as_u64() > Some(0)).then_some(1),
-                    },
-                )
-                .await;
-            let seen = behind
-                .seen(
-                    &side,
-                    &[
-                        "passes",
-                        "failures",
-                        "invalid",
-                        "invalidCount",
-                        "incompleteSources",
-                        "flags",
-                    ],
-                )
-                .await;
-            let asked = asked_of(&behind.proxy.take_requests(), case.asked);
-            answers.push((seen, asked));
-            behind.halt(&side);
-        }
-        assert_eq!(answers[1], answers[0], "{}", case.name);
+    for key in case.present {
+        put(&behind.admin, key, BLOCK_FLAGS).await;
     }
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(case.fault.clone());
+        drop(behind.proxy.take_requests());
+        let dir = shared_dir();
+        let places = format!("flags: {{sources: [{}]}}\n", case.sources);
+        let side = behind.side(dir.path(), go, &places);
+        behind.run(&side);
+        behind
+            .settled(
+                &side,
+                case.name,
+                |s| s["passes"] == 1 || s["failures"] == 1,
+                |s| Shows {
+                    ready: true,
+                    value: (s["flags"].as_u64() > Some(0)).then_some(1),
+                },
+            )
+            .await;
+        let seen = behind
+            .seen(
+                &side,
+                &[
+                    "passes",
+                    "failures",
+                    "invalid",
+                    "invalidCount",
+                    "incompleteSources",
+                    "flags",
+                ],
+            )
+            .await;
+        let asked = asked_of(&behind.proxy.take_requests(), case.asked);
+        answers.push((seen, asked));
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0], "{}", case.name);
 }
 
 /// semaphore `readBound`: a source that a reload adds after the start deadline has the read bound at its first pass.
@@ -4509,8 +4476,16 @@ async fn both_relays_take_a_prefix_for_a_folder() {
 /// Two files of one source name one flag set. The one that lost the name served before; when the winner goes while the
 /// flag file of the other does not parse, both relays serve what the other served (semaphore keeps the last good content
 /// of each file): a public loser without a key, a keyed loser under its key, whether the winner was public or keyed.
+#[rstest]
+#[case::a_public_loser_and_a_public_winner(false, false)]
+#[case::a_keyed_loser_and_a_public_winner(true, false)]
+#[case::a_public_loser_and_a_keyed_winner(false, true)]
+#[case::a_keyed_loser_and_a_keyed_winner(true, true)]
 #[tokio::test]
-async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
+async fn both_relays_serve_again_what_a_file_that_lost_its_name_served(
+    #[case] loser_keyed: bool,
+    #[case] winner_keyed: bool,
+) {
     if without_go_image() {
         return;
     }
@@ -4528,18 +4503,10 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
     put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
     let loser_key = lookup_set_key();
     let winner_key = decode(SECOND_B64);
+    let loser = loser_keyed.then_some(loser_key.as_str());
+    let winner = winner_keyed.then_some(winner_key.as_str());
     let mut answers = Vec::new();
-    let (public, keyed) = (None, Some(loser_key.as_str()));
-    let rows = [
-        (public, None),
-        (keyed, None),
-        (public, Some(winner_key.as_str())),
-        (keyed, Some(winner_key.as_str())),
-    ];
-    for (loser, winner, go) in rows
-        .into_iter()
-        .flat_map(|(loser, winner)| [(loser, winner, true), (loser, winner, false)])
-    {
+    for go in [true, false] {
         put(&behind.admin, "f/lo.yaml", &flag("lo")).await;
         put(&behind.admin, "sets/b.yaml", &set("lo", loser)).await;
         let dir = shared_dir();
@@ -4554,7 +4521,7 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
             .unwrap_or_default();
         behind
             .until(&side, "the broken file is seen", |s| {
-                s["passes"].as_u64().unwrap_or_default() >= passes + 2
+                s["passes"].as_u64().unwrap_or_default() >= passes.saturating_add(2)
             })
             .await;
         behind
@@ -4587,9 +4554,7 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
         answers.push((gone, open, went));
         behind.halt(&side);
     }
-    for pair in answers.chunks(2) {
-        assert_eq!(pair.first(), pair.get(1));
-    }
+    assert_eq!(answers.first(), answers.get(1));
 }
 
 impl Behind {
@@ -4784,78 +4749,73 @@ const SET: &str = "name: s\npublic: true\nflags:\n  - key: f/f.yaml\nsegments:\n
 
 /// semaphore #854: the first definition of a segment name of a flag set stands in both relays, a later one is warned of
 /// and listed on `/info`; across two files, inside one file, and after a reload.
+#[rstest]
+#[case::two_files("two files",
+    Defined {
+        files: [&[("dup", "alice")], &[("dup", "bob")]],
+        members: [true, false, false],
+        skipped: Some("s/seg/b.yaml"),
+    },
+    Defined {
+        files: [&[("dup", "carol")], &[("dup", "bob")]],
+        members: [false, false, true],
+        skipped: Some("s/seg/b.yaml"),
+    })]
+#[case::one_file_twice("one file twice",
+    Defined {
+        files: [&[("dup", "alice"), ("dup", "bob")], &[("other", "carol")]],
+        members: [true, false, false],
+        skipped: Some("s/seg/a.yaml"),
+    },
+    Defined {
+        files: [&[("dup", "bob"), ("dup", "alice")], &[("other", "carol")]],
+        members: [false, true, false],
+        skipped: Some("s/seg/a.yaml"),
+    })]
+#[case::defined_twice_by_a_reload("defined twice by a reload",
+    Defined {
+        files: [&[("dup", "alice")], &[("other", "carol")]],
+        members: [true, false, false],
+        skipped: None,
+    },
+    Defined {
+        files: [&[("dup", "alice")], &[("dup", "bob")]],
+        members: [true, false, false],
+        skipped: Some("s/seg/b.yaml"),
+    })]
 #[tokio::test]
-async fn both_relays_take_the_first_definition_of_a_segment_name() {
+async fn both_relays_take_the_first_definition_of_a_segment_name(
+    #[case] name: &str,
+    #[case] before: Defined,
+    #[case] after: Defined,
+) {
     if without_go_image() {
         return;
     }
-    let cases: [(&str, Defined, Defined); 3] = [
-        (
-            "two files",
-            Defined {
-                files: [&[("dup", "alice")], &[("dup", "bob")]],
-                members: [true, false, false],
-                skipped: Some("s/seg/b.yaml"),
-            },
-            Defined {
-                files: [&[("dup", "carol")], &[("dup", "bob")]],
-                members: [false, false, true],
-                skipped: Some("s/seg/b.yaml"),
-            },
-        ),
-        (
-            "one file twice",
-            Defined {
-                files: [&[("dup", "alice"), ("dup", "bob")], &[("other", "carol")]],
-                members: [true, false, false],
-                skipped: Some("s/seg/a.yaml"),
-            },
-            Defined {
-                files: [&[("dup", "bob"), ("dup", "alice")], &[("other", "carol")]],
-                members: [false, true, false],
-                skipped: Some("s/seg/a.yaml"),
-            },
-        ),
-        (
-            "defined twice by a reload",
-            Defined {
-                files: [&[("dup", "alice")], &[("other", "carol")]],
-                members: [true, false, false],
-                skipped: None,
-            },
-            Defined {
-                files: [&[("dup", "alice")], &[("dup", "bob")]],
-                members: [true, false, false],
-                skipped: Some("s/seg/b.yaml"),
-            },
-        ),
-    ];
     let mut behind = Behind::start().await;
     put(&behind.admin, "f/f.yaml", FLAG).await;
     put(&behind.admin, "sets/s.yaml", SET).await;
-    for (name, before, after) in &cases {
-        let mut seen = Vec::new();
-        for go in [true, false] {
-            let what = format!("{name}: go={go}");
-            behind.put_segments(before.files).await;
-            let dir = shared_dir();
-            let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
-            behind.run(&side);
-            let first = behind.defined(&side, &what, before).await;
-            behind.put_segments(after.files).await;
-            let second = behind.defined(&side, &what, after).await;
-            let mut line = Value::Null;
-            let told = wait_until(Duration::from_millis(200), async || {
-                line = defined_twice_line(&side_log(&side));
-                !line.is_null()
-            })
-            .await;
-            assert!(told, "{what}: no warning");
-            behind.halt(&side);
-            seen.push((first, second, line));
-        }
-        assert_eq!(seen[1], seen[0], "{name}: this relay and the Go relay");
+    let mut seen = Vec::new();
+    for go in [true, false] {
+        let what = format!("{name}: go={go}");
+        behind.put_segments(before.files).await;
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.run(&side);
+        let first = behind.defined(&side, &what, &before).await;
+        behind.put_segments(after.files).await;
+        let second = behind.defined(&side, &what, &after).await;
+        let mut line = Value::Null;
+        let told = wait_until(Duration::from_millis(200), async || {
+            line = defined_twice_line(&side_log(&side));
+            !line.is_null()
+        })
+        .await;
+        assert!(told, "{what}: no warning");
+        behind.halt(&side);
+        seen.push((first, second, line));
     }
+    assert_eq!(seen[1], seen[0], "{name}: this relay and the Go relay");
 }
 
 /// The start of every API key of the claim row, in base64.
