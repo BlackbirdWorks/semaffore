@@ -2892,19 +2892,17 @@ impl ConfigError {
         text: &str,
         lists: [&str; N],
     ) -> [Vec<(usize, T, Vec<String>)>; N] {
-        Self::set_file_items_within(text, lists, MAX_ALIASED_BYTES)
+        match Tree::parse_as(text, true) {
+            Ok(tree) => Self::items_of(tree, lists),
+            Err(_) => lists.map(|_| Vec::new()),
+        }
     }
 
-    /// [`ConfigError::set_file_items`] with at most `max_aliased` bytes of text read through aliases.
-    pub(crate) fn set_file_items_within<T: de::DeserializeOwned, const N: usize>(
-        text: &str,
+    /// [`ConfigError::set_file_items`] of a parsed file, within the bounds that its tree carries.
+    fn items_of<T: de::DeserializeOwned, const N: usize>(
+        mut tree: Tree,
         lists: [&str; N],
-        max_aliased: usize,
     ) -> [Vec<(usize, T, Vec<String>)>; N] {
-        let Ok(mut tree) = Tree::parse_as(text, true) else {
-            return lists.map(|_| Vec::new());
-        };
-        tree.max_copied = max_aliased;
         tree.drop_repeated();
         let parts = tree.root_parts(true).unwrap_or_default();
         lists.map(|list| {
@@ -3374,6 +3372,7 @@ impl Cursor<'_> {
 // the nightly run does not get through
 #[cfg(test)]
 mod tests {
+    use super::{MAX_ALIASED_BYTES, Tree};
     use crate::{ConfigError, Entry};
 
     /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
@@ -3381,7 +3380,11 @@ mod tests {
     fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
         let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
         let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
-        let [flags] = ConfigError::set_file_items_within::<Entry, 1>(&text, ["flags"], 4_000);
+        let mut tree = Tree::parse_as(&text, true).unwrap();
+        // the public read passes no bound of its own: a parsed tree carries it
+        assert_eq!(tree.max_copied, MAX_ALIASED_BYTES);
+        tree.max_copied = 4_000;
+        let [flags] = ConfigError::items_of::<Entry, 1>(tree, ["flags"]);
         let kept = flags
             .iter()
             .filter(|(_, entry, _)| entry.key.as_ref().is_some_and(|key| key.len() > 1))
