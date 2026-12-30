@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
+import { isMotionAllowed } from './motion';
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
@@ -49,11 +50,21 @@ interface Palette {
   wave: string;
 }
 
+interface ViewportBounds {
+  minCol: number;
+  maxCol: number;
+  minRow: number;
+  maxRow: number;
+  scrollX: number;
+  scrollY: number;
+}
+
 const GRID = 48;
 const FIELD_RADIUS = 172;
 const PIXEL = 2;
 const AMBIENT_INTERVAL_MS = 1650;
 const MAX_AMBIENT_TRACES = 3;
+const PRUNE_MARGIN_CELLS = 4;
 
 const CHECK_PIXELS: ReadonlyArray<readonly [number, number]> = [
   [0, 2],
@@ -167,6 +178,28 @@ function samplePath(points: TracePoint[], lengths: number[], dist: number): Trac
   return points[points.length - 1];
 }
 
+function readViewportBounds(width: number, height: number): ViewportBounds {
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  return {
+    minCol: Math.floor(scrollX / GRID) - 1,
+    maxCol: Math.ceil((scrollX + width) / GRID) + 1,
+    minRow: Math.floor(scrollY / GRID) - 1,
+    maxRow: Math.ceil((scrollY + height) / GRID) + 1,
+    scrollX,
+    scrollY,
+  };
+}
+
+function isWithinMargin(c: number, r: number, bounds: ViewportBounds): boolean {
+  return (
+    c >= bounds.minCol - PRUNE_MARGIN_CELLS &&
+    c <= bounds.maxCol + PRUNE_MARGIN_CELLS &&
+    r >= bounds.minRow - PRUNE_MARGIN_CELLS &&
+    r <= bounds.maxRow + PRUNE_MARGIN_CELLS
+  );
+}
+
 let cleanupFn: (() => void) | null = null;
 
 onMounted(() => {
@@ -183,13 +216,7 @@ onMounted(() => {
   const isFlagCell = (c: number, r: number): boolean =>
     rawFlagCell(c, r) && !rawFlagCell(c - 1, r) && !rawFlagCell(c, r - 1);
 
-  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const isMotionAllowed = () => {
-    const pref = document.documentElement.dataset.motion;
-    if (pref === 'paused') return false;
-    if (pref === 'active') return true;
-    return !reducedMotionQuery.matches;
-  };
+  const forcedColorsQuery = window.matchMedia('(forced-colors: active)');
 
   const readPalette = (): Palette => {
     const isDark = document.documentElement.classList.contains('dark');
@@ -310,102 +337,91 @@ onMounted(() => {
     drawBitmap(CHECK_PIXELS, sx, sy, CHECK_W, CHECK_H, palette.checkRgb, flag.wCheck * intensity);
   };
 
-  const drawFrame = (advance: boolean, dtFactor: number): boolean => {
-    ctx.clearRect(0, 0, width, height);
-    const scrollX = window.scrollX;
-    const scrollY = window.scrollY;
+  const flipWaveFlags = (wave: RolloutWave) => {
+    const wMinC = Math.floor((wave.x - wave.r - 20) / GRID);
+    const wMaxC = Math.ceil((wave.x + wave.r + 20) / GRID);
+    const wMinR = Math.floor((wave.y - wave.r - 20) / GRID);
+    const wMaxR = Math.ceil((wave.y + wave.r + 20) / GRID);
+    for (let r = wMinR; r <= wMaxR; r += 1) {
+      for (let c = wMinC; c <= wMaxC; c += 1) {
+        if (!isFlagCell(c, r)) continue;
+        const key = nodeKey(c, r);
+        if (wave.flipped.has(key)) continue;
+        if (Math.abs(Math.hypot(c * GRID - wave.x, r * GRID - wave.y) - wave.r) >= 28) continue;
+        wave.flipped.add(key);
+        const flag = getOrCreateFlag(c, r);
+        flag.baseState = nextCycleState(flag.baseState);
+        flag.pulse = 0.95;
+        flag.energy = 1;
+      }
+    }
+  };
 
-    let moving = evalTraces.length > 0 || rolloutWaves.length > 0;
-
-    const minCol = Math.floor(scrollX / GRID) - 1;
-    const maxCol = Math.ceil((scrollX + width) / GRID) + 1;
-    const minRow = Math.floor(scrollY / GRID) - 1;
-    const maxRow = Math.ceil((scrollY + height) / GRID) + 1;
-
-    const pointerDocX = pointer.x + scrollX;
-    const pointerDocY = pointer.y + scrollY;
-    const canAnimate = advance && isMotionAllowed();
-
+  const stepRolloutWaves = (canAnimate: boolean, dtFactor: number, bounds: ViewportBounds) => {
     for (let i = rolloutWaves.length - 1; i >= 0; i -= 1) {
-      const w = rolloutWaves[i];
+      const wave = rolloutWaves[i];
       if (canAnimate) {
-        w.r += w.speed * dtFactor;
-        w.alpha *= Math.pow(0.962, dtFactor);
-
-        const wMinC = Math.floor((w.x - w.r - 20) / GRID);
-        const wMaxC = Math.ceil((w.x + w.r + 20) / GRID);
-        const wMinR = Math.floor((w.y - w.r - 20) / GRID);
-        const wMaxR = Math.ceil((w.y + w.r + 20) / GRID);
-        for (let r = wMinR; r <= wMaxR; r += 1) {
-          for (let c = wMinC; c <= wMaxC; c += 1) {
-            if (!isFlagCell(c, r)) continue;
-            const k = nodeKey(c, r);
-            if (w.flipped.has(k)) continue;
-            const dist = Math.hypot(c * GRID - w.x, r * GRID - w.y);
-            if (Math.abs(dist - w.r) < 28) {
-              w.flipped.add(k);
-              const flag = getOrCreateFlag(c, r);
-              flag.baseState = nextCycleState(flag.baseState);
-              flag.pulse = 0.95;
-              flag.energy = 1;
-            }
-          }
-        }
+        wave.r += wave.speed * dtFactor;
+        wave.alpha *= Math.pow(0.962, dtFactor);
+        flipWaveFlags(wave);
       }
 
       ctx.beginPath();
-      ctx.arc(w.x - scrollX, w.y - scrollY, w.r, 0, Math.PI * 2);
+      ctx.arc(wave.x - bounds.scrollX, wave.y - bounds.scrollY, wave.r, 0, Math.PI * 2);
       ctx.strokeStyle = palette.wave;
-      ctx.globalAlpha = Math.max(0, w.alpha);
+      ctx.globalAlpha = Math.max(0, wave.alpha);
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      if (w.alpha < 0.025 || w.r > w.maxR) {
+      if (wave.alpha < 0.025 || wave.r > wave.maxR) {
         rolloutWaves.splice(i, 1);
       }
     }
     ctx.globalAlpha = 1;
+  };
 
-    if (pointer.active && isMotionAllowed()) {
-      const nearestC = Math.round(pointerDocX / GRID);
-      const nearestR = Math.round(pointerDocY / GRID);
-      const candidates: Array<{ c: number; r: number; dist: number }> = [];
+  const drawHoverTraces = (pointerDocX: number, pointerDocY: number, bounds: ViewportBounds) => {
+    if (!pointer.active || !isMotionAllowed()) return;
+    const nearestC = Math.round(pointerDocX / GRID);
+    const nearestR = Math.round(pointerDocY / GRID);
+    const candidates: Array<{ c: number; r: number; dist: number }> = [];
 
-      const pMinC = Math.floor((pointerDocX - FIELD_RADIUS) / GRID);
-      const pMaxC = Math.ceil((pointerDocX + FIELD_RADIUS) / GRID);
-      const pMinR = Math.floor((pointerDocY - FIELD_RADIUS) / GRID);
-      const pMaxR = Math.ceil((pointerDocY + FIELD_RADIUS) / GRID);
+    const pMinC = Math.floor((pointerDocX - FIELD_RADIUS) / GRID);
+    const pMaxC = Math.ceil((pointerDocX + FIELD_RADIUS) / GRID);
+    const pMinR = Math.floor((pointerDocY - FIELD_RADIUS) / GRID);
+    const pMaxR = Math.ceil((pointerDocY + FIELD_RADIUS) / GRID);
 
-      for (let r = pMinR; r <= pMaxR; r += 1) {
-        for (let c = pMinC; c <= pMaxC; c += 1) {
-          if (!isFlagCell(c, r)) continue;
-          const dist = Math.hypot(c * GRID - pointerDocX, r * GRID - pointerDocY);
-          if (dist < FIELD_RADIUS && dist > 10) {
-            candidates.push({ c, r, dist });
-          }
+    for (let r = pMinR; r <= pMaxR; r += 1) {
+      for (let c = pMinC; c <= pMaxC; c += 1) {
+        if (!isFlagCell(c, r)) continue;
+        const dist = Math.hypot(c * GRID - pointerDocX, r * GRID - pointerDocY);
+        if (dist < FIELD_RADIUS && dist > 10) {
+          candidates.push({ c, r, dist });
         }
-      }
-
-      candidates.sort((a, b) => a.dist - b.dist);
-      const limit = Math.min(4, candidates.length);
-      for (let i = 0; i < limit; i += 1) {
-        const cand = candidates[i];
-        const fade = (1 - cand.dist / FIELD_RADIUS) * 0.24;
-        const startX = nearestC * GRID + 0.5 - scrollX;
-        const startY = nearestR * GRID + 0.5 - scrollY;
-        const endX = cand.c * GRID + 0.5 - scrollX;
-        const endY = cand.r * GRID + 0.5 - scrollY;
-
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.lineTo(endX, startY);
-        ctx.lineTo(endX, endY);
-        ctx.strokeStyle = `rgba(${palette.checkRgb}, ${fade.toFixed(3)})`;
-        ctx.lineWidth = 1;
-        ctx.stroke();
       }
     }
 
+    candidates.sort((a, b) => a.dist - b.dist);
+    const startX = nearestC * GRID + 0.5 - bounds.scrollX;
+    const startY = nearestR * GRID + 0.5 - bounds.scrollY;
+    const limit = Math.min(4, candidates.length);
+    for (let i = 0; i < limit; i += 1) {
+      const cand = candidates[i];
+      const fade = (1 - cand.dist / FIELD_RADIUS) * 0.24;
+      const endX = cand.c * GRID + 0.5 - bounds.scrollX;
+      const endY = cand.r * GRID + 0.5 - bounds.scrollY;
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.strokeStyle = `rgba(${palette.checkRgb}, ${fade.toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  };
+
+  const stepEvalTraces = (canAnimate: boolean, dtFactor: number, bounds: ViewportBounds) => {
     for (let i = evalTraces.length - 1; i >= 0; i -= 1) {
       const tr = evalTraces[i];
       if (canAnimate) {
@@ -422,7 +438,12 @@ onMounted(() => {
 
       const headPt = samplePath(tr.points, tr.lengths, headDist);
       ctx.fillStyle = `rgba(${rgb}, 0.88)`;
-      ctx.fillRect(Math.round(headPt.x - scrollX - 2), Math.round(headPt.y - scrollY - 2), 4, 4);
+      ctx.fillRect(
+        Math.round(headPt.x - bounds.scrollX - 2),
+        Math.round(headPt.y - bounds.scrollY - 2),
+        4,
+        4,
+      );
 
       if (tr.progress >= 1) {
         const flag = getOrCreateFlag(tr.targetCol, tr.targetRow);
@@ -432,75 +453,133 @@ onMounted(() => {
         evalTraces.splice(i, 1);
       }
     }
+  };
 
+  const drawAnchorDots = (bounds: ViewportBounds) => {
     ctx.fillStyle = palette.dotRest;
-    for (let r = minRow; r <= maxRow; r += 1) {
-      const restY = Math.round(r * GRID - scrollY - 1);
-      for (let c = minCol; c <= maxCol; c += 1) {
+    for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
+      const restY = Math.round(r * GRID - bounds.scrollY - 1);
+      for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
         if (isFlagCell(c, r)) continue;
-        const restX = Math.round(c * GRID - scrollX - 1);
+        const restX = Math.round(c * GRID - bounds.scrollX - 1);
         ctx.fillRect(restX, restY, 3, 3);
       }
     }
+  };
 
-    if (canAnimate) {
-      const blend = Math.min(1, 0.16 * dtFactor);
+  const computeHoverEnergy = (c: number, r: number, pointerDocX: number, pointerDocY: number) => {
+    if (!pointer.active) return 0;
+    const dist = Math.hypot(c * GRID - pointerDocX, r * GRID - pointerDocY);
+    return dist < FIELD_RADIUS ? 1 - dist / FIELD_RADIUS : 0;
+  };
 
-      for (const [k, flag] of flagStates) {
-        const [cStr, rStr] = k.split(',');
-        const c = Number(cStr);
-        const r = Number(rStr);
-        const ox = c * GRID;
-        const oy = r * GRID;
+  const collectActiveTraceTargets = (): Set<string> => {
+    const targets = new Set<string>();
+    for (const tr of evalTraces) {
+      targets.add(nodeKey(tr.targetCol, tr.targetRow));
+    }
+    return targets;
+  };
 
-        let hovered = false;
-        let hoverEnergy = 0;
-        if (pointer.active) {
-          const dist = Math.hypot(ox - pointerDocX, oy - pointerDocY);
-          if (dist < FIELD_RADIUS) {
-            hovered = true;
-            hoverEnergy = 1 - dist / FIELD_RADIUS;
-          }
-        }
+  const stepSingleFlag = (
+    flag: FlagState,
+    activeState: FlagOutcome,
+    hoverEnergy: number,
+    blend: number,
+    dtFactor: number,
+  ): boolean => {
+    const tCheck = activeState === 'check' ? 1 : 0;
+    const tError = activeState === 'error' ? 1 : 0;
+    const tNil = activeState === 'nil' ? 1 : 0;
 
-        const activeState: FlagOutcome = hovered ? 'check' : flag.baseState;
-        const tCheck = activeState === 'check' ? 1 : 0;
-        const tError = activeState === 'error' ? 1 : 0;
-        const tNil = activeState === 'nil' ? 1 : 0;
+    flag.wCheck += (tCheck - flag.wCheck) * blend;
+    flag.wError += (tError - flag.wError) * blend;
+    flag.wNil += (tNil - flag.wNil) * blend;
+    flag.energy += (hoverEnergy - flag.energy) * Math.min(1, 0.15 * dtFactor);
+    flag.pulse = Math.max(0, flag.pulse - 0.022 * dtFactor);
 
-        flag.wCheck += (tCheck - flag.wCheck) * blend;
-        flag.wError += (tError - flag.wError) * blend;
-        flag.wNil += (tNil - flag.wNil) * blend;
-        flag.energy += (hoverEnergy - flag.energy) * Math.min(1, 0.15 * dtFactor);
-        flag.pulse = Math.max(0, flag.pulse - 0.022 * dtFactor);
+    const isSettling =
+      Math.abs(tCheck - flag.wCheck) > 0.01 ||
+      Math.abs(tError - flag.wError) > 0.01 ||
+      Math.abs(tNil - flag.wNil) > 0.01 ||
+      Math.abs(hoverEnergy - flag.energy) > 0.01 ||
+      flag.pulse > 0.02;
 
-        if (
-          Math.abs(tCheck - flag.wCheck) > 0.01 ||
-          Math.abs(tError - flag.wError) > 0.01 ||
-          Math.abs(tNil - flag.wNil) > 0.01 ||
-          flag.energy > 0.02 ||
-          flag.pulse > 0.02
-        ) {
+    if (!isSettling) {
+      flag.wCheck = tCheck;
+      flag.wError = tError;
+      flag.wNil = tNil;
+      flag.energy = hoverEnergy;
+    }
+    return isSettling;
+  };
+
+  const pruneAndStepFlagStates = (
+    canAnimate: boolean,
+    dtFactor: number,
+    pointerDocX: number,
+    pointerDocY: number,
+    bounds: ViewportBounds,
+  ): boolean => {
+    const activeTargets = collectActiveTraceTargets();
+    const blend = Math.min(1, 0.16 * dtFactor);
+    let moving = false;
+
+    for (const [key, flag] of flagStates) {
+      const [cStr, rStr] = key.split(',');
+      const c = Number(cStr);
+      const r = Number(rStr);
+      const hoverEnergy = canAnimate ? computeHoverEnergy(c, r, pointerDocX, pointerDocY) : 0;
+      const activeState: FlagOutcome = hoverEnergy > 0 ? 'check' : flag.baseState;
+
+      if (canAnimate) {
+        if (stepSingleFlag(flag, activeState, hoverEnergy, blend, dtFactor)) {
           moving = true;
-        } else {
-          flag.wCheck = tCheck;
-          flag.wError = tError;
-          flag.wNil = tNil;
-          flag.energy = hoverEnergy;
+          continue;
         }
       }
-    }
 
-    for (let r = minRow; r <= maxRow; r += 1) {
-      const restY = r * GRID - scrollY + 0.5;
-      for (let c = minCol; c <= maxCol; c += 1) {
-        if (!isFlagCell(c, r)) continue;
-        const restX = c * GRID - scrollX + 0.5;
-        drawFlagIcon(restX, restY, getOrCreateFlag(c, r));
+      const settled =
+        Math.abs((flag.baseState === 'check' ? 1 : 0) - flag.wCheck) <= 0.01 &&
+        Math.abs((flag.baseState === 'error' ? 1 : 0) - flag.wError) <= 0.01 &&
+        Math.abs((flag.baseState === 'nil' ? 1 : 0) - flag.wNil) <= 0.01 &&
+        flag.energy <= 0.02 &&
+        flag.pulse <= 0.02;
+
+      if (settled && !activeTargets.has(key) && !isWithinMargin(c, r, bounds)) {
+        flagStates.delete(key);
       }
     }
 
     return moving;
+  };
+
+  const drawVisibleFlags = (bounds: ViewportBounds) => {
+    for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
+      const restY = r * GRID - bounds.scrollY + 0.5;
+      for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
+        if (!isFlagCell(c, r)) continue;
+        const restX = c * GRID - bounds.scrollX + 0.5;
+        drawFlagIcon(restX, restY, getOrCreateFlag(c, r));
+      }
+    }
+  };
+
+  const drawFrame = (advance: boolean, dtFactor: number): boolean => {
+    ctx.clearRect(0, 0, width, height);
+    const bounds = readViewportBounds(width, height);
+    const pointerDocX = pointer.x + bounds.scrollX;
+    const pointerDocY = pointer.y + bounds.scrollY;
+    const canAnimate = advance && isMotionAllowed();
+
+    stepRolloutWaves(canAnimate, dtFactor, bounds);
+    drawHoverTraces(pointerDocX, pointerDocY, bounds);
+    stepEvalTraces(canAnimate, dtFactor, bounds);
+    drawAnchorDots(bounds);
+    const flagsMoving = pruneAndStepFlagStates(canAnimate, dtFactor, pointerDocX, pointerDocY, bounds);
+    drawVisibleFlags(bounds);
+
+    return evalTraces.length > 0 || rolloutWaves.length > 0 || flagsMoving;
   };
 
   const loop = (ts: number) => {
@@ -513,8 +592,7 @@ onMounted(() => {
     lastFrameTs = ts;
     const dtFactor = Math.min(2.2, Math.max(0.5, rawDt / 16.67));
 
-    const moving = drawFrame(true, dtFactor);
-    if (moving || pointer.active) {
+    if (drawFrame(true, dtFactor)) {
       rafId = window.requestAnimationFrame(loop);
     } else {
       rafId = null;
@@ -681,6 +759,7 @@ onMounted(() => {
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', resize, { passive: true });
   window.addEventListener('semaffore-motion-change', onMotionChange);
+  forcedColorsQuery.addEventListener('change', onMotionChange);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   resize();
@@ -698,6 +777,7 @@ onMounted(() => {
     window.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', resize);
     window.removeEventListener('semaffore-motion-change', onMotionChange);
+    forcedColorsQuery.removeEventListener('change', onMotionChange);
     document.removeEventListener('visibilitychange', onVisibilityChange);
   };
 });

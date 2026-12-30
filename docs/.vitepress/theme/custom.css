@@ -674,6 +674,18 @@ body {
   opacity: 1;
 }
 
+:root[data-motion="paused"] .VPHome .VPFeature::after,
+:root[data-motion="paused"] .hero-ascii-card::after {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="active"]) .VPHome .VPFeature::after,
+  :root:not([data-motion="active"]) .hero-ascii-card::after {
+    display: none;
+  }
+}
+
 .hero-ascii-bar {
   display: flex;
   align-items: center;

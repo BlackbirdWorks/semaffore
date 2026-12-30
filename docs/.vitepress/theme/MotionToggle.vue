@@ -62,7 +62,10 @@ onMounted(() => {
   if (saved === 'paused' || saved === 'active') {
     document.documentElement.dataset.motion = saved;
   } else {
-    document.documentElement.dataset.motion = reducedMotionQuery.matches ? 'paused' : 'active';
+    const current = document.documentElement.dataset.motion;
+    if (current !== 'paused' && current !== 'active') {
+      document.documentElement.dataset.motion = reducedMotionQuery.matches ? 'paused' : 'active';
+    }
   }
   isActive.value = readMotionAllowed();
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { isMotionAllowed } from './motion';
 
 type EvalOutcome = 'enabled' | 'nil' | 'error';
 
@@ -25,6 +26,7 @@ function cycleOutcome() {
 }
 
 function handlePointerMove(event: PointerEvent) {
+  if (!isMotionAllowed()) return;
   const el = cardRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();

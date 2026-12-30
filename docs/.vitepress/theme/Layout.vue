@@ -4,10 +4,12 @@ import DefaultTheme from 'vitepress/theme';
 import FeatureFlagField from './FeatureFlagField.vue';
 import HeroAsciiCrab from './HeroAsciiCrab.vue';
 import MotionToggle from './MotionToggle.vue';
+import { isMotionAllowed } from './motion';
 
 const { Layout } = DefaultTheme;
 
 function handleSpotlightMove(event: PointerEvent) {
+  if (!isMotionAllowed()) return;
   const target = event.target as HTMLElement | null;
   const card = target?.closest('.VPHome .VPFeature') as HTMLElement | null;
   if (!card) return;
