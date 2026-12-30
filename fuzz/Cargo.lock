@@ -2902,6 +2902,7 @@ version = "0.1.0"
 dependencies = [
  "fnv",
  "jiff",
+ "num-traits",
  "semaffore-config",
  "semaffore-rules",
  "serde",
@@ -3008,6 +3009,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "num-traits",
  "regex-lite",
  "serde_json",
  "thiserror 2.0.21",
