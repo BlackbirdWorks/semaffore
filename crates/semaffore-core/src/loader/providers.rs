@@ -14,11 +14,34 @@ use crate::{
 use crate::{
     source::MAX_OBJECT_BYTES, source::ObjectInfo, source::SourceError, state::SegmentsHandle,
 };
+use semaffore_config::Entry;
 use semaffore_config::SegmentDefinition;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// What the segments files of one flag set give its provider.
+#[derive(Default)]
+struct Gathered {
+    definitions: Vec<SegmentDefinition>,
+    versions: Vec<String>,
+    used: BTreeSet<ObjectId>,
+    // the files used, in the order of their definitions
+    read: Vec<UsedSegments>,
+    keyed: bool,
+}
+
+impl Gathered {
+    /// Add one file that was read.
+    fn take(&mut self, id: &ObjectId, copy: &SegmentCopy) {
+        self.keyed |= copy.keyed;
+        self.versions.push(segments_key(id, &copy.version));
+        self.definitions.extend(copy.doc.segments.iter().cloned());
+        self.read
+            .push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
+    }
+}
 
 impl Loader {
     pub(super) async fn segments_file(
@@ -353,13 +376,11 @@ impl Loader {
         build: &mut BuildState,
     ) -> Option<SegmentsHandle> {
         let setup = self.segment_setup.clone()?;
-        let mut definitions: Vec<SegmentDefinition> = Vec::new();
-        let mut versions: Vec<String> = Vec::new();
-        let mut used: BTreeSet<ObjectId> = BTreeSet::new();
-        // the files used, in the order of their definitions
-        let mut read: Vec<UsedSegments> = Vec::new();
+        let mut gathered = Gathered {
+            keyed: owner.keyed,
+            ..Gathered::default()
+        };
         let mut unlisted = false;
-        let mut keyed = owner.keyed;
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
@@ -377,21 +398,8 @@ impl Loader {
                 Err(SourceError::NotFound) => Vec::new(),
                 Err(err) => {
                     *failures = failures.saturating_add(1);
-                    let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
-                    let id = (connection.clone(), part.unwrap_or_default().to_owned());
-                    let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
-                    if self.key_reads(&connection, read.as_ref(), true).await {
-                        self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
-                    } else {
-                        let kept = self.held_of(def).is_some();
-                        let prefix_of = entry.prefix.as_ref().map(|_| &err);
-                        self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
-                    }
-                    build.partial = true;
-                    if entry.prefix.is_some() {
-                        build.lacks.unlisted = NotListed::Prefix;
-                    }
+                    self.segments_unlisted(def, owner, (&connection, entry), (&err, build))
+                        .await;
                     // every entry is listed and judged before the held provider is kept
                     unlisted = true;
                     continue;
@@ -402,31 +410,20 @@ impl Loader {
                     self.missing_segments_file(owner, &connection, key, &mut build.lacks)
             {
                 let id = (connection.clone(), key.to_owned());
-                used.insert(id.clone());
-                keyed |= copy.keyed;
-                versions.push(segments_key(&id, &copy.version));
-                definitions.extend(copy.doc.segments.iter().cloned());
-                read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
+                gathered.used.insert(id.clone());
+                gathered.take(&id, &copy);
                 Self::record_segments(id, copy, build);
             }
-            for info in &objects {
-                build.modified = build.modified.max(modified_of(info));
-                let id = (connection.clone(), info.key.clone());
-                used.insert(id.clone());
-                if let Some(copy) =
-                    Box::pin(self.segments_file(owner, &connection, info, (failures, build))).await
-                {
-                    keyed |= copy.keyed;
-                    if info.modified.is_none() {
-                        build.modified = build.modified.max(copy.modified);
-                    }
-                    versions.push(segments_key(&id, &copy.version));
-                    definitions.extend(copy.doc.segments.iter().cloned());
-                    read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
-                    Self::record_segments(id, copy, build);
-                }
-            }
+            let taken = (&mut *failures, &mut *build, &mut gathered);
+            self.take_listed(owner, &connection, &objects, taken).await;
         }
+        let Gathered {
+            definitions,
+            versions,
+            used,
+            read,
+            keyed,
+        } = gathered;
         if unlisted {
             if let Some(handle) = self.keep_provider(def, build) {
                 return Some(handle);
@@ -448,6 +445,55 @@ impl Loader {
             self.provide(owner, parts, (versions.join("\n"), keyed), &mut build.made)
                 .await,
         )
+    }
+
+    /// Read the listed files of a segments entry and take what each gives.
+    async fn take_listed(
+        &mut self,
+        owner: &Owner<'_>,
+        connection: &str,
+        objects: &[ObjectInfo],
+        (failures, build, gathered): (&mut usize, &mut BuildState, &mut Gathered),
+    ) {
+        for info in objects {
+            build.modified = build.modified.max(modified_of(info));
+            let id = (connection.to_owned(), info.key.clone());
+            gathered.used.insert(id.clone());
+            if let Some(copy) =
+                Box::pin(self.segments_file(owner, connection, info, (failures, build))).await
+            {
+                if info.modified.is_none() {
+                    build.modified = build.modified.max(copy.modified);
+                }
+                gathered.take(&id, &copy);
+                Self::record_segments(id, copy, build);
+            }
+        }
+    }
+
+    /// A segments entry whose files could not be listed: what was read of its key is judged, and the build is partial.
+    async fn segments_unlisted(
+        &mut self,
+        def: &SetDef,
+        owner: &Owner<'_>,
+        (connection, entry): (&str, &Entry),
+        (err, build): (&SourceError, &mut BuildState),
+    ) {
+        let part = entry.key.as_deref().or(entry.prefix.as_deref());
+        self.note_listing_failure(connection, part.unwrap_or_default(), err, true);
+        let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
+        let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
+        if self.key_reads(connection, read.as_ref(), true).await {
+            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
+        } else {
+            let kept = self.held_of(def).is_some();
+            let prefix_of = entry.prefix.as_ref().map(|_| err);
+            self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
+        }
+        build.partial = true;
+        if entry.prefix.is_some() {
+            build.lacks.unlisted = NotListed::Prefix;
+        }
     }
 
     /// The provider of the files of a build: the last one when it was made from the same files and may be taken, else

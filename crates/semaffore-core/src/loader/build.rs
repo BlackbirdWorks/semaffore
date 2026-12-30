@@ -33,6 +33,7 @@ use crate::cache::SetRecord;
 use crate::cache::set_id;
 use crate::lanes::LaneEntry;
 use crate::report::ServedObject;
+use crate::source::ObjectInfo;
 use crate::source::SourceError;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
@@ -495,25 +496,9 @@ impl Loader {
                     self.record_flags((connection.clone(), key.to_owned()), cached, &mut build);
                 }
             }
-            for info in &objects {
-                build.modified = build.modified.max(modified_of(info));
-                if let Some((cached, fresh)) =
-                    self.flag_file(&owner, &connection, info, failures).await
-                {
-                    if fresh {
-                        build.fresh_flags = build.fresh_flags.saturating_add(1);
-                    }
-                    if info.modified.is_none() {
-                        build.modified = build.modified.max(cached.modified());
-                    }
-                    versions.push(Self::version_line(def, &connection, &info.key, &cached));
-                    parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
-                    self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
-                } else {
-                    let id = (connection.clone(), info.key.clone());
-                    build.lacks.unread |= self.reads.history.unfinished(&id);
-                }
-            }
+            let taken = (&mut *failures, &mut build, &mut versions, &mut parts);
+            self.take_flag_files((def, &owner), &connection, &objects, taken)
+                .await;
         }
         let version = version_of(&versions);
         build.lacks.flag_file = parts.is_empty() && all_listed;
@@ -540,6 +525,38 @@ impl Loader {
         .with_segments(terms, segments);
         self.record_set(def, &mut state, &mut build);
         (state, build)
+    }
+
+    /// Read the listed files of a flags entry and take what each gives.
+    async fn take_flag_files(
+        &mut self,
+        (def, owner): (&SetDef, &Owner<'_>),
+        connection: &str,
+        objects: &[ObjectInfo],
+        (failures, build, versions, parts): (
+            &mut usize,
+            &mut BuildState,
+            &mut Vec<String>,
+            &mut Vec<FlagFile>,
+        ),
+    ) {
+        for info in objects {
+            build.modified = build.modified.max(modified_of(info));
+            if let Some((cached, fresh)) = self.flag_file(owner, connection, info, failures).await {
+                if fresh {
+                    build.fresh_flags = build.fresh_flags.saturating_add(1);
+                }
+                if info.modified.is_none() {
+                    build.modified = build.modified.max(cached.modified());
+                }
+                versions.push(Self::version_line(def, connection, &info.key, &cached));
+                parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
+                self.record_flags((connection.to_owned(), info.key.clone()), cached, build);
+            } else {
+                let id = (connection.to_owned(), info.key.clone());
+                build.lacks.unread |= self.reads.history.unfinished(&id);
+            }
+        }
     }
 
     /// Give the state that was just built what it was built from, when there is a cache directory.

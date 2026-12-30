@@ -896,6 +896,22 @@ impl Loader {
         self.told.problems.unlisted.clear();
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
+        let fresh = self.untold_problems(&mut next, &mut settling);
+        self.keep_invalid_marks(&mut next);
+        self.name_problems(fresh, &mut next);
+        self.tell_valid_sets(&next, live_sets);
+        self.told.problems.told = next;
+        self.told.problems.settling = settling;
+        self.tell_recovered_files();
+    }
+
+    /// The problems of this pass to tell now, as file and key: those told before go to `next`, those that still
+    /// settle to `settling`.
+    fn untold_problems(
+        &self,
+        next: &mut BTreeSet<String>,
+        settling: &mut BTreeSet<String>,
+    ) -> Vec<(String, String)> {
         let mut fresh: Vec<(String, String)> = Vec::new();
         for (file, problem) in &self.pass.problems {
             let key = problem.key(file);
@@ -912,7 +928,11 @@ impl Loader {
             }
             fresh.push((file.clone(), key));
         }
-        // an invalid file that has another problem for one pass keeps its marker, so its recovery is told
+        fresh
+    }
+
+    /// An invalid file that has another problem for one pass keeps its marker, so its recovery is told.
+    fn keep_invalid_marks(&self, next: &mut BTreeSet<String>) {
         for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
@@ -928,6 +948,10 @@ impl Loader {
                 next.insert(key.clone());
             }
         }
+    }
+
+    /// Tell the new problems while fewer than [`MAX_PROBLEMS`] are named, and how many are not.
+    fn name_problems(&mut self, fresh: Vec<(String, String)>, next: &mut BTreeSet<String>) {
         let mut more = 0_usize;
         for (file, key) in fresh {
             if next.len() >= MAX_PROBLEMS {
@@ -948,6 +972,10 @@ impl Loader {
             );
         }
         self.told.problems.last_more = more;
+    }
+
+    /// Tell of each flag set file that was told as not usable and is valid now.
+    fn tell_valid_sets(&self, next: &BTreeSet<String>, live_sets: &BTreeSet<String>) {
         for key in &self.told.problems.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
@@ -964,9 +992,6 @@ impl Loader {
                 tracing::info!(file = %file, "{MSG_SET_VALID}");
             }
         }
-        self.told.problems.told = next;
-        self.told.problems.settling = settling;
-        self.tell_recovered_files();
     }
 
     /// A file of a flag set that fell back to its last good content and is not failing any more.
