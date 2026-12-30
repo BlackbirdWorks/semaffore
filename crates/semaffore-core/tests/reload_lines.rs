@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -258,75 +259,70 @@ fn set_of(files: &Files, set: &str, flag_keys: &[String]) {
     );
 }
 
-#[tokio::test]
-async fn a_kept_file_counts_once_by_its_state_and_a_changed_flag_is_an_update() {
-    struct Case {
-        name: &'static str,
-        /// The files that are broken after the first pass, out of `files`.
-        files: usize,
-        unreadable: bool,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "one file that no longer decodes",
+struct AKeptFileCountsOnceByCase {
+    /// The files that are broken after the first pass, out of `files`.
+    files: usize,
+    unreadable: bool,
+    want: &'static str,
+}
+
+#[rstest]
+#[case::one_file_that_no_longer_decodes(AKeptFileCountsOnceByCase {
             files: 1,
             unreadable: false,
             want: "objects.ok=3 objects.stale=0 objects.missing=0 objects.pending=0 objects.invalid=1",
-        },
-        Case {
-            name: "one file that cannot be read again",
+        })]
+#[case::one_file_that_cannot_be_read_again(AKeptFileCountsOnceByCase {
             files: 1,
             unreadable: true,
             want: "objects.ok=3 objects.stale=1 objects.missing=0 objects.pending=0 objects.invalid=0",
-        },
-        Case {
-            name: "more kept files than the list names",
+        })]
+#[case::more_kept_files_than_the_list_names(AKeptFileCountsOnceByCase {
             files: 25,
             unreadable: true,
             want: "objects.ok=27 objects.stale=25 objects.missing=0 objects.pending=0 objects.invalid=0",
-        },
-    ];
-    for case in cases {
-        let written = capture_logs();
-        let files = Arc::new(Files::default());
-        let broken: Vec<String> = (0..case.files)
-            .map(|at| format!("flags/b{at:02}.yaml"))
-            .collect();
-        for (at, key) in broken.iter().enumerate() {
-            files.put(
-                key,
-                &format!("f{at}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
-            );
-            set_of(&files, &format!("s{at:02}"), std::slice::from_ref(key));
-        }
-        files.put("flags/a.yaml", FLAG);
-        set_of(&files, "a", &["flags/a.yaml".to_owned()]);
-        let (mut relay, _status) = relay(&files);
-        relay.pass().await;
-        for key in &broken {
-            files.put(key, "f: [");
-            if case.unreadable {
-                files.broken.lock().unwrap().insert(key.clone());
-            }
-        }
-        // the same key with other content: an update, so that the change is served and told
+        })]
+#[tokio::test]
+async fn a_kept_file_counts_once_by_its_state_and_a_changed_flag_is_an_update(
+    #[case] case: AKeptFileCountsOnceByCase,
+) {
+    let written = capture_logs();
+    let files = Arc::new(Files::default());
+    let broken: Vec<String> = (0..case.files)
+        .map(|at| format!("flags/b{at:02}.yaml"))
+        .collect();
+    for (at, key) in broken.iter().enumerate() {
         files.put(
-            "flags/a.yaml",
-            "on:\n  variations: {a: 3}\n  defaultRule: {variation: a}\n",
+            key,
+            &format!("f{at}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
         );
-        relay.pass().await;
-
-        let text = written.text();
-        let lines = reloads(&text);
-        let line = lines.last().unwrap();
-        assert!(
-            line.contains("flags.created=0 flags.updated=1 flags.deleted=0"),
-            "{}: {line}",
-            case.name
-        );
-        assert_eq!(objects(line), case.want, "{}: {line}", case.name);
+        set_of(&files, &format!("s{at:02}"), std::slice::from_ref(key));
     }
+    files.put("flags/a.yaml", FLAG);
+    set_of(&files, "a", &["flags/a.yaml".to_owned()]);
+    let (mut relay, _status) = relay(&files);
+    relay.pass().await;
+    for key in &broken {
+        files.put(key, "f: [");
+        if case.unreadable {
+            files.broken.lock().unwrap().insert(key.clone());
+        }
+    }
+    // the same key with other content: an update, so that the change is served and told
+    files.put(
+        "flags/a.yaml",
+        "on:\n  variations: {a: 3}\n  defaultRule: {variation: a}\n",
+    );
+    relay.pass().await;
+
+    let text = written.text();
+    let lines = reloads(&text);
+    let line = lines.last().unwrap();
+    assert!(
+        line.contains("flags.created=0 flags.updated=1 flags.deleted=0"),
+        "{line}"
+    );
+    assert_eq!(objects(line), case.want, "{line}");
 }
 
 /// A clock that the test moves.
@@ -380,33 +376,36 @@ async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
     assert!(line.contains("duration=0ns"), "{line}");
 }
 
+#[rstest]
+#[case::on(Some(InProcess::default()), 1)]
+#[case::off(None, 0)]
 #[tokio::test]
-async fn an_applied_change_counts_the_flags_refused_to_in_process_providers() {
+async fn an_applied_change_counts_the_flags_refused_to_in_process_providers(
+    #[case] in_process: Option<InProcess>,
+    #[case] told: usize,
+) {
     let wide = "wide:\n  variations: {a: 4294967296}\n  defaultRule: {variation: a}\n";
-    let cases = [("on", Some(InProcess::default()), 1), ("off", None, 0)];
-    for (name, in_process, told) in cases {
-        let written = capture_logs();
-        let files = Arc::new(Files::default());
-        files.put("flags/a.yaml", &format!("{FLAG}{wide}"));
-        set_of(&files, "a", &["flags/a.yaml".to_owned()]);
-        let (relay, _status) = relay(&files);
-        let mut relay = relay.with(|loader| loader.with_in_process(in_process.map(Arc::new)));
-        relay.pass().await;
+    let written = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("flags/a.yaml", &format!("{FLAG}{wide}"));
+    set_of(&files, "a", &["flags/a.yaml".to_owned()]);
+    let (relay, _status) = relay(&files);
+    let mut relay = relay.with(|loader| loader.with_in_process(in_process.map(Arc::new)));
+    relay.pass().await;
 
-        let text = written.text();
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("served disabled to in-process providers"))
-            .collect();
-        assert_eq!(lines.len(), told, "{name}: {text}");
-        for line in lines {
-            assert!(line.contains(" WARN "), "{line}");
-            assert!(
-                line.contains(
-                    "flags_in_reloaded_flag_sets=1 metadata=\"semaphore_in_process_refused\""
-                ),
-                "{line}"
-            );
-        }
+    let text = written.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("served disabled to in-process providers"))
+        .collect();
+    assert_eq!(lines.len(), told, "{text}");
+    for line in lines {
+        assert!(line.contains(" WARN "), "{line}");
+        assert!(
+            line.contains(
+                "flags_in_reloaded_flag_sets=1 metadata=\"semaphore_in_process_refused\""
+            ),
+            "{line}"
+        );
     }
 }

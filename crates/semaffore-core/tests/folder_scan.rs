@@ -1,6 +1,7 @@
 //! Flag files outside the prefix of every source cost requests by their folder, not by their file (semaphore
 //! `polling`: `list_test.go` `FlagFilesOutsideTheSources_*`, `ratelimit_carry_test.go`).
 
+use rstest::rstest;
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -292,48 +293,42 @@ impl Rig {
     }
 }
 
-#[tokio::test]
-async fn requests_per_pass_go_by_folder() {
-    struct Case {
-        name: &'static str,
-        folders: usize,
-        files: usize,
-        first: Counts,
-        unchanged: Counts,
-    }
-    let cases = [
-        Case {
-            name: "100 files in one folder",
+struct RequestsPerPassGoByFolderCase {
+    folders: usize,
+    files: usize,
+    first: Counts,
+    unchanged: Counts,
+}
+
+#[rstest]
+#[case::n_100_files_in_one_folder(RequestsPerPassGoByFolderCase {
             folders: 1,
             files: 100,
             first: (2, 0, 101),
             unchanged: (2, 0, 0),
-        },
-        Case {
-            name: "100 files in 10 folders",
+        })]
+#[case::n_100_files_in_10_folders(RequestsPerPassGoByFolderCase {
             folders: 10,
             files: 10,
             first: (11, 0, 101),
             unchanged: (11, 0, 0),
-        },
-        Case {
-            name: "1 file in each of 100 folders",
+        })]
+#[case::n_1_file_in_each_of_100_folders(RequestsPerPassGoByFolderCase {
             folders: 100,
             files: 1,
             first: (1, 100, 101),
             unchanged: (1, 100, 0),
-        },
-    ];
-    for case in cases {
-        let store = Store::paged(1000);
-        let keys: Vec<String> = (0..case.folders)
-            .flat_map(|d| store.flag_files(&format!("flags/d{d:03}/"), case.files))
-            .collect();
-        store.set("s", &keys);
-        let mut rig = Rig::new(&store, None);
-        assert_eq!(rig.pass().await, case.first, "{}: first", case.name);
-        assert_eq!(rig.pass().await, case.unchanged, "{}: again", case.name);
-    }
+        })]
+#[tokio::test]
+async fn requests_per_pass_go_by_folder(#[case] case: RequestsPerPassGoByFolderCase) {
+    let store = Store::paged(1000);
+    let keys: Vec<String> = (0..case.folders)
+        .flat_map(|d| store.flag_files(&format!("flags/d{d:03}/"), case.files))
+        .collect();
+    store.set("s", &keys);
+    let mut rig = Rig::new(&store, None);
+    assert_eq!(rig.pass().await, case.first, "first");
+    assert_eq!(rig.pass().await, case.unchanged, "again");
 }
 
 /// A folder with more foreign keys than two pages cover: its wanted keys are asked for alone.
@@ -379,80 +374,72 @@ async fn a_folder_that_shrank_goes_back_to_one_listing_after_ten_passes() {
     }
 }
 
-#[tokio::test]
-async fn the_listing_stops_when_every_wanted_key_was_seen() {
-    struct Case {
-        name: &'static str,
-        other: bool,
-        want: (u64, u64),
-    }
-    let cases = [
-        Case {
-            name: "every wanted key is on the first page",
-            other: false,
-            want: (2, 0),
-        },
-        Case {
-            name: "a wanted key that the pages do not show",
-            other: true,
-            want: (3, 1),
-        },
-    ];
-    for case in cases {
-        let store = Store::paged(2);
-        let keys = ["flags/a.yaml".to_owned(), "flags/b.yaml".to_owned()];
-        for (i, key) in keys.iter().enumerate() {
-            store.put(key, &FLAG.replace("f:", &format!("k{i}:")));
-        }
-        for i in 0..10 {
-            store.put(&format!("flags/z-{i}.yaml"), FLAG);
-        }
-        store.set("s", &keys);
-        if case.other {
-            store.set(
-                "t",
-                &["flags/a.yaml".to_owned(), "flags/gone.yaml".to_owned()],
-            );
-        }
-        let (lists, heads, _) = Rig::new(&store, None).pass().await;
-        assert_eq!((lists, heads), case.want, "{}", case.name);
-    }
+struct TheListingStopsWhenEveryWantedCase {
+    other: bool,
+    want: (u64, u64),
 }
 
+#[rstest]
+#[case::every_wanted_key_is_on_the_first_page(TheListingStopsWhenEveryWantedCase {
+            other: false,
+            want: (2, 0),
+        })]
+#[case::a_wanted_key_that_the_pages_do_not_show(TheListingStopsWhenEveryWantedCase {
+            other: true,
+            want: (3, 1),
+        })]
 #[tokio::test]
-async fn a_folder_listing_has_no_sub_folders() {
-    struct Case {
-        name: &'static str,
-        dir: &'static str,
-        below: &'static str,
+async fn the_listing_stops_when_every_wanted_key_was_seen(
+    #[case] case: TheListingStopsWhenEveryWantedCase,
+) {
+    let store = Store::paged(2);
+    let keys = ["flags/a.yaml".to_owned(), "flags/b.yaml".to_owned()];
+    for (i, key) in keys.iter().enumerate() {
+        store.put(key, &FLAG.replace("f:", &format!("k{i}:")));
     }
-    let cases = [
-        Case {
-            name: "a folder",
+    for i in 0..10 {
+        store.put(&format!("flags/z-{i}.yaml"), FLAG);
+    }
+    store.set("s", &keys);
+    if case.other {
+        store.set(
+            "t",
+            &["flags/a.yaml".to_owned(), "flags/gone.yaml".to_owned()],
+        );
+    }
+    let (lists, heads, _) = Rig::new(&store, None).pass().await;
+    assert_eq!((lists, heads), case.want);
+}
+
+struct AFolderListingHasNoSubCase {
+    dir: &'static str,
+    below: &'static str,
+}
+
+#[rstest]
+#[case::a_folder(AFolderListingHasNoSubCase {
             dir: "flags/",
             below: "flags/sub-",
-        },
-        Case {
-            name: "the root of the bucket",
+        })]
+#[case::the_root_of_the_bucket(AFolderListingHasNoSubCase {
             dir: "",
             below: "deep-",
-        },
-    ];
-    for case in cases {
-        let store = Store::paged(10);
-        for i in 0..100 {
-            store.put(&format!("{}{}/k-{i}.yaml", case.below, i % 5), FLAG);
-        }
-        let keys: Vec<String> = (1..=3).map(|i| format!("{}w-{i}.yaml", case.dir)).collect();
-        for (i, key) in keys.iter().enumerate() {
-            store.put(key, &FLAG.replace("f:", &format!("w{i}:")));
-        }
-        store.set("s", &keys);
-        let mut rig = Rig::new(&store, None);
-        assert_eq!(rig.pass().await, (2, 0, 4), "{}", case.name);
-        assert_eq!(rig.flags(), 3, "{}", case.name);
-        assert_eq!(rig.pass().await, (2, 0, 0), "{}: again", case.name);
+        })]
+#[tokio::test]
+async fn a_folder_listing_has_no_sub_folders(#[case] case: AFolderListingHasNoSubCase) {
+    let store = Store::paged(10);
+    for i in 0..100 {
+        store.put(&format!("{}{}/k-{i}.yaml", case.below, i % 5), FLAG);
     }
+    let keys: Vec<String> = (1..=3).map(|i| format!("{}w-{i}.yaml", case.dir)).collect();
+    for (i, key) in keys.iter().enumerate() {
+        store.put(key, &FLAG.replace("f:", &format!("w{i}:")));
+    }
+    store.set("s", &keys);
+    let mut rig = Rig::new(&store, None);
+    assert_eq!(rig.pass().await, (2, 0, 4));
+    assert_eq!(rig.flags(), 3);
+    assert_eq!(rig.pass().await, (2, 0, 0), "again");
 }
 
 #[tokio::test]
@@ -471,68 +458,67 @@ async fn a_key_under_a_listed_prefix_costs_no_request_of_its_own() {
     assert_eq!(rig.pass().await, (2, 1, 0));
 }
 
-#[tokio::test]
-async fn a_refused_page_leaves_the_keys_of_the_folder_for_later() {
-    struct Case {
-        name: &'static str,
-        limit: u32,
-        want: Counts,
-    }
-    let cases = [
-        Case {
-            name: "the first page of the folder is refused",
-            limit: 2,
-            want: (1, 0, 1),
-        },
-        Case {
-            name: "the second page of the folder is refused",
-            limit: 3,
-            want: (2, 0, 1),
-        },
-    ];
-    for case in cases {
-        let store = Store::paged(2);
-        let keys = store.flag_files("flags/", 3);
-        store.set("s", &keys);
-        let mut rig = Rig::new(&store, Some(case.limit));
-        assert_eq!(rig.pass().await, case.want, "{}", case.name);
-        assert_eq!(rig.flags(), 0, "{}", case.name);
-    }
+struct ARefusedPageLeavesTheKeysCase {
+    limit: u32,
+    want: Counts,
 }
 
+#[rstest]
+#[case::the_first_page_of_the_folder_is_refused(ARefusedPageLeavesTheKeysCase {
+            limit: 2,
+            want: (1, 0, 1),
+        })]
+#[case::the_second_page_of_the_folder_is_refused(ARefusedPageLeavesTheKeysCase {
+            limit: 3,
+            want: (2, 0, 1),
+        })]
 #[tokio::test]
-async fn a_cut_folder_scan_goes_on_from_its_page() {
+async fn a_refused_page_leaves_the_keys_of_the_folder_for_later(
+    #[case] case: ARefusedPageLeavesTheKeysCase,
+) {
+    let store = Store::paged(2);
+    let keys = store.flag_files("flags/", 3);
+    store.set("s", &keys);
+    let mut rig = Rig::new(&store, Some(case.limit));
+    assert_eq!(rig.pass().await, case.want);
+    assert_eq!(rig.flags(), 0);
+}
+
+#[rstest]
+#[case::limit_1(1)]
+#[case::limit_2(2)]
+#[case::limit_3(3)]
+#[tokio::test]
+async fn a_cut_folder_scan_goes_on_from_its_page(#[case] limit: u32) {
     const SETS: usize = 4;
     // the listing of the sets, their files, two pages of the folder and the flag files
     let requests: u64 = 11;
-    for limit in [1_u32, 2, 3] {
-        let store = Store::paged(2);
-        for i in 0..SETS {
-            let key = format!("flags/f-{i:03}.yaml");
-            store.put(&key, &FLAG.replace("f:", &format!("f{i}:")));
-            store.set(&format!("s-{i:03}"), &[key]);
-        }
-        let mut rig = Rig::new(&store, Some(limit));
-        let (mut passes, mut made): (u64, Counts) = (0, (0, 0, 0));
-        while rig.flags() < SETS && passes < 40 {
-            let got = rig.pass().await;
-            made = (
-                made.0.saturating_add(got.0),
-                made.1.saturating_add(got.1),
-                made.2.saturating_add(got.2),
-            );
-            passes = passes.saturating_add(1);
-        }
-        assert_eq!(made, (3, 0, 8), "limit {limit}: each page once, no probe");
-        assert_eq!(passes, requests.div_ceil(u64::from(limit)), "limit {limit}");
-        let served: BTreeSet<String> = rig
-            .registry
-            .load()
-            .sets()
-            .map(|set| format!("{:?}", set.name))
-            .collect();
-        assert_eq!(served.len(), SETS, "limit {limit}");
+    let store = Store::paged(2);
+    for i in 0..SETS {
+        let key = format!("flags/f-{i:03}.yaml");
+        store.put(&key, &FLAG.replace("f:", &format!("f{i}:")));
+        store.set(&format!("s-{i:03}"), &[key]);
     }
+    let mut rig = Rig::new(&store, Some(limit));
+    let (mut passes, mut made): (u64, Counts) = (0, (0, 0, 0));
+    while rig.flags() < SETS && passes < 40 {
+        let got = rig.pass().await;
+        made = (
+            made.0.saturating_add(got.0),
+            made.1.saturating_add(got.1),
+            made.2.saturating_add(got.2),
+        );
+        passes = passes.saturating_add(1);
+    }
+    assert_eq!(made, (3, 0, 8), "limit {limit}: each page once, no probe");
+    assert_eq!(passes, requests.div_ceil(u64::from(limit)), "limit {limit}");
+    let served: BTreeSet<String> = rig
+        .registry
+        .load()
+        .sets()
+        .map(|set| format!("{:?}", set.name))
+        .collect();
+    assert_eq!(served.len(), SETS, "limit {limit}");
 }
 
 // semaphore `TestSource_Poll_PrefixFailures` "a prefix with too many keys" (`resolvePrefix`): the cap counts every key
@@ -586,26 +572,28 @@ async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
     assert_eq!(rig.flags(), 2, "the last good a.yaml stands in");
 }
 
+#[rstest]
+#[case::limit_1(1)]
+#[case::limit_2(2)]
+#[case::limit_3(3)]
 #[tokio::test]
-async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound() {
-    for limit in [1_u32, 2, 3] {
-        let (store, _) = crowded();
-        let mut rig = Rig::new(&store, Some(limit));
-        let mut made: Counts = (0, 0, 0);
-        for _ in 0..40 {
-            let got = rig.pass().await;
-            made = (
-                made.0.saturating_add(got.0),
-                made.1.saturating_add(got.1),
-                made.2.saturating_add(got.2),
-            );
-            if rig.flags() == 3 {
-                break;
-            }
+async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound(#[case] limit: u32) {
+    let (store, _) = crowded();
+    let mut rig = Rig::new(&store, Some(limit));
+    let mut made: Counts = (0, 0, 0);
+    for _ in 0..40 {
+        let got = rig.pass().await;
+        made = (
+            made.0.saturating_add(got.0),
+            made.1.saturating_add(got.1),
+            made.2.saturating_add(got.2),
+        );
+        if rig.flags() == 3 {
+            break;
         }
-        // the listing of the sets and two pages, then each key alone
-        assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
     }
+    // the listing of the sets and two pages, then each key alone
+    assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
 }
 
 #[tokio::test]
@@ -625,58 +613,48 @@ async fn a_prefix_over_its_bound_is_listed_once_for_every_set_that_names_it() {
     assert_eq!(lists, 2, "asked again at the next round");
 }
 
+fn keys(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("  - {{key: flags/f-{i}.yaml}}\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn prefixes(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("  - {{prefix: p{i}/}}\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
 // semaphore `resolveAll` and `TestSource_Poll_Problems`: a flag set file lists 1000 flag and segments files and 16
 // `prefix` entries at most; one over a bound is refused as a whole, and nothing of it is asked for
+#[rstest]
+#[case::n_1000_files(format!("flags:\n{}", keys(1000)), None)]
+#[case::n_1001_files(format!("flags:\n{}", keys(1001)), Some("the file lists more than 1000 flag files and segments files"))]
+#[case::flag_files_and_segments_files_count_together(format!("flags:\n{}segments:\n{}", keys(1000), keys(1)), Some("the file lists more than 1000 flag files and segments files"))]
+#[case::n_16_prefixes(format!("flags:\n{}", prefixes(16)), None)]
+#[case::n_17_prefixes(format!("flags:\n{}segments:\n{}", prefixes(16), prefixes(1)), Some("the file has more than 16 prefix entries"))]
 #[tokio::test]
-async fn a_flag_set_file_over_a_bound_is_refused_without_a_request() {
-    let keys = |count: usize| {
-        (0..count)
-            .map(|i| format!("  - {{key: flags/f-{i}.yaml}}\n"))
-            .collect::<Vec<_>>()
-            .concat()
-    };
-    let prefixes = |count: usize| {
-        (0..count)
-            .map(|i| format!("  - {{prefix: p{i}/}}\n"))
-            .collect::<Vec<_>>()
-            .concat()
-    };
+async fn a_flag_set_file_over_a_bound_is_refused_without_a_request(
+    #[case] entries: String,
+    #[case] problem: Option<&str>,
+) {
     // the lists and reads of the store, and the problem told; `(1, 1)` is the listing of the sets and the set file
-    let cases = [
-        ("1000 files", format!("flags:\n{}", keys(1000)), None),
-        (
-            "1001 files",
-            format!("flags:\n{}", keys(1001)),
-            Some("the file lists more than 1000 flag files and segments files"),
-        ),
-        (
-            "flag files and segments files count together",
-            format!("flags:\n{}segments:\n{}", keys(1000), keys(1)),
-            Some("the file lists more than 1000 flag files and segments files"),
-        ),
-        ("16 prefixes", format!("flags:\n{}", prefixes(16)), None),
-        (
-            "17 prefixes",
-            format!("flags:\n{}segments:\n{}", prefixes(16), prefixes(1)),
-            Some("the file has more than 16 prefix entries"),
-        ),
-    ];
-    for (name, entries, problem) in cases {
-        let log = semaffore_testhelpers::capture_logs();
-        let store = Store::paged(1000);
-        store.put("sets/a.yaml", &format!("apiKeys: [key-a]\n{entries}"));
-        let mut rig = Rig::new(&store, None);
-        let (lists, heads, reads) = rig.pass().await;
-        assert_eq!(
-            (lists, heads, reads) == (1, 0, 1),
-            problem.is_some(),
-            "{name}: {lists} {heads} {reads}"
-        );
-        if let Some(problem) = problem {
-            // a problem is told once it is seen twice
-            rig.pass().await;
-            assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
-        }
+    let log = semaffore_testhelpers::capture_logs();
+    let store = Store::paged(1000);
+    store.put("sets/a.yaml", &format!("apiKeys: [key-a]\n{entries}"));
+    let mut rig = Rig::new(&store, None);
+    let (lists, heads, reads) = rig.pass().await;
+    assert_eq!(
+        (lists, heads, reads) == (1, 0, 1),
+        problem.is_some(),
+        "{lists} {heads} {reads}"
+    );
+    if let Some(problem) = problem {
+        // a problem is told once it is seen twice
+        rig.pass().await;
+        assert_eq!(log.lines_with(problem), 1, "{}", log.text());
     }
 }
 
@@ -786,28 +764,29 @@ async fn a_prefix_entry_is_one_listing() {
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_SameBytesMoveTheDate`: a file written again with the same bytes moves
 /// the date of its flag set, at no read.
+#[rstest]
+#[case::a_listing_of_the_folder(3)]
+#[case::one_request(1)]
 #[tokio::test]
-async fn the_same_bytes_written_again_move_the_date_of_the_flag_set() {
-    for (name, files) in [("a listing of the folder", 3), ("one request", 1)] {
-        let store = Store::paged(1000);
-        let keys = store.flag_files("flags/", files);
-        store.set("s", &keys);
-        lock(&store.modified).extend(keys.iter().map(|k| (k.clone(), 1000)));
-        let mut rig = Rig::new(&store, None);
-        rig.pass().await;
-        let date = |rig: &Rig| {
-            rig.registry
-                .load()
-                .modified()
-                .values()
-                .map(|d| d.as_second())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(date(&rig), [1000], "{name}");
-        lock(&store.modified).extend(keys.first().map(|k| (k.clone(), 4600)));
-        let (_, _, reads) = rig.pass().await;
-        assert_eq!((date(&rig), reads), (vec![4600], 0), "{name}");
-    }
+async fn the_same_bytes_written_again_move_the_date_of_the_flag_set(#[case] files: usize) {
+    let store = Store::paged(1000);
+    let keys = store.flag_files("flags/", files);
+    store.set("s", &keys);
+    lock(&store.modified).extend(keys.iter().map(|k| (k.clone(), 1000)));
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    let date = |rig: &Rig| {
+        rig.registry
+            .load()
+            .modified()
+            .values()
+            .map(|d| d.as_second())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(date(&rig), [1000]);
+    lock(&store.modified).extend(keys.first().map(|k| (k.clone(), 4600)));
+    let (_, _, reads) = rig.pass().await;
+    assert_eq!((date(&rig), reads), (vec![4600], 0));
 }
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_DeletedBetweenListAndRead`: a file gone between the listing and the
@@ -936,63 +915,51 @@ async fn a_limited_round_ends_in_its_requests_over_the_limit() {
     }
 }
 
+const EMPTY_ELEMENT: &str = "flags: a key or prefix must not hold a NUL byte or an empty element";
+const EXACTLY_ONE: &str = "flags: each entry sets exactly one of key and prefix";
+
+fn halves() -> String {
+    format!("{{key: \"{0}.yaml\", prefix: \"{0}/\"}}", "k".repeat(600))
+}
+
+fn oversized() -> String {
+    format!("{{key: \"{}.yaml\"}}", "k".repeat(1020))
+}
+
 /// Go `keyProblem`: a key or prefix that no store should be asked for refuses the flag set file, with no request.
+#[rstest]
+#[case::a_key_and_a_prefix_long_together(halves(), EXACTLY_ONE)]
+#[case::a_key_and_a_prefix("{key: own/, prefix: /x}".to_owned(), EXACTLY_ONE)]
+#[case::neither_a_key_nor_a_prefix("{}".to_owned(), EXACTLY_ONE)]
+#[case::an_empty_key_and_an_empty_prefix("{key: \"\", prefix: \"\"}".to_owned(), EXACTLY_ONE)]
+#[case::a_lone_key_with("{key: \"own//a.yaml\"}".to_owned(), EMPTY_ELEMENT)]
+#[case::a_prefix_with("{prefix: \"own//\"}".to_owned(), EMPTY_ELEMENT)]
+#[case::a_leading_slash(
+    "{key: /own/a.yaml}",
+    "flags: a key or prefix must not start with a slash"
+)]
+#[case::a_dot_element(
+    "{key: own/./a.yaml}",
+    "flags: a key or prefix must not hold a . or .. element"
+)]
+#[case::too_long(oversized(), "flags: a key or prefix is longer than 1024 bytes")]
 #[tokio::test]
-async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
-    const EMPTY_ELEMENT: &str =
-        "flags: a key or prefix must not hold a NUL byte or an empty element";
-    const EXACTLY_ONE: &str = "flags: each entry sets exactly one of key and prefix";
-    let oversized = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
-    let halves = format!("{{key: \"{0}.yaml\", prefix: \"{0}/\"}}", "k".repeat(600));
-    let cases = [
-        (
-            "a key and a prefix, long together",
-            halves.as_str(),
-            EXACTLY_ONE,
-        ),
-        ("a key and a prefix", "{key: own/, prefix: /x}", EXACTLY_ONE),
-        ("neither a key nor a prefix", "{}", EXACTLY_ONE),
-        (
-            "an empty key and an empty prefix",
-            "{key: \"\", prefix: \"\"}",
-            EXACTLY_ONE,
-        ),
-        (
-            "a lone key with //",
-            "{key: \"own//a.yaml\"}",
-            EMPTY_ELEMENT,
-        ),
-        ("a prefix with //", "{prefix: \"own//\"}", EMPTY_ELEMENT),
-        (
-            "a leading slash",
-            "{key: /own/a.yaml}",
-            "flags: a key or prefix must not start with a slash",
-        ),
-        (
-            "a dot element",
-            "{key: own/./a.yaml}",
-            "flags: a key or prefix must not hold a . or .. element",
-        ),
-        (
-            "too long",
-            oversized.as_str(),
-            "flags: a key or prefix is longer than 1024 bytes",
-        ),
-    ];
-    for (name, entry, problem) in cases {
-        let log = semaffore_testhelpers::capture_logs();
-        let store = Store::paged(1000);
-        store.put("own//a.yaml", FLAG);
-        store.put(
-            "sets/a.yaml",
-            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
-        );
-        let mut rig = Rig::new(&store, None);
-        assert_eq!(rig.pass().await, (1, 0, 1), "{name}");
-        assert_eq!(rig.flags(), 0, "{name}");
-        rig.pass().await;
-        assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
-    }
+async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file(
+    #[case] entry: String,
+    #[case] problem: &str,
+) {
+    let log = semaffore_testhelpers::capture_logs();
+    let store = Store::paged(1000);
+    store.put("own//a.yaml", FLAG);
+    store.put(
+        "sets/a.yaml",
+        &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+    );
+    let mut rig = Rig::new(&store, None);
+    assert_eq!(rig.pass().await, (1, 0, 1));
+    assert_eq!(rig.flags(), 0);
+    rig.pass().await;
+    assert_eq!(log.lines_with(problem), 1, "{}", log.text());
 }
 
 /// semaphore `listFolder`: the folder listing of the first pass carries the start deadline like every other request;
@@ -1023,98 +990,90 @@ async fn a_folder_listing_that_hangs_is_cut_at_the_start_bound() {
 }
 
 /// Go `resolveLoc`: an empty `key` or `prefix` is one that is not set.
+#[rstest]
+#[case::an_empty_key("{key: \"\", prefix: own/}")]
+#[case::an_empty_prefix("{key: own/a.yaml, prefix: \"\"}")]
 #[tokio::test]
-async fn an_empty_key_or_prefix_is_not_set() {
-    let cases = [
-        ("an empty key", "{key: \"\", prefix: own/}"),
-        ("an empty prefix", "{key: own/a.yaml, prefix: \"\"}"),
-    ];
-    for (name, entry) in cases {
-        let store = Store::paged(1000);
-        store.put("own/a.yaml", FLAG);
-        store.put(
-            "sets/a.yaml",
-            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
-        );
-        let mut rig = Rig::new(&store, None);
-        rig.pass().await;
-        assert_eq!(rig.flags(), 1, "{name}");
-    }
+async fn an_empty_key_or_prefix_is_not_set(#[case] entry: &str) {
+    let store = Store::paged(1000);
+    store.put("own/a.yaml", FLAG);
+    store.put(
+        "sets/a.yaml",
+        &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+    );
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 1);
+}
+
+struct ARefusedFolderListingIsAskedCase {
+    /// The limit, and the number of refused folders.
+    limit: usize,
+    /// Whether the keys of a refused folder are refused too, or only its listing.
+    keys_refused: bool,
+    /// The passes of the first round, and the flags served at its end.
+    want: (u32, usize),
 }
 
 // a refused folder listing is the store's answer for the round: asked at every pass, it would take the requests of the
 // reads behind it, and the round, with its listing of the flag set files, would never end
-#[tokio::test]
-async fn a_refused_folder_listing_is_asked_once_in_a_round() {
-    struct Case {
-        name: &'static str,
-        /// The limit, and the number of refused folders.
-        limit: usize,
-        /// Whether the keys of a refused folder are refused too, or only its listing.
-        keys_refused: bool,
-        /// The passes of the first round, and the flags served at its end.
-        want: (u32, usize),
-    }
-    let cases = [
-        Case {
-            name: "one folder at limit 1",
+#[rstest]
+#[case::one_folder_at_limit_1(ARefusedFolderListingIsAskedCase {
             limit: 1,
             keys_refused: true,
             want: (8, 1),
-        },
-        Case {
-            name: "three folders at limit 3",
+        })]
+#[case::three_folders_at_limit_3(ARefusedFolderListingIsAskedCase {
             limit: 3,
             keys_refused: true,
             want: (5, 1),
-        },
-        Case {
-            name: "only the listing is refused",
+        })]
+#[case::only_the_listing_is_refused(ARefusedFolderListingIsAskedCase {
             limit: 1,
             keys_refused: false,
             // the keys of the refused folder are read with no HeadObject of their own
             want: (8, 3),
-        },
-    ];
-    for case in cases {
-        let store = Store::paged(1000);
-        let mut keys = Vec::new();
-        for folder in 0..case.limit {
-            let dir = format!("team{folder}/");
-            let found = store.flag_files(&dir, 2);
-            lock(&store.denied).insert(dir);
-            if case.keys_refused {
-                lock(&store.denied).extend(found.clone());
-            }
-            keys.extend(found);
+        })]
+#[tokio::test]
+async fn a_refused_folder_listing_is_asked_once_in_a_round(
+    #[case] case: ARefusedFolderListingIsAskedCase,
+) {
+    let store = Store::paged(1000);
+    let mut keys = Vec::new();
+    for folder in 0..case.limit {
+        let dir = format!("team{folder}/");
+        let found = store.flag_files(&dir, 2);
+        lock(&store.denied).insert(dir);
+        if case.keys_refused {
+            lock(&store.denied).extend(found.clone());
         }
-        store.set("a", &keys);
-        let good = store.flag_files("good/", 1);
-        store.set("z", &good);
-        let limit = u32::try_from(case.limit).unwrap();
-        let mut rig = Rig::new(&store, Some(limit));
-        // the pass that lists the flag set files again is the first of the next round
-        let mut passes = 0;
-        while store.set_listings.load(Ordering::SeqCst) < 2 && passes < 30 {
-            rig.pass().await;
-            passes += 1;
-        }
-        assert_eq!((passes - 1, rig.flags()), case.want, "{}", case.name);
-        let folders = u64::try_from(case.limit).unwrap();
-        // a change is seen, and the new round asks for the refused folders again
-        let more = store.flag_files("others/", 1);
-        store.set("z", &[good[0].clone(), more[0].clone()]);
-        let want = case.want.1 + 1;
-        let mut passes = 0;
-        while rig.flags() < want && passes < 30 {
-            rig.pass().await;
-            passes += 1;
-        }
-        assert_eq!(rig.flags(), want, "{}: the change", case.name);
-        assert!(
-            store.folder_listings.load(Ordering::SeqCst) >= folders * 2,
-            "{}: listed again",
-            case.name
-        );
+        keys.extend(found);
     }
+    store.set("a", &keys);
+    let good = store.flag_files("good/", 1);
+    store.set("z", &good);
+    let limit = u32::try_from(case.limit).unwrap();
+    let mut rig = Rig::new(&store, Some(limit));
+    // the pass that lists the flag set files again is the first of the next round
+    let mut passes = 0_u32;
+    while store.set_listings.load(Ordering::SeqCst) < 2 && passes < 30 {
+        rig.pass().await;
+        passes = passes.saturating_add(1);
+    }
+    assert_eq!((passes.saturating_sub(1), rig.flags()), case.want);
+    let folders = u64::try_from(case.limit).unwrap();
+    // a change is seen, and the new round asks for the refused folders again
+    let more = store.flag_files("others/", 1);
+    store.set("z", &[good[0].clone(), more[0].clone()]);
+    let want = case.want.1.saturating_add(1);
+    let mut passes = 0_u32;
+    while rig.flags() < want && passes < 30 {
+        rig.pass().await;
+        passes = passes.saturating_add(1);
+    }
+    assert_eq!(rig.flags(), want, "the change");
+    assert!(
+        store.folder_listings.load(Ordering::SeqCst) >= folders.saturating_mul(2),
+        "listed again"
+    );
 }

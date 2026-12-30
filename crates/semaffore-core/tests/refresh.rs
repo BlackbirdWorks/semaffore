@@ -1,10 +1,10 @@
 //! The gate of the checks that clients ask for (`server.configSync.minInterval`): rows on an injected clock and a
 //! waiter that is ticked by the test, no real time. The test plays the poll loop through `begin`, `end` and `asked`.
 
+use rstest::rstest;
 use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
-use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,17 +25,6 @@ fn until(done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
         while !done().await {
             assert!(started.elapsed() < bound, "still not so: {at}");
             tokio::task::yield_now().await;
-        }
-    }
-}
-
-/// Names the row of a table that fails inside a shared step, which tells only where it waits.
-struct Named(&'static str);
-
-impl Drop for Named {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let _ = writeln!(std::io::stderr(), "the failing row: {}", self.0);
         }
     }
 }
@@ -218,45 +207,38 @@ async fn stopping_ends_the_waiting_calls() {
     );
 }
 
+struct ACallGetsTheResultOfCase {
+    later: u64,
+    want: Result<(), RefreshError>,
+}
+
 /// `lane.resultOf`: a call gets the result of the pass that answers it, not of the last pass that ended. The pass of the
 /// call fails while later passes (the schedule's) succeed before the call looks; the last 64 results are kept.
-#[tokio::test]
-async fn a_call_gets_the_result_of_its_own_pass() {
-    struct Case {
-        name: &'static str,
-        later: u64,
-        want: Result<(), RefreshError>,
-    }
-    let cases = [
-        Case {
-            name: "one later pass",
+#[rstest]
+#[case::one_later_pass(ACallGetsTheResultOfCase {
             later: 1,
             want: Err(RefreshError::Pass),
-        },
-        Case {
-            name: "the oldest result that is kept",
+        })]
+#[case::the_oldest_result_that_is_kept(ACallGetsTheResultOfCase {
             later: 63,
             want: Err(RefreshError::Pass),
-        },
-        Case {
-            name: "too old: the last result answers",
+        })]
+#[case::too_old_the_last_result_answers(ACallGetsTheResultOfCase {
             later: 64,
             want: Ok(()),
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        let rig = rig(SECOND);
-        let call = rig.call();
-        rig.refresher.asked().await;
+        })]
+#[tokio::test]
+async fn a_call_gets_the_result_of_its_own_pass(#[case] case: ACallGetsTheResultOfCase) {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    rig.refresher.asked().await;
+    _ = rig.refresher.begin();
+    rig.refresher.end(false);
+    for _ in 0..case.later {
         _ = rig.refresher.begin();
-        rig.refresher.end(false);
-        for _ in 0..case.later {
-            _ = rig.refresher.begin();
-            rig.refresher.end(true);
-        }
-        assert_eq!(call.await.unwrap(), case.want, "{}", case.name);
+        rig.refresher.end(true);
     }
+    assert_eq!(call.await.unwrap(), case.want);
 }
 
 /// Requests of several flag sets ask at once while the loop runs passes and the loader replaces the map: every check
@@ -619,23 +601,19 @@ async fn the_gate_waits_for_the_rest_of_the_interval() {
 }
 
 // Port of `TestGateWithMinInterval`: the interval is the one the gate was given.
+#[rstest]
+#[case::one_second(SECOND)]
+#[case::thirty_seconds(Duration::from_secs(30))]
 #[tokio::test]
-async fn the_gate_interval_is_the_one_it_was_given() {
-    for interval in [SECOND, Duration::from_secs(30)] {
-        let _named = Named(if interval == SECOND {
-            "interval 1 s"
-        } else {
-            "interval 30 s"
-        });
-        let gate = gate(interval);
-        let first = gate.ask("a");
-        gate.pass(0).await;
-        assert!(first.await.unwrap());
-        let second = gate.ask("a");
-        gate.slots.armed(1).await;
-        assert_eq!(gate.slots.delays(), vec![interval]);
-        second.abort();
-    }
+async fn the_gate_interval_is_the_one_it_was_given(#[case] interval: Duration) {
+    let gate = gate(interval);
+    let first = gate.ask("a");
+    gate.pass(0).await;
+    assert!(first.await.unwrap());
+    let second = gate.ask("a");
+    gate.slots.armed(1).await;
+    assert_eq!(gate.slots.delays(), vec![interval]);
+    second.abort();
 }
 
 // Port of `TestGate_CheckNow_FlagSets`, rows "each flag set has its own slot" and "many requests of one flag set share
@@ -920,11 +898,7 @@ fn start_loop(
     }
 }
 
-async fn await_join<T: std::fmt::Debug>(
-    mut handle: JoinHandle<T>,
-    name: &str,
-    what: &str,
-) -> Option<T> {
+async fn await_join<T: std::fmt::Debug>(mut handle: JoinHandle<T>, what: &str) -> Option<T> {
     let outcome = match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
         Ok(res) => Ok(res),
         Err(elapsed) => {
@@ -935,7 +909,7 @@ async fn await_join<T: std::fmt::Debug>(
     };
     assert!(
         matches!(outcome, Ok(Ok(_))),
-        "{name}: {what} did not finish cleanly: {outcome:?}"
+        "{what} did not finish cleanly: {outcome:?}"
     );
     outcome.ok().and_then(Result::ok)
 }
@@ -1001,405 +975,330 @@ fn start_paused_loop(
     (places, stop, task)
 }
 
+#[derive(Clone, Copy)]
+enum StopMode {
+    WaitingAsks,
+    IntervalWait,
+    BoundedCheckGate,
+}
+
+struct StopClosesEveryGateForWaitingCase {
+    mode: StopMode,
+}
+
+#[rstest]
+#[case::callers_waiting_on_asks_across_two_places(StopClosesEveryGateForWaitingCase {
+            mode: StopMode::WaitingAsks,
+        })]
+#[case::caller_parked_in_a_place_interval_wait(StopClosesEveryGateForWaitingCase {
+            mode: StopMode::IntervalWait,
+        })]
+#[case::boundedcheck_caller_gets_false_on_stop_without_hitting_bound(StopClosesEveryGateForWaitingCase {
+            mode: StopMode::BoundedCheckGate,
+        })]
 #[tokio::test]
-async fn stop_closes_every_gate_for_waiting_callers() {
-    #[derive(Clone, Copy)]
-    enum Mode {
-        WaitingAsks,
-        IntervalWait,
-        BoundedCheckGate,
-    }
-    struct Case {
-        name: &'static str,
-        mode: Mode,
-    }
-    let cases = [
-        Case {
-            name: "callers waiting on asks across two places",
-            mode: Mode::WaitingAsks,
-        },
-        Case {
-            name: "caller parked in a place interval wait",
-            mode: Mode::IntervalWait,
-        },
-        Case {
-            name: "BoundedCheck caller gets false on stop without hitting bound",
-            mode: Mode::BoundedCheckGate,
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        match case.mode {
-            Mode::WaitingAsks => {
-                let (places, _clock, _waiter) = places(SECOND);
-                let first = ask(&places, &["a"]);
-                let second = ask(&places, &["b"]);
-                asked(&places, &[0, 1]).await;
-                places.stop();
-                assert_eq!(
-                    await_join(first, case.name, "first ask").await,
-                    Some(Err(RefreshError::Stopped)),
-                    "{}",
-                    case.name
-                );
-                assert_eq!(
-                    await_join(second, case.name, "second ask").await,
-                    Some(Err(RefreshError::Stopped)),
-                    "{}",
-                    case.name
-                );
-                assert_eq!(
-                    places.refresh_for(&["a".to_owned()], None).await,
-                    Err(RefreshError::Stopped),
-                    "{}",
-                    case.name
-                );
-            }
-            Mode::IntervalWait => {
-                let (places, clock, waiter) = places(SECOND);
-                let first = ask(&places, &["a"]);
-                asked(&places, &[0]).await;
-                begin_place(&places, 0);
-                end_place(&places, 0, &[0, 0]);
-                assert_eq!(
-                    await_join(first, case.name, "initial ask").await,
-                    Some(Ok(())),
-                    "{}",
-                    case.name
-                );
-                clock.advance(Duration::from_millis(100));
-                let parked = ask(&places, &["a"]);
-                until(async || waiter.waits() >= 1).await;
-                places.stop();
-                assert_eq!(
-                    await_join(parked, case.name, "interval wait caller").await,
-                    Some(Err(RefreshError::Stopped)),
-                    "{}",
-                    case.name
-                );
-            }
-            Mode::BoundedCheckGate => {
-                let gate = gate(SECOND);
-                let call = gate.ask("a");
-                until(async || asked_places(&gate.places).contains(&0)).await;
-                gate.places.stop();
-                assert_eq!(
-                    await_join(call, case.name, "BoundedCheck caller").await,
-                    Some(false),
-                    "{}",
-                    case.name
-                );
-                assert!(gate.bound.delays().len() <= 2, "{}", case.name);
-            }
+async fn stop_closes_every_gate_for_waiting_callers(
+    #[case] case: StopClosesEveryGateForWaitingCase,
+) {
+    match case.mode {
+        StopMode::WaitingAsks => {
+            let (places, _clock, _waiter) = places(SECOND);
+            let first = ask(&places, &["a"]);
+            let second = ask(&places, &["b"]);
+            asked(&places, &[0, 1]).await;
+            places.stop();
+            assert_eq!(
+                await_join(first, "first ask").await,
+                Some(Err(RefreshError::Stopped))
+            );
+            assert_eq!(
+                await_join(second, "second ask").await,
+                Some(Err(RefreshError::Stopped))
+            );
+            assert_eq!(
+                places.refresh_for(&["a".to_owned()], None).await,
+                Err(RefreshError::Stopped)
+            );
+        }
+        StopMode::IntervalWait => {
+            let (places, clock, waiter) = places(SECOND);
+            let first = ask(&places, &["a"]);
+            asked(&places, &[0]).await;
+            begin_place(&places, 0);
+            end_place(&places, 0, &[0, 0]);
+            assert_eq!(await_join(first, "initial ask").await, Some(Ok(())));
+            clock.advance(Duration::from_millis(100));
+            let parked = ask(&places, &["a"]);
+            until(async || waiter.waits() >= 1).await;
+            places.stop();
+            assert_eq!(
+                await_join(parked, "interval wait caller").await,
+                Some(Err(RefreshError::Stopped))
+            );
+        }
+        StopMode::BoundedCheckGate => {
+            let gate = gate(SECOND);
+            let call = gate.ask("a");
+            until(async || asked_places(&gate.places).contains(&0)).await;
+            gate.places.stop();
+            assert_eq!(await_join(call, "BoundedCheck caller").await, Some(false));
+            assert!(gate.bound.delays().len() <= 2);
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum WaitMode {
+    ParkedInInterval,
+    ParkedOnSchedule,
+}
+
+struct IntervalWaitEndsOnStopInCase {
+    mode: WaitMode,
+}
+
+#[rstest]
+#[case::stop_ends_a_caller_parked_in_a_place_interval_wait(IntervalWaitEndsOnStopInCase {
+            mode: WaitMode::ParkedInInterval,
+        })]
+#[case::stop_ends_lanes_parked_on_their_schedule_wait(IntervalWaitEndsOnStopInCase {
+            mode: WaitMode::ParkedOnSchedule,
+        })]
 #[tokio::test]
-async fn interval_wait_ends_on_stop_in_run_refreshable() {
-    #[derive(Clone, Copy)]
-    enum Mode {
-        ParkedInInterval,
-        ParkedOnSchedule,
-    }
-    struct Case {
-        name: &'static str,
-        mode: Mode,
-    }
-    let cases = [
-        Case {
-            name: "stop ends a caller parked in a place interval wait",
-            mode: Mode::ParkedInInterval,
-        },
-        Case {
-            name: "stop ends lanes parked on their schedule wait",
-            mode: Mode::ParkedOnSchedule,
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        let a_set = set_yaml("a");
-        let b_set = set_yaml("b");
-        let f_body = flag_yaml(1);
-        let rig = start_loop(
-            vec![
-                CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]),
-                CountingSource::new(&[("sets/b.yaml", &b_set), ("f.yaml", &f_body)]),
-            ],
-            SECOND,
-            Duration::from_secs(60),
-        );
-        rig.sources[0].listed(1).await;
-        rig.sources[1].listed(1).await;
-        until(async || rig.schedule_waiter.waits() >= 2).await;
-        match case.mode {
-            Mode::ParkedInInterval => {
-                assert_eq!(
-                    rig.places.refresh_for(&["a".to_owned()], None).await,
-                    Ok(()),
-                    "{}",
-                    case.name
-                );
-                rig.clock.advance(Duration::from_millis(100));
-                let parked = ask(&rig.places, &["a"]);
-                until(async || rig.interval_waiter.waits() >= 1).await;
-                let _ = rig.stop.send(true);
-                let res = await_join(parked, case.name, "interval wait caller").await;
-                assert_eq!(res, Some(Err(RefreshError::Stopped)), "{}", case.name);
-            }
-            Mode::ParkedOnSchedule => {
-                let _ = rig.stop.send(true);
-            }
+async fn interval_wait_ends_on_stop_in_run_refreshable(#[case] case: IntervalWaitEndsOnStopInCase) {
+    let a_set = set_yaml("a");
+    let b_set = set_yaml("b");
+    let f_body = flag_yaml(1);
+    let rig = start_loop(
+        vec![
+            CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]),
+            CountingSource::new(&[("sets/b.yaml", &b_set), ("f.yaml", &f_body)]),
+        ],
+        SECOND,
+        Duration::from_secs(60),
+    );
+    rig.sources[0].listed(1).await;
+    rig.sources[1].listed(1).await;
+    until(async || rig.schedule_waiter.waits() >= 2).await;
+    match case.mode {
+        WaitMode::ParkedInInterval => {
+            assert_eq!(
+                rig.places.refresh_for(&["a".to_owned()], None).await,
+                Ok(())
+            );
+            rig.clock.advance(Duration::from_millis(100));
+            let parked = ask(&rig.places, &["a"]);
+            until(async || rig.interval_waiter.waits() >= 1).await;
+            let _ = rig.stop.send(true);
+            let res = await_join(parked, "interval wait caller").await;
+            assert_eq!(res, Some(Err(RefreshError::Stopped)));
         }
-        await_join(rig.task, case.name, "run_refreshable").await;
-        assert_eq!(
-            rig.places.refresh_for(&["a".to_owned()], None).await,
-            Err(RefreshError::Stopped),
-            "{}",
-            case.name
-        );
+        WaitMode::ParkedOnSchedule => {
+            let _ = rig.stop.send(true);
+        }
     }
+    await_join(rig.task, "run_refreshable").await;
+    assert_eq!(
+        rig.places.refresh_for(&["a".to_owned()], None).await,
+        Err(RefreshError::Stopped)
+    );
 }
 
 async fn run_handover_case(
     places: &semaffore_core::Places,
     first: &CountingSource,
     second: &CountingSource,
-    name: &str,
 ) {
     let (a0, b0) = (first.lists(), second.lists());
     assert_eq!(
         places.refresh_for(&["shared".to_owned()], None).await,
-        Ok(()),
-        "{name}"
+        Ok(())
     );
-    assert_eq!(first.lists(), a0.saturating_add(1), "{name}");
-    assert_eq!(second.lists(), b0, "{name}");
+    assert_eq!(first.lists(), a0.saturating_add(1));
+    assert_eq!(second.lists(), b0);
     first.remove("sets/shared.yaml");
     assert_eq!(
         places.refresh_for(&["shared".to_owned()], None).await,
-        Ok(()),
-        "{name}"
+        Ok(())
     );
-    assert_eq!(places.map().of(&["shared".to_owned()]), vec![1], "{name}");
+    assert_eq!(places.map().of(&["shared".to_owned()]), vec![1]);
     let (a1, b1) = (first.lists(), second.lists());
     assert_eq!(
         places.refresh_for(&["shared".to_owned()], None).await,
-        Ok(()),
-        "{name}"
+        Ok(())
     );
-    assert_eq!(first.lists(), a1, "{name}");
-    assert_eq!(second.lists(), b1.saturating_add(1), "{name}");
+    assert_eq!(first.lists(), a1);
+    assert_eq!(second.lists(), b1.saturating_add(1));
 }
 
+#[derive(Clone, Copy)]
+enum HandoverMode {
+    HandoverOnRemoval,
+    MultiSetDedup,
+}
+
+struct PlaceMapOwnershipAcrossMultiplePlacesCase {
+    mode: HandoverMode,
+}
+
+#[rstest]
+#[case::duplicated_set_owned_by_place_0_moves_to_place_1_on_removal(PlaceMapOwnershipAcrossMultiplePlacesCase {
+            mode: HandoverMode::HandoverOnRemoval,
+        })]
+#[case::multi_set_refresh_deduplicates_and_polls_each_owner_once(PlaceMapOwnershipAcrossMultiplePlacesCase {
+            mode: HandoverMode::MultiSetDedup,
+        })]
 #[tokio::test]
-async fn place_map_ownership_across_multiple_places() {
-    #[derive(Clone, Copy)]
-    enum Mode {
-        HandoverOnRemoval,
-        MultiSetDedup,
-    }
-    struct Case {
-        name: &'static str,
-        mode: Mode,
-    }
-    let cases = [
-        Case {
-            name: "duplicated set owned by place 0 moves to place 1 on removal",
-            mode: Mode::HandoverOnRemoval,
-        },
-        Case {
-            name: "multi-set refresh deduplicates and polls each owner once",
-            mode: Mode::MultiSetDedup,
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        let shared_set = set_yaml("shared");
-        let only_b_set = set_yaml("only-b");
-        let (f1, f2) = (flag_yaml(1), flag_yaml(2));
-        let rig = start_loop(
-            vec![
-                CountingSource::new(&[("sets/shared.yaml", &shared_set), ("f.yaml", &f1)]),
-                CountingSource::new(&[
-                    ("sets/shared.yaml", &shared_set),
-                    ("sets/only-b.yaml", &only_b_set),
-                    ("f.yaml", &f2),
-                ]),
-            ],
-            Duration::ZERO,
-            Duration::from_secs(60),
-        );
-        rig.sources[0].listed(1).await;
-        rig.sources[1].listed(1).await;
-        until(async || {
-            rig.places.map().of(&["shared".to_owned()]) == vec![0]
-                && rig.places.map().of(&["only-b".to_owned()]) == vec![1]
-        })
-        .await;
-        match case.mode {
-            Mode::HandoverOnRemoval => {
-                run_handover_case(&rig.places, &rig.sources[0], &rig.sources[1], case.name).await;
-            }
-            Mode::MultiSetDedup => {
-                let names = [
-                    "only-b".to_owned(),
-                    "shared".to_owned(),
-                    "only-b".to_owned(),
-                ];
-                assert_eq!(rig.places.map().of(&names), vec![0, 1], "{}", case.name);
-                let (a0, b0) = (rig.sources[0].lists(), rig.sources[1].lists());
-                assert_eq!(
-                    rig.places.refresh_for(&names, None).await,
-                    Ok(()),
-                    "{}",
-                    case.name
-                );
-                assert_eq!(
-                    rig.sources[0].lists(),
-                    a0.saturating_add(1),
-                    "{}",
-                    case.name
-                );
-                assert_eq!(
-                    rig.sources[1].lists(),
-                    b0.saturating_add(1),
-                    "{}",
-                    case.name
-                );
-            }
+async fn place_map_ownership_across_multiple_places(
+    #[case] case: PlaceMapOwnershipAcrossMultiplePlacesCase,
+) {
+    let shared_set = set_yaml("shared");
+    let only_b_set = set_yaml("only-b");
+    let (f1, f2) = (flag_yaml(1), flag_yaml(2));
+    let rig = start_loop(
+        vec![
+            CountingSource::new(&[("sets/shared.yaml", &shared_set), ("f.yaml", &f1)]),
+            CountingSource::new(&[
+                ("sets/shared.yaml", &shared_set),
+                ("sets/only-b.yaml", &only_b_set),
+                ("f.yaml", &f2),
+            ]),
+        ],
+        Duration::ZERO,
+        Duration::from_secs(60),
+    );
+    rig.sources[0].listed(1).await;
+    rig.sources[1].listed(1).await;
+    until(async || {
+        rig.places.map().of(&["shared".to_owned()]) == vec![0]
+            && rig.places.map().of(&["only-b".to_owned()]) == vec![1]
+    })
+    .await;
+    match case.mode {
+        HandoverMode::HandoverOnRemoval => {
+            run_handover_case(&rig.places, &rig.sources[0], &rig.sources[1]).await;
         }
-        let _ = rig.stop.send(true);
-        await_join(rig.task, case.name, "run_refreshable").await;
+        HandoverMode::MultiSetDedup => {
+            let names = [
+                "only-b".to_owned(),
+                "shared".to_owned(),
+                "only-b".to_owned(),
+            ];
+            assert_eq!(rig.places.map().of(&names), vec![0, 1]);
+            let (a0, b0) = (rig.sources[0].lists(), rig.sources[1].lists());
+            assert_eq!(rig.places.refresh_for(&names, None).await, Ok(()));
+            assert_eq!(rig.sources[0].lists(), a0.saturating_add(1));
+            assert_eq!(rig.sources[1].lists(), b0.saturating_add(1));
+        }
     }
+    let _ = rig.stop.send(true);
+    await_join(rig.task, "run_refreshable").await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b() {
-    struct Case {
-        name: &'static str,
-        step: Duration,
-        asks: u64,
-        min_a: u64,
-        b_min: u64,
-        b_max: u64,
-    }
-    let cases = [
-        Case {
-            name: "100ms asks over 60s with 1s schedule",
+struct SteadyAsksForPlaceAEveryCase {
+    step: Duration,
+    asks: u64,
+    min_a: u64,
+    b_min: u64,
+    b_max: u64,
+}
+
+#[rstest]
+#[case::n_100ms_asks_over_60s_with_1s_schedule(SteadyAsksForPlaceAEveryCase {
             step: Duration::from_millis(100),
             asks: 600,
             min_a: 600,
             b_min: 59,
             b_max: 62,
-        },
-        Case {
-            name: "200ms asks over 20s with 1s schedule",
+        })]
+#[case::n_200ms_asks_over_20s_with_1s_schedule(SteadyAsksForPlaceAEveryCase {
             step: Duration::from_millis(200),
             asks: 100,
             min_a: 100,
             b_min: 19,
             b_max: 22,
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        let a_set = set_yaml("a");
-        let b_set = set_yaml("b");
-        let f_body = flag_yaml(1);
-        let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
-        let src_b = CountingSource::new(&[("sets/b.yaml", &b_set), ("f.yaml", &f_body)]);
-        let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::TimerWaiter);
-        let (places, stop, task) = start_paused_loop(
-            vec![
-                Arc::<CountingSource>::clone(&src_a),
-                Arc::<CountingSource>::clone(&src_b),
-            ],
-            timer_port,
-        );
-        until(async || {
-            src_a.lists() >= 1
-                && src_b.lists() >= 1
-                && places.map().of(&["a".to_owned()]) == vec![0]
-                && places.map().of(&["b".to_owned()]) == vec![1]
-        })
-        .await;
-        for _ in 0..case.asks {
-            tokio::time::advance(case.step).await;
-            assert_eq!(
-                places.refresh_for(&["a".to_owned()], None).await,
-                Ok(()),
-                "{}",
-                case.name
-            );
-        }
-        assert!(
-            src_a.lists() >= case.min_a,
-            "{}: place a ran every ask: {}",
-            case.name,
-            src_a.lists()
-        );
-        assert!(
-            (case.b_min..=case.b_max).contains(&src_b.lists()),
-            "{}: place b was polled about once a second: {}",
-            case.name,
-            src_b.lists()
-        );
-        let _ = stop.send(true);
-        await_join(task, case.name, "run_refreshable").await;
+        })]
+#[tokio::test(start_paused = true)]
+async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b(
+    #[case] case: SteadyAsksForPlaceAEveryCase,
+) {
+    let a_set = set_yaml("a");
+    let b_set = set_yaml("b");
+    let f_body = flag_yaml(1);
+    let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
+    let src_b = CountingSource::new(&[("sets/b.yaml", &b_set), ("f.yaml", &f_body)]);
+    let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::TimerWaiter);
+    let (places, stop, task) = start_paused_loop(
+        vec![
+            Arc::<CountingSource>::clone(&src_a),
+            Arc::<CountingSource>::clone(&src_b),
+        ],
+        timer_port,
+    );
+    until(async || {
+        src_a.lists() >= 1
+            && src_b.lists() >= 1
+            && places.map().of(&["a".to_owned()]) == vec![0]
+            && places.map().of(&["b".to_owned()]) == vec![1]
+    })
+    .await;
+    for _ in 0..case.asks {
+        tokio::time::advance(case.step).await;
+        assert_eq!(places.refresh_for(&["a".to_owned()], None).await, Ok(()));
     }
+    assert!(
+        src_a.lists() >= case.min_a,
+        "place a ran every ask: {}",
+        src_a.lists()
+    );
+    assert!(
+        (case.b_min..=case.b_max).contains(&src_b.lists()),
+        "place b was polled about once a second: {}",
+        src_b.lists()
+    );
+    let _ = stop.send(true);
+    await_join(task, "run_refreshable").await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn asked_passes_do_not_push_the_scheduled_deadline_later() {
-    struct Case {
-        name: &'static str,
-        steps_ms: &'static [u64],
-        max_waits_ms: &'static [u64],
-    }
-    let cases = [
-        Case {
-            name: "two 300ms asks shrink 1s schedule",
+struct AskedPassesDoNotPushTheCase {
+    steps_ms: &'static [u64],
+    max_waits_ms: &'static [u64],
+}
+
+#[rstest]
+#[case::two_300ms_asks_shrink_1s_schedule(AskedPassesDoNotPushTheCase {
             steps_ms: &[300, 300],
             max_waits_ms: &[700, 400],
-        },
-        Case {
-            name: "three 250ms asks shrink 1s schedule",
+        })]
+#[case::three_250ms_asks_shrink_1s_schedule(AskedPassesDoNotPushTheCase {
             steps_ms: &[250, 250, 250],
             max_waits_ms: &[750, 500, 250],
-        },
-    ];
-    for case in cases {
-        let _named = Named(case.name);
-        let a_set = set_yaml("a");
-        let f_body = flag_yaml(1);
-        let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
-        let schedule = Arc::new(Recording::default());
-        let schedule_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&schedule);
-        let (places, stop, task) = start_paused_loop(vec![src_a], schedule_port);
-        schedule.armed(1).await;
-        assert_eq!(schedule.delays()[0], SECOND, "{}", case.name);
-        for (idx, (step_ms, max_wait_ms)) in case.steps_ms.iter().zip(case.max_waits_ms).enumerate()
-        {
-            tokio::time::advance(Duration::from_millis(*step_ms)).await;
-            assert_eq!(
-                places.refresh_for(&["a".to_owned()], None).await,
-                Ok(()),
-                "{}",
-                case.name
-            );
-            let wait_idx = idx.saturating_add(1);
-            schedule.armed(wait_idx.saturating_add(1)).await;
-            let delays = schedule.delays();
-            assert!(
-                delays[wait_idx] <= Duration::from_millis(*max_wait_ms),
-                "{}: wait {wait_idx} did not shrink: {delays:?}",
-                case.name
-            );
-        }
-        let _ = stop.send(true);
-        await_join(task, case.name, "run_refreshable").await;
+        })]
+#[tokio::test(start_paused = true)]
+async fn asked_passes_do_not_push_the_scheduled_deadline_later(
+    #[case] case: AskedPassesDoNotPushTheCase,
+) {
+    let a_set = set_yaml("a");
+    let f_body = flag_yaml(1);
+    let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
+    let schedule = Arc::new(Recording::default());
+    let schedule_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&schedule);
+    let (places, stop, task) = start_paused_loop(vec![src_a], schedule_port);
+    schedule.armed(1).await;
+    assert_eq!(schedule.delays()[0], SECOND);
+    for (idx, (step_ms, max_wait_ms)) in case.steps_ms.iter().zip(case.max_waits_ms).enumerate() {
+        tokio::time::advance(Duration::from_millis(*step_ms)).await;
+        assert_eq!(places.refresh_for(&["a".to_owned()], None).await, Ok(()));
+        let wait_idx = idx.saturating_add(1);
+        schedule.armed(wait_idx.saturating_add(1)).await;
+        let delays = schedule.delays();
+        assert!(
+            delays[wait_idx] <= Duration::from_millis(*max_wait_ms),
+            "wait {wait_idx} did not shrink: {delays:?}"
+        );
     }
+    let _ = stop.send(true);
+    await_join(task, "run_refreshable").await;
 }
 
 #[tokio::test]

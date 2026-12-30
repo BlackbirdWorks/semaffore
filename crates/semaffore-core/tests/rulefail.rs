@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -386,27 +387,26 @@ b:
     );
 }
 
+#[rstest]
+#[case::no_list(&[], &["a", "b", "c"])]
+#[case::unordered(&["c", "a"], &["a", "c"])]
+#[case::unknown_names(&["d", "b", "0"], &["b"])]
+#[case::nothing_known(&["d"], &[])]
 #[tokio::test]
-async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
+async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order(
+    #[case] list: &[&str],
+    #[case] want: &[&str],
+) {
     let flag = "variations: {on: true, off: false}\n  defaultRule: {variation: on}";
     let yaml = format!("a:\n  {flag}\nb:\n  {flag}\nc:\n  {flag}\n");
     let set = load("main", &yaml, &relay_log(&Arc::default()));
-    let cases: [(&str, &[&str], &[&str]); 4] = [
-        ("no list", &[], &["a", "b", "c"]),
-        ("unordered", &["c", "a"], &["a", "c"]),
-        ("unknown names", &["d", "b", "0"], &["b"]),
-        ("nothing known", &["d"], &[]),
-    ];
-    for (name, list, want) in cases {
-        let wanted = list.iter().map(|&key| key.to_owned()).collect();
-        let got: Vec<&str> =
-            evaluate_many_in(&set, &wanted, &context(), &Fixed, &mut Child::default())
-                .await
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect();
-        assert_eq!(got, want, "{name}");
-    }
+    let wanted = list.iter().map(|&key| key.to_owned()).collect();
+    let got: Vec<&str> = evaluate_many_in(&set, &wanted, &context(), &Fixed, &mut Child::default())
+        .await
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(got, want);
 }
 
 /// A publication without a flag gives back its series once all of them are taken.

@@ -1,5 +1,6 @@
 //! The schedule tick: the rows of semaphore `flagruntime/schedule_test.go`, and stamps recorded from Go's `stampOf`.
 
+use rstest::rstest;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -123,54 +124,45 @@ fn a_tick_with_nobody_listening_tells_nothing() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-#[test]
-fn the_stamp_names_the_latest_date_that_passed() -> Result<(), Box<dyn std::error::Error>> {
+#[rstest]
+#[case::before_every_date("10:00:00", None)]
+#[case::at_the_start_of_the_window("11:00:00", Some("11:00:00"))]
+#[case::between("11:30:00", Some("11:00:00"))]
+#[case::at_the_step("12:00:00", Some("12:00:00"))]
+// the window closes right after its end, with the same stamp, as in semaphore
+#[case::at_the_end("13:00:00", Some("13:00:00"))]
+#[case::right_after_the_end("13:00:00.000000001", Some("13:00:00"))]
+#[case::after_the_end("14:00:00", Some("13:00:00"))]
+fn the_stamp_names_the_latest_date_that_passed(
+    #[case] now: &str,
+    #[case] latest: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let set = set()?;
-    let cases = [
-        ("before every date", "10:00:00", None),
-        ("at the start of the window", "11:00:00", Some("11:00:00")),
-        ("between", "11:30:00", Some("11:00:00")),
-        ("at the step", "12:00:00", Some("12:00:00")),
-        // the window closes right after its end, with the same stamp, as in semaphore
-        ("at the end", "13:00:00", Some("13:00:00")),
-        (
-            "right after the end",
-            "13:00:00.000000001",
-            Some("13:00:00"),
-        ),
-        ("after the end", "14:00:00", Some("13:00:00")),
-    ];
-    for (name, now, latest) in cases {
-        let want = match latest {
-            Some(date) => Some(stamp_of(at(date)?.as_nanosecond())),
-            None => None,
-        };
-        assert_eq!(set.stamp(at(now)?), want, "{name}");
-    }
+    let want = match latest {
+        Some(date) => Some(stamp_of(at(date)?.as_nanosecond())),
+        None => None,
+    };
+    assert_eq!(set.stamp(at(now)?), want);
     Ok(())
 }
 
-#[test]
-fn the_stamp_has_the_text_of_go() {
+#[rstest]
+#[case::zero(0, 0, "0")]
+#[case::minus_one(-1, 0, "-gjdgxs")]
+#[case::near_future(1_893_499_200, 0, "edw5g3wjf9c0")]
+#[case::year_2600(19_880_942_400, 0, "~94sllc0.0")]
+#[case::year_1(-62_135_596_800, 0, "~-sjlxhc0.0")]
+#[case::year_9999_with_nanos(253_402_300_799, 500_000_000, "~38et6qnz.89oqgw")]
+#[case::before_1600(-11_662_963_200, 7, "~-5cvts00.7")]
+#[case::last_short_nanos(9_223_372_036, 854_775_807, "1y2p0ij32e8e7")]
+#[case::first_long_nanos(9_223_372_036, 854_775_808, "~48jcves.e4wt8g")]
+fn the_stamp_has_the_text_of_go(#[case] seconds: i128, #[case] nanos: i128, #[case] want: &str) {
     // seconds and nanoseconds since the epoch, and what Go's `stampOf` writes for them
-    let cases: [(i128, i128, &str); 9] = [
-        (0, 0, "0"),
-        (-1, 0, "-gjdgxs"),
-        (1_893_499_200, 0, "edw5g3wjf9c0"),
-        (19_880_942_400, 0, "~94sllc0.0"),
-        (-62_135_596_800, 0, "~-sjlxhc0.0"),
-        (253_402_300_799, 500_000_000, "~38et6qnz.89oqgw"),
-        (-11_662_963_200, 7, "~-5cvts00.7"),
-        (9_223_372_036, 854_775_807, "1y2p0ij32e8e7"),
-        (9_223_372_036, 854_775_808, "~48jcves.e4wt8g"),
-    ];
-    for (seconds, nanos, want) in cases {
-        assert_eq!(
-            stamp_of(seconds * 1_000_000_000 + nanos),
-            want,
-            "{seconds}.{nanos}"
-        );
-    }
+    assert_eq!(
+        stamp_of(seconds.saturating_mul(1_000_000_000).saturating_add(nanos)),
+        want,
+        "{seconds}.{nanos}"
+    );
 }
 
 fn stepping(name: &str, key: Option<&str>) -> Result<FlagSetState, Box<dyn std::error::Error>> {
@@ -184,45 +176,32 @@ fn stepping(name: &str, key: Option<&str>) -> Result<FlagSetState, Box<dyn std::
 }
 
 /// semaphore `schedule_herd_test.go` and `schedule_public_test.go`.
+#[rstest]
+#[case::two_keyed_flag_sets([Some("x"), Some("y")], vec!["x", "y"])]
+#[case::a_keyless_one_and_the_public_set([Some("x"), None], vec!["x", "y", "@public"])]
 #[tokio::test]
-async fn every_flag_set_with_a_due_date_gets_one_change() -> Result<(), Box<dyn std::error::Error>>
-{
-    let cases = [
-        (
-            "two keyed flag sets",
-            [Some("x"), Some("y")],
-            vec!["x", "y"],
-        ),
-        (
-            "a keyless one and the public set",
-            [Some("x"), None],
-            vec!["x", "y", "@public"],
-        ),
-    ];
-    for (name, keys, want) in cases {
-        let (registry, _feed, mut lane) = rig()?;
-        registry.store(Snapshot::new(vec![
-            stepping("x", keys[0])?,
-            stepping("y", keys[1])?,
-        ]));
-        // what the publication itself told
-        while lane.waiting() > 0 {
-            lane.next().await;
-        }
-        let mut schedule = ScheduleTicks::default();
-        schedule.tick(&registry, at("11:59:00")?);
-        assert_eq!(
-            schedule.tick(&registry, at("12:00:00")?),
-            want.len(),
-            "{name}"
-        );
-        let mut told = Vec::new();
-        while lane.waiting() > 0 {
-            told.push(lane.next().await.ok_or("closed")?.flag_set);
-        }
-        assert_eq!(told, want, "{name}");
-        assert_eq!(schedule.tick(&registry, at("12:00:01")?), 0, "{name}");
+async fn every_flag_set_with_a_due_date_gets_one_change(
+    #[case] keys: [Option<&str>; 2],
+    #[case] want: Vec<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (registry, _feed, mut lane) = rig()?;
+    registry.store(Snapshot::new(vec![
+        stepping("x", keys[0])?,
+        stepping("y", keys[1])?,
+    ]));
+    // what the publication itself told
+    while lane.waiting() > 0 {
+        lane.next().await;
     }
+    let mut schedule = ScheduleTicks::default();
+    schedule.tick(&registry, at("11:59:00")?);
+    assert_eq!(schedule.tick(&registry, at("12:00:00")?), want.len());
+    let mut told = Vec::new();
+    while lane.waiting() > 0 {
+        told.push(lane.next().await.ok_or("closed")?.flag_set);
+    }
+    assert_eq!(told, want);
+    assert_eq!(schedule.tick(&registry, at("12:00:01")?), 0);
     Ok(())
 }
 
@@ -249,22 +228,22 @@ async fn a_swap_and_a_step_in_one_window_are_one_change() -> Result<(), Box<dyn 
 
 /// Two ticks that nobody read between are one update from the first to the second, as semaphore composes them: the two
 /// sides are of different dates. One tick over both dates would find the flag outside its window twice and say nothing.
+#[rstest]
+#[case::one_tick(&["10:00:00", "14:00:00"][..], false)]
+#[case::two(&["10:00:00", "11:00:00", "14:00:00"], true)]
 #[tokio::test]
-async fn ticks_that_waited_are_one_update_although_the_flag_is_as_before()
--> Result<(), Box<dyn std::error::Error>> {
+async fn ticks_that_waited_are_one_update_although_the_flag_is_as_before(
+    #[case] ticks: &[&str],
+    #[case] told: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (registry, feed, _sse) = rig()?;
     let mut lane = feed.subscribe(Transport::WebSocket);
-    for (name, ticks, told) in [
-        ("one tick", &["10:00:00", "14:00:00"][..], false),
-        ("two", &["10:00:00", "11:00:00", "14:00:00"], true),
-    ] {
-        let mut schedule = ScheduleTicks::default();
-        for now in ticks {
-            schedule.tick(&registry, at(now)?);
-        }
-        let change = lane.next().await.ok_or("closed")?;
-        assert_eq!(change.difference.updated.contains_key("e"), told, "{name}");
+    let mut schedule = ScheduleTicks::default();
+    for now in ticks {
+        schedule.tick(&registry, at(now)?);
     }
+    let change = lane.next().await.ok_or("closed")?;
+    assert_eq!(change.difference.updated.contains_key("e"), told);
     Ok(())
 }
 
@@ -337,9 +316,14 @@ async fn waiting(lane: &mut ChangeLane) -> Result<Vec<(String, String)>, &'stati
 
 /// semaphore `schedule_herd_test.go` and `schedule_public_test.go`: one change for each flag set that stepped, the
 /// public one included, with every flag that stepped, and none a second time.
+#[rstest]
+#[case::many_keyed(vec![("a", Some("a")), ("b", Some("b")), ("c", Some("c"))], &["a", "b", "c"])]
+#[case::a_public_one_is_told_by_its_name_and_as_public(vec![("pub", None)], &["pub", semaffore_core::PUBLIC_NAME])]
 #[tokio::test]
-async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn flag_sets_that_step_at_once_are_told_once_each(
+    #[case] sets: Vec<(&str, Option<&str>)>,
+    #[case] want: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
     let flags = ["step-0", "step-1", "step-2"].map(|name| {
         format!("{name}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n")
     });
@@ -350,35 +334,19 @@ async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn 
         told.map(|name| ((*name).to_owned(), all.to_owned()))
             .collect()
     };
-    for (row, sets, want) in [
-        (
-            "many keyed",
-            vec![("a", Some("a")), ("b", Some("b")), ("c", Some("c"))],
-            named(&["a", "b", "c"]),
-        ),
-        (
-            "a public one is told by its name and as public",
-            vec![("pub", None)],
-            named(&["pub", semaffore_core::PUBLIC_NAME]),
-        ),
+    let want = named(want);
+    let (registry, _feed, mut lane) = serve(&flags, &sets)?;
+    let mut schedule = ScheduleTicks::default();
+    for (name, now, told) in [
+        ("the first tick", "11:59:00", &[][..]),
+        ("the date", "12:00:00", &want[..]),
+        ("the next second", "12:00:01", &[]),
+        ("much later", "13:30:00", &[]),
     ] {
-        let (registry, _feed, mut lane) = serve(&flags, &sets)?;
-        let mut schedule = ScheduleTicks::default();
-        for (name, now, told) in [
-            ("the first tick", "11:59:00", &[][..]),
-            ("the date", "12:00:00", &want[..]),
-            ("the next second", "12:00:01", &[]),
-            ("much later", "13:30:00", &[]),
-        ] {
-            assert_eq!(
-                schedule.tick(&registry, at(now)?),
-                told.len(),
-                "{row}: {name}"
-            );
-            let mut told = told.to_vec();
-            told.sort();
-            assert_eq!(waiting(&mut lane).await?, told, "{row}: {name}");
-        }
+        assert_eq!(schedule.tick(&registry, at(now)?), told.len(), "{name}");
+        let mut told = told.to_vec();
+        told.sort();
+        assert_eq!(waiting(&mut lane).await?, told, "{name}");
     }
     Ok(())
 }
