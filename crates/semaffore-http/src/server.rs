@@ -653,12 +653,7 @@ where
                 let response = answer.respond();
                 // every line of a preflight is a debug line, so none is built with debug off
                 if detailed {
-                    let of = Line::of(&request, started(), port);
-                    line = Some(if response.status().is_client_error() {
-                        of.of_refused_preflight()
-                    } else {
-                        of
-                    });
+                    line = Some(Line::of(&request, started(), port).of_preflight());
                 }
                 Routed::Answered(response)
             }

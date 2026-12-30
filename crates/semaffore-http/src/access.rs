@@ -97,7 +97,7 @@ pub struct Line {
     method: &'static str,
     uri: Uri,
     started: Duration,
-    refused_preflight: bool,
+    preflight: bool,
 }
 
 impl Line {
@@ -109,14 +109,14 @@ impl Line {
             method: method_name(request.method()),
             uri: request.uri().clone(),
             started,
-            refused_preflight: false,
+            preflight: false,
         }
     }
 
-    /// The line of a CORS preflight that the policy refuses. It is written at `debug`, as that of a refused key is: a
-    /// caller needs no key for it either.
-    pub(crate) const fn of_refused_preflight(mut self) -> Self {
-        self.refused_preflight = true;
+    /// The line of a CORS preflight. It is written at `debug` also when the policy refuses it, as that of a refused key
+    /// is: a caller needs no key for it either.
+    pub(crate) const fn of_preflight(mut self) -> Self {
+        self.preflight = true;
         self
     }
 
@@ -147,7 +147,7 @@ impl Line {
         };
         // a monitoring path never answers 404 itself: its listener has no route for it
         // a file of the page that is not there is a path that the caller picked, like one with no route
-        let level = if self.refused_preflight {
+        let level = if self.preflight {
             Level::DEBUG
         } else {
             level_of(status, || {
