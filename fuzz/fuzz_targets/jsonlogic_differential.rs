@@ -10,10 +10,8 @@ use std::sync::LazyLock;
 use libfuzzer_sys::fuzz_target;
 use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
 use semaffore_rules::{EvalContext, NoSegments, Node, Query};
+use semaffore_testhelpers::rulecase::differential;
 use serde_json::{Map, Value};
-
-#[path = "../../crates/semaffore-testhelpers/src/rulecase/differential.rs"]
-mod differential;
 
 static ROWS: LazyLock<HashMap<String, Value>> = LazyLock::new(|| {
     include_str!("../../crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl")

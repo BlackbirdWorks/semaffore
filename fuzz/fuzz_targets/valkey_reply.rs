@@ -36,7 +36,8 @@ fn values(input: &mut Unstructured<'_>, depth: u8) -> arbitrary::Result<Vec<Valk
     (0..len).map(|_| value(input, depth + 1)).collect()
 }
 
-fn check(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+/// A scan takes page after page until its end or a reply it refuses.
+fn check_scan(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
     let mut scan = Scan::default();
     for _ in 0..MAX_ITEMS {
         let before = scan.cursor();
@@ -49,14 +50,19 @@ fn check(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
             Ok(Step::Done(_)) | Err(_) => break,
         }
     }
+    Ok(())
+}
 
-    let reply = value(input, 0)?;
-    let meta = decode_meta(&reply);
-    if !matches!(&reply, ValkeyValue::Array(items) if items.len() == META_FIELDS.len()) {
+fn check_meta(reply: &ValkeyValue) {
+    let meta = decode_meta(reply);
+    if !matches!(reply, ValkeyValue::Array(items) if items.len() == META_FIELDS.len()) {
         assert!(matches!(meta, MetaRead::Bad));
     }
-    if let Ok(Some(token)) = decode_version(&reply) {
-        let ValkeyValue::BulkString(bytes) = &reply else {
+}
+
+fn check_version(reply: &ValkeyValue) {
+    if let Ok(Some(token)) = decode_version(reply) {
+        let ValkeyValue::BulkString(bytes) = reply else {
             panic!("a token of a reply that is no string");
         };
         let other = decode_version(&ValkeyValue::BulkString(
@@ -64,10 +70,16 @@ fn check(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
         ));
         assert_ne!(other, Ok(Some(token)));
     }
-    for (_, _, (host, _)) in slot_ranges(&reply) {
+}
+
+fn check_slots(reply: &ValkeyValue) {
+    for (_, _, (host, _)) in slot_ranges(reply) {
         assert!(!host.is_empty() && host != "?");
     }
+}
 
+/// The answers of a lookup: one for each command.
+fn check_lookup(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
     let ids = (0..input.int_in_range(0..=MAX_ITEMS)?)
         .map(|n| n.to_string())
         .collect();
@@ -85,6 +97,15 @@ fn check(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
         assert_eq!(got.len(), commands.len());
     }
     Ok(())
+}
+
+fn check(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+    check_scan(input)?;
+    let reply = value(input, 0)?;
+    check_meta(&reply);
+    check_version(&reply);
+    check_slots(&reply);
+    check_lookup(input)
 }
 
 fuzz_target!(|data: &[u8]| {

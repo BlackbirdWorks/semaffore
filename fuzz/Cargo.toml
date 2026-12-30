@@ -39,8 +39,6 @@ serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] 
 percent-encoding = "2"
 # check JSON without building a value
 serde = { version = "1", default-features = false }
-# the order of versions as an independent library sees it
-semver = "1"
 # single-threaded runtime for the HTTP header fuzz target
 tokio = { version = "1", features = ["rt"] }
 # place a marker in a document, and write a document in another spelling

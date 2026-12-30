@@ -509,7 +509,7 @@ jobs:
         # every later step of the job runs on it
         run: |
           nightly="$(grep -v '^#' fuzz/nightly-toolchain)"
-          rustup toolchain install "$nightly" --profile minimal --component rustfmt
+          rustup toolchain install "$nightly" --profile minimal --component rustfmt,clippy
           echo "RUSTUP_TOOLCHAIN=$nightly" >> "$GITHUB_ENV"
       - name: Cache fuzz build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -519,6 +519,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check fuzz formatting
         run: cargo fmt --manifest-path fuzz/Cargo.toml --all --check
+      # reads the root clippy.toml; without --locked for the reason at "Run fuzz smoke"
+      - name: Lint the fuzz targets
+        run: >-
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features --
+          -D warnings -D clippy::cognitive_complexity
       - name: Install cargo-fuzz
         uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:

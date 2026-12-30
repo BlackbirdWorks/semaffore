@@ -2931,7 +2931,6 @@ dependencies = [
  "semaffore-testhelpers",
  "semaffore-valkey",
  "semaffore-yaml",
- "semver",
  "serde",
  "serde_json",
  "tokio",
