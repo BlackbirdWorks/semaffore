@@ -280,8 +280,7 @@ if [[ -x $work/relay ]]; then
   for file in "$relay"/info_config/*.json "$relay"/info_otel_*.json; do
     compare "$file" "$new/info/$(basename "$file")"
   done
-  python3 -I -B "$tools/cache/cache.py" "$work/relay" "$work/cache" "$relay" "$new/cache" ||
-    { fail "tools/golden/cache did not run"; rm -rf "$new/cache"; }
+  live_tool cache "$work/cache" "$relay" "$new/cache" || rm -rf "$new/cache"
   compare_tree "$relay/cache-go" "$new/cache/cache-go"
   compare_tree "$relay/cache-go-sets" "$new/cache/cache-go-sets"
 fi

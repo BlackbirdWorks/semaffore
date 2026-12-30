@@ -233,7 +233,7 @@ commit (`drift.sh --record <commit>`), change this relay to match, and write the
 - `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
 - `live/info_config` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
   `info_otel_*.json`.
-- `cache/cache.py` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
+- `live/cache` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
 
 The last two compare without what changes by run, and keep the recorded bytes when nothing else differs. A hand-edited
 vector fails the `vectors` job, except in what the recorders keep as recorded:
