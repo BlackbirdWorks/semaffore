@@ -24,7 +24,7 @@ Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a 
 | `/readyz` stays `503` | Waiting for initial flag source reads or `startup: wait` / `waitForStores` Valkey connection. | Check `config.flagSources` and `config.segmentStores` in `/info` and check IAM/network reachability. |
 | `/readyz` returns `200` with `degraded` | A flag set file is invalid, missing `apiKeys` / `public: true`, or conflicts on name/key/flag. | Inspect `config.flagSets[].problems` and `invalidCount` in `/info`. Remember `degraded` stays HTTP `200`. |
 | A flag set file without API keys is not served | Flag set file omits `public: true`. | Add `public: true` explicitly to public flag set files (or assign `apiKeys`). |
-| One object is refused (403), over 16 MiB or invalid | The relay may not read it, or cannot use it. | Fix the object; `/info` names it. Only the flag set that names it is affected: the others follow their changes, key removals included, every `pollInterval`. |
+| One object is refused (403), over 16 MiB (a flag set file: 1 MiB) or invalid | The relay may not read it, or cannot use it. | Fix the object; `/info` names it. Only the flag set that names it is affected: the others follow their changes, key removals included, every `pollInterval`. |
 | `slowReads` climbs in `/info` | S3 reads exceeded the per-file read bound (`pollInterval`, clamped to 5s–30s). | Check S3 latency, object sizes, and rate limits. Up to 8 slow reads may run concurrently before new reads pause. |
 | Flag change not picked up after `SIGHUP` | Reload rejected or setting requires restart. | Check the error log for reload failures, plus `lastRejected` (admin-key errors) and `pendingRestart` in `/info`. |
 
