@@ -2,10 +2,15 @@
 //! (semaphore `flagdata`: unchanged content never raises the generation, a changed object rebuilds only the flag sets
 //! that name it).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{FlagSetState, Readiness};
+use semaffore_core::{FlagSetState, Readiness, SegmentSetup, Store, default_key};
+use semaffore_http::ops_router;
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use crate::{Prepared, Rig, decode};
 
@@ -569,4 +574,104 @@ async fn the_flag_sets_that_left_are_listed_up_to_256() {
     rig.loader.pass().await;
     // the oldest generation goes first, then the first name of the next one
     assert_eq!(listed(&rig), names[1..]);
+}
+
+/// One segments file that names one snapshot segment, used by every flag set of `names`: the set is read from the store
+/// once, `/info` counts one entry for it, and each of the flag sets shows that it refers to it.
+#[rstest]
+#[case::one_flag_set_refers_to_it(&["one"])]
+#[case::two_flag_sets_share_it(&["one", "two"])]
+#[tokio::test]
+async fn info_counts_a_shared_segment_set_once(#[case] names: &[&str]) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "beta", semaffore_config::Layout::Set),
+        &["alice", "bob"],
+    );
+    let mut files = vec![(
+        "segs.yaml".to_owned(),
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: mem, mode: snapshot}\n"
+            .to_owned(),
+    )];
+    for name in names {
+        files.push((
+            format!("flagsets/{name}.yaml"),
+            format!(
+                "name: {name}\npublic: true\nflags:\n  - key: {name}.yaml\nsegments:\n  - key: segs.yaml\n"
+            ),
+        ));
+        files.push((
+            format!("{name}.yaml"),
+            file_of(&format!("flag-{name}"), "1"),
+        ));
+    }
+    let files: Vec<(&str, String)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.clone()))
+        .collect();
+    let mut relay = Rig::prepare(&files, "").await;
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
+    relay.loader = relay.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
+            stores,
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::Normalize::None,
+        })
+    });
+    relay.loader.pass().await;
+    assert_eq!(store.set_reads(), 1, "read once");
+
+    let request = http::Request::get("/info")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = ops_router(relay.state).oneshot(request).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let info: Value = serde_json::from_str(std::str::from_utf8(&body).unwrap()).unwrap();
+    let config = &info["config"];
+    assert_eq!(
+        config["segmentBindings"],
+        json!({
+            "snapshots": [{
+                "connection": "mem",
+                "loaded": 1,
+                "stale": 0,
+                "missing": 0,
+                "neverLoaded": 0,
+                "members": 2
+            }],
+            "live": 1,
+            // counted once, not once for each flag set
+            "heldMembers": 2
+        })
+    );
+    let referrers: Vec<(Value, Value)> = config["flagSets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|set| (set["name"].clone(), set["segments"].clone()))
+        .collect();
+    let shared = json!({
+        "static": 0,
+        "dynamic": 1,
+        "dynamicStates": {
+            "snapshots": [{"name": "beta"}],
+            "valid": 1,
+            "rejected": 0,
+            "storeError": 0,
+            "healthy": 1
+        }
+    });
+    let want: Vec<(Value, Value)> = names
+        .iter()
+        .map(|name| (json!(name), shared.clone()))
+        .collect();
+    assert_eq!(referrers, want);
 }
