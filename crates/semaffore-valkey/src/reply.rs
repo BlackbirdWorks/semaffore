@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
+use semaffore_core::{Command, MetaFault, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
 
 use crate::ServerReply;
 use crate::{ValkeyValue, reply_error};
@@ -287,13 +287,13 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
     let items = match value {
         ValkeyValue::ServerError(err) => {
             return match ServerReply::of(err.err_code(), err.details()) {
-                ServerReply::WrongType => MetaRead::Bad,
+                ServerReply::WrongType => MetaRead::Bad(MetaFault::NotAHash),
                 ServerReply::Denied => MetaRead::Denied,
                 ServerReply::Other => MetaRead::Failed,
             };
         }
         ValkeyValue::Array(items) if items.len() == META_FIELDS.len() => items,
-        _ => return MetaRead::Bad,
+        _ => return MetaRead::Bad(MetaFault::NotAHash),
     };
     let mut fields: Vec<Option<String>> = Vec::with_capacity(items.len());
     for item in items {
@@ -302,7 +302,7 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
             ValkeyValue::BulkString(bytes) => {
                 fields.push(Some(String::from_utf8_lossy(bytes).into_owned()));
             }
-            _ => return MetaRead::Bad,
+            _ => return MetaRead::Bad(MetaFault::NotAHash),
         }
     }
     let [
@@ -318,7 +318,7 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         writer,
     ] = fields.as_slice()
     else {
-        return MetaRead::Bad;
+        return MetaRead::Bad(MetaFault::NotAHash);
     };
     if let Some(format) = format.as_deref().filter(|format| *format != META_FORMAT) {
         return MetaRead::Unsupported(format_number(format), pending.is_some());
@@ -352,30 +352,62 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         };
     }
     let (Some(version), Some(updated), Some(_), Some(_)) = (version, updated, layout, mode) else {
-        return MetaRead::Bad;
+        return MetaRead::Bad(missing([version, updated, layout, mode]));
     };
-    let Ok(version) = version.parse::<i64>() else {
-        return MetaRead::Bad;
-    };
-    let Some(updated) = is_rfc3339(updated)
+    match numbers(version, updated, members.as_deref()) {
+        Ok((version, updated, members)) => found(
+            version,
+            updated,
+            members,
+            pending,
+            [format, layout, mode, normalize, max_id_bytes],
+        ),
+        Err(field) => MetaRead::Bad(MetaFault::Unreadable(field)),
+    }
+}
+
+/// The required fields that a hash lacks, in the order they are told.
+fn missing(required: [&Option<String>; 4]) -> MetaFault {
+    let names = ["version", "updatedAt", "layout", "mode"];
+    MetaFault::Missing(
+        names
+            .into_iter()
+            .zip(required)
+            .filter_map(|(name, value)| value.is_none().then_some(name))
+            .collect(),
+    )
+}
+
+/// The version, the time and the member count, or the name of the first field that cannot be read.
+fn numbers(
+    version: &str,
+    updated: &str,
+    members: Option<&str>,
+) -> Result<(i64, jiff::Timestamp, Option<i64>), &'static str> {
+    let version = version.parse::<i64>().map_err(|_| "version")?;
+    let updated = is_rfc3339(updated)
         .then(|| updated.parse::<jiff::Timestamp>().ok())
         .flatten()
-    else {
-        return MetaRead::Bad;
-    };
-    let members = match members {
-        Some(text) => match text.parse::<i64>() {
-            Ok(count) => Some(count),
-            Err(_) => return MetaRead::Bad,
-        },
-        None => None,
-    };
+        .ok_or("updatedAt")?;
+    let members = members
+        .map(|text| text.parse::<i64>().map_err(|_| "members"))
+        .transpose()?;
+    Ok((version, updated, members))
+}
+
+fn found(
+    version: i64,
+    updated: jiff::Timestamp,
+    members: Option<i64>,
+    pending: bool,
+    hinted: [&Option<String>; 5],
+) -> MetaRead {
     MetaRead::Found(SdkMeta {
         version: Some(version),
         updated_at: Some(updated.to_string()),
         members,
         pending,
-        writer: hints([format, layout, mode, normalize, max_id_bytes]),
+        writer: hints(hinted),
     })
 }
 

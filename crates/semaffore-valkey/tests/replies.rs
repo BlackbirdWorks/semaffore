@@ -16,9 +16,9 @@ use std::time::Duration;
 use semaffore_config::Connection;
 use semaffore_core::{
     Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, FlushSettings, Flusher,
-    MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span,
-    SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger,
-    UsageRecord, UsageSink, run_check,
+    MetaFault, MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart,
+    Settlement, Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer,
+    UsageError, UsageLedger, UsageRecord, UsageSink, run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -1482,7 +1482,7 @@ async fn a_metadata_time_is_read_as_go_reads_it(
         ..Script::default()
     });
     let got = client.metadata(&["m".to_owned()]).await.unwrap();
-    let want = read.map_or(MetaRead::Bad, |time| {
+    let want = read.map_or(MetaRead::Bad(MetaFault::Unreadable("updatedAt")), |time| {
         MetaRead::Found(semaffore_core::SdkMeta {
             version: Some(3),
             updated_at: Some(time.to_owned()),
@@ -2365,4 +2365,54 @@ async fn refused_naming_commands_are_not_sent_again_for_one_page_sets() {
     let after_one = (left(&ids), left(&runs));
     assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
     assert_eq!((left(&ids), left(&runs)), after_one);
+}
+
+/// A reply of `HMGET` with the metadata fields: the given ones set, every other one nil.
+fn meta_reply(fields: &[(&str, &str)]) -> ValkeyValue {
+    ValkeyValue::Array(
+        semaffore_valkey::META_FIELDS
+            .iter()
+            .map(|name| {
+                fields
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .map_or(ValkeyValue::Nil, |(_, value)| {
+                        ValkeyValue::BulkString(value.as_bytes().to_vec().into())
+                    })
+            })
+            .collect(),
+    )
+}
+
+/// A hash that cannot be used is told by the fields it lacks or cannot be read by, never by their values.
+#[rstest]
+#[case::documented_by_hand(
+    &[("format", "1"), ("version", "1")],
+    "missing updatedAt, layout, mode"
+)]
+#[case::version_only(&[("version", "2")], "missing updatedAt, layout, mode")]
+#[case::no_version(
+    &[("updatedAt", "2026-01-01T00:00:00Z"), ("layout", "set"), ("mode", "snapshot")],
+    "missing version"
+)]
+#[case::version_text(
+    &[("version", "one"), ("updatedAt", "2026-01-01T00:00:00Z"), ("layout", "set"), ("mode", "snapshot")],
+    "version cannot be read"
+)]
+#[case::time_text(
+    &[("version", "1"), ("updatedAt", "today"), ("layout", "set"), ("mode", "snapshot")],
+    "updatedAt cannot be read"
+)]
+#[case::member_text(
+    &[("version", "1"), ("updatedAt", "2026-01-01T00:00:00Z"), ("layout", "set"), ("mode", "snapshot"), ("members", "x")],
+    "members cannot be read"
+)]
+fn a_hash_that_cannot_be_used_is_told_by_its_fields(
+    #[case] fields: &[(&str, &str)],
+    #[case] fault: &str,
+) {
+    let MetaRead::Bad(read) = semaffore_valkey::decode_meta(&meta_reply(fields)) else {
+        panic!("the hash is used");
+    };
+    assert_eq!(read.to_string(), fault);
 }

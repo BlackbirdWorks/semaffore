@@ -1,7 +1,6 @@
 //! The refresh of the members held: snapshot sets, held sets and the metadata that announces a change.
 
 use super::LookupSegment;
-use super::MetaStatus;
 use super::Normalize;
 use super::SdkMeta;
 use super::Segments;
@@ -11,6 +10,7 @@ use super::SnapshotVersion;
 use super::StoreError;
 use super::bump;
 use super::lock;
+use super::{MetaFault, MetaStatus};
 use crate::Waiter;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
@@ -123,6 +123,10 @@ impl Segments {
             let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
             (label, table.failed.contains(name), pending)
         })
+    }
+
+    pub(super) fn own_fault_of(&self, name: &str) -> Option<MetaFault> {
+        lock(&self.meta).bad.get(name).cloned()
     }
 
     pub(super) fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {

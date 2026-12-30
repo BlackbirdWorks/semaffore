@@ -92,6 +92,27 @@ impl SdkMeta {
     }
 }
 
+/// Why a metadata key cannot be used. It names fields, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaFault {
+    /// The key holds no hash.
+    NotAHash,
+    /// The fields that the hash lacks: a hash that records anything has `version`, `updatedAt`, `layout` and `mode`.
+    Missing(Vec<&'static str>),
+    /// A field whose value cannot be read.
+    Unreadable(&'static str),
+}
+
+impl std::fmt::Display for MetaFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAHash => f.write_str("the key is not a hash"),
+            Self::Missing(fields) => write!(f, "missing {}", fields.join(", ")),
+            Self::Unreadable(field) => write!(f, "{field} cannot be read"),
+        }
+    }
+}
+
 /// What one metadata key answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetaRead {
@@ -100,7 +121,7 @@ pub enum MetaRead {
     /// A hash that was read.
     Found(SdkMeta),
     /// A hash that cannot be decoded, or a key of another kind: read as absent, told once.
-    Bad,
+    Bad(MetaFault),
     /// A hash in a format that is not read; its number, `None` when it is not one. The segment is not asked and not
     /// pulled until the format is read again. Then whether the hash has the pending mark.
     Unsupported(Option<u64>, bool),
