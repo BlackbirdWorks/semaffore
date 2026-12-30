@@ -9,6 +9,7 @@ mod corpus;
 mod delay_proxy;
 mod encoded;
 mod environment;
+mod eval_forms;
 pub mod gofuzz;
 mod helpers;
 mod logs;
@@ -32,6 +33,7 @@ pub use encoded::{decoded_corpus, sha256_hex, spread_encoded_lines};
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;
 pub use environment::{expected_allocator, expected_allocator_from};
+pub use eval_forms::prepare_flag;
 pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments_on, write_file};
 pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
@@ -84,7 +86,7 @@ use semaffore_core::{
     StoreError, Ticker, UsageError, UsageRecord, UsageSink, Waiter, WatchRead,
 };
 use semaffore_eval::Clock;
-use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_eval::Queries;
 use std::collections::BTreeMap;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1013,7 +1015,7 @@ pub fn flag_set(
     let failures = Arc::new(RuleFailureLog::new(counter));
     let flags: FlagMap = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
+        .map(|(key, flag)| (key, Arc::new(prepare_flag(flag, &queries)).into()))
         .collect();
     FlagSetState::shared(
         name,

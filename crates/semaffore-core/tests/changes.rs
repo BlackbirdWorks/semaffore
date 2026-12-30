@@ -1,6 +1,7 @@
 //! The queues of the change feed: the rows of semaphore `corehttp/streams_test.go` and `streams_pending_test.go`, and
 //! a property of the merged difference.
 
+use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ fn flag(text: &str) -> Arc<PreparedFlag> {
         .unwrap()
         .0;
     let flag = flags.remove("k").unwrap();
-    Arc::new(PreparedFlag::new(flag, &Queries::default()))
+    Arc::new(prepare_flag(flag, &Queries::default()))
 }
 
 /// A registry that tells a feed, with a flag set `a` that is served all the time.

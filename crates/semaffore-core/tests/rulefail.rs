@@ -6,6 +6,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::evaluate_many_in;
 use semaffore_testhelpers::evaluate_one_in;
+use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,9 +15,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::{Child, Elapsed, FlagSetState, MAX_FLAG_SERIES, Registry, RuleFailureLog};
-use semaffore_eval::{
-    Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleFailure, RuleKind,
-};
+use semaffore_eval::{Clock, Context, Queries, Reason, RuleCost, RuleFailure, RuleKind};
 use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
@@ -76,7 +75,7 @@ fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState 
             Arc::new(
                 flags
                     .into_iter()
-                    .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
+                    .map(|(key, flag)| (key, Arc::new(prepare_flag(flag, &queries)).into()))
                     .collect(),
             ),
             Arc::new(queries),

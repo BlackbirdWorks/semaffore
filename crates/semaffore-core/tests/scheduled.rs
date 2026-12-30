@@ -1,6 +1,7 @@
 //! The schedule tick: the rows of semaphore `flagruntime/schedule_test.go`, and stamps recorded from Go's `stampOf`.
 
 use rstest::rstest;
+use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::stamp_at;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use semaffore_core::{
     ChangeFeed, ChangeLane, FlagMap, FlagSetState, Registry, ScheduleTicks, Snapshot, Transport,
     stamp_of,
 };
-use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_eval::Queries;
 
 const FLAGS: &str = "
 s:
@@ -44,7 +45,7 @@ fn set() -> Result<FlagSetState, Box<dyn std::error::Error>> {
         .0
         .into_iter()
         .map(|(key, flag)| {
-            let flag = Arc::new(PreparedFlag::new(flag, &Queries::default()));
+            let flag = Arc::new(prepare_flag(flag, &Queries::default()));
             (key, flag.into())
         })
         .collect();
@@ -264,7 +265,7 @@ fn flag_set(
         .collect();
     let flags: FlagMap = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
+        .map(|(key, flag)| (key, Arc::new(prepare_flag(flag, &queries)).into()))
         .collect();
     Ok(FlagSetState::shared(
         name.to_owned(),

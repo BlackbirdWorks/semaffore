@@ -756,7 +756,7 @@ impl<'a> EvalInputs<'a> {
     /// "#,
     /// )?;
     /// let queries = Queries::for_flags(flags.0.values());
-    /// let banner = PreparedFlag::new(flags.0["banner"].clone(), &queries);
+    /// let banner = PreparedFlag::new_at(flags.0["banner"].clone(), &queries, i128::MIN);
     /// let steps = Cell::new(0);
     /// let inputs = EvalInputs::new(&Epoch, &NoSegments).counting(&steps);
     /// let _ = evaluate(&banner, "banner", &Context::default(), inputs);
@@ -809,7 +809,7 @@ impl std::fmt::Debug for EvalInputs<'_> {
 ///     key: "user-1".to_owned(),
 ///     ..Context::default()
 /// };
-/// let banner = PreparedFlag::new(flags.0["banner"].clone(), &queries);
+/// let banner = PreparedFlag::new_at(flags.0["banner"].clone(), &queries, i128::MIN);
 /// let inputs = EvalInputs::new(&Epoch, &NoSegments);
 /// let outcome = evaluate(&banner, "banner", &context, inputs);
 /// assert_eq!(outcome.variation, "new");

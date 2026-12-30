@@ -37,7 +37,7 @@ pub type FlagMap = BTreeMap<String, FlagEntry>;
 ///
 /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
 /// let queries = Queries::for_flags(flags.values());
-/// let entry = FlagEntry::from(Arc::new(PreparedFlag::new(flags["f"].clone(), &queries)));
+/// let entry = FlagEntry::from(Arc::new(PreparedFlag::new_at(flags["f"].clone(), &queries, i128::MIN)));
 /// assert!(entry.segments.is_none());
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```

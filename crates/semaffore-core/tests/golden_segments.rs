@@ -2,12 +2,13 @@
 //! an in-memory segment provider (`tools/golden/segments`); the Rust engine, fed from the same members through the
 //! segment core and a store double, must give the same answer in every field.
 
+use semaffore_testhelpers::prepare_flag;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use semaffore_config::Layout;
 use semaffore_core::{SegmentSetup, Segments, Store, Trace, default_key};
-use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
+use semaffore_eval::{Context, EvalInputs, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, MemoryStore};
 use serde_json::{Map, Value};
@@ -96,7 +97,7 @@ async fn segment_rules_agree_with_semaphore() {
         let fetched = segs
             .prefetch_terms_traced(&terms, &eval_ctx, &Trace::off())
             .await;
-        let prepared = PreparedFlag::new(flag.clone(), &queries);
+        let prepared = prepare_flag(flag.clone(), &queries);
         let got = evaluate(
             &prepared,
             &name,
