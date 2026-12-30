@@ -500,10 +500,39 @@ impl SetFile {
     /// ```
     #[must_use]
     pub fn sound_entries_told(text: &str, told: &BTreeMap<String, String>) -> [Vec<SoundEntry>; 2] {
-        let names = ConfigError::read_names(text);
         let lists = ["flags", "segments"];
+        let read = ConfigError::set_file_items::<Entry, 2>(text, lists);
+        Self::told_entries(text, told, (lists, read))
+    }
+
+    /// [`SetFile::sound_entries`] with at most `max_aliased` bytes of text read through aliases over the whole file, in
+    /// place of 64 MiB: the entries past that bound are not read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let text = "flags:\n  - &e {key: a.yaml}\n  - *e\n";
+    /// let [all, _] = SetFile::sound_entries_within(text, 64);
+    /// let [written, _] = SetFile::sound_entries_within(text, 0);
+    /// assert_eq!((all.len(), written.len()), (2, 1));
+    /// ```
+    #[must_use]
+    pub fn sound_entries_within(text: &str, max_aliased: usize) -> [Vec<SoundEntry>; 2] {
+        let lists = ["flags", "segments"];
+        let read = ConfigError::set_file_items_within::<Entry, 2>(text, lists, max_aliased);
+        Self::told_entries(text, &BTreeMap::new(), (lists, read))
+    }
+
+    fn told_entries(
+        text: &str,
+        told: &BTreeMap<String, String>,
+        (lists, read): ([&str; 2], [Vec<(usize, Entry, Vec<String>)>; 2]),
+    ) -> [Vec<SoundEntry>; 2] {
+        let names = ConfigError::read_names(text);
         let mut list_names = lists.into_iter();
-        ConfigError::set_file_items::<Entry, 2>(text, lists).map(|list| {
+        read.map(|list| {
             let list_name = list_names.next().unwrap_or_default();
             list.into_iter()
                 .map(|(at, mut entry, lost)| {

@@ -147,13 +147,13 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
 /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
 #[test]
 fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
-    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900_000));
-    let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(80));
-    let [flags, _] = SetFile::sound_entries(&text);
+    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
+    let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
+    let [flags, _] = SetFile::sound_entries_within(&text, 4_000);
     let long = |one: &&SoundEntry| one.entry.key.as_ref().is_some_and(|key| key.len() > 1);
     let kept = flags.iter().filter(long).count();
-    // the written entry and, of the 80 aliases, those that fit into 64 MiB
-    assert!(kept <= 75, "{kept}");
+    // the written entry and, of the 10 aliases, those that fit into the bound
+    assert!((2..=5).contains(&kept), "{kept}");
 }
 
 /// A repeated key of a `client` block keeps its first value, and so the place of the first.
@@ -171,11 +171,16 @@ fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
 /// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
 #[test]
 fn no_name_is_read_of_a_document_refused_for_its_aliases() {
-    let entry = format!("&e {{connection: \"{}\"}}", "c".repeat(100_000));
+    // each list names the one before it ten times: a few hundred bytes that stand for over a hundred thousand nodes
+    let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
     let text = format!(
-        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{entry}{}]\n",
+        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
         decoded(SPACED),
-        ", *e".repeat(3_000)
+        ["x"; 10].join(", "),
+        ten('a'),
+        ten('b'),
+        ten('c'),
+        ten('d'),
     );
     let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
     let told = format!("{rules:?}");

@@ -365,6 +365,8 @@ pub(super) struct Tree {
     aliased: Cell<usize>,
     /// The bytes of the scalars read through aliases ([`MAX_ALIASED_BYTES`]).
     copied: Cell<usize>,
+    /// The bound of `copied`.
+    max_copied: usize,
     /// The nodes are walked, not decoded: nothing counts.
     walking: Cell<bool>,
     /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
@@ -704,6 +706,7 @@ impl Tree {
             decodes: Cell::new(0),
             aliased: Cell::new(0),
             copied: Cell::new(0),
+            max_copied: MAX_ALIASED_BYTES,
             walking: Cell::new(false),
             any_keys: Cell::new(false),
             notes: RefCell::default(),
@@ -1156,7 +1159,7 @@ impl Tree {
         }
         let copied = self.copied.get().saturating_add(bytes);
         self.copied.set(copied);
-        if copied > MAX_ALIASED_BYTES {
+        if copied > self.max_copied {
             return Err(ReadError::Reason(TOO_BIG));
         }
         Ok(())
@@ -2889,9 +2892,19 @@ impl ConfigError {
         text: &str,
         lists: [&str; N],
     ) -> [Vec<(usize, T, Vec<String>)>; N] {
+        Self::set_file_items_within(text, lists, MAX_ALIASED_BYTES)
+    }
+
+    /// [`ConfigError::set_file_items`] with at most `max_aliased` bytes of text read through aliases.
+    pub(crate) fn set_file_items_within<T: de::DeserializeOwned, const N: usize>(
+        text: &str,
+        lists: [&str; N],
+        max_aliased: usize,
+    ) -> [Vec<(usize, T, Vec<String>)>; N] {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return lists.map(|_| Vec::new());
         };
+        tree.max_copied = max_aliased;
         tree.drop_repeated();
         let parts = tree.root_parts(true).unwrap_or_default();
         lists.map(|list| {
