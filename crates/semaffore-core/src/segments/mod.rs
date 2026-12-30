@@ -583,34 +583,39 @@ impl ReadClass {
     }
 }
 
+/// One event, as detail or as a warning.
+macro_rules! line {
+    ($detail:expr, $($rest:tt)*) => {
+        if $detail {
+            tracing::debug!($($rest)*);
+        } else {
+            tracing::warn!($($rest)*);
+        }
+    };
+}
+
+/// The line of a failed check of the segment store of `connection`.
+fn write_check(connection: &str, down: bool, store: &str, error: &InitError) {
+    // the check of a store with no connection never reached the provider (semaphore `lazyBinding.Init`)
+    let init = match error {
+        InitError::NotConnected => String::new(),
+        InitError::Command(_) | InitError::Transaction(_) | InitError::Unanswered => {
+            format!("{store} segment: init failed: ")
+        }
+    };
+    let error = format!(
+        "connection {connection:?}: the segment store check: {init}{}",
+        error.log_text(store)
+    );
+    line!(down, error = %error, "a segment could not be refreshed");
+}
+
 impl PassLine {
     /// Write the line of `connection`: a warning, or detail while the connection is down (its state line tells that),
     /// except for a set that the store answered about, which is always a warning.
     fn write(&self, connection: &str, down: bool) {
-        macro_rules! line {
-            ($detail:expr, $($rest:tt)*) => {
-                if $detail {
-                    tracing::debug!($($rest)*);
-                } else {
-                    tracing::warn!($($rest)*);
-                }
-            };
-        }
         match self {
-            Self::Check(store, error) => {
-                // the check of a store with no connection never reached the provider (semaphore `lazyBinding.Init`)
-                let init = match error {
-                    InitError::NotConnected => String::new(),
-                    InitError::Command(_) | InitError::Transaction(_) | InitError::Unanswered => {
-                        format!("{store} segment: init failed: ")
-                    }
-                };
-                let error = format!(
-                    "connection {connection:?}: the segment store check: {init}{}",
-                    error.log_text(store)
-                );
-                line!(down, error = %error, "a segment could not be refreshed");
-            }
+            Self::Check(store, error) => write_check(connection, down, store, error),
             Self::Versions { failed, error } => {
                 line!(down, connection = %connection, failed, error = %error, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
             }

@@ -6,8 +6,8 @@ use super::gate::Gate;
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
     Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why, bump,
-    flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
-    spans::count_u64,
+    flight::Lead, flight::Part, flight::Told, flight::Waiting, meta::UnknownReason, normalize_id,
+    set, spans::count, spans::count_u64,
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
@@ -257,6 +257,15 @@ pub(super) struct Miss<'w> {
     pub(super) epoch: u64,
     /// Set on the miss that this evaluation asks the store about.
     pub(super) lead: Option<Lead>,
+}
+
+/// A miss that waits for the call of another, and where its answer comes.
+type Joined<'w> = (Miss<'w>, Waiting);
+
+/// The misses of one evaluation, sorted by who asks about them.
+struct Enlisted<'s, 'w> {
+    by_connection: HashMap<&'s str, Vec<Miss<'w>>>,
+    joined: Vec<Joined<'w>>,
 }
 
 /// What the replies of one call say of each miss.
@@ -642,40 +651,17 @@ impl Segments {
     /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
     /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. Every
     /// call runs in a task of its own ([`Segments::start`]), so no evaluation waits for another that waits for it.
-    pub(super) async fn round<'w>(
+    pub(super) async fn round(
         &self,
-        misses: Vec<Miss<'w>>,
+        misses: Vec<Miss<'_>>,
         now: Duration,
         out: &mut Prefetched,
         trace: &Trace,
     ) {
-        let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
-        let mut joined = Vec::new();
-        for mut miss in misses {
-            let Some(seg) = self.lookups.get(&miss.segment) else {
-                continue;
-            };
-            match seg.flights.enlist(&miss.id, miss.epoch) {
-                Part::Wait(waiting) => joined.push((miss, waiting)),
-                Part::Lead(lead) => {
-                    // a call that ended between the first look and this one has filled the cache
-                    let cached = seg.cache.get(&miss.id, now);
-                    if let Some(state) = cached {
-                        out.tally.hits = out.tally.hits.saturating_add(1);
-                        seg.state.count_late_hit();
-                        lead.publish(Told::answered(state));
-                        out.answers.insert(&miss.segment, miss.raw, healthy(state));
-                        continue;
-                    }
-                    out.tally.misses = out.tally.misses.saturating_add(1);
-                    miss.lead = Some(lead);
-                    by_connection
-                        .entry(seg.spec.connection.as_str())
-                        .or_default()
-                        .push(miss);
-                }
-            }
-        }
+        let Enlisted {
+            by_connection,
+            joined,
+        } = self.enlist(misses, now, out);
         let mut calls = Vec::new();
         for (connection, misses) in by_connection {
             let gate = self.gate(&misses);
@@ -704,6 +690,52 @@ impl Segments {
             out.tally.add(got.tally);
             out.answers.extend(got.answers);
         }
+        self.hear_joined(joined, out, trace).await;
+    }
+
+    /// Sort the misses into those this evaluation asks the store about, by connection, and those another call is out
+    /// for.
+    fn enlist<'s, 'w>(
+        &'s self,
+        misses: Vec<Miss<'w>>,
+        now: Duration,
+        out: &mut Prefetched,
+    ) -> Enlisted<'s, 'w> {
+        let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
+        let mut joined = Vec::new();
+        for mut miss in misses {
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            match seg.flights.enlist(&miss.id, miss.epoch) {
+                Part::Wait(waiting) => joined.push((miss, waiting)),
+                Part::Lead(lead) => {
+                    // a call that ended between the first look and this one has filled the cache
+                    let cached = seg.cache.get(&miss.id, now);
+                    if let Some(state) = cached {
+                        out.tally.hits = out.tally.hits.saturating_add(1);
+                        seg.state.count_late_hit();
+                        lead.publish(Told::answered(state));
+                        out.answers.insert(&miss.segment, miss.raw, healthy(state));
+                        continue;
+                    }
+                    out.tally.misses = out.tally.misses.saturating_add(1);
+                    miss.lead = Some(lead);
+                    by_connection
+                        .entry(seg.spec.connection.as_str())
+                        .or_default()
+                        .push(miss);
+                }
+            }
+        }
+        Enlisted {
+            by_connection,
+            joined,
+        }
+    }
+
+    /// Wait for what the calls of others tell of the misses that joined them.
+    async fn hear_joined(&self, joined: Vec<Joined<'_>>, out: &mut Prefetched, trace: &Trace) {
         for (miss, mut waiting) in joined {
             let told = waiting
                 .wait_for(Option::is_some)
