@@ -21,10 +21,9 @@
 //! # });
 //! ```
 
-use std::collections::HashSet;
-
 use semaffore_core::{
-    Command, MetaRead, ObjectInfo, Reply, Source, SourceError, Store, UsageRecord, UsageSink,
+    Command, Members, MetaRead, ObjectInfo, Reply, Source, SourceError, Store, UsageRecord,
+    UsageSink,
 };
 
 /// The objects of a source under test, key and body.
@@ -275,7 +274,7 @@ async fn lookups(store: &dyn Store) {
 }
 
 async fn sets(store: &dyn Store) {
-    let members: HashSet<String> = MEMBERS.iter().map(|id| (*id).to_owned()).collect();
+    let members: Members = MEMBERS.iter().collect();
     assert_eq!(store.members(SET).await, Ok(Some(members)), "members");
     assert_eq!(store.members(MISSING).await, Ok(None), "members, missing");
     // a store that cannot count answers `None`

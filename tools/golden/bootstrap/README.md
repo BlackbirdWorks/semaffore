@@ -25,10 +25,10 @@ The test
 with semaphore, except the rows of `bootstrap_gaps.txt` (rules not ported yet); a row that starts to agree must be
 removed from that list.
 
-`coverage.py` lists the keys the typed structs of `semaffore-config` read and the ones the base document (and
-`extra_rows.json`, mutations that need a place the base cannot hold, such as a second form of a secret) never writes:
-a mutation only reaches a key that is in the base document, so a missing key is a rule nobody tests. It exits 1 when a
-key is missing; run it after a key is added to a struct.
+The test `cargo test -p semaffore-config --test bootstrap_coverage` (`task bootstrap-coverage`) holds the keys of
+`semaffore_config::schema::BOOTSTRAP` against the ones the base document (and `extra_rows.json`, mutations that need a
+place the base cannot hold, such as a second form of a secret) writes: a mutation only reaches a key that is written, so
+a missing key is a rule nobody tests. The keys that are not written yet are listed by name in the test.
 
 `bootstrap_gaps.txt` holds the documents that semaphore refuses for a value inside a block this relay ignores
 (`server.streams`, `server.inProcessEvaluation`, `spanAttributes` and the like, which are not checked here); every

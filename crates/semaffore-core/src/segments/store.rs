@@ -1,7 +1,6 @@
 //! The store seen by the segment lookups: one round trip carries every command of an evaluation.
 
 use crate::trace::Attr;
-use std::collections::HashSet;
 
 use thiserror::Error;
 
@@ -343,7 +342,7 @@ pub trait Store: Send + Sync {
     fn members<'a>(
         &'a self,
         key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>>;
+    ) -> BoxFuture<'a, Result<Option<super::Members>, StoreError>>;
 
     /// The number of members of a set (`SCARD`); a missing set counts 0. `None` when the store cannot count (such a
     /// segment is never held whole in memory).
