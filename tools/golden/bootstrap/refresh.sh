@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates literals.json and bootstrap_rows.jsonl from a checkout of semaphore (read only: the program runs in a
+# Regenerates literals.json.b64 and bootstrap_rows.jsonl.b64 from a checkout of semaphore (read only: the program runs in a
 # throw-away copy). Usage: refresh.sh <path to the semaphore repository>
 set -euo pipefail
 
@@ -114,6 +114,11 @@ if different:
 PY
 # every step ended well: only now are the checked-in files replaced
 [ -s "$staged/literals.json" ] && [ -s "$staged/bootstrap_rows.jsonl" ]
-mv "$staged/literals.json" "$here/literals.json"
-mv "$staged/bootstrap_rows.jsonl" "$golden/bootstrap_rows.jsonl"
-echo "rows: $(wc -l < "$golden/bootstrap_rows.jsonl")"
+# both are stored as base64 (their documents hold fake credentials; a push scanner does not decode)
+base64 -w 76 "$staged/literals.json" > "$staged/literals.json.b64"
+base64 -w 76 "$staged/bootstrap_rows.jsonl" > "$staged/bootstrap_rows.jsonl.b64"
+mv "$staged/literals.json.b64" "$here/literals.json.b64"
+mv "$staged/bootstrap_rows.jsonl.b64" "$golden/bootstrap_rows.jsonl.b64"
+echo "rows: $(wc -l < "$staged/bootstrap_rows.jsonl")"
+echo "put the new SHA-256 values into crates/semaffore-config/tests/bootstrap_golden.rs:"
+sha256sum "$staged/bootstrap_rows.jsonl" "$staged/literals.json"

@@ -21,6 +21,11 @@ failing the run, use `cargo clippy --workspace --all-targets --all-features -- -
 functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code. The one
 exception is `unsafe_code` in `crates/semaffore-yaml`.
 
+## Provider suites
+
+`task provider-tests` runs the OpenFeature providers against the built relay. Its settings for a restricted network are
+in [Behind a proxy or a private mirror](../../provider_tests/README.md#behind-a-proxy-or-a-private-mirror).
+
 ## Test timeouts
 
 A test waits for an event or a resource, never for an amount of time, so it passes on a slow machine. What ends a test

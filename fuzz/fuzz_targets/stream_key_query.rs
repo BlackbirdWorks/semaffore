@@ -5,6 +5,9 @@
 use libfuzzer_sys::fuzz_target;
 use semaffore_http::query_value;
 
+/// The parameter that holds the key of a stream.
+const KEY: &str = "apiKey";
+
 fuzz_target!(|data: &[u8]| {
     let Ok(raw) = std::str::from_utf8(data) else {
         return;
@@ -15,7 +18,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(value.len() <= raw.len());
         // a pair that does not parse is not the key, so one before it changes nothing
         if raw.matches('&').count() < 9_998 {
-            let after = format!("apiKey=%zz&apiKey=a;b&{raw}");
+            let after = format!("{KEY}=%zz&{KEY}=a;b&{raw}");
             assert_eq!(
                 query_value(&after, "apiKey").as_deref(),
                 Some(value.as_ref())

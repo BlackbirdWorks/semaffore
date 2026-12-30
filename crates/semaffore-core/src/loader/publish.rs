@@ -19,11 +19,11 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The builds that are not served yet, by token, and the tokens of each flag set, so that the builds of one flag set are
+/// The builds that are not served yet, by id, and the tokens of each flag set, so that the builds of one flag set are
 /// found without a scan of all of them.
 #[derive(Default)]
 pub(super) struct Builds {
-    pub(super) by_token: BTreeMap<u64, Pending>,
+    pub(super) by_id: BTreeMap<u64, Pending>,
     pub(super) tokens: HashMap<String, BTreeSet<u64>>,
 }
 
@@ -31,29 +31,29 @@ impl Builds {
     /// The builds of the flag set `name`, the oldest first.
     pub(super) fn of<'a>(&'a self, name: &str) -> impl DoubleEndedIterator<Item = &'a Pending> {
         let tokens = self.tokens.get(name).into_iter().flatten();
-        tokens.filter_map(|token| self.by_token.get(token))
+        tokens.filter_map(|token| self.by_id.get(token))
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &Pending> {
-        self.by_token.values()
+        self.by_id.values()
     }
 
     pub(super) fn get(&self, token: u64) -> Option<&Pending> {
-        self.by_token.get(&token)
+        self.by_id.get(&token)
     }
 
     pub(super) fn contains(&self, token: u64) -> bool {
-        self.by_token.contains_key(&token)
+        self.by_id.contains_key(&token)
     }
 
     pub(super) fn insert(&mut self, token: u64, pending: Pending) {
         let tokens = self.tokens.entry(pending.name.clone()).or_default();
         tokens.insert(token);
-        self.by_token.insert(token, pending);
+        self.by_id.insert(token, pending);
     }
 
     pub(super) fn remove(&mut self, token: u64) -> Option<Pending> {
-        let pending = self.by_token.remove(&token)?;
+        let pending = self.by_id.remove(&token)?;
         if let Some(tokens) = self.tokens.get_mut(&pending.name) {
             tokens.remove(&token);
             if tokens.is_empty() {
@@ -66,7 +66,7 @@ impl Builds {
     /// Drop the builds that `keep` says no to; it sees each with its token.
     pub(super) fn retain(&mut self, mut keep: impl FnMut(u64, &Pending) -> bool) {
         let gone: Vec<u64> = self
-            .by_token
+            .by_id
             .iter()
             .filter(|(token, pending)| !keep(**token, pending))
             .map(|(token, _)| *token)

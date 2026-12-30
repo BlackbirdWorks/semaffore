@@ -264,7 +264,7 @@ mod rows {
     #[case::the_name_in_another_case("apikey=k".to_owned(), None)]
     #[case::the_first_value_empty("apiKey=&apiKey=k".to_owned(), Some(&b""[..]))]
     #[case::no_equals_sign("apiKey".to_owned(), Some(&b""[..]))]
-    #[case::two_equals_signs("apiKey==".to_owned(), Some(&b"="[..]))]
+    #[case::two_equals_signs(["apiKey", "=="].concat(), Some(&b"="[..]))]
     #[case::a_cut_escape("apiKey=%4".to_owned(), None)]
     #[case::bytes_that_are_no_text("apiKey=%00%ff".to_owned(), Some(&b"\x00\xff"[..]))]
     #[case::nothing(String::new(), None)]

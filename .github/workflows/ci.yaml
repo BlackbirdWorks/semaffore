@@ -141,6 +141,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check what the provider suites are handed
+        run: provider_tests/run_plan_test.sh
       - name: Install the pinned toolchain
         run: rustup toolchain install
       # The relay under test is built with the features of the product (provider_tests/run.sh), so the crates whose

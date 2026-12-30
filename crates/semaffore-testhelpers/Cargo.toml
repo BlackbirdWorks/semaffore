@@ -10,6 +10,9 @@ license.workspace = true
 [dependencies]
 # the grammar of generated rules reads the bytes of proptest here and of libFuzzer in fuzz/
 arbitrary = { version = "1", features = ["derive"] }
+# the golden corpora that the repository holds as base64
+base64.workspace = true
+sha2.workspace = true
 # the order of versions as an independent library sees it
 semver = { version = "1", default-features = false, features = ["std"] }
 semaffore-rules = { path = "../semaffore-rules" }
@@ -25,6 +28,9 @@ semaffore-eval = { path = "../semaffore-eval" }
 tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "process", "macros"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+rstest.workspace = true
 
 [lints]
 workspace = true

@@ -14,6 +14,7 @@ mod rows {
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use futures_util::future::join_all;
     use futures_util::{SinkExt as _, StreamExt as _};
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -530,12 +531,13 @@ mod rows {
         (0..8000).map(|number| format!("{number:0>1000}")).collect()
     }
 
-    /// Publish the change that adds `huge()`, and read it on each of `clients`.
+    /// Publish the change that adds `huge()`, and read it on each of `clients`. The reads run at once: the write to a
+    /// client that is not read waits, and the relay cuts it at its write limit while another client is still read.
     async fn flood(rig: &Rig, clients: &mut [Client]) {
         let names = huge();
         rig.notice(None, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        for client in clients {
-            let text = next(client).await.expect("the change");
+        for text in join_all(clients.iter_mut().map(next)).await {
+            let text = text.expect("the change");
             assert!(text.len() > 8_000_000, "{}", text.len());
         }
     }

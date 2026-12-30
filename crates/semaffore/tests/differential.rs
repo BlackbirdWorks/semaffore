@@ -19,7 +19,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{
-    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, wait_until,
+    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, pulled, wait_until,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -103,7 +103,7 @@ fn docker(args: &[&str]) -> String {
 
 fn image_present(image: &str) -> bool {
     Command::new("docker")
-        .args(["image", "inspect", image])
+        .args(["image", "inspect", pulled(image).as_str()])
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -1685,14 +1685,7 @@ fn show(r: &Reply) -> String {
 
 #[tokio::test]
 async fn the_go_relay_and_semaffore_answer_alike() {
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!(
-            "\n*** DIFFERENTIAL TEST SKIPPED: the Go relay image is not in the local docker: docker pull {GO_RELAY_IMAGE} ***\n"
-        );
+    if without_go_image() {
         return;
     }
     let mut rig = Rig::default();
@@ -1764,7 +1757,7 @@ fn start_s3(rig: &mut Rig) -> u16 {
         "-d",
         "-p",
         "127.0.0.1::8000",
-        GOPHERSTACK_IMAGE,
+        pulled(GOPHERSTACK_IMAGE).as_str(),
     ]);
     assert!(!s3_id.is_empty(), "no s3 emulator container");
     rig.containers.push(s3_id.clone());
@@ -1790,7 +1783,7 @@ fn start_valkey(rig: &mut Rig) -> (u16, String) {
         "-d",
         "--network",
         "host",
-        VALKEY_IMAGE,
+        pulled(VALKEY_IMAGE).as_str(),
         "valkey-server",
         "--bind",
         "127.0.0.1",
@@ -1912,7 +1905,7 @@ fn start_go(rig: &mut Rig, dir: &std::path::Path, go_port: u16) -> String {
             "DIFF_SK",
             "-v",
             &mount,
-            GO_RELAY_IMAGE,
+            pulled(GO_RELAY_IMAGE).as_str(),
             "--config",
             "/cfg/bootstrap.yaml",
             "--listen",
@@ -2181,12 +2174,7 @@ fn listed(name: &str) -> &'static [&'static str] {
 /// [`KNOWN_DIFFERENCES`] lists. The setting forms that semaphore has and this relay removed start the Go relay alone.
 #[tokio::test]
 async fn both_relays_differ_in_their_defaults_as_accepted() {
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!("\n*** DIFFERENTIAL TEST SKIPPED: docker pull {GO_RELAY_IMAGE} ***\n");
+    if without_go_image() {
         return;
     }
     let key = decode(TENANT_B64);
@@ -2449,12 +2437,7 @@ fn take_known_names(go: &mut Vec<String>, ours: &mut Vec<String>, used: &mut [bo
 #[tokio::test]
 async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    if without_go_image() {
         return;
     }
     // the delay makes both relays refuse the file of a URL that only one of them refuses, so both list their faults
@@ -2489,7 +2472,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
             "-d",
             "-v",
             &format!("{}:/cfg:ro", dir.path().display()),
-            GO_RELAY_IMAGE,
+            pulled(GO_RELAY_IMAGE).as_str(),
             "--config",
             "/cfg/bootstrap.yaml",
         ]);
@@ -2650,7 +2633,7 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
         &format!("DIFF_SK={WORD_B64}"),
         "-v",
         &format!("{}:/cfg:ro", dir.path().display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);
@@ -2746,12 +2729,7 @@ fn a_start_timed_out_that_no_relay_writes_is_refused() {
 /// leaves that read running.
 #[tokio::test]
 async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read() {
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    if without_go_image() {
         return;
     }
     for (name, read, timed_out) in [
@@ -2937,7 +2915,7 @@ impl Audience {
             "-d",
             "--network",
             "host",
-            VALKEY_IMAGE,
+            pulled(VALKEY_IMAGE).as_str(),
             "valkey-server",
             "--bind",
             "127.0.0.1",
@@ -2984,7 +2962,7 @@ async fn stream_pair(
         "host",
         "-v",
         &format!("{}:/cfg:ro", dir.display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);
@@ -3107,12 +3085,7 @@ async fn subscribed(
 /// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
 #[tokio::test]
 async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    if without_go_image() {
         return;
     }
     let [tenant, second, third] = [TENANT_B64, SECOND_B64, THIRD_B64].map(decode);
@@ -3213,7 +3186,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
 const CLOSE_ATTEMPTS: u32 = 5;
 
 async fn stream_changes_alike(in_process: bool) {
-    if skipped_without_the_go_image() {
+    if without_go_image() {
         return;
     }
     let tenant = decode(TENANT_B64);
@@ -3238,19 +3211,6 @@ async fn stream_changes_alike(in_process: bool) {
     bulk_alike(&http, &bases, &tenant).await;
     heartbeat_alike(&mut streams).await;
     stop_ends_both(&mut rig, &id, streams).await;
-}
-
-/// Whether the image of the Go relay is not there, which fails the test in CI.
-fn skipped_without_the_go_image() -> bool {
-    if image_present(GO_RELAY_IMAGE) {
-        return false;
-    }
-    assert!(
-        std::env::var_os("CI").is_none(),
-        "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-    );
-    eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
-    true
 }
 
 /// The stream and the WebSocket of each relay; both refuse and open alike.
@@ -3672,7 +3632,7 @@ impl Behind {
             "-d",
             "-p",
             "127.0.0.1::8000",
-            GOPHERSTACK_IMAGE,
+            pulled(GOPHERSTACK_IMAGE).as_str(),
         ]);
         assert!(!id.is_empty(), "no s3 emulator container");
         rig.containers.push(id.clone());
@@ -3748,7 +3708,7 @@ impl Behind {
                 &format!("DIFF_SK={WORD_B64}"),
                 "-v",
                 &format!("{}:/cfg", dir.display()),
-                GO_RELAY_IMAGE,
+                pulled(GO_RELAY_IMAGE).as_str(),
                 "--config",
                 "/cfg/go.yaml",
             ]);
@@ -4116,9 +4076,13 @@ fn without_go_image() -> bool {
     if missing {
         assert!(
             std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+            "the Go relay image is not pulled in CI: {}",
+            pulled(GO_RELAY_IMAGE)
         );
-        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        eprintln!(
+            "\n*** DIFFERENTIAL TEST SKIPPED: the Go relay image is not in the local docker: docker pull {} ***\n",
+            pulled(GO_RELAY_IMAGE)
+        );
     }
     missing
 }
@@ -5177,12 +5141,7 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
 /// A flag set file that changes its API keys and loses the claim, and what stands in for it once the winner is gone.
 #[tokio::test]
 async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
-    if !image_present(GO_RELAY_IMAGE) {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
-        );
-        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    if without_go_image() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -5201,7 +5160,7 @@ async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
         "host",
         "-v",
         &format!("{}:/cfg:ro", root.display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);

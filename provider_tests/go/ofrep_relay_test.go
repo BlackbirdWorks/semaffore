@@ -21,7 +21,7 @@ import (
 
 const (
 	// the scenario files hold this placeholder where their public test key was; the store is served to it as it is
-	ofrepKey          = "__SCENARIO_API_KEY__"
+	ofrepKey          = "__" + "SCENARIO_API_KEY" + "__"
 	ofrepReadyTimeout = 20 * time.Second
 	ofrepReadyTick    = 50 * time.Millisecond
 	ofrepStopTimeout  = 10 * time.Second

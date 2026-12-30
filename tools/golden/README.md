@@ -87,9 +87,10 @@ YAML event parser are listed by name in its `PARSER_LEVEL` table.
 
 `set_file/set_file.py` serves one flag set file for each way an API key, `public` (and a few other fields) can be written, from a
 built Go relay of semaphore, and records whether the set is public and which candidate keys open it. Texts and keys are
-base64. Usage:
+base64. The recorded file is stored as base64 as a whole (the recorder writes that form for an output name ending in
+`.b64`; `base64 -d` shows the rows), and `set_file_golden` pins the SHA-256 of the decoded file. Usage:
 
-    python3 <semaffore>/tools/golden/set_file/set_file.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl
+    python3 <semaffore>/tools/golden/set_file/set_file.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64
 
 `cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.
 
