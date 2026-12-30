@@ -203,17 +203,22 @@ base64 -d "$tools/bootstrap/literals.json.b64" >"$work/literals.json" || fail "l
   { fail "tools/golden/bootstrap did not run"; rm -f "$new/bootstrap_rows.jsonl"; }
 compare "$config/bootstrap_rows.jsonl.b64" "$new/bootstrap_rows.jsonl"
 
+# live_tool <tool> <args>: a recorder of tools/golden/live, which asks the built relay
+live_tool() {
+  local tool=$1
+  shift
+  (cd "$tools/live" && go run "./$tool" "$work/relay" "$@") ||
+    { fail "tools/golden/live/$tool did not run"; return 1; }
+}
+
 # rows that a running relay gives
 if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
-  python3 -I -B "$tools/set_file/set_file.py" "$work/relay" "$work/set_file" "$new/set_file_rows.jsonl" ||
-    { fail "tools/golden/set_file did not run"; rm -f "$new/set_file_rows.jsonl"; }
+  live_tool set_file "$work/set_file" "$new/set_file_rows.jsonl" || rm -f "$new/set_file_rows.jsonl"
   compare "$config/set_file_rows.jsonl.b64" "$new/set_file_rows.jsonl"
-  python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
-    { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
+  live_tool flag_matrix "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" || rm -f "$new/flag_matrix_rows.jsonl"
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
-  python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
-    { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
+  live_tool http "$work/http" "$relay/auth_states.jsonl" "$new/http" || rm -rf "$new/http"
   for file in if_none_match.jsonl unauthorized.jsonl auth_states.jsonl; do
     compare "$relay/$file" "$new/http/$file"
   done
@@ -267,18 +272,15 @@ compare_tree() {
 # rows and files that need a running relay, or the readers of semaphore: the recorded files give the cases
 if [[ -x $work/relay ]]; then
   fixtures="$root/crates/semaffore-config/tests/fixtures"
-  python3 -I -B "$tools/flag_rows/flag_rows.py" "$work/relay" "$work/flag_rows" "$fixtures" "$new/flag_rows" ||
-    { fail "tools/golden/flag_rows did not run"; rm -rf "$new/flag_rows"; }
+  live_tool flag_rows "$work/flag_rows" "$fixtures" "$new/flag_rows" || rm -rf "$new/flag_rows"
   for file in flag_file_rows.jsonl variation_rows.jsonl flag_file_faults.jsonl; do
     compare "$fixtures/$file" "$new/flag_rows/$file"
   done
-  python3 -I -B "$tools/info_config/info_config.py" "$work/relay" "$work/info" "$relay/info_config" "$new/info" ||
-    { fail "tools/golden/info_config did not run"; rm -rf "$new/info"; }
+  live_tool info_config "$work/info" "$relay/info_config" "$new/info" || rm -rf "$new/info"
   for file in "$relay"/info_config/*.json "$relay"/info_otel_*.json; do
     compare "$file" "$new/info/$(basename "$file")"
   done
-  python3 -I -B "$tools/cache/cache.py" "$work/relay" "$work/cache" "$relay" "$new/cache" ||
-    { fail "tools/golden/cache did not run"; rm -rf "$new/cache"; }
+  live_tool cache "$work/cache" "$relay" "$new/cache" || rm -rf "$new/cache"
   compare_tree "$relay/cache-go" "$new/cache/cache-go"
   compare_tree "$relay/cache-go-sets" "$new/cache/cache-go-sets"
 fi

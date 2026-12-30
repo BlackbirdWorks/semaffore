@@ -67,14 +67,9 @@ tasks:
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
       - cargo test --locked -p semaffore --features emulator --test valkey_cluster -j 3
   provider-tests:
-    desc: OpenFeature providers against the built relay (CI job provider-tests; a suite whose toolchain is missing is skipped)
+    desc: Every provider client driver against the built relay (CI job provider-tests; needs Docker and Go)
     cmds:
-      - task: provider-tests-plan
-      - provider_tests/run.sh
-  provider-tests-plan:
-    desc: What run.sh passes to each tool for each proxy, mirror and CA variable; no toolchain needed (CI job provider-tests)
-    cmds:
-      - provider_tests/run_plan_test.sh
+      - cargo test --locked -p semaffore --features emulator --test providers
   fuzz-smoke:
     desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.2.4)
     cmds:
@@ -82,7 +77,7 @@ tasks:
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:
-      - python3 tools/golden/bootstrap/coverage.py
+      - cargo test --locked -p semaffore-config --test bootstrap_coverage
   deny:
     desc: cargo-deny (CI job deny; needs cargo-deny installed)
     cmds:

@@ -8,14 +8,14 @@ use rstest::rstest;
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::watch_pass;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, FileId, MetaRead, MetaWatch, Registry, Reply, SegmentSetup,
-    Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
+    BoxFuture, Command, ConnStates, FileId, Members, MetaRead, MetaWatch, Registry, Reply,
+    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
@@ -40,10 +40,7 @@ impl Store for Hangs {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -409,10 +406,7 @@ impl Store for Gated {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -618,10 +612,7 @@ impl Store for HeldMeta {
         self.inner.round_trip(commands)
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 

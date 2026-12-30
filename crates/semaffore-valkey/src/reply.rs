@@ -5,7 +5,9 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::{Command, MetaFault, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
+use semaffore_core::{
+    Command, Members, MetaFault, MetaRead, Reply, SdkMeta, StoreError, WriterHints,
+};
 
 use crate::ServerReply;
 use crate::{ValkeyValue, reply_error};
@@ -42,7 +44,7 @@ pub struct Scan {
     returned: HashSet<u64>,
     // a member that is not kept still shows that the set is there
     seen: bool,
-    members: HashSet<String>,
+    members: Members,
 }
 
 /// What a page left of a [`Scan`].
@@ -51,7 +53,7 @@ pub enum Step {
     /// There are more pages: send [`Scan::cursor`].
     More(Scan),
     /// The scan is over: the members, `None` for a set that does not exist.
-    Done(Option<HashSet<String>>),
+    Done(Option<Members>),
 }
 
 impl Scan {
@@ -98,13 +100,13 @@ impl Scan {
             self.seen = true;
             match item {
                 ValkeyValue::BulkString(bytes) => {
-                    self.members.extend(String::from_utf8(bytes.to_vec()).ok());
+                    self.members.extend(std::str::from_utf8(&bytes).ok());
                 }
                 ValkeyValue::SimpleString(text) | ValkeyValue::VerbatimString { text, .. } => {
-                    self.members.insert(text);
+                    self.members.insert(&text);
                 }
                 ValkeyValue::Okay => {
-                    self.members.insert("OK".to_owned());
+                    self.members.insert("OK");
                 }
                 _ => return Err(StoreError::Protocol),
             }

@@ -14,6 +14,7 @@ mod gate;
 mod info;
 mod inline;
 mod lru;
+mod members;
 mod meta;
 mod probe;
 mod request;
@@ -58,6 +59,7 @@ pub use info::{
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
+pub use members::Members;
 pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
@@ -424,7 +426,7 @@ impl Drop for Permit {
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
 struct HeldSet {
-    members: HashSet<String>,
+    members: Members,
     read_at: Duration,
 }
 
@@ -584,7 +586,7 @@ impl SnapshotSegment {
 pub struct Segments {
     /// What the segments files say of each segment, by name.
     definitions: NameMap<Definition>,
-    statics: NameMap<Arc<HashSet<String>>>,
+    statics: NameMap<Arc<Members>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
     lookups: NameMap<Arc<LookupSegment>>,
@@ -595,7 +597,7 @@ pub struct Segments {
     units: Vec<Arc<Self>>,
     /// In a binding, the members written in its file that a flag set holds, so that all flag sets hold one copy; a
     /// binding builds none itself, or a definition that no flag set keeps would be in memory.
-    shared_statics: Mutex<HashMap<String, Weak<HashSet<String>>>>,
+    shared_statics: Mutex<HashMap<String, Weak<Members>>>,
     /// These segments are such a binding: it holds every definition of its file, and works only on those that a flag
     /// set holds too ([`Segments::used_lookups`], [`Segments::used_snapshots`]).
     shared: bool,
@@ -965,8 +967,9 @@ impl Segments {
 
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
+        let members: Members = members.into_iter().collect();
         self.statics
-            .insert(name.to_owned(), Arc::new(members.into_iter().collect()));
+            .insert(name.to_owned(), Arc::new(members.fitted()));
     }
 
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
