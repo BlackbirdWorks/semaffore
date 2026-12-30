@@ -273,37 +273,6 @@ impl Loader {
             .insert(record.name.clone(), Arc::clone(record));
     }
 
-    /// Forget what was restored for the flag set `name`: its content and the copies of its files.
-    pub(super) fn forget_copy(&mut self, name: &str) {
-        let Some(record) = self.restored_records.remove(name) else {
-            return;
-        };
-        for object in &record.objects {
-            let id = (object.connection.clone(), object.key.clone());
-            self.objects.forget_content(&id);
-        }
-        if let Some(entry) = self.sets.held_mut(name) {
-            entry.forget_but_copies();
-        }
-    }
-
-    /// The start bound cut the `flags` block: its restored copy is gone for good (semaphore `Consumer.expire`), so a
-    /// later pass that the store does not answer cannot serve it again.
-    pub(super) fn forget_cut_copy(&mut self) {
-        let block = matches!(self.lane_key(), Some(LaneKey::Default(_)));
-        if !block
-            || self.restored_records.is_empty()
-            || !self.gather.upgrade().is_some_and(|g| g.block_cut())
-        {
-            return;
-        }
-        let names: Vec<String> = self.restored_records.keys().cloned().collect();
-        for name in &names {
-            self.forget_copy(name);
-        }
-        self.publishing.forget_published();
-    }
-
     /// What an entry named the last time it was listed, else what was restored for it.
     pub(super) fn last_objects(
         &self,
