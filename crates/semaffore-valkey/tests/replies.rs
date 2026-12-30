@@ -340,11 +340,115 @@ fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<Stri
     script.queued.clone().filter(|_| lookup)
 }
 
+/// What a connection to the scripted server holds between two commands.
+#[derive(Default)]
+struct Session {
+    /// The commands of the open transaction.
+    queued: Option<Vec<Vec<String>>>,
+    aborted: bool,
+    /// Nothing more is answered.
+    silent: bool,
+}
+
+impl Session {
+    /// The reply that the row puts in place of the usual one. Inside a transaction the line is taken when it runs.
+    fn scripted_line(&self, script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+        self.queued
+            .is_none()
+            .then(|| queued_reply(script, name, words))
+            .flatten()
+            .or_else(|| lost_answer_reply(script, name))
+    }
+
+    /// The reply to one command, or none when the server stays silent.
+    fn reply(
+        &mut self,
+        script: Script,
+        words: Vec<String>,
+        cluster: Option<u16>,
+    ) -> Option<String> {
+        let name = words
+            .first()
+            .map_or_else(String::new, |w| w.to_ascii_uppercase());
+        note_lookup(&script, self.queued.as_ref(), &words);
+        self.silent |= script.mute && (name == "MULTI" || is_lookup(&words));
+        if self.silent {
+            return None;
+        }
+        Some(match name.as_str() {
+            "CLUSTER" if cluster.is_some() => cluster_slots(&script, cluster),
+            "HELLO" => hello(cluster.is_some()),
+            "INFO" if self.queued.is_none() => {
+                "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned()
+            }
+            "PING" => "+PONG\r\n".to_owned(),
+            "MULTI" => {
+                self.queued = Some(Vec::new());
+                self.aborted = false;
+                "+OK\r\n".to_owned()
+            }
+            "EXEC" => return self.exec(script),
+            _ => self.command(script, &name, words),
+        })
+    }
+
+    /// The reply to `EXEC`.
+    fn exec(&mut self, script: Script) -> Option<String> {
+        if script
+            .held_exec
+            .as_ref()
+            .is_some_and(|execs| execs.fetch_add(1, Ordering::SeqCst) > 0)
+        {
+            self.silent = true;
+            return None;
+        }
+        let items = self.queued.take().unwrap_or_default();
+        Some(if let Some(raw) = script.exec {
+            raw
+        } else if self.aborted {
+            "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+        } else {
+            let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
+            format!("*{}\r\n{body}", items.len())
+        })
+    }
+
+    /// The reply to any other command: queued in a transaction, else answered at once.
+    fn command(&mut self, script: Script, name: &str, words: Vec<String>) -> String {
+        match (&mut self.queued, is_lookup(&words)) {
+            (Some(items), lookup) => {
+                let refusal = refused_when_queued(&script, name, lookup);
+                queue(items, words, refusal.as_ref(), &mut self.aborted)
+            }
+            (None, true) if scripted(&script, &words) => {
+                script.element.unwrap_or_else(|| usual(&words))
+            }
+            (None, true) | (_, false) => usual(&words),
+        }
+    }
+}
+
+/// The row's script as it stands when a command arrives, after its gate is open and its note is counted.
+async fn script_for(shared: &Shared, words: &[String], session: &mut Session) -> Script {
+    let script = shared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(mut gate) = script.gate.clone() {
+        drop(gate.wait_for(|open| *open).await);
+    }
+    let name = words.first().map(|w| w.to_ascii_uppercase());
+    if name.as_deref() == Some("SET") && words.get(1).is_some_and(|key| key.ends_with(":retention"))
+    {
+        script.notes.fetch_add(1, Ordering::SeqCst);
+        session.silent |= script.mute_note;
+    }
+    script
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
-    let mut queued: Option<Vec<Vec<String>>> = None;
-    let mut aborted = false;
-    let mut silent = false;
+    let mut session = Session::default();
     let mut chunk = [0_u8; 4096];
     loop {
         let Ok(n) = socket.read(&mut chunk).await else {
@@ -356,26 +460,11 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
         pending.extend_from_slice(chunk.get(..n).unwrap_or_default());
         while let Some((words, used)) = parse(&pending) {
             pending.drain(..used);
-            let script = shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
+            let script = script_for(&shared, &words, &mut session).await;
             let name = words
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
-            if let Some(mut gate) = script.gate.clone() {
-                drop(gate.wait_for(|open| *open).await);
-            }
-            if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
-                script.notes.fetch_add(1, Ordering::SeqCst);
-                silent |= script.mute_note;
-            }
-            // inside a transaction the line is taken when it runs
-            let lined = queued
-                .is_none()
-                .then(|| queued_reply(&script, &name, &words))
-                .flatten();
-            match lined.or_else(|| lost_answer_reply(&script, &name)) {
+            match session.scripted_line(&script, &name, &words) {
                 Some(LostAnswer::Close) => return,
                 Some(LostAnswer::Reply(raw)) => {
                     if socket.write_all(&raw).await.is_err() {
@@ -385,55 +474,8 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 }
                 None => {}
             }
-            note_lookup(&script, queued.as_ref(), &words);
-            silent |= script.mute && (name == "MULTI" || is_lookup(&words));
-            if silent {
+            let Some(reply) = session.reply(script, words, cluster) else {
                 continue;
-            }
-            let reply = match name.as_str() {
-                "CLUSTER" if cluster.is_some() => cluster_slots(&script, cluster),
-                "HELLO" => hello(cluster.is_some()),
-                "INFO" if queued.is_none() => {
-                    "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned()
-                }
-                "PING" => "+PONG\r\n".to_owned(),
-                "MULTI" => {
-                    queued = Some(Vec::new());
-                    aborted = false;
-                    "+OK\r\n".to_owned()
-                }
-                "EXEC"
-                    if script
-                        .held_exec
-                        .as_ref()
-                        .is_some_and(|execs| execs.fetch_add(1, Ordering::SeqCst) > 0) =>
-                {
-                    silent = true;
-                    continue;
-                }
-                "EXEC" => {
-                    let items = queued.take().unwrap_or_default();
-                    if let Some(raw) = script.exec {
-                        raw
-                    } else if aborted {
-                        "-EXECABORT Transaction discarded because of previous errors.\r\n"
-                            .to_owned()
-                    } else {
-                        let body: String =
-                            items.iter().map(|w| in_transaction(&script, w)).collect();
-                        format!("*{}\r\n{body}", items.len())
-                    }
-                }
-                _ => match (&mut queued, is_lookup(&words)) {
-                    (Some(items), lookup) => {
-                        let refusal = refused_when_queued(&script, &name, lookup);
-                        queue(items, words, refusal.as_ref(), &mut aborted)
-                    }
-                    (None, true) if scripted(&script, &words) => {
-                        script.element.unwrap_or_else(|| usual(&words))
-                    }
-                    (None, true) | (_, false) => usual(&words),
-                },
             };
             if socket.write_all(reply.as_bytes()).await.is_err() {
                 return;

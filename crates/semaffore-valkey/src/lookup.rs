@@ -220,34 +220,56 @@ impl ValkeyStore {
             Via::Cluster | Via::Primary(_) => None,
             Via::Slot(shard) | Via::Node(shard) => Some(shard),
         };
-        if let Some(shard) = shard {
-            let client = shard.glide().client.load_full();
-            let mut call = Awaited {
-                store: Some(self),
-                client: &client,
-                shard: Some(shard),
-                sent: Instant::now(),
-            };
-            let sent = shard.send(pipeline).await;
-            if !matches!(sent, Sent::Answer(Err(GlideError::Timeout(_)))) {
-                call.store = None;
-            }
-            drop(call);
-            if matches!(sent, Sent::Answer(Ok(_)) | Sent::Redirected(_)) {
-                shard.glide().stall.answered();
-            }
-            match sent {
-                Sent::Answer(answer) => return answer,
-                // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
-                // once more, and the caller of a batch of a node sends the commands that were told so
-                Sent::Redirected(answer) => {
-                    self.endpoint.shards.doubt();
-                    if matches!(via, Via::Node(_)) {
-                        return answer;
-                    }
-                }
+        if let Some(shard) = shard
+            && let Some(answer) = self
+                .send_to_shard(shard, pipeline, matches!(via, Via::Node(_)))
+                .await
+        {
+            return answer;
+        }
+        self.send_to_endpoint(pipeline, inline, via).await
+    }
+
+    /// The pipeline on the client of one node; `None` when the cluster client has to send it once more.
+    async fn send_to_shard(
+        &self,
+        shard: &Shard<GlideNode>,
+        pipeline: &glide::pipeline::Pipeline,
+        node_batch: bool,
+    ) -> Option<Result<Vec<ValkeyValue>, GlideError>> {
+        let client = shard.glide().client.load_full();
+        let mut call = Awaited {
+            store: Some(self),
+            client: &client,
+            shard: Some(shard),
+            sent: Instant::now(),
+        };
+        let sent = shard.send(pipeline).await;
+        if !matches!(sent, Sent::Answer(Err(GlideError::Timeout(_)))) {
+            call.store = None;
+        }
+        drop(call);
+        if matches!(sent, Sent::Answer(Ok(_)) | Sent::Redirected(_)) {
+            shard.glide().stall.answered();
+        }
+        match sent {
+            Sent::Answer(answer) => Some(answer),
+            // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
+            // once more, and the caller of a batch of a node sends the commands that were told so
+            Sent::Redirected(answer) => {
+                self.endpoint.shards.doubt();
+                node_batch.then_some(answer)
             }
         }
+    }
+
+    /// The pipeline on the client of the endpoint.
+    async fn send_to_endpoint(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
         let client = self.endpoint.client.load_full();
         let mut call = Awaited {
             store: Some(self),
@@ -852,12 +874,7 @@ impl ValkeyStore {
         let client = self.endpoint.client.load_full();
         self.ask_naming_again(&client);
         let cluster = matches!(*client, Client::Cluster(_));
-        // the clients of the nodes are made for reads from primaries only
-        let mut owner = if cluster && self.reads_primary() {
-            self.scan_owner(key, &client, again).await
-        } else {
-            None
-        };
+        let mut owner = self.scan_owner(key, &client, again).await;
         let mut unpinned = cluster && owner.is_none();
         let slot = slot_of(key);
         let mut before = if unpinned {
@@ -888,20 +905,7 @@ impl ValkeyStore {
                     ScanEnd::Failed(err)
                 }
             };
-            let (answered, reply) = match page {
-                Ok(Ok(page)) => page,
-                Ok(Err(err)) => {
-                    let err = classify(&err);
-                    if err == StoreError::Unavailable {
-                        self.note(false);
-                    }
-                    return Err(lost(err));
-                }
-                Err(_) => {
-                    self.note(false);
-                    return Err(lost(StoreError::Unavailable));
-                }
-            };
+            let (answered, reply) = self.page_answer(page).map_err(lost)?;
             self.note(true);
             let reply = reply.ok_or(ScanEnd::Failed(StoreError::Protocol))?;
             if first
@@ -942,6 +946,27 @@ impl ValkeyStore {
                     }
                     return Ok(members);
                 }
+            }
+        }
+    }
+
+    /// What one page was answered with. A server that did not answer is noted here.
+    fn page_answer(
+        &self,
+        page: Result<Result<Page, GlideError>, Elapsed>,
+    ) -> Result<Page, StoreError> {
+        match page {
+            Ok(Ok(page)) => Ok(page),
+            Ok(Err(err)) => {
+                let err = classify(&err);
+                if err == StoreError::Unavailable {
+                    self.note(false);
+                }
+                Err(err)
+            }
+            Err(_) => {
+                self.note(false);
+                Err(StoreError::Unavailable)
             }
         }
     }
@@ -1095,7 +1120,8 @@ impl ValkeyStore {
         }
     }
 
-    /// The node that owns the slot of a snapshot key, `None` when no client of it is known. The slots are read when
+    /// The node that owns the slot of a snapshot key, `None` on one server, with replica reads and when no client of it
+    /// is known. The slots are read when
     /// due, and waited for when no owner is known: no lookup may ever ask for them on a connection of snapshots alone.
     async fn scan_owner(
         &self,
@@ -1103,6 +1129,10 @@ impl ValkeyStore {
         cluster: &Client,
         again: bool,
     ) -> Option<Arc<Shard<GlideNode>>> {
+        // the clients of the nodes are made for reads from primaries only
+        if !matches!(cluster, Client::Cluster(_)) || !self.reads_primary() {
+            return None;
+        }
         let shards = &self.endpoint.shards;
         let slot = slot_of(key);
         if shards.owner(slot).is_none() {

@@ -299,6 +299,18 @@ impl ValkeyStore {
         let Some(plan) = plan else {
             return Check::Failed(Class::NotUsed, "");
         };
+        if let Some(failed) = self.probe_each_command(plan).await {
+            return failed;
+        }
+        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
+            return Check::Passed;
+        }
+        self.probe_transaction(plan).await
+    }
+
+    /// Each command of the plan on its own, so that a denied one is named; the failed check of the first that is not
+    /// answered.
+    async fn probe_each_command(&self, plan: &semaffore_core::ProbePlan) -> Option<Check> {
         for (name, words) in probe_commands(plan, false) {
             let pipeline = pipeline_of(std::slice::from_ref(&words));
             let listed = [words.iter().map(String::as_str).collect()];
@@ -306,15 +318,17 @@ impl ValkeyStore {
             match self.reported(&listed, false, 0, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if Failure::is_denied(&err) => {
-                    return Check::Failed(Class::Permission, name);
+                    return Some(Check::Failed(Class::Permission, name));
                 }
-                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
-                Err(_) => return Check::Failed(self.unreached().await, ""),
+                Ok(Err(err)) => return Some(Check::Failed(self.failed_class(&err).await, "")),
+                Err(_) => return Some(Check::Failed(self.unreached().await, "")),
             }
         }
-        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
-            return Check::Passed;
-        }
+        None
+    }
+
+    /// The commands of the lookups in transactions, as the lookups send them.
+    async fn probe_transaction(&self, plan: &semaffore_core::ProbePlan) -> Check {
         let commands: Vec<Vec<String>> = probe_commands(plan, true)
             .into_iter()
             .map(|(_, words)| words)
