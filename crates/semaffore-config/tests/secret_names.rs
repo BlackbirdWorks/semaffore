@@ -171,12 +171,12 @@ fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
 /// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
 #[test]
 fn no_name_is_read_of_a_document_refused_for_its_aliases() {
-    // each list names the one before it ten times: a few hundred bytes that stand for over a hundred thousand nodes
+    // each list names the one before it ten times: a few hundred bytes with over ten thousand aliases to follow
     let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
     let text = format!(
         "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
         decoded(SPACED),
-        ["x"; 10].join(", "),
+        "x",
         ten('a'),
         ten('b'),
         ten('c'),
