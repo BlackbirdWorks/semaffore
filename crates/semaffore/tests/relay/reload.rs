@@ -24,6 +24,9 @@ use semaffore_testhelpers::{FixedClock, ManualTicker};
 
 const KEY: &str = "reload-key";
 
+/// The log line of a flag set that a bad file keeps out.
+const NOT_SERVED: &str = "the flag set is not served until the file is fixed";
+
 /// A bucket in memory: put, delete, make reads fail, stop listings as the request limit does.
 #[derive(Default)]
 struct Mem {
@@ -312,6 +315,7 @@ fn segments_files() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn one_flag_file() -> Vec<(&'static str, String)> {
-    vec![("sets/s.yaml", SET.to_owned()), ("f.yaml", flag_file(1))]
+/// The flag set file `set` and the one flag file it names.
+fn one_flag_file(set: &str) -> Vec<(&'static str, String)> {
+    vec![("sets/s.yaml", set.to_owned()), ("f.yaml", flag_file(1))]
 }

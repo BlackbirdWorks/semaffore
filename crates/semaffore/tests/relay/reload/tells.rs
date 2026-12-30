@@ -9,8 +9,9 @@ use rstest::rstest;
 use super::steps::Obs::{Lines, Logged, Told};
 use super::steps::Step::{Delete, Pass, Refuse, See};
 use super::steps::{Obs, Start, Step, put, recovered, run};
-use super::{BROKEN, BROKEN_OTHER, RULED, SEGMENTS_SET, SET, VALID_AGAIN, flag_file};
+use super::{BROKEN, BROKEN_OTHER, NOT_SERVED, RULED, SEGMENTS_SET, SET, VALID_AGAIN};
 use super::{Mem, STATIC_SEGMENTS, members, rig_over};
+use super::{flag_file, one_flag_file};
 
 /// The lines of the three kinds at the end of a row of `a_pass_tells_of_a_bad_file`.
 fn lines(told: usize, not_failing: usize, valid_again: usize) -> Step {
@@ -94,11 +95,8 @@ fn polls(edits: Vec<Step>, want: Step) -> Vec<Step> {
 ))]
 #[tokio::test]
 async fn a_pass_tells_of_a_bad_file(#[case] steps: Vec<Step>) {
-    let files = vec![("sets/s.yaml", SET.to_owned()), ("f.yaml", flag_file(1))];
-    run(Start::Plain, files, steps).await;
+    run(Start::Plain, one_flag_file(SET), steps).await;
 }
-
-const NOT_SERVED: &str = "the flag set is not served until the file is fixed";
 
 fn set(keys: &str, files: &[&str]) -> String {
     let flags = files
