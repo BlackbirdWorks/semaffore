@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use semaffore_testhelpers::set_file_from_yaml;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -39,10 +40,10 @@ const SEEDS: &[&str] = &[
 /// Read `text` with both readers, twice each.
 fn read(text: String) {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let file = SetFile::from_yaml(&text).ok();
+        let file = set_file_from_yaml(&text).ok();
         assert_eq!(
             file,
-            SetFile::from_yaml(&text).ok(),
+            set_file_from_yaml(&text).ok(),
             "unstable for {text:?}"
         );
         let document = FlagSetDocument::from_yaml(&text).ok();
@@ -176,7 +177,7 @@ proptest! {
             }
             file
         };
-        let read = SetFile::from_yaml(&text).ok();
+        let read = set_file_from_yaml(&text).ok();
         for entry in read.iter().flat_map(|read| read.flags.iter().chain(&read.segments)) {
             let held = entry.connection.as_deref().unwrap_or_default();
             prop_assert!(held.is_empty() || valid_name(held) || held.starts_with("<name on line "), "{}", held);
@@ -187,7 +188,7 @@ proptest! {
     #[test]
     fn a_set_file_with_an_unknown_key_is_refused(file in set_file(), extra in "x-[a-z]{0,6}") {
         let text = format!("{}{extra}: 1\n", written(&file));
-        let read = SetFile::from_yaml(&text);
+        let read = set_file_from_yaml(&text);
         prop_assert!(matches!(read, Err(ConfigError::Yaml(_))), "{text:?}: {read:?}");
     }
 

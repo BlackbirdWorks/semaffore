@@ -1,6 +1,7 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
 mod body;
+mod config_forms;
 pub mod conformance;
 pub mod containers;
 mod corpus;
@@ -22,6 +23,7 @@ mod switch_store;
 mod timeout;
 
 pub use body::read_json;
+pub use config_forms::{set_file_from_yaml, sound_entries};
 pub use corpus::{corpus_sample, corpus_sample_from, same_json};
 pub use delay_proxy::DelayProxy;
 pub use encoded::{decoded_corpus, sha256_hex, spread_encoded_lines};
