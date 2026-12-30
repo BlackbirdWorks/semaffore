@@ -183,7 +183,10 @@ impl Segments {
             SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
             SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
-        self.load_snapshot(snap, version).await
+        self.load_snapshot(snap, version).await?;
+        // semaphore `refreshHolders`: a set that this binding read has no failure that was told
+        self.forget_class(&snap.spec.connection, name);
+        Ok(())
     }
 
     /// Read the set of a snapshot segment and keep it with the version it was read under. A failure keeps the last good set.

@@ -1,207 +1,156 @@
 //! The reading of a secret: semaphore `decodeBase64` and the trim of `fromFile` (only trailing CR and LF).
 
+use std::path::Path;
+
+use rstest::rstest;
 use semaffore_config::Secret;
 use semaffore_core::{Unresolved, decode_base64, resolve_secret_with};
 
-#[test]
-fn a_base64_value_is_read_as_semaphore_reads_it() {
-    struct Case {
-        name: &'static str,
-        input: &'static str,
-        want: Option<&'static str>,
-    }
-    let cases = [
-        Case {
-            name: "unpadded",
+struct ABase64ValueIsReadAsCase {
+    input: &'static str,
+    want: Option<&'static str>,
+}
+
+#[rstest]
+#[case::unpadded(ABase64ValueIsReadAsCase {
             input: "YWJj",
             want: Some("abc"),
-        },
-        Case {
-            name: "padded",
+        })]
+#[case::padded(ABase64ValueIsReadAsCase {
             input: "YWI=",
             want: Some("ab"),
-        },
-        Case {
-            name: "no padding at all",
+        })]
+#[case::no_padding_at_all(ABase64ValueIsReadAsCase {
             input: "YWI",
             want: Some("ab"),
-        },
-        Case {
-            name: "blanks and breaks anywhere",
+        })]
+#[case::blanks_and_breaks_anywhere(ABase64ValueIsReadAsCase {
             input: " YW\r\nJj\t",
             want: Some("abc"),
-        },
-        Case {
-            name: "url alphabet",
+        })]
+#[case::url_alphabet(ABase64ValueIsReadAsCase {
             input: "Pz8_",
             want: Some("???"),
-        },
-        Case {
-            name: "trailing line break of the decoded text",
+        })]
+#[case::trailing_line_break_of_the_decoded_text(ABase64ValueIsReadAsCase {
             input: "YWIK",
             want: Some("ab"),
-        },
-        Case {
-            name: "leading blank of the decoded text is kept",
+        })]
+#[case::leading_blank_of_the_decoded_text_is_kept(ABase64ValueIsReadAsCase {
             input: "IGFi",
             want: Some(" ab"),
-        },
-        Case {
-            name: "wrong padding",
+        })]
+#[case::wrong_padding(ABase64ValueIsReadAsCase {
             input: "YWI==",
             want: None,
-        },
-        Case {
-            name: "padding only",
+        })]
+#[case::padding_only(ABase64ValueIsReadAsCase {
             input: "====",
             want: None,
-        },
-        Case {
-            name: "not base64",
+        })]
+#[case::not_base64(ABase64ValueIsReadAsCase {
             input: "a!b",
             want: None,
-        },
-        Case {
-            name: "empty",
+        })]
+#[case::empty(ABase64ValueIsReadAsCase {
             input: "",
             want: Some(""),
-        },
-    ];
-    for case in cases {
-        assert_eq!(
-            decode_base64(case.input).as_deref(),
-            case.want,
-            "{}",
-            case.name
-        );
-    }
+        })]
+#[test]
+fn a_base64_value_is_read_as_semaphore_reads_it(#[case] case: ABase64ValueIsReadAsCase) {
+    assert_eq!(decode_base64(case.input).as_deref(), case.want);
 }
 
+#[rstest]
+#[case::plain("abc", "abc")]
+#[case::lf("abc\n", "abc")]
+#[case::crlf("abc\r\n", "abc")]
+#[case::blanks_are_kept("  abc  \n", "  abc  ")]
+#[case::inner_break_is_kept("a\nb\n", "a\nb")]
 #[tokio::test]
-async fn a_file_loses_only_its_trailing_line_break() {
+async fn a_file_loses_only_its_trailing_line_break(#[case] content: &str, #[case] want: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let cases = [
-        ("plain", "abc", "abc"),
-        ("lf", "abc\n", "abc"),
-        ("crlf", "abc\r\n", "abc"),
-        ("blanks are kept", "  abc  \n", "  abc  "),
-        ("inner break is kept", "a\nb\n", "a\nb"),
-    ];
-    for (name, content, want) in cases {
-        let path = dir.path().join("secret");
-        std::fs::write(&path, content).unwrap();
-        let secret = Secret {
-            from_env: None,
-            from_env_b64: None,
-            from_file: Some(path.display().to_string()),
-        };
-        assert_eq!(
-            resolve_secret_with(Some(&secret), |_| None).await,
-            Ok(Some(want.to_owned())),
-            "{name}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_reference_that_cannot_be_read_is_an_error_and_an_absent_key_is_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing").display().to_string();
-    let directory = dir.path().display().to_string();
-    let rows = [
-        (
-            "file missing",
-            Secret {
-                from_env: None,
-                from_env_b64: None,
-                from_file: Some(missing),
-            },
-        ),
-        (
-            "file is a directory",
-            Secret {
-                from_env: None,
-                from_env_b64: None,
-                from_file: Some(directory),
-            },
-        ),
-        (
-            "variable not set",
-            Secret {
-                from_env: Some("SEMAFFORE_TEST_NEVER_SET".to_owned()),
-                from_env_b64: None,
-                from_file: None,
-            },
-        ),
-        (
-            "base64 variable not set",
-            Secret {
-                from_env: None,
-                from_env_b64: Some("SEMAFFORE_TEST_NEVER_SET".to_owned()),
-                from_file: None,
-            },
-        ),
-    ];
-    for (name, secret) in rows {
-        assert_eq!(
-            resolve_secret_with(Some(&secret), |_| None).await,
-            Err(Unresolved),
-            "{name}"
-        );
-    }
+    let path = dir.path().join("secret");
+    std::fs::write(&path, content).unwrap();
+    let secret = Secret {
+        from_env: None,
+        from_env_b64: None,
+        from_file: Some(path.display().to_string()),
+    };
     assert_eq!(
-        resolve_secret_with(None, |_| None).await,
-        Ok(None),
-        "key absent"
+        resolve_secret_with(Some(&secret), |_| None).await,
+        Ok(Some(want.to_owned()))
+    );
+}
+
+/// A reference to nothing that can be read; `dir` holds no file.
+fn unreadable(from_env: Option<&str>, from_env_b64: Option<&str>, file: Option<&Path>) -> Secret {
+    Secret {
+        from_env: from_env.map(str::to_owned),
+        from_env_b64: from_env_b64.map(str::to_owned),
+        from_file: file.map(|path| path.display().to_string()),
+    }
+}
+
+#[rstest]
+#[case::file_missing(None, None, Some("missing"))]
+#[case::file_is_a_directory(None, None, Some(""))]
+#[case::variable_not_set(Some("SEMAFFORE_TEST_NEVER_SET"), None, None)]
+#[case::base64_variable_not_set(None, Some("SEMAFFORE_TEST_NEVER_SET"), None)]
+#[tokio::test]
+async fn a_reference_that_cannot_be_read_is_an_error(
+    #[case] from_env: Option<&str>,
+    #[case] from_env_b64: Option<&str>,
+    #[case] in_dir: Option<&str>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = in_dir.map(|name| dir.path().join(name));
+    let secret = unreadable(from_env, from_env_b64, file.as_deref());
+    assert_eq!(
+        resolve_secret_with(Some(&secret), |_| None).await,
+        Err(Unresolved)
     );
 }
 
 #[tokio::test]
-async fn a_variable_is_read_through_the_lookup() {
-    struct Case {
-        name: &'static str,
-        input: (Option<&'static str>, Option<&'static str>),
-        want: Result<Option<String>, Unresolved>,
-    }
-    let cases = [
-        Case {
-            name: "as it is",
+async fn an_absent_key_is_not_an_error() {
+    assert_eq!(resolve_secret_with(None, |_| None).await, Ok(None));
+}
+
+struct AVariableIsReadThroughTheCase {
+    input: (Option<&'static str>, Option<&'static str>),
+    want: Result<Option<String>, Unresolved>,
+}
+
+#[rstest]
+#[case::as_it_is(AVariableIsReadThroughTheCase {
             input: (Some("PLAIN"), None),
             want: Ok(Some("YWJj".to_owned())),
-        },
-        Case {
-            name: "base64",
+        })]
+#[case::base64(AVariableIsReadThroughTheCase {
             input: (None, Some("PLAIN")),
             want: Ok(Some("abc".to_owned())),
-        },
-        Case {
-            name: "not base64",
+        })]
+#[case::not_base64(AVariableIsReadThroughTheCase {
             input: (None, Some("BROKEN")),
             want: Err(Unresolved),
-        },
-        Case {
-            name: "not set",
+        })]
+#[case::not_set(AVariableIsReadThroughTheCase {
             input: (Some("OTHER"), None),
             want: Err(Unresolved),
-        },
-    ];
+        })]
+#[tokio::test]
+async fn a_variable_is_read_through_the_lookup(#[case] case: AVariableIsReadThroughTheCase) {
     let var = |name: &str| match name {
         "PLAIN" => Some("YWJj".to_owned()),
         "BROKEN" => Some("!".to_owned()),
         _ => None,
     };
-    for case in cases {
-        let (from_env, from_env_b64) = case.input;
-        let secret = Secret {
-            from_env: from_env.map(str::to_owned),
-            from_env_b64: from_env_b64.map(str::to_owned),
-            from_file: None,
-        };
-        assert_eq!(
-            resolve_secret_with(Some(&secret), var).await,
-            case.want,
-            "{}",
-            case.name
-        );
-    }
+    let (from_env, from_env_b64) = case.input;
+    let secret = Secret {
+        from_env: from_env.map(str::to_owned),
+        from_env_b64: from_env_b64.map(str::to_owned),
+        from_file: None,
+    };
+    assert_eq!(resolve_secret_with(Some(&secret), var).await, case.want);
 }

@@ -179,6 +179,11 @@ struct Run {
 
 impl Run {
     async fn start(rig: &Rig) -> Self {
+        Self::spread(rig, Duration::ZERO).await
+    }
+
+    /// The first binding polls at once; each one that comes later waits `spread` before its first poll.
+    async fn spread(rig: &Rig, spread: Duration) -> Self {
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());
         let (stop, stopped) = watch::channel(false);
@@ -188,6 +193,7 @@ impl Run {
                 Arc::clone(&waiter),
                 passes.hook(),
             );
+            let mut first_poll = Duration::ZERO;
             tokio::spawn(async move {
                 run_meta_watch(
                     MetaWatch {
@@ -197,7 +203,7 @@ impl Run {
                         tracer: None,
                     },
                     waiter.as_ref(),
-                    |_| Duration::ZERO,
+                    move |_| std::mem::replace(&mut first_poll, spread),
                     stopped,
                 )
                 .await;
@@ -357,4 +363,35 @@ async fn the_frozen_flag_set_alone_keeps_refreshing_the_shared_set() {
     assert_eq!(ask(&frozen, "bob").await, (Member, SegmentStatus::Healthy));
     assert_eq!(ask(&frozen, "carol").await.0, NotMember);
     beside.run.end().await;
+}
+
+/// A binding that is still within the spread of its first poll, joined to a due one, has its store checked in that
+/// pass, before it reads (semaphore `poll`: `probe` comes first).
+#[rstest]
+#[case::lookup(LOOKUP)]
+#[case::snapshot(SNAPSHOT)]
+#[tokio::test]
+async fn a_binding_joined_within_its_first_poll_spread_is_checked_in_that_pass(
+    #[case] definition: &str,
+) {
+    let rig = Rig::new();
+    rig.store.script_init([]);
+    let frozen = rig.content(definition).await;
+    rig.publish(&[&frozen]);
+    let run = Run::spread(&rig, Duration::from_secs(3600)).await;
+    run.advance(3).await;
+    let live = rig.content(&format!("{definition}{OTHER}")).await;
+    rig.publish(&[&frozen, &live]);
+    let checked = rig.store.init_plans().len();
+    let read = rig.version_reads();
+    // at most one interval of the frozen one, which the other one is joined to
+    for _ in 0..10 {
+        if rig.version_reads() > read {
+            break;
+        }
+        run.advance(1).await;
+    }
+    assert!(rig.version_reads() > read);
+    assert_eq!(rig.store.init_plans().len().saturating_sub(checked), 1);
+    run.end().await;
 }

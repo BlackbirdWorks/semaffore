@@ -1,6 +1,8 @@
 //! Rows against the gopherstack AWS emulator (the one semaphore's own S3 tests use), run in Docker.
 //! Feature `emulator`; `task test-emulator`. Each test starts its own container and removes it on drop.
 #![cfg(feature = "emulator")]
+// clippy `future_not_send` walks the futures of the Valkey client under an `rstest` case, deeper than the default limit
+#![recursion_limit = "256"]
 #![cfg(test)]
 
 #[path = "common/serve.rs"]
@@ -393,18 +395,29 @@ async fn a_deleted_set_file_withdraws_the_set_and_a_new_one_appears() {
     assert!(served(&rig, 9).is_some());
 }
 
+// a zero-byte object is "the object is empty" (`polling/load.go`): the last good content is served, no failure counts
+#[rstest]
+#[case::broken_yaml("broken", b"f: [not a flag", None)]
+#[case::a_zero_byte_object("empty", b"", Some(0))]
 #[tokio::test]
-async fn broken_yaml_keeps_the_last_good_state() {
-    let (emulator, bucket, mut rig) = Box::pin(seeded("broken", 1)).await;
+async fn an_unusable_object_keeps_the_last_good_state(
+    #[case] name: &str,
+    #[case] content: &[u8],
+    #[case] failures: Option<usize>,
+) {
+    let (emulator, bucket, mut rig) = Box::pin(seeded(name, 1)).await;
     rig.loader.pass().await;
     let good = served_flags(&rig, 0).unwrap();
     emulator
-        .put(&bucket, "flags/f0.yaml", b"f: [not a flag".to_vec())
+        .put(&bucket, "flags/f0.yaml", content.to_vec())
         .await;
-    rig.loader.pass().await;
+    let report = rig.loader.pass().await;
+    if let Some(failures) = failures {
+        assert_eq!(report.failures, failures);
+    }
     assert_eq!(
         served_flags(&rig, 0),
-        Some(good.clone()),
+        Some(good),
         "last good flags are served"
     );
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
@@ -414,23 +427,6 @@ async fn broken_yaml_keeps_the_last_good_state() {
     let restored = served_flags(&rig, 0).unwrap();
     assert_eq!(variation_a(&restored), Some(7));
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
-}
-
-/// A zero-byte object is "the object is empty" (`polling/load.go`): the last good content is served, no failure counts.
-#[tokio::test]
-async fn a_zero_byte_object_keeps_the_last_good_state() {
-    let (emulator, bucket, mut rig) = Box::pin(seeded("empty", 1)).await;
-    rig.loader.pass().await;
-    let good = served_flags(&rig, 0).unwrap();
-    emulator.put(&bucket, "flags/f0.yaml", Vec::new()).await;
-    let report = rig.loader.pass().await;
-    assert_eq!(report.failures, 0);
-    assert_eq!(served_flags(&rig, 0), Some(good.clone()));
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
-    emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
-    rig.loader.pass().await;
-    let restored = served_flags(&rig, 0).unwrap();
-    assert_eq!(variation_a(&restored), Some(7));
 }
 
 #[tokio::test]
