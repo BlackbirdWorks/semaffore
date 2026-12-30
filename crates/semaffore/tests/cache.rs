@@ -706,9 +706,6 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart(
     #[case] damage: fn(&Site),
     #[case] repair: fn(&Site),
 ) {
-    if modes_are_not_enforced() {
-        return;
-    }
     let mut site = Site::new();
     site.more = entry.into();
     std::fs::create_dir(site.path("d")).unwrap();
