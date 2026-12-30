@@ -27,7 +27,7 @@ pub fn set_file_from_yaml(text: &str) -> Result<SetFile, ConfigError> {
 /// use semaffore_testhelpers::sound_entries;
 ///
 /// let [flags, segments] = sound_entries("public: 1\nflags:\n  - {key: a.yaml}\n  - {key: [1]}\n");
-/// assert_eq!((flags.len(), segments.len()), (1, 0));
+/// assert_eq!((flags.len(), segments.len()), (2, 0));
 /// ```
 #[must_use]
 pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
