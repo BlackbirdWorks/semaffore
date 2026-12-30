@@ -69,10 +69,12 @@ flowchart TB
   holds an integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the
   relay.
 - GO Feature Flag providers: the Go, JavaScript server, Java and .NET ones that evaluate in process are tested in both
-  modes, in process and over the relay (`provider_tests/`). Where an answer differs in process, the suite lists it:
-  `go/inprocess_test.go` (`otherAnswers`), `js-provider/provider.test.js`, `ofrep-java-tests/` (`EvaluationModesTest`)
-  and `dotnet-inprocess-tests/differences.txt`. The same differences show against semaphore. The .NET provider of
-  `dotnet-integration-tests/` asks over OFREP only and is tested too. The JavaScript web provider does not work with this
+  modes, in process and over the relay, by the images of
+  [ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) that `provider_tests/compose.yaml` pins. Where
+  an answer differs in process, the suite lists it: `go/inprocess_test.go` (`otherAnswers`),
+  `js-goff/provider.test.js`, `java/` (`EvaluationModesTest`) and `dotnet-inprocess/differences.txt` of that
+  repository. The same differences show against semaphore. The .NET provider of `dotnet-goff/` asks over OFREP only and
+  is tested too. The JavaScript web provider does not work with this
   relay: it reads `/v1/allflags`, which this relay does not have (it was not run).
 - Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
   There is no Prometheus endpoint.

@@ -24,7 +24,9 @@ exception is `unsafe_code` in `crates/semaffore-yaml`.
 
 ## Provider suites
 
-`task provider-tests` runs the OpenFeature providers against the built relay. Its settings for a restricted network are
+`task provider-tests` runs the OpenFeature providers against the built relay: the test images of
+[ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker) and the web provider tests that
+control their own relays (needs Node.js). Its settings for a restricted network are
 in [Behind a proxy or a private mirror](../../provider_tests/README.md#behind-a-proxy-or-a-private-mirror).
 
 ## Test timeouts

@@ -19,12 +19,6 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: gomod
-    directory: "/provider_tests/go"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: gomod
     directory: "/tools/sdkwriter"
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
@@ -37,49 +31,14 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: npm
-    directory: "/provider_tests/ofrep-js-server"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: npm
-    directory: "/provider_tests/js-provider"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: npm
     directory: "/docs"
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
-  - package-ecosystem: pip
-    directory: "/provider_tests/ofrep-python"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: maven
-    directory: "/provider_tests/ofrep-java-tests"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: nuget
-    directory: "/provider_tests/ofrep-dotnet-tests"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: nuget
-    directory: "/provider_tests/dotnet-integration-tests"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: nuget
-    directory: "/provider_tests/dotnet-inprocess-tests"
+  # the provider test images, pinned by tag and digest in compose.yaml
+  - package-ecosystem: docker-compose
+    directory: "/provider_tests"
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
     cooldown:
