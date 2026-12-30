@@ -1056,7 +1056,7 @@ pub async fn run_meta_watch(
                 }
             }
             if running.is_none() {
-                let mut work = Vec::new();
+                let mut asked_sets = Vec::new();
                 for set in bindings(&snapshot) {
                     if resting.holds(set) {
                         continue;
@@ -1069,10 +1069,9 @@ pub async fn run_meta_watch(
                         resting.add(set);
                         continue;
                     };
-                    if due.snapshots || due.lookups || !checks.is_empty() {
-                        work.push((Arc::clone(set), due, checks));
-                    }
+                    asked_sets.push((Arc::clone(set), due, checks));
                 }
+                let work = joined(&connection, asked_sets);
                 if !work.is_empty() {
                     on_pass(true);
                     let (name, done, pass_tracer) =
@@ -1101,6 +1100,22 @@ pub async fn run_meta_watch(
     }
 }
 
+/// The bindings that this tick has work for: the due ones, and those that read with a due one what it reads.
+fn joined(connection: &str, mut asked: Vec<Work>) -> Vec<Work> {
+    for at in 0..asked.len() {
+        let Some((set, due, _)) = asked.get(at) else {
+            continue;
+        };
+        let leads = asked.iter().map(|(set, due, _)| (set.as_ref(), *due));
+        let due = set.join_shared(connection, *due, leads);
+        if let Some(entry) = asked.get_mut(at) {
+            entry.1 = due;
+        }
+    }
+    asked.retain(|(_, due, checks)| due.snapshots || due.lookups || !checks.is_empty());
+    asked
+}
+
 /// What one binding of a pass reads: its segments, what is due and the checks of its store.
 type Work = (Arc<Segments>, crate::segments::Due, Vec<StoreCheck>);
 
@@ -1117,6 +1132,7 @@ fn watch_work(
     Box::pin(
         crate::guard::guarded("segment watcher", async move {
                         let mut lines = PassLines::default();
+                        let mut share = crate::segments::PassShare::default();
                         for (segments, due, checks) in work {
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
@@ -1125,7 +1141,7 @@ fn watch_work(
                                     .0
                                     .extend(segments.check_lines(&name, checks, tracer).await);
                                 segments
-                                    .watch_pass_lines(&name, due, tracer, &mut lines)
+                                    .watch_pass_shared((&name, due), tracer, &mut lines, &mut share)
                                     .await;
                             });
                             if read.catch_unwind().await.is_err() {

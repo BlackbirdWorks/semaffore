@@ -74,7 +74,15 @@ pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> Result<F::
 }
 
 /// Why work run under a guard gave no answer.
+///
+/// ```
+/// use semaffore_testhelpers::NoAnswer;
+///
+/// let over = NoAnswer::TimedOut("a number: nothing within TEST_TIMEOUT".to_owned());
+/// assert_eq!(over.to_string(), "a number: nothing within TEST_TIMEOUT");
+/// ```
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum NoAnswer {
     /// The guard was over first; the text says what was waited for.
     #[error("{0}")]

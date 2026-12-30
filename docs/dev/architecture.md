@@ -519,9 +519,12 @@ lines to 1 s.
   `-h=false` are read as false where semaphore refuses them, and a cache directory that is not UTF-8 (`--cache-dir`, or
   `SEMAPHORE_CACHE_DIR` without that flag) is refused where semaphore takes any bytes. As in semaphore, a flag given
   twice takes the last value.
-- After the close frame 1001 of a WebSocket (a stop, or an access that ended) the relay holds the socket until the
-  client's close, at most 500 ms; semaphore closes the socket right after the frame, which can reset a client that still
-  writes, ahead of its read of the frame. The stream's place under the caps is free during the hold.
+- A WebSocket that the relay closes is closed as by semaphore (the frame, then a hold of at most 500 ms with the place
+  and the registration given up), with three differences. After `1009` semaphore reads and drops up to 64 KiB until the
+  client ends the connection; the relay cannot read past the refused message, so it holds the whole 500 ms. A write
+  that waits when the client's access ends is dropped at once with no close frame; semaphore gives it 20 ms and, if it
+  ends, sends `1001`. A client over its queue of changes is found when the write it is held in ends; semaphore finds it
+  as the change is queued.
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
@@ -634,8 +637,13 @@ lines to 1 s.
 ## Following semaphore `main`
 
 The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
-next release (semaphore 871, 873, 875 and 877). `KNOWN_DIFFERENCES` has no entry for them.
+next release (semaphore 871, 873, 875, 877, 882 and 885). `KNOWN_DIFFERENCES` has no entry for them.
 
+- A flag set that keeps its flags and one that follows the segments file share a snapshot set whose definition did not
+  change: it is pulled once, and a version key that both declare the same way is read once a pass (semaphore 882). A set
+  that follows the writer's metadata is refreshed by each after its own metadata read; a refresh that worked is taken over
+  when there is no version or when the reader's metadata read failed, so that one failed read marks neither stale
+  (semaphore 885).
 - `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that no later read has answered, with content or with an error (as by semaphore).
   Absent when zero.
 - The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the

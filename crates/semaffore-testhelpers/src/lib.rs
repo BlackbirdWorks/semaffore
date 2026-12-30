@@ -96,6 +96,8 @@ pub struct MemoryStore {
     versions: Mutex<HashMap<String, String>>,
     metas: Mutex<HashMap<String, MetaRead>>,
     meta_calls: AtomicU64,
+    /// The watcher calls with metadata keys to answer before one whose metadata reads fail.
+    meta_fails_after: Mutex<Option<u64>>,
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
     wrong_type: AtomicBool,
@@ -184,6 +186,25 @@ impl MemoryStore {
     #[must_use]
     pub fn meta_calls(&self) -> u64 {
         self.meta_calls.load(Ordering::SeqCst)
+    }
+
+    /// The metadata reads of one watcher call fail: the one after `answered` more calls that read metadata.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// semaffore_testhelpers::MemoryStore::new().fail_meta_watch_after(0);
+    /// ```
+    pub fn fail_meta_watch_after(&self, answered: u64) {
+        *lock(&self.meta_fails_after) = Some(answered);
+    }
+
+    /// Is this watcher call the one whose metadata reads fail?
+    fn meta_read_fails(&self) -> bool {
+        let mut after = lock(&self.meta_fails_after);
+        let fails = *after == Some(0);
+        *after = after.and_then(|left| left.checked_sub(1));
+        fails
     }
 
     /// Removes a version key.
@@ -427,6 +448,7 @@ impl Store for MemoryStore {
             if !meta.is_empty() {
                 self.meta_calls.fetch_add(1, Ordering::SeqCst);
             }
+            let meta_fails = !meta.is_empty() && self.meta_read_fails();
             let gate = lock(&self.held_watch).clone();
             if let Some(gate) = gate {
                 // nothing is ever added: the wait ends when the gate is closed
@@ -445,6 +467,7 @@ impl Store for MemoryStore {
                 meta: meta
                     .iter()
                     .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
+                    .map(|read| if meta_fails { MetaRead::Failed } else { read })
                     .collect(),
             })
         })

@@ -244,6 +244,7 @@ struct Tick<'a> {
     due: Due,
     versions: bool,
     tracer: Option<&'a SharedTracer>,
+    share: &'a mut PassShare,
 }
 
 impl ConnState {
@@ -577,6 +578,21 @@ struct Wants {
     versions: Keys,
     meta: Keys,
 }
+
+/// What one pass of a connection has read already, for the bindings that serve the same (semaphore `passShare`).
+#[derive(Default)]
+pub(crate) struct PassShare {
+    /// The read of a version key, by the address of what the lookup segments that follow it share.
+    versions: HashMap<usize, Result<Option<String>, StoreError>>,
+    /// How the refresh of a snapshot set ended, by the address of the set.
+    sets: HashMap<usize, Option<ReadClass>>,
+}
+
+/// The answers of version keys that are read already, by segment name.
+type Known = HashMap<String, Result<Option<String>, StoreError>>;
+
+/// The outcome of a refresh of a set that another binding of the pass did: how it failed, if it did.
+struct Taken(Option<ReadClass>);
 
 /// Which groups of segments are due at one tick: as semaphore `segBinding` keeps one due time for its snapshot segments
 /// and one for its lookup segments.
@@ -942,6 +958,7 @@ impl Segments {
                 due: Due::ALL,
                 versions: false,
                 tracer: None,
+                share: &mut PassShare::default(),
             };
             match self.read(tick, &mut lines).await {
                 Some(failed) => unread = unread.saturating_add(failed),
@@ -986,13 +1003,147 @@ impl Segments {
         tracer: Option<&SharedTracer>,
         lines: &mut PassLines,
     ) -> usize {
+        let mut share = PassShare::default();
+        self.watch_pass_shared((connection, due), tracer, lines, &mut share)
+            .await
+    }
+
+    /// [`Segments::watch_pass_lines`] as one binding of a pass that reads for several.
+    pub(crate) async fn watch_pass_shared(
+        &self,
+        (connection, due): (&str, Due),
+        tracer: Option<&SharedTracer>,
+        lines: &mut PassLines,
+        share: &mut PassShare,
+    ) -> usize {
         let tick = Tick {
             connection,
             due,
             versions: true,
             tracer,
+            share,
         };
         self.read(tick, &mut lines.0).await.unwrap_or(0)
+    }
+
+    /// Makes the groups of this binding due that share with a due one of `leads` what that one reads now, so that it
+    /// is read once for both and their intervals run together from then on (semaphore `joinShared`).
+    pub(crate) fn join_shared<'a>(
+        &self,
+        connection: &str,
+        mut due: Due,
+        leads: impl Iterator<Item = (&'a Self, Due)>,
+    ) -> Due {
+        for (lead, lead_due) in leads {
+            let lookups = !due.lookups && lead_due.lookups && self.shares_version(connection, lead);
+            let snapshots =
+                !due.snapshots && lead_due.snapshots && self.shares_set(connection, lead);
+            if !(lookups || snapshots) {
+                continue;
+            }
+            due.lookups |= lookups;
+            due.snapshots |= snapshots;
+            let mut watches = lock(&self.watch);
+            if let Some(watch) = watches.get_mut(connection) {
+                let now = watch.now;
+                watch.first = watch.first.min(now);
+                if let Some(every) = watch.plan.lookups.filter(|_| lookups) {
+                    watch.lookup_next = now.saturating_add(every);
+                }
+                if let Some(every) = watch.plan.snapshots.filter(|_| snapshots) {
+                    watch.snap_next = now.saturating_add(every);
+                    watch.retry_next = now.saturating_add(UNLOADED_RETRY);
+                }
+            }
+        }
+        due
+    }
+
+    /// Do both follow a version key with one lookup segment?
+    fn shares_version(&self, connection: &str, other: &Self) -> bool {
+        self.used_lookups()
+            .filter(|(_, seg)| seg.spec.connection == connection && seg.declares_version)
+            .any(|(name, seg)| {
+                other
+                    .lookups
+                    .get(name)
+                    .is_some_and(|of| Arc::ptr_eq(&seg.kept, &of.kept))
+            })
+    }
+
+    /// Do both refresh one snapshot set?
+    fn shares_set(&self, connection: &str, other: &Self) -> bool {
+        self.used_snapshots()
+            .filter(|(_, snap)| snap.spec.connection == connection)
+            .any(|(name, snap)| {
+                other
+                    .snapshots
+                    .get(name)
+                    .is_some_and(|of| Arc::ptr_eq(&snap.set, &of.set))
+            })
+    }
+
+    /// The reads of this binding that the pass has made already: the answers for its lookup segments by name, and
+    /// the version keys that are left to read. The snapshot sets the pass has refreshed are taken out of `wants`.
+    fn take_known(&self, wants: &mut Keys, share: &PassShare) -> (Known, Vec<String>) {
+        wants.retain(|(name, _)| {
+            self.snapshots
+                .get(name)
+                .is_none_or(|snap| !share.sets.contains_key(&Arc::as_ptr(&snap.set).addr()))
+        });
+        let mut known = Known::new();
+        let mut keys = Vec::with_capacity(wants.len());
+        for (name, key) in wants.iter() {
+            let read = self
+                .lookups
+                .get(name)
+                .and_then(|seg| share.versions.get(&Arc::as_ptr(&seg.kept).addr()));
+            match read {
+                Some(read) => {
+                    known.insert(name.clone(), read.clone());
+                }
+                None => keys.push(key.clone()),
+            }
+        }
+        (known, keys)
+    }
+
+    /// The outcome of the refresh that another binding of this pass did of the set, if it is taken over (semaphore
+    /// `takeRefresh`). A set that follows the metadata of the writer is refreshed by each binding, after it has read
+    /// the metadata: the other one may have used an older read. It is taken over when it worked and either there is no
+    /// version (the members were pulled whole) or the read of this binding failed (its own refresh could only fail).
+    fn taken_over(
+        &self,
+        name: &str,
+        snap: &super::SnapshotSegment,
+        share: &PassShare,
+    ) -> Option<Taken> {
+        let class = *share.sets.get(&Arc::as_ptr(&snap.set).addr())?;
+        let follows =
+            matches!(snap.spec.version, SnapshotVersion::Always) && snap.spec.meta_key.is_some();
+        // in its own statement: the guard is gone before `meta` is taken (the lock order at `Segments`)
+        let versioned = lock(&snap.seen_version).is_some();
+        let own =
+            follows && (class.is_some() || (versioned && !lock(&self.meta).failed.contains(name)));
+        (!own).then_some(Taken(class))
+    }
+
+    /// Records a refresh that another binding did as one of this binding, with no line.
+    fn note_taken(
+        &self,
+        connection: &str,
+        name: &str,
+        snap: &super::SnapshotSegment,
+        class: Option<ReadClass>,
+    ) {
+        self.refreshed(connection, name, snap, class.is_none());
+        let mut watches = lock(&self.watch);
+        let classes = &mut watches.entry(connection.to_owned()).or_default().classes;
+        match class {
+            Some(class) => classes.insert(name.to_owned(), class),
+            None => classes.remove(name),
+        };
+        drop(watches);
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -1055,6 +1206,7 @@ impl Segments {
         &'a self,
         versions: &'a Keys,
         watched: Result<Option<WatchRead>, StoreError>,
+        (mut known, share): (Known, &mut PassShare),
     ) -> VersionOutcome<'a> {
         let mut version_text: Option<String> = None;
         let mut version_failed = 0_usize;
@@ -1065,18 +1217,19 @@ impl Segments {
             Err(err) => (Some(err), Vec::new().into_iter()),
         };
         for (name, _) in versions {
-            let result = match (&failure, reads.next()) {
-                (Some(err), _) => Err(err.clone()),
-                (None, Some(result)) => result,
-                (None, None) => Err(StoreError::Unavailable),
-            };
-            if self.lookups.contains_key(name) {
+            let result = known
+                .remove(name)
+                .unwrap_or_else(|| match (&failure, reads.next()) {
+                    (Some(err), _) => Err(err.clone()),
+                    (None, Some(result)) => result,
+                    (None, None) => Err(StoreError::Unavailable),
+                });
+            if let Some(seg) = self.lookups.get(name) {
+                share
+                    .versions
+                    .insert(Arc::as_ptr(&seg.kept).addr(), result.clone());
                 match result {
-                    Ok(token) => {
-                        if let Some(seg) = self.lookups.get(name) {
-                            Self::follow(seg, token);
-                        }
-                    }
+                    Ok(token) => Self::follow(seg, token),
                     Err(err) => {
                         version_failed = version_failed.saturating_add(1);
                         version_text.get_or_insert_with(|| err.to_string());
@@ -1100,8 +1253,9 @@ impl Segments {
             due,
             versions,
             tracer,
+            share,
         } = tick;
-        let wants = self.watch_wants(connection, due, versions);
+        let mut wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
         let _gate = Self::turn(&state, versions).await?;
         let now = self.clock.elapsed();
@@ -1119,7 +1273,7 @@ impl Segments {
         let meta_on = state.due(now);
         let meta_wanted: Keys = wants.meta.iter().filter(|_| meta_on).cloned().collect();
         let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
-        let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
+        let (known, version_keys) = self.take_known(&mut wants.versions, share);
         let run_lookups = versions
             && due.lookups
             && (wants
@@ -1164,14 +1318,14 @@ impl Segments {
             mut results,
             failed: version_failed,
             text: version_text,
-        } = self.apply_version_reads(&wants.versions, watched);
+        } = self.apply_version_reads(&wants.versions, watched, (known, share));
         let lookup_failed = lookups_unread.saturating_add(version_failed);
         if let Some(span) = version_span {
             span.finish(lookup_failed > 0);
         }
         let mut outcomes: Vec<(String, Option<ReadClass>)> = Vec::new();
         let snapshot_failed = if versions && due.snapshots {
-            self.refresh_snapshots(connection, &mut results, &mut outcomes)
+            self.refresh_snapshots(connection, &mut results, &mut outcomes, share)
                 .await
         } else {
             0
@@ -1197,6 +1351,7 @@ impl Segments {
         connection: &str,
         results: &mut HashMap<&str, Result<Option<String>, StoreError>>,
         outcomes: &mut Vec<(String, Option<ReadClass>)>,
+        share: &mut PassShare,
     ) -> usize {
         let mut failed = 0_usize;
         let mut names: Vec<&String> = self
@@ -1216,30 +1371,17 @@ impl Segments {
                 self.refreshed(connection, name, snap, false);
                 continue;
             }
+            if let Some(Taken(class)) = self.taken_over(name, snap, share) {
+                self.note_taken(connection, name, snap, class);
+                continue;
+            }
             // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
             if (read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)))
                 || !self.metadata_asked(name, snap)
             {
                 continue;
             }
-            let class = match self.decide(name, snap, read) {
-                Refresh::Current => None,
-                Refresh::Failed => Some(ReadClass::Version),
-                Refresh::Pull(token) => {
-                    self.load_snapshot(snap, token)
-                        .await
-                        .err()
-                        .map(|error| match error {
-                            StoreError::WrongType => ReadClass::Set,
-                            StoreError::Unavailable
-                            | StoreError::Unreached(_)
-                            | StoreError::Timeout
-                            | StoreError::ReadOnly
-                            | StoreError::Protocol
-                            | StoreError::CursorLoop => ReadClass::Read,
-                        })
-                }
-            };
+            let class = self.refresh_class(name, snap, read).await;
             // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
             if snap.unsupported.load(Ordering::Acquire) {
                 self.refreshed(connection, name, snap, false);
@@ -1252,9 +1394,37 @@ impl Segments {
                 .store(class == Some(ReadClass::Set), Ordering::Release);
             snap.failing.store(class.is_some(), Ordering::Release);
             self.refreshed(connection, name, snap, class.is_none());
+            share.sets.insert(Arc::as_ptr(&snap.set).addr(), class);
             outcomes.push((name.clone(), class));
         }
         failed
+    }
+
+    /// Refresh one snapshot set; how it failed, if it did.
+    async fn refresh_class(
+        &self,
+        name: &str,
+        snap: &super::SnapshotSegment,
+        read: Option<Result<Option<String>, StoreError>>,
+    ) -> Option<ReadClass> {
+        match self.decide(name, snap, read) {
+            Refresh::Current => None,
+            Refresh::Failed => Some(ReadClass::Version),
+            Refresh::Pull(token) => {
+                self.load_snapshot(snap, token)
+                    .await
+                    .err()
+                    .map(|error| match error {
+                        StoreError::WrongType => ReadClass::Set,
+                        StoreError::Unavailable
+                        | StoreError::Unreached(_)
+                        | StoreError::Timeout
+                        | StoreError::ReadOnly
+                        | StoreError::Protocol
+                        | StoreError::CursorLoop => ReadClass::Read,
+                    })
+            }
+        }
     }
 
     /// What `Holder.Refresh` does for one snapshot segment: read its version, pull when it changed or when nothing tells
