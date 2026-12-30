@@ -152,7 +152,7 @@ fn rule_name_and_metadata() {
     let ruled = loaded(RULED).unwrap();
     let got = evaluate(&ruled, "ruled", &with(&json!({"role": "admin"})), inputs());
     assert_eq!(got.evaluated_rule_name(), Some("admins"));
-    assert!(!got.metadata.contains_key("evaluatedRuleName"));
+    assert_eq!(got.metadata.get("evaluatedRuleName"), None);
     assert!(got.track_events);
 }
 

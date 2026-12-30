@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
-use semaffore_eval::{Context, ErrorCode, NoKey, Outcome, Reason};
+use semaffore_eval::{AnswerMetadata, Context, ErrorCode, NoKey, Outcome, Reason};
 use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -107,7 +107,7 @@ impl Serialize for Added<'_> {
 /// replace a flag entry of the same name. Both are written in the order of the names, as one map would hold them.
 struct Metadata<'a> {
     /// The metadata of the flag.
-    held: &'a Map<String, Value>,
+    held: &'a AnswerMetadata,
     /// The entries of the relay, by the place of their name in [`ADDED`].
     added: [Option<Added<'a>>; 5],
     /// The flag uses a dynamic segment: the cacheable keys it wrote itself are dropped (semaphore
@@ -120,7 +120,6 @@ impl Metadata<'_> {
         self.held
             .iter()
             .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-            .map(|(name, value)| (name.as_str(), value))
             .filter(|(name, _)| {
                 !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
             })

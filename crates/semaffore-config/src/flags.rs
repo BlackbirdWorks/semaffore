@@ -392,7 +392,7 @@ impl Variations {
 impl From<BTreeMap<String, Value>> for Variations {
     fn from(map: BTreeMap<String, Value>) -> Self {
         // the order and the unique names of the map are what `get` searches by
-        Self(map.into_iter().collect())
+        Self(fitted_entries(map))
     }
 }
 
@@ -468,7 +468,32 @@ impl Metadata {
 
 impl From<BTreeMap<String, Value>> for Metadata {
     fn from(map: BTreeMap<String, Value>) -> Self {
-        Self(map.into_iter().collect())
+        Self(fitted_entries(map))
+    }
+}
+
+fn fitted_entries(map: BTreeMap<String, Value>) -> Box<[(String, Value)]> {
+    map.into_iter()
+        .map(|(name, mut value)| {
+            fit(&mut value);
+            (name, value)
+        })
+        .collect()
+}
+
+/// Give back the room for more entries that the reader left in `value`: it is held as long as the flag is served.
+fn fit(value: &mut Value) {
+    match value {
+        Value::Mapping(entries) => {
+            entries.values_mut().for_each(fit);
+            entries.shrink_to_fit();
+        }
+        Value::Sequence(items) => {
+            items.iter_mut().for_each(fit);
+            items.shrink_to_fit();
+        }
+        Value::Tagged(tagged) => fit(&mut tagged.value),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
