@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,153 +57,80 @@ enum Setup {
     MissingThenFails,
 }
 
-struct Row {
-    name: &'static str,
-    missing: &'static str,
-    setup: Setup,
-    id: &'static str,
-    want: (SegmentState, bool, bool),
-}
-
-fn rows() -> Vec<Row> {
-    let row = |name, missing, setup, id, want| Row {
-        name,
-        missing,
-        setup,
-        id,
-        want,
-    };
-    vec![
-        row(
-            "never loaded",
-            "notMember",
-            Setup::NeverLoaded,
-            "alice",
-            (SegmentState::Unknown, true, false),
-        ),
-        row(
-            "first load failed",
-            "notMember",
-            Setup::FirstLoadFailed,
-            "alice",
-            (SegmentState::Unknown, true, false),
-        ),
-        row(
-            "member",
-            "notMember",
-            Setup::Loaded,
-            "alice",
-            (SegmentState::Member, false, false),
-        ),
-        row(
-            "not a member",
-            "notMember",
-            Setup::Loaded,
-            "bob",
-            (SegmentState::NotMember, false, false),
-        ),
-        row(
-            "stale after an error",
-            "notMember",
-            Setup::StaleAfterAnError,
-            "alice",
-            (SegmentState::Member, false, true),
-        ),
-        row(
-            "overdue",
-            "notMember",
-            Setup::Overdue,
-            "alice",
-            (SegmentState::Member, false, true),
-        ),
-        // the store said "missing" and the policy is unknown: an answer, not a failure (onError is not applied)
-        row(
-            "missing under unknown is an answer",
-            "unknown",
-            Setup::Missing,
-            "alice",
-            (SegmentState::Unknown, false, false),
-        ),
-        row(
-            "missing is an answer",
-            "notMember",
-            Setup::Missing,
-            "alice",
-            (SegmentState::NotMember, false, false),
-        ),
-        // no set to serve as stale data: a store error
-        row(
-            "missing under unknown, then the store fails",
-            "unknown",
-            Setup::MissingThenFails,
-            "alice",
-            (SegmentState::Unknown, true, false),
-        ),
-        row(
-            "missing under notMember, then the store fails",
-            "notMember",
-            Setup::MissingThenFails,
-            "alice",
-            (SegmentState::NotMember, false, true),
-        ),
-    ]
-}
-
-#[tokio::test]
-async fn a_snapshot_answers_by_what_the_store_last_said() {
-    for row in rows() {
-        let store = Arc::new(MemoryStore::new());
-        let segments = rig(row.missing, &store);
-        match row.setup {
-            Setup::NeverLoaded => {}
-            Setup::FirstLoadFailed => {
-                store.set_down(true);
-                assert_eq!(segments.refresh().await, 1, "{}", row.name);
-            }
-            Setup::Loaded | Setup::StaleAfterAnError | Setup::Overdue => {
-                store.put_set(
-                    &default_key("", "sa", semaffore_config::Layout::Set),
-                    &["alice"],
-                );
-                store.put_version("ver", "1");
-                assert_eq!(segments.refresh().await, 0, "{}", row.name);
-            }
-            Setup::Missing | Setup::MissingThenFails => {
-                store.put_version("ver", "1");
-                assert_eq!(segments.refresh().await, 0, "{}", row.name);
-            }
+/// The first refresh: what the store holds then, and whether it answers.
+async fn first_refresh(setup: Setup, store: &MemoryStore, segments: &Segments) {
+    match setup {
+        Setup::NeverLoaded => {}
+        Setup::FirstLoadFailed => {
+            store.set_down(true);
+            assert_eq!(segments.refresh().await, 1);
         }
-        match row.setup {
-            Setup::StaleAfterAnError | Setup::MissingThenFails => {
-                store.set_down(true);
-                let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
-                    std::time::Duration::ZERO
-                });
-                assert_eq!(
-                    watch_pass(&segments, "a", Due::ALL, None).await,
-                    1,
-                    "{}",
-                    row.name
-                );
-            }
-            Setup::Overdue => {
-                let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
-                    std::time::Duration::ZERO
-                });
-                segments.watch_overdue("a", std::time::Duration::ZERO);
-                segments.watch_overdue("a", std::time::Duration::from_secs(4));
-            }
-            Setup::NeverLoaded | Setup::FirstLoadFailed | Setup::Loaded | Setup::Missing => {}
+        Setup::Loaded | Setup::StaleAfterAnError | Setup::Overdue => {
+            store.put_set(
+                &default_key("", "sa", semaffore_config::Layout::Set),
+                &["alice"],
+            );
+            store.put_version("ver", "1");
+            assert_eq!(segments.refresh().await, 0);
         }
-        let got = segments
-            .prefetch_traced(&[("sa", row.id)], &Trace::off())
-            .await;
-        let subject = serde_json::Value::String(row.id.to_owned());
-        let have = (
-            got.state("sa", Some(&subject)),
-            got.answer("sa", Some(&subject)).status == SegmentStatus::StoreError,
-            got.answer("sa", Some(&subject)).status == SegmentStatus::Stale,
-        );
-        assert_eq!(have, row.want, "{}", row.name);
+        Setup::Missing | Setup::MissingThenFails => {
+            store.put_version("ver", "1");
+            assert_eq!(segments.refresh().await, 0);
+        }
     }
+}
+
+/// What happens to the set after the first refresh.
+async fn then(setup: Setup, store: &MemoryStore, segments: &Segments) {
+    match setup {
+        Setup::StaleAfterAnError | Setup::MissingThenFails => {
+            store.set_down(true);
+            let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
+                std::time::Duration::ZERO
+            });
+            assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 1,);
+        }
+        Setup::Overdue => {
+            let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
+                std::time::Duration::ZERO
+            });
+            segments.watch_overdue("a", std::time::Duration::ZERO);
+            segments.watch_overdue("a", std::time::Duration::from_secs(4));
+        }
+        Setup::NeverLoaded | Setup::FirstLoadFailed | Setup::Loaded | Setup::Missing => {}
+    }
+}
+
+#[rstest]
+#[case::never_loaded("notMember", Setup::NeverLoaded, "alice", (SegmentState::Unknown, true, false))]
+#[case::first_load_failed("notMember", Setup::FirstLoadFailed, "alice", (SegmentState::Unknown, true, false))]
+#[case::member("notMember", Setup::Loaded, "alice", (SegmentState::Member, false, false))]
+#[case::not_a_member("notMember", Setup::Loaded, "bob", (SegmentState::NotMember, false, false))]
+#[case::stale_after_an_error("notMember", Setup::StaleAfterAnError, "alice", (SegmentState::Member, false, true))]
+#[case::overdue("notMember", Setup::Overdue, "alice", (SegmentState::Member, false, true))]
+// the store said "missing" and the policy is unknown: an answer, not a failure (onError is not applied)
+#[case::missing_under_unknown_is_an_answer("unknown", Setup::Missing, "alice", (SegmentState::Unknown, false, false))]
+#[case::missing_is_an_answer("notMember", Setup::Missing, "alice", (SegmentState::NotMember, false, false))]
+// no set to serve as stale data: a store error
+#[case::missing_under_unknown_then_the_store_fails("unknown", Setup::MissingThenFails, "alice", (SegmentState::Unknown, true, false))]
+#[case::missing_under_not_member_then_the_store_fails("notMember", Setup::MissingThenFails, "alice", (SegmentState::NotMember, false, true))]
+#[tokio::test]
+async fn a_snapshot_answers_by_what_the_store_last_said(
+    #[case] missing: &str,
+    #[case] setup: Setup,
+    #[case] id: &str,
+    #[case] want: (SegmentState, bool, bool),
+) {
+    let store = Arc::new(MemoryStore::new());
+    let segments = rig(missing, &store);
+    first_refresh(setup, &store, &segments).await;
+    then(setup, &store, &segments).await;
+    let got = segments.prefetch_traced(&[("sa", id)], &Trace::off()).await;
+    let subject = serde_json::Value::String(id.to_owned());
+    let have = (
+        got.state("sa", Some(&subject)),
+        got.answer("sa", Some(&subject)).status == SegmentStatus::StoreError,
+        got.answer("sa", Some(&subject)).status == SegmentStatus::Stale,
+    );
+    assert_eq!(have, want);
 }
