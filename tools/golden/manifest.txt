@@ -35,22 +35,22 @@ recorded crates/semaffore-core/tests/golden_segments/eval.jsonl segments/main.go
 recorded crates/semaffore-eval/tests/golden/contexts.jsonl main.go
 recorded crates/semaffore-eval/tests/golden/eval.jsonl main.go
 recorded crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 bootstrap/main.go
-recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64 set_file/set_file.py
-recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl flag_matrix/flag_matrix.py
-recorded crates/semaffore/tests/fixtures/if_none_match.jsonl http/http_parity.py
-recorded crates/semaffore/tests/fixtures/unauthorized.jsonl http/http_parity.py
-recorded crates/semaffore/tests/fixtures/auth_states.jsonl http/http_parity.py
+recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64 live/set_file/main.go
+recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl live/flag_matrix/main.go
+recorded crates/semaffore/tests/fixtures/if_none_match.jsonl live/http/main.go
+recorded crates/semaffore/tests/fixtures/unauthorized.jsonl live/http/main.go
+recorded crates/semaffore/tests/fixtures/auth_states.jsonl live/http/main.go
 recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
 recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
 recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
-recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl flag_rows/flag_rows.py
-recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl flag_rows/flag_rows.py
-recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl flag_rows/flag_rows.py
+recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl live/flag_rows/main.go
+recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl live/flag_rows/main.go
+recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl live/flag_rows/main.go
 recorded crates/semaffore-config/tests/golden/after_document_rows.jsonl after_document/main.go
-recorded crates/semaffore/tests/fixtures/info_config/*.json info_config/info_config.py
-recorded crates/semaffore/tests/fixtures/info_otel_*.json info_config/info_config.py
-recorded crates/semaffore/tests/fixtures/cache-go/** cache/cache.py
-recorded crates/semaffore/tests/fixtures/cache-go-sets/*/** cache/cache.py
+recorded crates/semaffore/tests/fixtures/info_config/*.json live/info_config/main.go
+recorded crates/semaffore/tests/fixtures/info_otel_*.json live/info_config/main.go
+recorded crates/semaffore/tests/fixtures/cache-go/** live/cache/main.go
+recorded crates/semaffore/tests/fixtures/cache-go-sets/*/** live/cache/main.go
 hand crates/semaffore-config/tests/fixtures/flag_file_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
 hand crates/semaffore-config/tests/fixtures/variation_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
 hand crates/semaffore-eval/tests/golden/flag_matrix_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
