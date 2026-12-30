@@ -1,6 +1,9 @@
 //! Keys and public access of a restored flag set.
 
-use super::*;
+use super::{
+    Break, Bucket, FLAG, KEY_AAA, KEY_BBB, Ordering, PANICS, SourceError, as_it_is, capture_logs,
+    down, key_of, lock, look, not_listed, put, refused, run, saved_keys, seen, source, strings,
+};
 use rstest::rstest;
 
 const KEYED: &str = "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n";

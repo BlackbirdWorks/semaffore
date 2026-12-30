@@ -40,37 +40,48 @@ pub fn test_timeout() -> Duration {
 /// let guard = semaffore_testhelpers::test_timeout_from(|_| Some("90s".to_owned()));
 /// assert_eq!(guard, Duration::from_secs(90));
 /// ```
-#[expect(clippy::panic, reason = "a helper of tests fails its test by a panic")]
 #[must_use]
 pub fn test_timeout_from(var: impl FnOnce(&str) -> Option<String>) -> Duration {
     var("TEST_TIMEOUT").map_or(DEFAULT, |value| {
-        Written::from_str(&value).map_or_else(
-            |error| {
-                panic!("TEST_TIMEOUT is {value:?}, not a positive duration such as \"90s\" or \"10m\": {error}")
-            },
-            Written::get,
-        )
+        let written = Written::from_str(&value);
+        let problem = written.as_ref().err().map(ToString::to_string);
+        assert!(
+            written.is_ok(),
+            "TEST_TIMEOUT is {value:?}, not a positive duration such as \"90s\" or \"10m\": {}",
+            problem.unwrap_or_default()
+        );
+        written.map_or(DEFAULT, Written::get)
     })
 }
 
 /// What `future` gives, awaited under [`test_timeout`]. The guard is a thread and no timer of tokio, so a paused clock
 /// does not run into it.
 ///
-/// # Panics
+/// # Errors
 ///
-/// When the guard is over first, naming `what` was awaited.
+/// [`NoAnswer::TimedOut`], naming `what` was awaited, when the guard is over first.
 ///
 /// ```
 /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-/// let got = runtime.block_on(semaffore_testhelpers::within_test_timeout("a number", async { 7 }));
+/// let got = runtime.block_on(semaffore_testhelpers::within_test_timeout("a number", async { 7 }))?;
 /// assert_eq!(got, 7);
-/// # Ok::<(), std::io::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[expect(clippy::panic, reason = "a helper of tests fails its test by a panic")]
-pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> F::Output {
+pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> Result<F::Output, NoAnswer> {
     guarded(future)
         .await
-        .unwrap_or_else(|| panic!("{what}: nothing within TEST_TIMEOUT"))
+        .ok_or_else(|| NoAnswer::TimedOut(format!("{what}: nothing within TEST_TIMEOUT")))
+}
+
+/// Why work run under a guard gave no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum NoAnswer {
+    /// The guard was over first; the text says what was waited for.
+    #[error("{0}")]
+    TimedOut(String),
+    /// No thread could be started for the work.
+    #[error("no thread for the work")]
+    NoThread(#[source] std::io::Error),
 }
 
 /// What `future` gives, or `None` when [`test_timeout`] is over first.

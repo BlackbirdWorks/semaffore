@@ -20,7 +20,7 @@ use libfuzzer_sys::fuzz_target;
 use percent_encoding::percent_decode_str;
 use semaffore_config::{ApiKey, Flags};
 use semaffore_core::{
-    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Snapshot, Status, UsageLedger,
+    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Snapshot, Status, UsageLedger, UsageRecord,
 };
 use semaffore_eval::{Clock, PreparedFlag, Queries};
 use semaffore_http::clean_path;
@@ -225,20 +225,28 @@ fn allowed(headers: &HeaderMap, public: Option<&'static str>) -> Option<&'static
     for value in headers.get_all(header::AUTHORIZATION) {
         lines += 1;
         let value = value.as_bytes();
-        if value.len() > 7 && value[..7].to_ascii_lowercase() == b"bearer " && is_key(&value[7..]) {
+        if value.len() > 7 && value[..7].eq_ignore_ascii_case(b"bearer ") && is_key(&value[7..]) {
             return of(&value[7..]);
         }
     }
     if lines == 0 { public } else { None }
 }
 
-/// The flag key of the single route, still escaped; `Some(None)` for the bulk route, `None` for no evaluation route.
-fn route(path: &str) -> Option<Option<&str>> {
+/// An evaluation route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Bulk,
+    /// The flag key, still escaped.
+    Single(&'a str),
+}
+
+/// The evaluation route of a path, `None` for no evaluation route.
+fn route(path: &str) -> Option<Route<'_>> {
     if path == EVALUATE_BULK {
-        return Some(None);
+        return Some(Route::Bulk);
     }
     let key = path.strip_prefix(EVALUATE_BULK)?.strip_prefix('/')?;
-    (!key.is_empty() && !key.contains('/')).then_some(Some(key))
+    (!key.is_empty() && !key.contains('/')).then_some(Route::Single(key))
 }
 
 fn text<'a>(answer: &'a Value, name: &str) -> &'a str {
@@ -261,13 +269,14 @@ fn check_bulk_items(answer: &Value) {
     }
 }
 
-fn check(relay: &Relay, input: &Input) {
+/// The status, headers and body the router answers with.
+fn answered(relay: &Relay, input: &Input) -> (StatusCode, HeaderMap, Bytes) {
     let mut request = Request::post(input.uri.clone())
         .body(Body::from(input.body.clone()))
         .expect("a request of parsed parts");
     *request.headers_mut() = input.headers.clone();
     let app = relay.app.clone();
-    let (status, headers, body) = runtime().block_on(async move {
+    runtime().block_on(async move {
         let response = match app.oneshot(request).await {
             Ok(response) => response,
             Err(never) => match never {},
@@ -275,18 +284,16 @@ fn check(relay: &Relay, input: &Input) {
         let (parts, body) = response.into_parts();
         let body = body.collect().await.expect("a body in memory").to_bytes();
         (parts.status, parts.headers, body)
-    });
-    let used = relay.ledger.drain();
-    let path = input.uri.path();
-    // the server routes the cleaned path
-    let cleaned = clean_path(path);
+    })
+}
 
+fn check_no_key(path: &str, headers: &HeaderMap, body: &[u8]) {
     // the answer repeats the flag key, which may hold the same word
     let asked = percent_decode_str(path).decode_utf8_lossy();
     for (_, key) in KEYED {
         if !asked.contains(key) {
             assert!(
-                !leak::answer_holds(&body, key),
+                !leak::answer_holds(body, key),
                 "the answer holds an API key"
             );
         }
@@ -298,19 +305,65 @@ fn check(relay: &Relay, input: &Input) {
             "a header of the answer holds an API key"
         );
     }
+}
+
+fn check_not_modified(cleaned: &str, body: &[u8], allowed: Option<&str>) {
+    assert_eq!(
+        route(cleaned),
+        Some(Route::Bulk),
+        "304 on another route than bulk"
+    );
+    assert!(body.is_empty(), "304 with a body");
+    assert!(allowed.is_some());
+}
+
+/// The answer to a request that reached an evaluation route with a right to it.
+fn check_evaluation(status: StatusCode, route: Route<'_>, answer: &Value, used: &[UsageRecord]) {
+    match (status, route) {
+        (StatusCode::OK, Route::Bulk) => check_bulk_items(answer),
+        (StatusCode::OK, Route::Single(_)) => check_one_evaluated(answer, used),
+        (StatusCode::BAD_REQUEST, _) | (StatusCode::NOT_FOUND, Route::Single(_)) => {
+            check_failed(status, answer, used);
+        }
+        _ => panic!("the status {status} is not one of an evaluation"),
+    }
+}
+
+fn check_one_evaluated(answer: &Value, used: &[UsageRecord]) {
+    assert!(
+        REASONS.contains(&text(answer, "reason")),
+        "a reason that is not in the list: {answer}"
+    );
+    assert!(
+        matches!(used, [one] if one.count == 1 && one.flag == text(answer, "key")),
+        "one answer is one use: {used:?}"
+    );
+}
+
+fn check_failed(status: StatusCode, answer: &Value, used: &[UsageRecord]) {
+    let code = text(answer, "errorCode");
+    assert!(ERROR_CODES.contains(&code), "no error code: {answer}");
+    assert_eq!(status == StatusCode::NOT_FOUND, code == "FLAG_NOT_FOUND");
+    assert!(
+        used.is_empty() || !["INVALID_CONTEXT", "FLAG_NOT_FOUND"].contains(&code),
+        "a request that evaluates no flag counts usage"
+    );
+}
+
+fn check(relay: &Relay, input: &Input) {
+    let (status, headers, body) = answered(relay, input);
+    let used = relay.ledger.drain();
+    let path = input.uri.path();
+    // the server routes the cleaned path
+    let cleaned = clean_path(path);
+    check_no_key(path, &headers, &body);
 
     if status == StatusCode::NOT_MODIFIED {
-        assert_eq!(
-            route(&cleaned),
-            Some(None),
-            "304 on another route than bulk"
-        );
-        assert!(body.is_empty(), "304 with a body");
-        assert!(allowed(&input.headers, relay.public).is_some());
+        check_not_modified(&cleaned, &body, allowed(&input.headers, relay.public));
         return;
     }
     let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
-    let Some(flag) = route(&cleaned) else {
+    let Some(route) = route(&cleaned) else {
         assert_eq!(status, StatusCode::NOT_FOUND, "a path that is no route");
         assert!(used.is_empty(), "a path that is no route counts usage");
         return;
@@ -324,29 +377,7 @@ fn check(relay: &Relay, input: &Input) {
         used.iter().all(|record| record.flag_set == set),
         "the usage of another flag set"
     );
-    match (status, flag) {
-        (StatusCode::OK, None) => check_bulk_items(&answer),
-        (StatusCode::OK, Some(_)) => {
-            assert!(
-                REASONS.contains(&text(&answer, "reason")),
-                "a reason that is not in the list: {answer}"
-            );
-            assert!(
-                matches!(used.as_slice(), [one] if one.count == 1 && one.flag == text(&answer, "key")),
-                "one answer is one use: {used:?}"
-            );
-        }
-        (StatusCode::BAD_REQUEST, _) | (StatusCode::NOT_FOUND, Some(_)) => {
-            let code = text(&answer, "errorCode");
-            assert!(ERROR_CODES.contains(&code), "no error code: {answer}");
-            assert_eq!(status == StatusCode::NOT_FOUND, code == "FLAG_NOT_FOUND");
-            assert!(
-                used.is_empty() || !["INVALID_CONTEXT", "FLAG_NOT_FOUND"].contains(&code),
-                "a request that evaluates no flag counts usage"
-            );
-        }
-        _ => panic!("the status {status} is not one of an evaluation"),
-    }
+    check_evaluation(status, route, &answer, &used);
 }
 
 fuzz_target!(|data: &[u8]| {

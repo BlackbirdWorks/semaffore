@@ -1,6 +1,11 @@
 //! A keyed flag set never serves through a public definition.
 
-use super::*;
+use super::{
+    Arc, Break, Bucket, Cache, Child, Context, FixedClock, Registry, Restarted, SET_KEY,
+    SourceError, Status, Unchanged, capture_logs, down, evaluate_one_in, loader, lock, look, put,
+    set_key, then,
+};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 
 const SECRET: &str = "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";

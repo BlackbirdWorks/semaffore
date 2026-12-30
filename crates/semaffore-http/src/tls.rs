@@ -266,10 +266,6 @@ impl CertRegistry {
 ///   its TLS 1.3 choice for a client that sends one classical key share, for its first group (rustls does not show
 ///   the key shares).
 #[derive(Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "for the listener of this crate alone: `unreachable_pub` refuses `pub`"
-)]
 pub(crate) struct Negotiation {
     aes_first: [Arc<ServerConfig>; 3],
     chacha_first: [Arc<ServerConfig>; 3],

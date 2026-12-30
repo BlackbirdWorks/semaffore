@@ -13,6 +13,8 @@ use std::sync::Arc;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use semaffore_rules::num::int_to_float;
+
 use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
@@ -564,8 +566,8 @@ fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Opti
         } else {
             i64::MAX
         });
-        f64_of(nanos.saturating_div(1_000_000_000))
-            + f64_of(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
+        int_to_float(nanos.saturating_div(1_000_000_000))
+            + int_to_float(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
     };
     let current = if now >= end_date {
         end_pct
@@ -581,15 +583,6 @@ fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Opti
     } else {
         initial_variation
     })
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "Go converts int64 to float64 the same way"
-)]
-const fn f64_of(value: i64) -> f64 {
-    value as f64
 }
 
 /// What the rules of a flag told while they were evaluated.

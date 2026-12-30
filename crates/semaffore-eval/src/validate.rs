@@ -309,7 +309,7 @@ fn percentage_finite(rule: &Rule) -> Option<FindingKind> {
 }
 
 fn check_finite(flag: &Flag, found: &mut Found<'_>) {
-    for value in flag.metadata.iter().flat_map(BTreeMap::values) {
+    for value in flag.metadata.iter().flat_map(|held| held.values()) {
         if let Some(kind) = servable(value) {
             found.push(("metadata".to_owned(), kind));
         }
@@ -326,7 +326,7 @@ fn check_finite(flag: &Flag, found: &mut Found<'_>) {
     }
     for (i, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
         let path = format!("scheduledRollout[{i}]");
-        for value in step.metadata.iter().flat_map(BTreeMap::values) {
+        for value in step.metadata.iter().flat_map(|held| held.values()) {
             if let Some(kind) = servable(value) {
                 found.push((path.clone(), kind));
             }

@@ -113,6 +113,49 @@ impl Cursor<'_> {
     }
 }
 
+/// The separator and the time after a date, in seconds since midnight.
+fn time_of_day(cur: &mut Cursor<'_>, separator: u8, loose: bool) -> Option<i128> {
+    cur.byte(separator)?;
+    if separator == b' ' {
+        // Go's `time.Parse` takes a run of spaces for one space of the layout
+        while cur.byte(b' ').is_some() {}
+    }
+    let hour = cur.flexible()?;
+    cur.byte(b':')?;
+    let minute = cur.field(loose)?;
+    cur.byte(b':')?;
+    let second = cur.field(loose)?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    Some(
+        i128::from(hour)
+            .saturating_mul(3_600)
+            .saturating_add(i128::from(minute).saturating_mul(60))
+            .saturating_add(i128::from(second)),
+    )
+}
+
+/// A numeric zone such as `+01:00`, in seconds east of UTC.
+fn zone_offset(cur: &mut Cursor<'_>) -> Option<i128> {
+    let sign: i128 = match cur.peek(0)? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    cur.skip(1);
+    let zone_hour = cur.fixed(2)?;
+    cur.byte(b':')?;
+    let zone_minute = cur.fixed(2)?;
+    if zone_hour > 24 || zone_minute > 60 {
+        return None;
+    }
+    let seconds = i128::from(zone_hour)
+        .saturating_mul(3_600)
+        .saturating_add(i128::from(zone_minute).saturating_mul(60));
+    Some(sign.saturating_mul(seconds))
+}
+
 fn read(text: &str, form: &Layout) -> Option<i128> {
     let mut cur = Cursor(text.as_bytes());
     let year = cur.fixed(4)?;
@@ -129,44 +172,11 @@ fn read(text: &str, form: &Layout) -> Option<i128> {
     let epoch_seconds = civil::date(1970, 1, 1).duration_until(date).as_secs();
     let (mut seconds, mut nanos, mut offset) = (i128::from(epoch_seconds), 0_i128, 0_i128);
     if let Some(separator) = form.separator {
-        cur.byte(separator)?;
-        if separator == b' ' {
-            // Go's `time.Parse` takes a run of spaces for one space of the layout
-            while cur.byte(b' ').is_some() {}
-        }
-        let hour = cur.flexible()?;
-        cur.byte(b':')?;
-        let minute = cur.field(form.loose)?;
-        cur.byte(b':')?;
-        let second = cur.field(form.loose)?;
-        if hour > 23 || minute > 59 || second > 59 {
-            return None;
-        }
-        seconds = seconds
-            .saturating_add(i128::from(hour).saturating_mul(3_600))
-            .saturating_add(i128::from(minute).saturating_mul(60))
-            .saturating_add(i128::from(second));
+        let since_midnight = time_of_day(&mut cur, separator, form.loose)?;
+        seconds = seconds.saturating_add(since_midnight);
         nanos = cur.fraction();
         if form.zone && cur.byte(b'Z').is_none() {
-            {
-                let sign: i128 = match cur.peek(0)? {
-                    b'+' => 1,
-                    b'-' => -1,
-                    _ => return None,
-                };
-                cur.skip(1);
-                let zone_hour = cur.fixed(2)?;
-                cur.byte(b':')?;
-                let zone_minute = cur.fixed(2)?;
-                if zone_hour > 24 || zone_minute > 60 {
-                    return None;
-                }
-                offset = sign.saturating_mul(
-                    i128::from(zone_hour)
-                        .saturating_mul(3_600)
-                        .saturating_add(i128::from(zone_minute).saturating_mul(60)),
-                );
-            }
+            offset = zone_offset(&mut cur)?;
         }
     }
     cur.0.is_empty().then_some(

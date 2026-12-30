@@ -156,7 +156,9 @@ impl Events {
                 }
                 return true;
             }
-            let chunk = within_test_timeout("a block or the end", self.response.chunk()).await;
+            let chunk = within_test_timeout("a block or the end", self.response.chunk())
+                .await
+                .unwrap();
             let Some(chunk) = chunk.ok().flatten() else {
                 return false;
             };
@@ -171,7 +173,7 @@ impl Events {
                 assert!(self.block().await, "the stream ended");
             }
         };
-        within_test_timeout("the event", read).await;
+        within_test_timeout("the event", read).await.unwrap();
     }
 }
 
@@ -199,7 +201,7 @@ async fn message(socket: &mut WebSocket) -> Message {
             }
         }
     };
-    within_test_timeout("a message", read).await
+    within_test_timeout("a message", read).await.unwrap()
 }
 
 /// The code of the close frame that ends the socket; a message of a change may come before it.

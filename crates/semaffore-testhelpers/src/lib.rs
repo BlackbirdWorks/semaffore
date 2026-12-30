@@ -37,7 +37,7 @@ pub use spread::spread_lines;
 pub use steps::Steps;
 pub use store_proxy::{Fault, StoreProxy};
 pub use switch_store::SwitchStore;
-pub use timeout::{test_timeout, test_timeout_from, wait_until, within_test_timeout};
+pub use timeout::{NoAnswer, test_timeout, test_timeout_from, wait_until, within_test_timeout};
 
 /// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
 ///
@@ -902,7 +902,7 @@ pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'stat
 /// ```
 pub fn begin_place(places: &Places, place: usize) {
     if let Some(refresher) = places.get(place) {
-        refresher.begin();
+        _ = refresher.begin();
     }
 }
 

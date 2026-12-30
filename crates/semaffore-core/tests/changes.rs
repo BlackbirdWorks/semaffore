@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use proptest::prelude::*;
+use proptest::prelude::{prop, prop_assert_eq, proptest};
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{

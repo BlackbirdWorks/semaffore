@@ -53,7 +53,7 @@ struct Input {
 }
 
 /// Days since 1970-01-01 of a day of the Gregorian calendar, counted year by 400 years (no calendar library).
-fn days(year: i128, month: i128, day: i128) -> i128 {
+const fn days(year: i128, month: i128, day: i128) -> i128 {
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = shifted.div_euclid(400);
     let year_of_era = shifted.rem_euclid(400);
@@ -61,7 +61,7 @@ fn days(year: i128, month: i128, day: i128) -> i128 {
     era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
 }
 
-fn days_in(year: u16, month: u8) -> u8 {
+const fn days_in(year: u16, month: u8) -> u8 {
     match month {
         2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
             29
@@ -90,12 +90,11 @@ fn written(date: &Date) -> (String, Option<i128>, bool) {
         'T'
     };
     let _ = write!(text, "{separator}{hour:02}:{minute:02}:{second:02}");
-    let mut nanos = 0;
-    if let Some(fraction) = date.fraction {
+    let nanos = date.fraction.map_or(0, |fraction| {
         let _ = write!(text, ".{fraction:010}");
         // ten digits: the last one is below a nanosecond
-        nanos = i128::from(fraction / 10);
-    }
+        i128::from(fraction / 10)
+    });
     let mut offset = 0;
     match date.form {
         Form::Zulu => text.push('Z'),

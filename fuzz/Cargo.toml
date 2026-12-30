@@ -11,6 +11,38 @@ cargo-fuzz = true
 
 [workspace]
 
+# The tables of the workspace, without the lints that refuse a panic, an index, arithmetic, `as` or printing: a failed
+# check is how a fuzz target reports.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused_crate_dependencies = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+multiple_crate_versions = "allow"
+redundant_pub_crate = "allow"
+cognitive_complexity = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+rc_mutex = "deny"
+unwrap_in_result = "deny"
+unused_result_ok = "deny"
+large_futures = "deny"
+# the name the pinned nightly has for `large_stack_frames`
+large_unopt_stack_frames = "deny"
+string_slice = "deny"
+clone_on_ref_ptr = "deny"
+
 [dependencies]
 # libFuzzer runtime and fuzz_target! harness for cargo-fuzz
 libfuzzer-sys = "0.4"
@@ -39,8 +71,6 @@ serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] 
 percent-encoding = "2"
 # check JSON without building a value
 serde = { version = "1", default-features = false }
-# the order of versions as an independent library sees it
-semver = "1"
 # single-threaded runtime for the HTTP header fuzz target
 tokio = { version = "1", features = ["rt"] }
 # place a marker in a document, and write a document in another spelling

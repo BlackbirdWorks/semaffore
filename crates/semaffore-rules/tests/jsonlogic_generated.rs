@@ -8,7 +8,7 @@
 //! `"error"` or `"invalid"`; `pin` is the rule wrapped in `===` against the value the library returned,
 //! so the value is compared too and not only its truthiness. A case of a known difference (`KNOWN`) is not compared.
 
-use proptest::prelude::*;
+use proptest::prelude::{Strategy, any, prop};
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use semaffore_testhelpers::rulecase::differential::{case, difference, known};

@@ -360,6 +360,7 @@ async fn checked(dir: &std::path::Path) -> String {
         .kill_on_drop(true);
     let output = within_test_timeout("check ends", command.output())
         .await
+        .unwrap()
         .expect("run");
     let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
     told.push_str(&String::from_utf8_lossy(&output.stderr));

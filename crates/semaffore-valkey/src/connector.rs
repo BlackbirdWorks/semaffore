@@ -23,10 +23,6 @@ use crate::{
 
 /// Where the first dial of the connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) enum Phase {
     /// The first dial has not ended.
     Dialing,
@@ -37,10 +33,6 @@ pub(super) enum Phase {
 }
 
 /// The phase of the connection, shared by the task that dials and the requests that wait for it.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) struct Phases {
     tx: watch::Sender<Phase>,
     /// Set once something uses the connection, or it writes `startup: wait`: no dial is made before.
@@ -233,10 +225,6 @@ impl Phases {
 }
 
 /// What the task dials with.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) struct Dial {
     pub(super) name: String,
     pub(super) link: Link,
@@ -255,19 +243,11 @@ pub(super) struct Dial {
 
 /// Starts the task. It ends when the connection is made, or when the store closes it (`ValkeyStore::close`) or is
 /// dropped (which aborts it).
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn spawn(dial: Dial) -> tokio::task::JoinHandle<()> {
     tokio::spawn(dial.run())
 }
 
 /// The span of one try to dial `address`.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn dial_span(
     tracer: Option<&crate::DialTracer>,
     address: Option<&(String, u16)>,
@@ -282,10 +262,6 @@ pub(super) fn dial_span(
 }
 
 /// Ends the span of a try; a failed one carries the class of the failure, never the text of the client.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn end_span(span: Option<Box<dyn Span>>, class: Option<Class>) {
     let Some(mut span) = span else {
         return;
@@ -384,16 +360,7 @@ impl Dial {
         let made = self.attempt(&mut told).await;
         let err = match made {
             Ok(Ok(client)) => {
-                // before the connection is told to be made, so that the first lookup finds the node clients
-                if matches!(client, Client::Cluster(_)) {
-                    self.endpoint
-                        .shards
-                        .load(&self.link, &client, self.bound)
-                        .await;
-                }
-                end_span(span, None);
-                self.endpoint.client.store(Arc::new(client));
-                self.phases.set(Phase::Up);
+                self.connected(client, span).await;
                 return true;
             }
             // a replica-only endpoint (one address): the client in the static way is the connection
@@ -402,8 +369,7 @@ impl Dial {
                     && self.link.addresses.len() == 1
                     && self.static_up().await =>
             {
-                end_span(span, None);
-                self.phases.set(Phase::Up);
+                self.up(span);
                 return true;
             }
             Ok(Err(err)) => err,
@@ -411,10 +377,35 @@ impl Dial {
         };
         // the cluster client connects every node or none: a node that hangs must not keep the others out
         if self.node_by_node().await {
-            end_span(span, None);
-            self.phases.set(Phase::Up);
+            self.up(span);
             return true;
         }
+        self.dial_failed(err, told, span).await;
+        false
+    }
+
+    /// The dial made `client`: it becomes the one of the endpoint.
+    async fn connected(&self, client: Client, span: Option<Box<dyn Span>>) {
+        // before the connection is told to be made, so that the first lookup finds the node clients
+        if matches!(client, Client::Cluster(_)) {
+            self.endpoint
+                .shards
+                .load(&self.link, &client, self.bound)
+                .await;
+        }
+        end_span(span, None);
+        self.endpoint.client.store(Arc::new(client));
+        self.phases.set(Phase::Up);
+    }
+
+    /// The connection is made by the client that the endpoint already has.
+    fn up(&self, span: Option<Box<dyn Span>>) {
+        end_span(span, None);
+        self.phases.set(Phase::Up);
+    }
+
+    /// Publish a failed try, then wait for the next. `told`: its class is already known.
+    async fn dial_failed(&self, err: GlideError, told: bool, span: Option<Box<dyn Span>>) {
         // only the relay's own text, which names the setting; told again only after another failure
         if err.message() == PASSWORD_UNREAD && self.phases.why().message() != PASSWORD_UNREAD {
             tracing::warn!(connection = %self.name, cause = PASSWORD_UNREAD, "the valkey client could not be made");
@@ -425,7 +416,6 @@ impl Dial {
         }
         end_span(span, Some(self.phases.class()));
         self.waiter.wait(self.retry).await;
-        false
     }
 
     /// A panic in a try is logged and counts as a failed dial; the task goes on (semaphore: `panicguard.Call` in

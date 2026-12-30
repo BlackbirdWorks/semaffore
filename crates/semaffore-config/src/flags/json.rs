@@ -9,7 +9,7 @@ use serde::ser::{Error, SerializeMap};
 use serde::{Serialize, Serializer};
 use yaml_serde::Value;
 
-use super::Variations;
+use super::{Metadata, Variations};
 use crate::date::UtcTime;
 
 /// A value of the user. Go writes the keys of a map in the order of their texts, whatever the order of the file.
@@ -57,14 +57,10 @@ impl Serialize for Variations {
     }
 }
 
-/// The `metadata` of a flag or a step.
-#[expect(clippy::ref_option, reason = "serde hands a field over by reference")]
-pub(super) fn metadata<S: Serializer>(
-    held: &Option<BTreeMap<String, Value>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let entries = held.iter().flatten();
-    serializer.collect_map(entries.map(|(name, value)| (name, Sorted(value))))
+impl Serialize for Metadata {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.iter().map(|(name, value)| (name, Sorted(value))))
+    }
 }
 
 impl Serialize for UtcTime {

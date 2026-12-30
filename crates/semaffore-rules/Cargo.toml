@@ -12,6 +12,8 @@ license.workspace = true
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # finds a segment() call in a rule that does not parse
 regex-lite = "0.1"
+# float to integer only where the value fits, without `as`
+num-traits.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

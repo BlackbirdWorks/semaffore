@@ -288,6 +288,16 @@ impl Default for PassState {
     }
 }
 
+/// What the flag sets of one pass gave: the file that claimed each name, the files that name a claimed one, the
+/// entries to publish and the files passed over.
+#[derive(Default)]
+struct Loaded {
+    names: BTreeMap<String, Option<ObjectId>>,
+    twice: Vec<(String, InvalidFile)>,
+    entries: Vec<LaneEntry>,
+    skipped: BTreeSet<ObjectId>,
+}
+
 impl Loader {
     /// Remember that a flag set changed, and when (`/info`).
     pub(super) fn note_change(&mut self, state: &FlagSetState) {
@@ -650,6 +660,37 @@ impl Loader {
         self.pass = PassState::default();
     }
 
+    /// Load each flag set whose name no earlier one has claimed.
+    async fn load_claimed(&mut self, defs: &[SetDef], failures: &mut usize) -> Loaded {
+        let mut loaded = Loaded::default();
+        let mut claimed = KeyClaims::default();
+        for def in defs {
+            if let Some(first) = loaded
+                .names
+                .get(&def.name)
+                .filter(|_| !claimed.yields(&def.name))
+            {
+                // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
+                // again, or a restored copy, loses nothing
+                if *first != def.file && !def.cached {
+                    note_twice(def, first.as_ref(), &mut loaded.twice);
+                }
+                // the file was read, or it stands in with what it said before
+                if def.standing == Standing::Current || def.standing == Standing::BadKeys {
+                    loaded.skipped.extend(def.file.clone());
+                }
+                continue;
+            }
+            loaded.names.insert(def.name.clone(), def.file.clone());
+            claimed.take(def);
+            if !self.served_without_reading(def, &mut loaded.entries).await {
+                Box::pin(self.load_set(def, failures, &mut loaded.entries)).await;
+            }
+            mark_standing(def, &mut loaded.entries);
+        }
+        loaded
+    }
+
     pub(super) async fn pass_body(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
@@ -677,31 +718,12 @@ impl Loader {
         Box::pin(self.prefetch(&defs)).await;
         self.queue_named(&defs);
         let live_sets = self.note_live(&defs);
-        let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
-        let mut twice: Vec<(String, InvalidFile)> = Vec::new();
-        let mut entries: Vec<LaneEntry> = Vec::new();
-        let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
-        let mut claimed = KeyClaims::default();
-        for def in &defs {
-            if let Some(first) = names.get(&def.name).filter(|_| !claimed.yields(&def.name)) {
-                // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
-                // again, or a restored copy, loses nothing
-                if *first != def.file && !def.cached {
-                    note_twice(def, first.as_ref(), &mut twice);
-                }
-                // the file was read, or it stands in with what it said before
-                if def.standing == Standing::Current || def.standing == Standing::BadKeys {
-                    skipped.extend(def.file.clone());
-                }
-                continue;
-            }
-            names.insert(def.name.clone(), def.file.clone());
-            claimed.take(def);
-            if !self.served_without_reading(def, &mut entries).await {
-                Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
-            }
-            mark_standing(def, &mut entries);
-        }
+        let Loaded {
+            names,
+            twice,
+            mut entries,
+            mut skipped,
+        } = self.load_claimed(&defs, &mut failures).await;
         let revoked: Vec<String> = self.set_files.revoked_names().cloned().collect();
         for name in &revoked {
             self.touch_held(name);

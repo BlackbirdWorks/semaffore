@@ -246,39 +246,8 @@ impl ValkeyConnection {
             false,
             errs,
         );
-        let lookup = conn
-            .lookup_timeout
-            .map_or(DEFAULT_LOOKUP_TIMEOUT, Duration::get);
-        if let Some(io) = conn.timeouts.and_then(|t| t.io).map(Duration::get) {
-            if io < MIN_IO_TIMEOUT || io > MAX_IO_TIMEOUT {
-                errs.push(invalid(
-                    format!("{base}.timeouts.io"),
-                    "invalid value: expected a duration from 1s to 1m",
-                ));
-            } else if io < lookup {
-                errs.push(invalid(
-                    format!("{base}.timeouts.io"),
-                    "invalid value: expected at least lookupTimeout: a connection deadline below it cuts healthy replies",
-                ));
-            }
-        }
-        if let Some(retry) = conn.retry {
-            if retry
-                .attempts
-                .is_some_and(|a| !(0..=MAX_STORE_ATTEMPTS).contains(&a))
-            {
-                errs.push(invalid(
-                    format!("{base}.retry.attempts"),
-                    "invalid value: expected an integer from 0 to 10",
-                ));
-            }
-            if retry.backoff.is_some_and(|b| b.get() > MAX_STORE_BACKOFF) {
-                errs.push(invalid(
-                    format!("{base}.retry.backoff"),
-                    "invalid value: expected a duration of at most 10s",
-                ));
-            }
-        }
+        conn.io_timeout_rules(&base, errs);
+        conn.retry_rules(&base, errs);
         if conn
             .key_prefix
             .as_deref()
@@ -289,24 +258,7 @@ impl ValkeyConnection {
                 "invalid value: expected no white space",
             ));
         }
-        for (index, file) in conn.flag_files.iter().enumerate() {
-            let path = format!("{base}.flagFiles[{index}].key");
-            if file.key.is_empty() {
-                errs.push(invalid(path, MISSING));
-            } else if !clean_json_key(&file.key) {
-                errs.push(invalid(
-                    path,
-                    "invalid value: expected a clean relative key that ends in .json",
-                ));
-            }
-        }
-        duplicates(
-            &format!("{base}.flagFiles"),
-            conn.flag_files.iter().map(|f| f.key.as_str()),
-            "key as flagFiles",
-            true,
-            errs,
-        );
+        conn.flag_file_rules(&base, errs);
         non_negative(&base, conn, errs);
         if conn.db.is_some_and(|d| d != 0) && conn.addresses.len() > 1 {
             errs.push(invalid(
@@ -329,6 +281,66 @@ impl ValkeyConnection {
                 "key not allowed here: tls.enable is false",
             ));
         }
+    }
+
+    fn io_timeout_rules(&self, base: &str, errs: &mut Vec<ConfigError>) {
+        let lookup = self
+            .lookup_timeout
+            .map_or(DEFAULT_LOOKUP_TIMEOUT, Duration::get);
+        if let Some(io) = self.timeouts.and_then(|t| t.io).map(Duration::get) {
+            if io < MIN_IO_TIMEOUT || io > MAX_IO_TIMEOUT {
+                errs.push(invalid(
+                    format!("{base}.timeouts.io"),
+                    "invalid value: expected a duration from 1s to 1m",
+                ));
+            } else if io < lookup {
+                errs.push(invalid(
+                    format!("{base}.timeouts.io"),
+                    "invalid value: expected at least lookupTimeout: a connection deadline below it cuts healthy replies",
+                ));
+            }
+        }
+    }
+
+    fn retry_rules(&self, base: &str, errs: &mut Vec<ConfigError>) {
+        if let Some(retry) = self.retry {
+            if retry
+                .attempts
+                .is_some_and(|a| !(0..=MAX_STORE_ATTEMPTS).contains(&a))
+            {
+                errs.push(invalid(
+                    format!("{base}.retry.attempts"),
+                    "invalid value: expected an integer from 0 to 10",
+                ));
+            }
+            if retry.backoff.is_some_and(|b| b.get() > MAX_STORE_BACKOFF) {
+                errs.push(invalid(
+                    format!("{base}.retry.backoff"),
+                    "invalid value: expected a duration of at most 10s",
+                ));
+            }
+        }
+    }
+
+    fn flag_file_rules(&self, base: &str, errs: &mut Vec<ConfigError>) {
+        for (index, file) in self.flag_files.iter().enumerate() {
+            let path = format!("{base}.flagFiles[{index}].key");
+            if file.key.is_empty() {
+                errs.push(invalid(path, MISSING));
+            } else if !clean_json_key(&file.key) {
+                errs.push(invalid(
+                    path,
+                    "invalid value: expected a clean relative key that ends in .json",
+                ));
+            }
+        }
+        duplicates(
+            &format!("{base}.flagFiles"),
+            self.flag_files.iter().map(|f| f.key.as_str()),
+            "key as flagFiles",
+            true,
+            errs,
+        );
     }
 
     pub(super) fn check_source(entry: &SourceEntry<'_>, errs: &mut Vec<ConfigError>) {

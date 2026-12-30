@@ -2,12 +2,8 @@
 
 //! Fuzz target for the query language: rules and contexts from a grammar, with every answer a segment can give.
 
-#[path = "../../crates/semaffore-testhelpers/src/rulecase/context.rs"]
-mod context;
-#[path = "../../crates/semaffore-testhelpers/src/rulecase/query.rs"]
-mod query;
-
 use libfuzzer_sys::fuzz_target;
+use semaffore_testhelpers::rulecase::query;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(case) = query::Case::from_bytes(data) {

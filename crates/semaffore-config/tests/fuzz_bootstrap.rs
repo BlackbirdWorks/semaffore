@@ -2,6 +2,8 @@
 //! has the same exposure: text from outside): no panic, no hang, and a document that was read is read the same twice.
 //! A crash found by a run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 #[path = "../../../fuzz/shared/marker.rs"]
 pub mod marker;
 #[path = "../../../fuzz/shared/secrets.rs"]
@@ -10,7 +12,7 @@ pub mod secrets;
 use rstest::rstest;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Strategy, any, prop, proptest};
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -60,6 +62,7 @@ fn read(text: String) -> bool {
         }
         first.is_ok()
     })
+    .unwrap()
 }
 
 /// The documents of the golden rows and the complete fixtures: valid or nearly valid bootstrap files.

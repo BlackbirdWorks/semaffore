@@ -613,7 +613,23 @@ impl<'t> Reading<'t> {
         for (item, value) in &rest {
             self.put(into, item, *value);
         }
-        // entries that decode alone and not together: they are added one by one, and the one that does not fit is told
+        self.add_jointly::<T>(into, &rest, &mut good, (path, at));
+        if list && placed && good.len() < items.len() {
+            let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
+            kept.sort_unstable();
+            self.places.insert(path.to_owned(), kept);
+        }
+    }
+
+    /// Entries that decode alone and not together are added to `into` one by one; the one that does not fit is told and
+    /// leaves `good`.
+    fn add_jointly<T: de::DeserializeOwned>(
+        &mut self,
+        into: Id,
+        rest: &[(&Item, Id)],
+        good: &mut Vec<(&Item, Id)>,
+        (path, at): (&str, At),
+    ) {
         if !rest.is_empty() && self.refuses::<T>().is_some() {
             for (item, _) in rest.iter().rev() {
                 self.take_back(into, item);
@@ -634,11 +650,6 @@ impl<'t> Reading<'t> {
                     self.lost.push(here);
                 }
             }
-        }
-        if list && placed && good.len() < items.len() {
-            let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
-            kept.sort_unstable();
-            self.places.insert(path.to_owned(), kept);
         }
     }
 

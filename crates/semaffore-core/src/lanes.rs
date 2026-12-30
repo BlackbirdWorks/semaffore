@@ -963,41 +963,7 @@ impl Gather {
             out.modified.clone_from(&before.modified);
         }
         if let Some(held) = slots.held.get_mut(index).filter(|held| !held.is_empty()) {
-            let read: HashSet<&(String, String)> =
-                out.entries.iter().filter_map(|e| e.file.as_ref()).collect();
-            held.retain_mut(|(entry, _)| {
-                let Some(file) = &entry.file else {
-                    return false;
-                };
-                // the place read the flag set file: what it says of the flag set stands
-                if out.skipped.contains(file) || read.contains(file) {
-                    return false;
-                }
-                // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
-                // something that could not be listed covers it
-                let kept = out.set_files.as_ref().is_none_or(|found| {
-                    let name = format!("{}/{}", file.0, file.1);
-                    found.contains(file)
-                        || out
-                            .report
-                            .incomplete
-                            .iter()
-                            .any(|part| name.starts_with(&part.source))
-                });
-                // semaphore `assignClaims`, phase two: a listed file that gave the pass no flag set is not readable
-                // now, so what is held for it yields to a readable one. A pass that the request limit cut may not
-                // have read it at all
-                if out.listing == Listing::Read
-                    && !entry.yields
-                    && out
-                        .set_files
-                        .as_ref()
-                        .is_some_and(|found| found.contains(file))
-                {
-                    Arc::make_mut(entry).yields = true;
-                }
-                kept
-            });
+            drop_superseded(held, &out);
         }
         // judged by what the pass itself read: a block that stays cut because an entry is still not listed is not
         // a failed pass, one that could not read a connection is (semaphore `troubleOf` holds places and connections)
@@ -1005,21 +971,7 @@ impl Gather {
             && !out.unread
             && out.report.unread_connections.is_empty();
         if matches!(key, LaneKey::Default(_)) {
-            // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
-            // were all listed, or when the pass listed one of them
-            if out.listing != Listing::Failed && (!out.incomplete || out.listed == Listed::Place) {
-                slots.cut = None;
-            } else if slots.cut.is_some() {
-                // still not read: its cut entry says so, and nothing of it is served
-                out.entries.clear();
-                out.modified.clear();
-                // an entry that cannot be listed is a problem that semaphore tells all the same
-                out.report.cut_told = out.missed == Missed::Entries;
-                if !out.report.cut_told {
-                    out.report.invalid.clear();
-                }
-                (out.unread, out.degraded) = (true, true);
-            }
+            keep_block_cut(&mut slots, &mut out);
         }
         let now = self.now();
         Self::count_pass(&mut slots, key, &out.report, complete, now);
@@ -1810,5 +1762,63 @@ impl Gather {
             ((lost, losers), (served, files), public),
             (stood, claimed),
         )
+    }
+}
+
+/// Of what a place holds for a removed one, drop what its pass has read or found gone, and make yield what it could not
+/// read.
+fn drop_superseded(held: &mut Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>, out: &LaneOut) {
+    let read: HashSet<&(String, String)> =
+        out.entries.iter().filter_map(|e| e.file.as_ref()).collect();
+    held.retain_mut(|(entry, _)| {
+        let Some(file) = &entry.file else {
+            return false;
+        };
+        // the place read the flag set file: what it says of the flag set stands
+        if out.skipped.contains(file) || read.contains(file) {
+            return false;
+        }
+        // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
+        // something that could not be listed covers it
+        let kept = out.set_files.as_ref().is_none_or(|found| {
+            let name = format!("{}/{}", file.0, file.1);
+            found.contains(file)
+                || out
+                    .report
+                    .incomplete
+                    .iter()
+                    .any(|part| name.starts_with(&part.source))
+        });
+        // semaphore `assignClaims`, phase two: a listed file that gave the pass no flag set is not readable
+        // now, so what is held for it yields to a readable one. A pass that the request limit cut may not
+        // have read it at all
+        if out.listing == Listing::Read
+            && !entry.yields
+            && out
+                .set_files
+                .as_ref()
+                .is_some_and(|found| found.contains(file))
+        {
+            Arc::make_mut(entry).yields = true;
+        }
+        kept
+    });
+}
+
+/// The block's lane has no source of its own, so it never calls itself unread: it was read when its places were all
+/// listed, or when the pass listed one of them.
+fn keep_block_cut(slots: &mut Slots, out: &mut LaneOut) {
+    if out.listing != Listing::Failed && (!out.incomplete || out.listed == Listed::Place) {
+        slots.cut = None;
+    } else if slots.cut.is_some() {
+        // still not read: its cut entry says so, and nothing of it is served
+        out.entries.clear();
+        out.modified.clear();
+        // an entry that cannot be listed is a problem that semaphore tells all the same
+        out.report.cut_told = out.missed == Missed::Entries;
+        if !out.report.cut_told {
+            out.report.invalid.clear();
+        }
+        (out.unread, out.degraded) = (true, true);
     }
 }

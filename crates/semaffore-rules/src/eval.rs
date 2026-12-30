@@ -198,7 +198,7 @@ impl<'a> Operand<'a> {
         }
     }
 
-    const fn to_float(self) -> Option<f64> {
+    fn to_float(self) -> Option<f64> {
         match self {
             Self::Int(i) => Some(int_to_float(i)),
             Self::Float(f) => Some(f),

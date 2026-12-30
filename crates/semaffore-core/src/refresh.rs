@@ -236,12 +236,16 @@ impl Refresher {
     }
 
     /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the check of the interval and the ask are one step under the lock, so two callers cannot both find it free"
-    )]
     fn ask_if_free(&self, cause: Option<SpanLink>) -> Result<Result<u64, Duration>, RefreshError> {
-        let mut state = self.state();
+        // one guard for the check of the interval and the ask, so two callers cannot both find it free
+        self.ask_if_free_in(&mut self.state(), cause)
+    }
+
+    fn ask_if_free_in(
+        &self,
+        state: &mut State,
+        cause: Option<SpanLink>,
+    ) -> Result<Result<u64, Duration>, RefreshError> {
         if state.stopped {
             return Err(RefreshError::Stopped);
         }
@@ -250,7 +254,7 @@ impl Refresher {
             .asked_at
             .and_then(|at| at.checked_add(self.0.interval))
             .filter(|next| *next > now);
-        Ok(next.map_or_else(|| Ok(self.ask(&mut state, now, cause)), Err))
+        Ok(next.map_or_else(|| Ok(self.ask(state, now, cause)), Err))
     }
 
     /// `askPlace`: the pass that answers is the next one to begin; the poll loop wakes for it. Only the call that asks
@@ -279,10 +283,7 @@ impl Refresher {
     /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
     /// later asks for the one after. The causes of the pass come with it and are forgotten here (`takeCauses`): one
     /// step, so an ask for the pass after it keeps its cause.
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "the pass begins whether or not the caller reads the answer"
-    )]
+    #[must_use]
     pub fn begin(&self) -> (bool, Vec<SpanLink>) {
         let mut state = self.state();
         (state.start(), std::mem::take(&mut state.causes))

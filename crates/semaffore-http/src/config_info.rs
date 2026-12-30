@@ -4,6 +4,7 @@
 //! other than an admin key collision) is said as semaphore says it with that feature off.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 use jiff::Timestamp;
 use semaffore_core::{
@@ -300,8 +301,9 @@ struct SegmentBindings {
     snapshots: Vec<ConnectionSnapshots>,
     live: usize,
     /// Members held in memory, a set that flag sets share counted once.
-    #[serde(rename = "heldMembers", skip_serializing_if = "is_zero")]
-    held_members: usize,
+    #[serde(rename = "heldMembers", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = usize)]
+    held_members: Option<NonZeroUsize>,
     /// The answer cache of each lookup segment, one that flag sets share told once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lookups: Vec<LookupCache>,
@@ -432,7 +434,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
         live: bindings.live(),
-        held_members: bindings.held_members(),
+        held_members: NonZeroUsize::new(bindings.held_members()),
         lookups: lookup_caches(&bindings),
         snapshots: bindings
             .snapshots()
@@ -473,14 +475,6 @@ fn lookup_caches(bindings: &Bindings) -> Vec<LookupCache> {
             },
         })
         .collect()
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if passes a reference"
-)]
-const fn is_zero(count: &usize) -> bool {
-    *count == 0
 }
 
 const MAX_CONFLICTS: usize = 20;

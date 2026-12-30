@@ -406,6 +406,22 @@ async fn write(
     envelope: &Envelope,
     bodies: &BTreeMap<String, Arc<[u8]>>,
 ) -> io::Result<()> {
+    let objects = prepare(dir).await?;
+    let mut added = Vec::new();
+    if let Err(err) = publish(dir, envelope, bodies, &mut added).await {
+        // no snapshot names what this save added: it goes, so a save that keeps failing does not fill the disk
+        for name in added {
+            let _ = tokio::fs::remove_file(objects.join(name)).await;
+        }
+        return Err(err);
+    }
+    sync_dir(dir).await?;
+    remove_leftovers(dir, &objects, bodies).await;
+    Ok(())
+}
+
+/// Make the cache directory fit to be written; the directory of the objects in it.
+async fn prepare(dir: &Path) -> io::Result<PathBuf> {
     inspect(dir)
         .await
         .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
@@ -417,26 +433,20 @@ async fn write(
     }
     let objects = dir.join(OBJECTS_DIR);
     private_dir(&objects).await?;
-    // `create` accepts a link to a directory: one planted since the start would take the writes and the deletions
-    // below out of the cache directory
+    // `create` accepts a link to a directory: one planted since the start would take the writes of a save and its
+    // deletions out of the cache directory
     if !tokio::fs::symlink_metadata(&objects).await?.is_dir() {
         return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
     }
-    let mut added = Vec::new();
-    if let Err(err) = publish(dir, envelope, bodies, &mut added).await {
-        // no snapshot names what this save added: it goes, so a save that keeps failing does not fill the disk
-        for name in added {
-            let _ = tokio::fs::remove_file(objects.join(name)).await;
-        }
-        return Err(err);
-    }
-    sync_dir(dir).await?;
-    // a failure here costs disk space until the next save, never consistency
+    Ok(objects)
+}
+
+/// Remove what the snapshot does not name. A failure here costs disk space until the next save, never consistency.
+async fn remove_leftovers(dir: &Path, objects: &Path, bodies: &BTreeMap<String, Arc<[u8]>>) {
     let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
-    remove_unnamed(&objects, |name| is_sum(name) && !wanted.contains(name)).await;
-    remove_unnamed(&objects, is_our_tmp).await;
+    remove_unnamed(objects, |name| is_sum(name) && !wanted.contains(name)).await;
+    remove_unnamed(objects, is_our_tmp).await;
     remove_unnamed(dir, is_our_tmp).await;
-    Ok(())
 }
 
 impl SnapshotCache for StateDir {

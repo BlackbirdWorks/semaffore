@@ -11,7 +11,7 @@ use std::sync::Arc;
 use clap::Parser;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
-    Startup, printable, valid_name,
+    S3Connection, Startup, ValkeyConnection, printable, valid_name,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -780,77 +780,104 @@ fn folders(
     Ok(given)
 }
 
-/// What the start does that a check does not: it needs a secret, a socket, a store or a file of the relay's host.
-/// Each is told, by its place in the file, so a clean check does not pass it in silence. No value is told.
-async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
-    const SECRET: &str = "the secret is not resolved";
-    const FILE: &str = "the file is read on the relay's host";
-    let mut found = Vec::new();
-    let mut tell = |place: String, why: &str| found.push(format!("not checked: {place}: {why}"));
-    for (name, connection) in &bootstrap.connections {
-        let place = |key: &str| format!("connections.{name}.{key}");
+const SECRET: &str = "the secret is not resolved";
+const FILE: &str = "the file is read on the relay's host";
+
+/// The lines of what a check leaves to the start.
+struct NotChecked(Vec<String>);
+
+impl NotChecked {
+    fn tell(&mut self, place: &str, why: &str) {
+        self.0.push(format!("not checked: {place}: {why}"));
+    }
+
+    fn connection(&mut self, name: &str, connection: &Connection) {
         match connection {
-            Connection::S3(s3) => {
-                tell(
-                    format!("connections.{name}"),
-                    "the bucket is not read and no credentials are looked up",
-                );
-                if s3.credentials.as_ref().is_some_and(|block| {
-                    block.access_key_id.is_some()
-                        || block.secret_access_key.is_some()
-                        || block.session_token.is_some()
-                        || block.external_id.is_some()
-                }) {
-                    tell(place("credentials"), SECRET);
-                }
-                if s3
-                    .credentials
-                    .as_ref()
-                    .is_some_and(|block| block.token_file.is_some())
-                {
-                    tell(place("credentials.tokenFile"), FILE);
-                }
-            }
-            Connection::Valkey(valkey) => {
-                if valkey.password.is_some() {
-                    tell(place("password"), SECRET);
-                }
-                let tls = valkey.tls.as_ref().filter(|tls| tls.enable);
-                if tls.is_some_and(|tls| tls.ca_bundle_file.is_some()) {
-                    tell(place("tls.caBundleFile"), FILE);
-                }
-                match valkey.startup {
-                    Some(Startup::Wait) => tell(
-                        place("startup"),
-                        "the store is not dialled, the start waits for it",
-                    ),
-                    Some(Startup::Skip) | None => {
-                        tell(format!("connections.{name}"), "the store is not dialled");
-                    }
-                }
-            }
+            Connection::S3(s3) => self.s3(name, s3),
+            Connection::Valkey(valkey) => self.valkey(name, valkey),
             Connection::File(_) | Connection::Unsupported => {}
         }
     }
-    for (index, listener) in bootstrap.server.listeners.iter().enumerate() {
-        tell(
-            format!("server.listeners[{index}].address"),
-            "the address is not bound",
+
+    fn s3(&mut self, name: &str, s3: &S3Connection) {
+        let place = |key: &str| format!("connections.{name}.{key}");
+        self.tell(
+            &format!("connections.{name}"),
+            "the bucket is not read and no credentials are looked up",
         );
-        if let Some(tls) = &listener.tls
-            && (tls.cert_file.is_some() || tls.cert.is_some() || tls.key.is_some())
+        if s3.credentials.as_ref().is_some_and(|block| {
+            block.access_key_id.is_some()
+                || block.secret_access_key.is_some()
+                || block.session_token.is_some()
+                || block.external_id.is_some()
+        }) {
+            self.tell(&place("credentials"), SECRET);
+        }
+        if s3
+            .credentials
+            .as_ref()
+            .is_some_and(|block| block.token_file.is_some())
         {
-            tell(
-                format!("server.listeners[{index}].tls"),
-                "the certificate and the key are loaded by the start",
+            self.tell(&place("credentials.tokenFile"), FILE);
+        }
+    }
+
+    fn valkey(&mut self, name: &str, valkey: &ValkeyConnection) {
+        let place = |key: &str| format!("connections.{name}.{key}");
+        if valkey.password.is_some() {
+            self.tell(&place("password"), SECRET);
+        }
+        let tls = valkey.tls.as_ref().filter(|tls| tls.enable);
+        if tls.is_some_and(|tls| tls.ca_bundle_file.is_some()) {
+            self.tell(&place("tls.caBundleFile"), FILE);
+        }
+        match valkey.startup {
+            Some(Startup::Wait) => self.tell(
+                &place("startup"),
+                "the store is not dialled, the start waits for it",
+            ),
+            Some(Startup::Skip) | None => {
+                self.tell(&format!("connections.{name}"), "the store is not dialled");
+            }
+        }
+    }
+
+    fn listeners(&mut self, bootstrap: &Bootstrap) {
+        for (index, listener) in bootstrap.server.listeners.iter().enumerate() {
+            self.tell(
+                &format!("server.listeners[{index}].address"),
+                "the address is not bound",
             );
+            if let Some(tls) = &listener.tls
+                && (tls.cert_file.is_some() || tls.cert.is_some() || tls.key.is_some())
+            {
+                self.tell(
+                    &format!("server.listeners[{index}].tls"),
+                    "the certificate and the key are loaded by the start",
+                );
+            }
         }
     }
-    for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
-        if matches!(key, AdminKey::Secret(_)) {
-            tell(format!("auth.adminKeys[{index}]"), SECRET);
+
+    fn admin_keys(&mut self, bootstrap: &Bootstrap) {
+        for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
+            if matches!(key, AdminKey::Secret(_)) {
+                self.tell(&format!("auth.adminKeys[{index}]"), SECRET);
+            }
         }
     }
+}
+
+/// What the start does that a check does not: it needs a secret, a socket, a store or a file of the relay's host.
+/// Each is told, by its place in the file, so a clean check does not pass it in silence. No value is told.
+async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
+    let mut untold = NotChecked(Vec::new());
+    for (name, connection) in &bootstrap.connections {
+        untold.connection(name.as_str(), connection);
+    }
+    untold.listeners(bootstrap);
+    untold.admin_keys(bootstrap);
+    let NotChecked(mut found) = untold;
     // the roots are looked at here; on another machine than the relay's they may well be missing
     for (name, connection) in &bootstrap.connections {
         if let Connection::File(file) = connection

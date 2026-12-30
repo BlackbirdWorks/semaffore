@@ -9,7 +9,7 @@ const MAX_KEY: usize = 1000;
 
 /// `text` as JSON and as block YAML. `None` for a text that is not one map JSON can carry, or that has aliases (copying
 /// what they stand for can be very large).
-pub fn json_and_yaml(text: &str) -> Option<(String, String)> {
+pub(crate) fn json_and_yaml(text: &str) -> Option<(String, String)> {
     if text.contains('*') && text.contains('&') {
         return None;
     }

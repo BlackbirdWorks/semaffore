@@ -658,38 +658,9 @@ impl Reads {
                 under_keys,
             );
         };
-        // a read that was started ahead under keys is not for an asker without: it is made again
-        if let Some(flight) = self.flights.get(&ask.id)
-            && flight.ahead
-            && flight.keyed
-            && !ask.keyed
-            && let Some(flight) = self.flights.remove(&ask.id)
-        {
-            flight.task.abort();
-        }
-        if let Some(flight) = self.flights.get(&ask.id).filter(|f| !f.ahead) {
-            if !flight.ended() && flight.abandon(status) {
-                return (Err(SourceError::StillRunning(bound)), under_keys);
-            }
-            if flight.failed() {
-                self.history.left_read_ended_empty(&ask.id);
-            }
-            if let Some(mut flight) = self.flights.remove(&ask.id) {
-                let answer = (&mut flight.task).await;
-                // a failure that came late is not kept: the object is read again
-                if let Ok(Ok(object)) = answer
-                    && (ask.keyed || !flight.keyed)
-                {
-                    // the listing names another content than the late one: the next pass reads it at once
-                    let listed = &ask.info.version;
-                    if !listed.as_str().is_empty() && object.version != *listed {
-                        self.woken.notify_one();
-                    }
-                    self.tell_back(&ask.id);
-                    // marked by what it was read under, not by who names the object now
-                    return (Ok(object), flight.keyed);
-                }
-            }
+        self.drop_unkeyed_ahead(&ask);
+        if let Some(answered) = self.take_left_read(&ask, bound, status).await {
+            return answered;
         }
         if !self.flights.contains_key(&ask.id) {
             // the reads started ahead do not count here: the one that is asked for is the next of them in turn
@@ -705,23 +676,81 @@ impl Reads {
         let read_under_keys = flight.keyed || (flight.ahead && under_keys);
         flight.ahead = false;
         let expired = Arc::clone(&flight.expired);
-        let answer = tokio::select! {
-            biased;
-            answer = self.wait_for(&ask.id, status) => answer,
-            // no permit is ever added: this ends when the read closes it
-            _ = expired.acquire() => None,
-        };
-        let answer = match answer {
-            Some(answer) => Some(answer),
-            None if self.flights.get(&ask.id).is_some_and(|f| f.abandon(status)) => {
-                self.tell_slow(&ask.id, bound, status);
-                return (Err(SourceError::StillRunning(bound)), under_keys);
-            }
-            None => self.wait_for(&ask.id, status).await,
+        let Some(answer) = self.wait_within(&ask.id, &expired, bound, status).await else {
+            return (Err(SourceError::StillRunning(bound)), under_keys);
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
         (answer_of(answer), read_under_keys)
+    }
+
+    /// A read that was started ahead under keys is not for an asker without: it is made again.
+    fn drop_unkeyed_ahead(&mut self, ask: &Ask<'_>) {
+        if let Some(flight) = self.flights.get(&ask.id)
+            && flight.ahead
+            && flight.keyed
+            && !ask.keyed
+            && let Some(flight) = self.flights.remove(&ask.id)
+        {
+            flight.task.abort();
+        }
+    }
+
+    /// What a read that an earlier pass left behind answers the asker; `None` when a new read is wanted.
+    async fn take_left_read(
+        &mut self,
+        ask: &Ask<'_>,
+        bound: Duration,
+        status: &Arc<Status>,
+    ) -> Option<(Outcome, bool)> {
+        let flight = self.flights.get(&ask.id).filter(|f| !f.ahead)?;
+        if !flight.ended() && flight.abandon(status) {
+            return Some((Err(SourceError::StillRunning(bound)), ask.under_keys));
+        }
+        if flight.failed() {
+            self.history.left_read_ended_empty(&ask.id);
+        }
+        let mut flight = self.flights.remove(&ask.id)?;
+        let answer = (&mut flight.task).await;
+        // a failure that came late is not kept: the object is read again
+        let Ok(Ok(object)) = answer else {
+            return None;
+        };
+        if !ask.keyed && flight.keyed {
+            return None;
+        }
+        // the listing names another content than the late one: the next pass reads it at once
+        let listed = &ask.info.version;
+        if !listed.as_str().is_empty() && object.version != *listed {
+            self.woken.notify_one();
+        }
+        self.tell_back(&ask.id);
+        // marked by what it was read under, not by who names the object now
+        Some((Ok(object), flight.keyed))
+    }
+
+    /// Wait for the read of `id` up to its time bound; `None` when it is left behind as still running.
+    async fn wait_within(
+        &mut self,
+        id: &ObjectId,
+        expired: &Semaphore,
+        bound: Duration,
+        status: &Arc<Status>,
+    ) -> Option<Option<Joined>> {
+        let answer = tokio::select! {
+            biased;
+            answer = self.wait_for(id, status) => answer,
+            // no permit is ever added: this ends when the read closes it
+            _ = expired.acquire() => None,
+        };
+        match answer {
+            Some(answer) => Some(Some(answer)),
+            None if self.flights.get(id).is_some_and(|f| f.abandon(status)) => {
+                self.tell_slow(id, bound, status);
+                None
+            }
+            None => Some(self.wait_for(id, status).await),
+        }
     }
 
     fn tell_back(&mut self, id: &ObjectId) {

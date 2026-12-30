@@ -7,7 +7,7 @@ use serde_json::Value;
 /// The bytes of a JSON body do not tell: a control character is written `\u001f` or `\f`, whose last letter with the
 /// text behind it can spell a word.
 #[must_use]
-pub fn answer_holds(body: &[u8], word: &str) -> bool {
+pub(crate) fn answer_holds(body: &[u8], word: &str) -> bool {
     serde_json::from_slice(body).map_or_else(
         |_| body.windows(word.len()).any(|part| part == word.as_bytes()),
         |answer| holds(&answer, word),

@@ -672,8 +672,9 @@ async fn last_lines_written_is_bounded_only_after_a_stop(
             _ => read.take().unwrap().send(()).unwrap(),
         }
     };
-    let (ended, ()) =
-        within_test_timeout("the last lines", async { tokio::join!(wait, steps) }).await;
+    let (ended, ()) = within_test_timeout("the last lines", async { tokio::join!(wait, steps) })
+        .await
+        .unwrap();
     assert_eq!((ended, waiter.delays()), want);
 }
 
@@ -818,7 +819,9 @@ fn interrupt_until_delivered() {
                 .status()
                 .unwrap();
             assert!(status.success(), "kill -INT");
-            within_test_timeout("the signal sent in `stopping`", interrupt.recv()).await;
+            within_test_timeout("the signal sent in `stopping`", interrupt.recv())
+                .await
+                .unwrap();
         });
     });
     delivery.join().unwrap();

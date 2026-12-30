@@ -2902,6 +2902,7 @@ version = "0.1.0"
 dependencies = [
  "fnv",
  "jiff",
+ "num-traits",
  "semaffore-config",
  "semaffore-rules",
  "serde",
@@ -2930,7 +2931,6 @@ dependencies = [
  "semaffore-testhelpers",
  "semaffore-valkey",
  "semaffore-yaml",
- "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -3008,6 +3008,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "num-traits",
  "regex-lite",
  "serde_json",
  "thiserror 2.0.21",
@@ -3045,6 +3046,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",

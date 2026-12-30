@@ -83,7 +83,7 @@ impl Rig {
     /// One pass of the loop: it takes the ask, runs, ends.
     async fn pass(&self, ok: bool) {
         self.refresher.asked().await;
-        self.refresher.begin();
+        _ = self.refresher.begin();
         self.refresher.end(ok);
     }
 }
@@ -163,7 +163,7 @@ async fn no_interval_asks_every_time() {
 #[tokio::test]
 async fn the_pass_of_a_call_starts_after_the_call() {
     let rig = rig(SECOND);
-    rig.refresher.begin(); // a pass of the schedule is running
+    _ = rig.refresher.begin(); // a pass of the schedule is running
     let call = rig.call();
     rig.waiting(0).await;
     until(async || rig.pending_ask().await).await;
@@ -176,7 +176,7 @@ async fn the_pass_of_a_call_starts_after_the_call() {
 
 impl Rig {
     fn pass_without_ask(&self, ok: bool) {
-        self.refresher.begin();
+        _ = self.refresher.begin();
         self.refresher.end(ok);
     }
 }
@@ -249,10 +249,10 @@ async fn a_call_gets_the_result_of_its_own_pass() {
         let rig = rig(SECOND);
         let call = rig.call();
         rig.refresher.asked().await;
-        rig.refresher.begin();
+        _ = rig.refresher.begin();
         rig.refresher.end(false);
         for _ in 0..case.later {
-            rig.refresher.begin();
+            _ = rig.refresher.begin();
             rig.refresher.end(true);
         }
         assert_eq!(call.await.unwrap(), case.want, "{}", case.name);

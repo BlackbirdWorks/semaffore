@@ -48,7 +48,6 @@ pub fn announced(version: i64) -> MetaRead {
 /// ticker.advance(std::time::Duration::from_secs(1));
 /// ```
 #[must_use]
-#[expect(clippy::unwrap_used, reason = "a test with a bad document fails here")]
 pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
@@ -62,8 +61,10 @@ pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<Manua
         max_id: 0,
         normalize: Normalize::None,
     };
-    let doc = segments_document(&segments_file(yaml)).unwrap();
-    (setup.build(&doc.segments), clock)
+    let document = segments_document(&segments_file(yaml));
+    assert!(document.is_ok(), "{:?}", document.as_ref().err());
+    let definitions = document.map_or_default(|read| read.segments);
+    (setup.build(&definitions), clock)
 }
 
 /// One answer of one flag, counted as a published flag set counts it.
@@ -117,13 +118,13 @@ impl Span for NoSpan {
 /// assert_eq!(std::fs::read_to_string(root.join("a/b.txt")).unwrap(), "text");
 /// std::fs::remove_dir_all(root).unwrap();
 /// ```
-#[expect(clippy::unwrap_used, reason = "a test without its file fails here")]
 pub fn write_file(root: &Path, name: &str, text: &str) {
     let path = root.join(name);
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    std::fs::write(path, text).unwrap();
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, text));
+    assert!(written.is_ok(), "{}: {written:?}", path.display());
 }
 
 /// A [`SegmentSetup`] with no store: the rows name their stores and whatever else differs.

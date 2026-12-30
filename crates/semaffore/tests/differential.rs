@@ -560,26 +560,31 @@ impl Case {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the request corpus is one data table"
-)]
-fn corpus() -> Vec<Case> {
+const SINGLE_ROUTE: &str = "/ofrep/v1/evaluate/flags/";
+const BULK_ROUTE: &str = "/ofrep/v1/evaluate/flags";
+
+/// The single evaluation of `flag` with the context `ctx`, as the holder of the key `key`.
+fn flag_case(key: &str, name: &str, flag: &str, ctx: &str) -> Case {
+    case(name, "POST", &format!("{SINGLE_ROUTE}{flag}"))
+        .key(key)
+        .json(&format!("{{\"context\": {ctx}}}"))
+}
+
+/// The admin key, and the value of each kind of flag.
+fn admin_and_value_cases() -> Vec<Case> {
     let k = decode(TENANT_B64);
-    let wrong = decode(WRONG_B64);
-    let one = "/ofrep/v1/evaluate/flags/";
-    let bulk = "/ofrep/v1/evaluate/flags";
-    let ev = |name: &str, flag: &str, ctx: &str| {
-        case(name, "POST", &format!("{one}{flag}"))
-            .key(&k)
-            .json(&format!("{{\"context\": {ctx}}}"))
-    };
-    let mut v =
-        vec![
+    let one = SINGLE_ROUTE;
+    let bulk = BULK_ROUTE;
+    let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
+    vec![
         // an admin key is no key of a flag set (Go `wire_test.go`, "admin key")
-        case("auth/single-with-the-admin-key", "POST", &format!("{one}bool-flag"))
-            .key(&decode(ADMIN_B64))
-            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case(
+            "auth/single-with-the-admin-key",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&decode(ADMIN_B64))
+        .json(r#"{"context":{"targetingKey":"u1"}}"#),
         case("auth/bulk-with-the-admin-key", "POST", bulk)
             .key(&decode(ADMIN_B64))
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
@@ -650,6 +655,15 @@ fn corpus() -> Vec<Case> {
             "bool-flag",
             r#"{"targetingKey":"u2","tier":"vip"}"#,
         ),
+    ]
+}
+
+/// A disabled flag, nested values, contexts and segments.
+fn rule_and_context_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let one = SINGLE_ROUTE;
+    let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
+    vec![
         ev("disabled/flag", "disabled-flag", r#"{"targetingKey":"u1"}"#),
         ev(
             "nested/match",
@@ -715,6 +729,15 @@ fn corpus() -> Vec<Case> {
             "look-flag",
             r#"{"targetingKey":"zed"}"#,
         ),
+    ]
+}
+
+/// Refused bodies of the single route, and strings the two could write apart.
+fn body_and_string_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let one = SINGLE_ROUTE;
+    let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
+    vec![
         ev("missing/flag", "no-such-flag", r#"{"targetingKey":"u1"}"#),
         case("body/malformed-json", "POST", &format!("{one}bool-flag"))
             .key(&k)
@@ -783,6 +806,15 @@ fn corpus() -> Vec<Case> {
             "multiline-join-flag",
             r#"{"targetingKey":"u1","x":1,"y":1}"#,
         ),
+    ]
+}
+
+/// Bodies that the two could read apart, on both routes.
+fn body_reading_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let one = SINGLE_ROUTE;
+    let bulk = BULK_ROUTE;
+    vec![
         case("body/null", "POST", &format!("{one}bool-flag"))
             .key(&k)
             .json("null"),
@@ -863,6 +895,16 @@ fn corpus() -> Vec<Case> {
         case("bulk/lone-surrogate", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"u\ud800","tier":"vip"}}"#),
+    ]
+}
+
+/// Keys, on both routes.
+fn auth_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let wrong = decode(WRONG_B64);
+    let one = SINGLE_ROUTE;
+    let bulk = BULK_ROUTE;
+    vec![
         case("auth/no-key", "POST", &format!("{one}bool-flag"))
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
         case("auth/wrong-key", "POST", &format!("{one}bool-flag"))
@@ -895,9 +937,27 @@ fn corpus() -> Vec<Case> {
         case("auth/key-without-scheme-on-bulk", "POST", bulk)
             .header("Authorization", &wrong)
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
-        case("auth/wrong-key-and-no-body", "POST", &format!("{one}bool-flag")).key(&wrong),
-        case("auth/wrong-key-on-no-route", "POST", &format!("{one}bool-flag/more")).key(&wrong),
+        case(
+            "auth/wrong-key-and-no-body",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&wrong),
+        case(
+            "auth/wrong-key-on-no-route",
+            "POST",
+            &format!("{one}bool-flag/more"),
+        )
+        .key(&wrong),
         case("protocol/control-byte-in-a-header", "GET", "/healthz").raw_header(b"X-A: a\x01b"),
+    ]
+}
+
+/// The bulk route and its `If-None-Match`.
+fn bulk_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let bulk = BULK_ROUTE;
+    vec![
         case("bulk/basic", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"alice","tier":"vip","size":20}}"#),
@@ -945,6 +1005,14 @@ fn corpus() -> Vec<Case> {
         case("bulk/etag-differs-by-context", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"zed","tier":"basic"}}"#),
+    ]
+}
+
+/// The parameters of a bulk call that names what it was told.
+fn sync_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let bulk = BULK_ROUTE;
+    vec![
         case(
             "bulk/sync-etag-behind",
             "POST",
@@ -1008,6 +1076,15 @@ fn corpus() -> Vec<Case> {
         )
         .key(&k)
         .json(r#"{"context":{"targetingKey":"alice"}}"#),
+    ]
+}
+
+/// Routes, methods, paths and probes.
+fn route_cases() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let one = SINGLE_ROUTE;
+    let bulk = BULK_ROUTE;
+    vec![
         case("route/unknown", "GET", "/nope").key(&k),
         case("route/unknown-no-key", "GET", "/nope"),
         case(
@@ -1061,7 +1138,23 @@ fn corpus() -> Vec<Case> {
         case("scope/goff-allflags", "POST", "/v1/allflags")
             .key(&k)
             .json(r#"{"evaluationContext":{"key":"u1"}}"#),
-    ];
+    ]
+}
+
+fn corpus() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let wrong = decode(WRONG_B64);
+    let one = SINGLE_ROUTE;
+    let bulk = BULK_ROUTE;
+    let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
+    let mut v = admin_and_value_cases();
+    v.extend(rule_and_context_cases());
+    v.extend(body_and_string_cases());
+    v.extend(body_reading_cases());
+    v.extend(auth_cases());
+    v.extend(bulk_cases());
+    v.extend(sync_cases());
+    v.extend(route_cases());
     for (index, (name, _)) in SINGLE_FILE_SETS.iter().enumerate() {
         v.push(
             case(&format!("refused-file/{name}"), "POST", bulk)
@@ -1590,10 +1683,6 @@ fn show(r: &Reply) -> String {
     format!("{} headers={:?} body={cut}", r.status, r.headers)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario: start both relays, send the corpus, compare"
-)]
 #[tokio::test]
 async fn the_go_relay_and_semaffore_answer_alike() {
     if without_go_image() {
@@ -1609,6 +1698,57 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     .unwrap();
 
     // stores
+    let s3_port = start_s3(&mut rig);
+    let (valkey_port, valkey_id) = start_valkey(&mut rig);
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let s3_base = format!("http://127.0.0.1:{s3_port}");
+    stores_ready(&http, &s3_base, &valkey_id, valkey_port).await;
+    write_segments(valkey_port);
+    let admin = filled_bucket(&s3_base).await;
+
+    // one bootstrap file for both relays; only the listen address differs (`--listen` on the Go relay)
+    let rs_port = free_port();
+    let go_port = free_port();
+    let file = dir.path().join("bootstrap.yaml");
+    std::fs::write(&file, bootstrap(s3_port, valkey_port, rs_port)).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+
+    let go_id = start_go(&mut rig, dir.path(), go_port);
+    let log = dir.path().join("semaffore.log");
+    start_ours(&mut rig, &file, &log);
+    let both = Both {
+        http,
+        go_base: format!("http://127.0.0.1:{go_port}"),
+        rs_base: format!("http://127.0.0.1:{rs_port}"),
+        go_id,
+        log,
+    };
+    both.ready().await;
+    both.warm_up().await;
+
+    let mut cases = corpus();
+    let public_from = cases.len();
+    cases.extend(public_corpus());
+    let mut tally = Tally::new();
+    for (index, c) in cases.iter().enumerate() {
+        if index == public_from {
+            lose_a_claim_and_open_a_set(&admin, &both).await;
+        }
+        let go = ask(&both.http, &both.go_base, c).await;
+        let rs = ask(&both.http, &both.rs_base, c).await;
+        tally.record(c, &go, &rs);
+    }
+    tally.note_unmatched();
+    both.assert_access_logs_alike();
+    tally.conclude(cases.len(), &both.log);
+}
+
+/// The S3 emulator in a container, at the port that is returned.
+fn start_s3(rig: &mut Rig) -> u16 {
     let s3_id = docker(&[
         "run",
         "--label",
@@ -1621,7 +1761,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     ]);
     assert!(!s3_id.is_empty(), "no s3 emulator container");
     rig.containers.push(s3_id.clone());
-    let s3_port: u16 = docker(&["port", &s3_id, "8000/tcp"])
+    docker(&["port", &s3_id, "8000/tcp"])
         .lines()
         .next()
         .unwrap()
@@ -1629,9 +1769,12 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         .next()
         .unwrap()
         .parse()
-        .unwrap();
+        .unwrap()
+}
+
+/// A Valkey server in a container: its port and the container.
+fn start_valkey(rig: &mut Rig) -> (u16, String) {
     let valkey_port = free_port();
-    let vp = valkey_port.to_string();
     let valkey_id = docker(&[
         "run",
         "--label",
@@ -1645,16 +1788,14 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         "--bind",
         "127.0.0.1",
         "--port",
-        &vp,
+        &valkey_port.to_string(),
     ]);
     assert!(!valkey_id.is_empty(), "no valkey container");
     rig.containers.push(valkey_id.clone());
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap();
-    let s3_base = format!("http://127.0.0.1:{s3_port}");
+    (valkey_port, valkey_id)
+}
+
+async fn stores_ready(http: &reqwest::Client, s3_base: &str, valkey_id: &str, valkey_port: u16) {
     wait_for("s3 emulator", String::new, async || {
         http.get(format!("{s3_base}/_gopherstack/health"))
             .send()
@@ -1662,11 +1803,15 @@ async fn the_go_relay_and_semaffore_answer_alike() {
             .is_ok_and(|r| r.status().is_success())
     })
     .await;
+    let vp = valkey_port.to_string();
     wait_for("valkey", String::new, async || {
-        docker(&["exec", &valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
+        docker(&["exec", valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
     })
     .await;
-    // the segments as the Go SDK writes them
+}
+
+/// The segments as the Go SDK writes them.
+fn write_segments(valkey_port: u16) {
     let written = SdkWriter::build().run(
         valkey_port,
         &[
@@ -1675,27 +1820,16 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         ],
     );
     assert_eq!(written.len(), 2, "one answer for each step");
+}
 
-    // the bucket, through the SDK as the other emulator rows do
-    let word = decode(WORD_B64);
-    let admin = aws_sdk_s3::Client::from_conf(
-        aws_sdk_s3::Config::builder()
-            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
-            .region(aws_sdk_s3::config::Region::new("us-east-1"))
-            .endpoint_url(&s3_base)
-            .force_path_style(true)
-            .credentials_provider(aws_sdk_s3::config::Credentials::new(
-                &word, &word, None, None, "diff",
-            ))
-            .build(),
-    );
-    admin.create_bucket().bucket("diff").send().await.unwrap();
+/// The objects of the flag sets that both relays read, by key.
+fn bucket_objects() -> Vec<(String, String)> {
     let tenant = decode(TENANT_B64);
     let set = format!(
         "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: segs/segments.yaml\n"
     );
     let mut objects: Vec<(String, String)> = vec![
-        ("sets/diff.yaml".to_owned(), set.clone()),
+        ("sets/diff.yaml".to_owned(), set),
         ("flags/main.yaml".to_owned(), FLAGS.to_owned()),
         ("segs/segments.yaml".to_owned(), SEGMENTS.to_owned()),
     ];
@@ -1729,52 +1863,70 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         ));
         objects.push((format!("single/{name}.yaml"), (*body).to_owned()));
     }
-    for (key, body) in &objects {
+    objects
+}
+
+/// The bucket of the emulator with the objects in it, made through the SDK as the other emulator rows do.
+async fn filled_bucket(s3_base: &str) -> aws_sdk_s3::Client {
+    let word = decode(WORD_B64);
+    let admin = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::Config::builder()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .endpoint_url(s3_base)
+            .force_path_style(true)
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                &word, &word, None, None, "diff",
+            ))
+            .build(),
+    );
+    admin.create_bucket().bucket("diff").send().await.unwrap();
+    for (key, body) in &bucket_objects() {
         put(&admin, key, body).await;
     }
+    admin
+}
 
-    // one bootstrap file for both relays; only the listen address differs (`--listen` on the Go relay)
-    let rs_port = free_port();
-    let go_port = free_port();
-    let file = dir.path().join("bootstrap.yaml");
-    std::fs::write(&file, bootstrap(s3_port, valkey_port, rs_port)).unwrap();
-    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-
+/// The Go relay in its container, over the bootstrap file of `dir`; the container.
+fn start_go(rig: &mut Rig, dir: &std::path::Path, go_port: u16) -> String {
     let go_listen = format!("127.0.0.1:{go_port}");
-    let mount = format!("{}:/cfg:ro", dir.path().display());
-    let go_id = {
-        let out = Command::new("docker")
-            .args([
-                "run",
-                "--label",
-                &semaffore_testhelpers::containers::owned(),
-                "-d",
-                "--network",
-                "host",
-                "-e",
-                "DIFF_AK",
-                "-e",
-                "DIFF_SK",
-                "-v",
-                &mount,
-                pulled(GO_RELAY_IMAGE).as_str(),
-                "--config",
-                "/cfg/bootstrap.yaml",
-                "--listen",
-                &go_listen,
-            ])
-            .env("DIFF_AK", WORD_B64)
-            .env("DIFF_SK", WORD_B64)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
+    let mount = format!("{}:/cfg:ro", dir.display());
+    let out = Command::new("docker")
+        .args([
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "-d",
+            "--network",
+            "host",
+            "-e",
+            "DIFF_AK",
+            "-e",
+            "DIFF_SK",
+            "-v",
+            &mount,
+            pulled(GO_RELAY_IMAGE).as_str(),
+            "--config",
+            "/cfg/bootstrap.yaml",
+            "--listen",
+            &go_listen,
+        ])
+        .env("DIFF_AK", WORD_B64)
+        .env("DIFF_SK", WORD_B64)
+        .output()
+        .unwrap();
+    let go_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     assert!(!go_id.is_empty(), "the Go relay container did not start");
     rig.containers.push(go_id.clone());
-    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
+    go_id
+}
+
+/// semaffore over the bootstrap file `file`, its output in `log`.
+fn start_ours(rig: &mut Rig, file: &std::path::Path, log: &std::path::Path) {
+    let log = std::fs::File::create(log).unwrap();
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env("SEMAPHORE_CONFIG", &file)
+            .env("SEMAPHORE_CONFIG", file)
             .env("DIFF_AK", WORD_B64)
             .env("DIFF_SK", WORD_B64)
             .stdout(Stdio::from(log.try_clone().unwrap()))
@@ -1782,137 +1934,183 @@ async fn the_go_relay_and_semaffore_answer_alike() {
             .spawn()
             .unwrap(),
     );
-    let go_base = format!("http://127.0.0.1:{go_port}");
-    let rs_base = format!("http://127.0.0.1:{rs_port}");
-    for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
-        let diag = || {
-            if who == "go" {
-                let out = Command::new("docker")
-                    .args(["logs", "--tail", "30", &go_id])
-                    .output()
-                    .unwrap();
-                format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-            } else {
-                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
-            }
-        };
-        wait_for(&format!("{who} relay /readyz"), diag, async || {
-            http.get(format!("{base}/readyz"))
-                .send()
+}
+
+/// The two running relays of the request comparison.
+struct Both {
+    http: reqwest::Client,
+    go_base: String,
+    rs_base: String,
+    go_id: String,
+    /// The output of semaffore.
+    log: std::path::PathBuf,
+}
+
+impl Both {
+    fn sides(&self) -> [(&'static str, &str); 2] {
+        [("go", &self.go_base), ("semaffore", &self.rs_base)]
+    }
+
+    async fn ready(&self) {
+        for (who, base) in self.sides() {
+            let diag = || {
+                if who == "go" {
+                    let out = Command::new("docker")
+                        .args(["logs", "--tail", "30", &self.go_id])
+                        .output()
+                        .unwrap();
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                } else {
+                    std::fs::read_to_string(&self.log).unwrap_or_default()
+                }
+            };
+            wait_for(&format!("{who} relay /readyz"), diag, async || {
+                self.http
+                    .get(format!("{base}/readyz"))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+            })
+            .await;
+        }
+    }
+
+    /// The snapshot segment loads off the request path.
+    async fn warm_up(&self) {
+        let warm = case("warm", "POST", "/ofrep/v1/evaluate/flags/snap-flag")
+            .key(&decode(TENANT_B64))
+            .json(r#"{"context":{"targetingKey":"alice"}}"#);
+        for (who, base) in self.sides() {
+            wait_for(
+                &format!("{who} snapshot segment"),
+                String::new,
+                async || {
+                    let r = send(&self.http, base, &warm, None).await;
+                    String::from_utf8_lossy(&r.body).contains("\"value\":true")
+                },
+            )
+            .await;
+        }
+    }
+
+    fn assert_access_logs_alike(&self) {
+        let logs = Command::new("docker")
+            .args(["logs", &self.go_id])
+            .output()
+            .unwrap();
+        let go_log = [logs.stdout, logs.stderr].concat();
+        let go_lines = access_kinds(&String::from_utf8_lossy(&go_log), |row| row.0);
+        let rs_lines = access_kinds(
+            &std::fs::read_to_string(&self.log).unwrap_or_default(),
+            |row| row.1,
+        );
+        assert!(!go_lines.is_empty(), "no access log line was compared");
+        assert_eq!(rs_lines, go_lines, "access log levels and statuses");
+    }
+}
+
+async fn lose_a_claim_and_open_a_set(admin: &aws_sdk_s3::Client, both: &Both) {
+    // a flag set file that loses a claim: both relays tell it alike and `/readyz` answers alike (the unusable
+    // single-file sets above keep both `degraded` already)
+    for (key, body) in clashing_objects() {
+        put(admin, &key, &body).await;
+    }
+    let go_told = || {
+        let logs = Command::new("docker")
+            .args(["logs", &both.go_id])
+            .output()
+            .unwrap();
+        let all = [logs.stdout, logs.stderr].concat();
+        lost_claim(&String::from_utf8_lossy(&all))
+    };
+    let rs_told = || lost_claim(&std::fs::read_to_string(&both.log).unwrap_or_default());
+    wait_for("go lost claim", String::new, async || go_told().is_some()).await;
+    wait_for("semaffore lost claim", String::new, async || {
+        rs_told().is_some()
+    })
+    .await;
+    assert_eq!(rs_told(), go_told(), "lost/log");
+    let ready = case("lost/readyz", "GET", "/readyz");
+    let go = ask(&both.http, &both.go_base, &ready).await;
+    let rs = ask(&both.http, &both.rs_base, &ready).await;
+    let cats = categories(&go, &rs);
+    assert!(
+        cats.is_empty(),
+        "lost/readyz differs in {cats:?}\ngo: {}\nsemaffore: {}",
+        show(&go),
+        show(&rs)
+    );
+    for (key, body) in public_objects() {
+        put(admin, &key, &body).await;
+    }
+    let open = public_corpus().remove(0);
+    for (who, base) in both.sides() {
+        wait_for(&format!("{who} public flag set"), String::new, async || {
+            send(&both.http, base, &open, None)
                 .await
-                .is_ok_and(|r| r.status().is_success())
+                .body
+                .starts_with(b"{\"key\":\"open-flag\"")
         })
         .await;
     }
-    // warm-up: the snapshot segment loads off the request path
-    let warm = case("warm", "POST", "/ofrep/v1/evaluate/flags/snap-flag")
-        .key(&tenant)
-        .json(r#"{"context":{"targetingKey":"alice"}}"#);
-    for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
-        wait_for(
-            &format!("{who} snapshot segment"),
-            String::new,
-            async || {
-                let r = send(&http, base, &warm, None).await;
-                String::from_utf8_lossy(&r.body).contains("\"value\":true")
-            },
-        )
-        .await;
+}
+
+/// What the cases of the comparison came to.
+struct Tally {
+    equal: usize,
+    known: usize,
+    unexpected: String,
+    table: String,
+    /// Which entries of [`KNOWN_DIFFERENCES`] matched a case that differs.
+    seen: Vec<bool>,
+}
+
+impl Tally {
+    fn new() -> Self {
+        Self {
+            equal: 0,
+            known: 0,
+            unexpected: String::new(),
+            table: String::new(),
+            seen: vec![false; KNOWN_DIFFERENCES.len()],
+        }
     }
 
-    let mut cases = corpus();
-    let public_from = cases.len();
-    cases.extend(public_corpus());
-    let (mut equal, mut known) = (0_usize, 0_usize);
-    let mut unexpected = String::new();
-    let mut table = String::new();
-    let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
-    for (index, c) in cases.iter().enumerate() {
-        if index == public_from {
-            // a flag set file that loses a claim: both relays tell it alike and `/readyz` answers alike (the unusable
-            // single-file sets above keep both `degraded` already)
-            for (key, body) in clashing_objects() {
-                put(&admin, &key, &body).await;
-            }
-            let go_told = || {
-                let logs = Command::new("docker")
-                    .args(["logs", &go_id])
-                    .output()
-                    .unwrap();
-                let all = [logs.stdout, logs.stderr].concat();
-                lost_claim(&String::from_utf8_lossy(&all))
-            };
-            let rs_told = || {
-                lost_claim(
-                    &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
-                )
-            };
-            wait_for("go lost claim", String::new, async || go_told().is_some()).await;
-            wait_for("semaffore lost claim", String::new, async || {
-                rs_told().is_some()
-            })
-            .await;
-            assert_eq!(rs_told(), go_told(), "lost/log");
-            let ready = case("lost/readyz", "GET", "/readyz");
-            let go = ask(&http, &go_base, &ready).await;
-            let rs = ask(&http, &rs_base, &ready).await;
-            let cats = categories(&go, &rs);
-            assert!(
-                cats.is_empty(),
-                "lost/readyz differs in {cats:?}\ngo: {}\nsemaffore: {}",
-                show(&go),
-                show(&rs)
-            );
-            for (key, body) in public_objects() {
-                put(&admin, &key, &body).await;
-            }
-            let open = public_corpus().remove(0);
-            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
-                wait_for(&format!("{who} public flag set"), String::new, async || {
-                    send(&http, base, &open, None)
-                        .await
-                        .body
-                        .starts_with(b"{\"key\":\"open-flag\"")
-                })
-                .await;
-            }
-        }
-        let go = ask(&http, &go_base, c).await;
-        let rs = ask(&http, &rs_base, c).await;
-        let cats = categories(&go, &rs);
+    fn record(&mut self, c: &Case, go: &Reply, rs: &Reply) {
+        let cats = categories(go, rs);
         let entry = KNOWN_DIFFERENCES
             .iter()
             .position(|(prefixes, _, _)| prefixes.iter().any(|p| c.name.starts_with(p)));
         let detail = format!(
             "case {}\n  go:        {}\n  semaffore: {}\n",
             c.name,
-            show(&go),
-            show(&rs)
+            show(go),
+            show(rs)
         );
         match (cats.is_empty(), entry) {
-            (true, None) => equal += 1,
+            (true, None) => self.equal = self.equal.saturating_add(1),
             (true, Some(i)) => {
                 let _ = writeln!(
-                    unexpected,
+                    self.unexpected,
                     "KNOWN DIFFERENCE NOW MATCHES ({}): remove it from the table\n{detail}",
                     KNOWN_DIFFERENCES[i].0[0]
                 );
             }
             (false, None) => {
-                let _ = writeln!(unexpected, "DIFFERS in {cats:?}\n{detail}");
+                let _ = writeln!(self.unexpected, "DIFFERS in {cats:?}\n{detail}");
             }
             (false, Some(i)) => {
-                seen[i] = true;
+                self.seen[i] = true;
                 if cats == KNOWN_DIFFERENCES[i].1 {
-                    known += 1;
-                    let _ = writeln!(table, "KNOWN {cats:?}\n{detail}");
+                    self.known = self.known.saturating_add(1);
+                    let _ = writeln!(self.table, "KNOWN {cats:?}\n{detail}");
                 } else {
                     let _ = writeln!(
-                        unexpected,
+                        self.unexpected,
                         "KNOWN DIFFERENCE CHANGED: expected {:?}, got {cats:?}\n{detail}",
                         KNOWN_DIFFERENCES[i].1
                     );
@@ -1920,36 +2118,34 @@ async fn the_go_relay_and_semaffore_answer_alike() {
             }
         }
     }
-    for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
-        if !seen[i] && !prefixes.iter().all(|p| p.starts_with("default/")) {
-            let _ = writeln!(
-                unexpected,
-                "known difference {prefixes:?} matched no differing case"
-            );
+
+    fn note_unmatched(&mut self) {
+        for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
+            if !self.seen[i] && !prefixes.iter().all(|p| p.starts_with("default/")) {
+                let _ = writeln!(
+                    self.unexpected,
+                    "known difference {prefixes:?} matched no differing case"
+                );
+            }
         }
     }
-    let logs = Command::new("docker")
-        .args(["logs", &go_id])
-        .output()
-        .unwrap();
-    let go_log = [logs.stdout, logs.stderr].concat();
-    let go_lines = access_kinds(&String::from_utf8_lossy(&go_log), |row| row.0);
-    let rs_lines = access_kinds(
-        &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
-        |row| row.1,
-    );
-    assert!(!go_lines.is_empty(), "no access log line was compared");
-    assert_eq!(rs_lines, go_lines, "access log levels and statuses");
-    println!("{table}");
-    println!(
-        "differential: {} cases, {equal} equal, {known} known differences",
-        cases.len()
-    );
-    if !unexpected.is_empty() {
-        let relay_log =
-            std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default();
-        let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
-        panic!("{unexpected}\nsemaffore log tail: {tail:?}");
+
+    /// Print the known differences; an unexpected one fails the test.
+    fn conclude(self, cases: usize, log: &std::path::Path) {
+        let Self {
+            equal,
+            known,
+            unexpected,
+            table,
+            ..
+        } = self;
+        println!("{table}");
+        println!("differential: {cases} cases, {equal} equal, {known} known differences");
+        if !unexpected.is_empty() {
+            let relay_log = std::fs::read_to_string(log).unwrap_or_default();
+            let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
+            panic!("{unexpected}\nsemaffore log tail: {tail:?}");
+        }
     }
 }
 
@@ -2989,15 +3185,76 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
 /// How often a withdrawal is made until the Go relay has sent its close frame.
 const CLOSE_ATTEMPTS: u32 = 5;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one run of the two relays, its steps in the order they happen"
-)]
 async fn stream_changes_alike(in_process: bool) {
     if without_go_image() {
         return;
     }
     let tenant = decode(TENANT_B64);
+    let dir = stream_folder();
+    let flags = dir.path().join("flags/main.yaml");
+    let (ports, audience) = stream_files(dir.path(), &tenant, in_process).await;
+    let (mut rig, id, http, bases) = stream_pair(dir.path(), ports).await;
+
+    let (mut streams, mut sockets) = subscribe_alike(&http, &bases, ports, &tenant).await;
+    let last_id = change_and_date_alike(
+        &flags,
+        &other_flags(in_process, 2),
+        &mut streams,
+        &mut sockets,
+    )
+    .await;
+    catch_up_alike(&http, &bases, &tenant, &last_id).await;
+    // other members of the snapshot segment are a change on both (semaphore `SnapshotChanged`)
+    if let Some(audience) = &audience {
+        members_alike(audience, &mut streams, &mut sockets).await;
+    }
+    bulk_alike(&http, &bases, &tenant).await;
+    heartbeat_alike(&mut streams).await;
+    stop_ends_both(&mut rig, &id, streams).await;
+}
+
+/// The stream and the WebSocket of each relay; both refuse and open alike.
+async fn subscribe_alike(
+    http: &reqwest::Client,
+    bases: &[String; 2],
+    ports: [u16; 2],
+    tenant: &str,
+) -> (Vec<Blocks>, Vec<WebSocket>) {
+    refusals_alike(http, bases).await;
+    let streams = open_alike(http, bases, tenant).await;
+    let sockets = connect_alike(ports, tenant).await;
+    (streams, sockets)
+}
+
+/// The files of both relays in `dir`: their ports, and the Valkey server of the snapshot segment.
+async fn stream_files(
+    dir: &std::path::Path,
+    tenant: &str,
+    in_process: bool,
+) -> ([u16; 2], Option<Audience>) {
+    let flags = dir.join("flags/main.yaml");
+    replace_file(&flags, STREAM_FLAG);
+    // with in-process evaluation on, also a snapshot segment, whose members a Valkey server holds
+    let audience = if in_process {
+        Some(Audience::start().await)
+    } else {
+        None
+    };
+    write_stream_set(dir, tenant, in_process);
+    replace_file(
+        &flags,
+        &format!("{STREAM_FLAG}{}", other_flags(in_process, 1)),
+    );
+    let ports = [free_port(), free_port()];
+    write_stream_bootstraps(dir, ports, audience.as_ref(), in_process);
+    (ports, audience)
+}
+
+/// The flag that both relays stream changes of.
+const STREAM_FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
+
+/// A folder of files that the user of the Go image can read.
+fn stream_folder() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let readable: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     for folder in ["", "flagsets", "flags"] {
@@ -3005,54 +3262,57 @@ async fn stream_changes_alike(in_process: bool) {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::set_permissions(&folder, readable.clone()).unwrap();
     }
-    let flags = dir.path().join("flags/main.yaml");
-    let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
-    replace_file(&flags, flag);
-    // with in-process evaluation on, also a snapshot segment, whose members a Valkey server holds
-    let audience = if in_process {
-        Some(Audience::start().await)
-    } else {
-        None
-    };
+    dir
+}
+
+/// The flag set `diff` of `tenant` in `dir`, with its segments.
+fn write_stream_set(dir: &std::path::Path, tenant: &str, in_process: bool) {
     let snapshot = if in_process {
         "  - {name: snap, connection: audiences, mode: snapshot}\n"
     } else {
         ""
     };
     replace_file(
-        &dir.path().join("flags/segments.yaml"),
+        &dir.join("flags/segments.yaml"),
         &format!(
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, members: [u1, u2]}}\n{snapshot}"
         ),
     );
-    let audiences = audience.as_ref().map_or_else(String::new, |audience| {
-        let port = audience.port;
-        format!("  audiences: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}\n")
-    });
     replace_file(
-        &dir.path().join("flagsets/diff.yaml"),
+        &dir.join("flagsets/diff.yaml"),
         &format!(
             "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: flags/segments.yaml\n"
         ),
     );
-    // a flag with a segment and one with a number of more than 32 bits, which change with each step below
-    let others = |value: u8| {
-        if in_process {
-            format!(
-                "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
-            )
-        } else {
-            String::new()
-        }
-    };
+}
+
+/// A flag with a segment and one with a number of more than 32 bits, which change with each step of the comparison.
+fn other_flags(in_process: bool, value: u8) -> String {
+    if !in_process {
+        return String::new();
+    }
+    format!(
+        "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
+    )
+}
+
+/// `go.yaml` and `semaffore.yaml` in `dir`, at `ports`.
+fn write_stream_bootstraps(
+    dir: &std::path::Path,
+    ports: [u16; 2],
+    audience: Option<&Audience>,
+    in_process: bool,
+) {
+    let audiences = audience.map_or_else(String::new, |audience| {
+        let port = audience.port;
+        format!("  audiences: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}\n")
+    });
     let extra = if in_process {
         "  inProcessEvaluation: true\n"
     } else {
         ""
     };
-    replace_file(&flags, &format!("{flag}{}", others(1)));
-    let ports = [free_port(), free_port()];
-    let host = dir.path().display().to_string();
+    let host = dir.display().to_string();
     for (name, root, port, streaming) in [
         (
             "go.yaml",
@@ -3068,39 +3328,50 @@ async fn stream_changes_alike(in_process: bool) {
         ),
     ] {
         replace_file(
-            &dir.path().join(name),
+            &dir.join(name),
             &format!(
                 "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}{streaming}  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
-    let (rig, id, http, bases) = stream_pair(dir.path(), ports).await;
-    let mut rig = rig;
-    let path = "/stream/v1/sse/flag/change";
-    let open = async |base: &str, key: &str, last: Option<&str>| {
-        let request = http.get(format!("{base}{path}")).header("X-API-Key", key);
-        let request = last
-            .into_iter()
-            .fold(request, |request, id| request.header("Last-Event-ID", id));
-        request.send().await.unwrap()
-    };
+}
 
+/// Ask for the SSE stream of the relay at `base`, after the event `last` when given.
+async fn open_stream(
+    http: &reqwest::Client,
+    base: &str,
+    key: &str,
+    last: Option<&str>,
+) -> reqwest::Response {
+    let path = "/stream/v1/sse/flag/change";
+    let request = http.get(format!("{base}{path}")).header("X-API-Key", key);
+    let request = last
+        .into_iter()
+        .fold(request, |request, id| request.header("Last-Event-ID", id));
+    request.send().await.unwrap()
+}
+
+/// Both relays refuse no key and a wrong one with the same answer.
+async fn refusals_alike(http: &reqwest::Client, bases: &[String; 2]) {
     let mut refusals = Vec::new();
-    for base in &bases {
+    for base in bases {
         let mut told = Vec::new();
         for key in [String::new(), decode(WRONG_B64)] {
-            let answer = open(base, &key, None).await;
+            let answer = open_stream(http, base, &key, None).await;
             let head = (answer.status().as_u16(), stream_headers(&answer));
             told.push((head, answer.text().await.unwrap()));
         }
         refusals.push(told);
     }
     assert_eq!(refusals[1], refusals[0], "refusals");
+}
 
+/// The stream of each relay, both opened alike: the headers and the first two blocks.
+async fn open_alike(http: &reqwest::Client, bases: &[String; 2], tenant: &str) -> Vec<Blocks> {
     let mut streams = Vec::new();
     let mut opened = Vec::new();
-    for base in &bases {
-        let answer = open(base, &tenant, None).await;
+    for base in bases {
+        let answer = open_stream(http, base, tenant, None).await;
         let head = (answer.status().as_u16(), stream_headers(&answer));
         let mut blocks = Blocks {
             response: answer,
@@ -3110,24 +3381,37 @@ async fn stream_changes_alike(in_process: bool) {
         streams.push(blocks);
     }
     assert_eq!(opened[1], opened[0], "open");
+    streams
+}
 
+/// A WebSocket to each relay; both refuse the same requests in the same way.
+async fn connect_alike(ports: [u16; 2], tenant: &str) -> Vec<WebSocket> {
     let mut sockets = Vec::new();
     let mut refusals = Vec::new();
     for port in ports {
         let refused = [
             (String::new(), None),
             (decode(WRONG_B64), None),
-            (tenant.clone(), Some("https://other.example")),
+            (tenant.to_owned(), Some("https://other.example")),
         ];
         let mut seen = Vec::new();
         for (key, origin) in refused {
             seen.push(web_socket(port, &key, origin).await.expect_err("refused"));
         }
-        sockets.push(web_socket(port, &tenant, None).await.expect("connected"));
+        sockets.push(web_socket(port, tenant, None).await.expect("connected"));
         refusals.push(seen);
     }
     assert_eq!(refusals[1], refusals[0], "WebSocket refusals");
+    sockets
+}
 
+/// A change of the file and the date of its scheduled step, told alike; the id of the event of the date.
+async fn change_and_date_alike(
+    flags: &std::path::Path,
+    others: &str,
+    streams: &mut [Blocks],
+    sockets: &mut [WebSocket],
+) -> String {
     // the one step that depends on the wall clock: both relays are processes of their own, so no date can be given to
     // them. Each step below is waited for as its message; the date only has to lie ahead when both relays load the file
     let due = jiff::Timestamp::from_second(
@@ -3137,31 +3421,31 @@ async fn stream_changes_alike(in_process: bool) {
     )
     .unwrap();
     replace_file(
-        &flags,
+        flags,
         &format!(
-            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{}",
-            others(2)
+            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{others}"
         ),
     );
     // a relay that loads the file after its date stamps the change itself and has no step left to tell
-    let change = sse_alike(&mut streams, "change").await;
+    let change = sse_alike(streams, "change").await;
     assert!(
         !change.contains('~'),
         "the file was not loaded ahead of its date"
     );
-    sockets_alike(&mut sockets, "change").await;
-    let last_id = sse_alike(&mut streams, "scheduled date").await;
+    sockets_alike(sockets, "change").await;
+    let last_id = sse_alike(streams, "scheduled date").await;
     assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
-    sockets_alike(&mut sockets, "scheduled date").await;
+    sockets_alike(sockets, "scheduled date").await;
+    last_id
+}
 
-    for (what, last, count) in [
-        ("catch-up with stamp", "0", 3),
-        ("not behind", last_id.as_str(), 2),
-    ] {
+/// What a client that comes back gets, behind the last event or not.
+async fn catch_up_alike(http: &reqwest::Client, bases: &[String; 2], tenant: &str, last_id: &str) {
+    for (what, last, count) in [("catch-up with stamp", "0", 3), ("not behind", last_id, 2)] {
         let mut told = Vec::new();
-        for base in &bases {
+        for base in bases {
             let mut blocks = Blocks {
-                response: open(base, &tenant, Some(last)).await,
+                response: open_stream(http, base, tenant, Some(last)).await,
                 held: String::new(),
             };
             let mut seen = Vec::new();
@@ -3172,24 +3456,26 @@ async fn stream_changes_alike(in_process: bool) {
         }
         assert_eq!(told[1], told[0], "{what}");
     }
+}
 
-    // other members of the snapshot segment are a change on both (semaphore `SnapshotChanged`)
-    if let Some(audience) = &audience {
-        audience.put(&["alice", "bob"]);
-        let mut told = Vec::new();
-        for blocks in &mut streams {
-            told.push(blocks.next_event("snapshot members").await);
-        }
-        assert_eq!(told[1], told[0], "snapshot members");
-        assert!(told[0].contains("refetchEvaluation"), "{}", told[0]);
-        sockets_told(&mut sockets, "snapshot members", "z").await;
+async fn members_alike(audience: &Audience, streams: &mut [Blocks], sockets: &mut [WebSocket]) {
+    audience.put(&["alice", "bob"]);
+    let mut told = Vec::new();
+    for blocks in streams {
+        told.push(blocks.next_event("snapshot members").await);
     }
+    assert_eq!(told[1], told[0], "snapshot members");
+    assert!(told[0].contains("refetchEvaluation"), "{}", told[0]);
+    sockets_told(sockets, "snapshot members", "z").await;
+}
 
+/// The bulk answer of each relay, its `eventStreams` and the 304 for its tag.
+async fn bulk_alike(http: &reqwest::Client, bases: &[String; 2], tenant: &str) {
     let mut bulks = Vec::new();
-    for base in &bases {
+    for base in bases {
         let request = http
             .post(format!("{base}/ofrep/v1/evaluate/flags"))
-            .header("X-API-Key", &tenant)
+            .header("X-API-Key", tenant)
             .header("Content-Type", "application/json")
             .body("{\"context\": {\"targetingKey\": \"a\"}}");
         let again = request.try_clone().unwrap();
@@ -3202,14 +3488,18 @@ async fn stream_changes_alike(in_process: bool) {
     assert_eq!(bulks[1], bulks[0], "bulk");
     assert!(bulks[0].1.contains("eventStreams"), "{}", bulks[0].1);
     assert_eq!(bulks[0].2, 304);
+}
 
+async fn heartbeat_alike(streams: &mut [Blocks]) {
     let go = streams[0].next("heartbeat").await;
     let ours = streams[1].next("heartbeat").await;
     assert_eq!(ours, go, "heartbeat");
     assert_eq!(go, ": heartbeat\n\n");
+}
 
-    // a stop ends the open streams of both
-    docker(&["kill", "--signal=TERM", &id]);
+/// A stop ends the open streams of both.
+async fn stop_ends_both(rig: &mut Rig, id: &str, streams: Vec<Blocks>) {
+    docker(&["kill", "--signal=TERM", id]);
     if let Some(child) = &rig.child {
         let pid = child.id().to_string();
         let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
@@ -3621,6 +3911,43 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         "flags",
         "restoredUnconfirmed",
     ];
+    if case.cached {
+        behind.proxy.set(Fault::None);
+        behind.run(side);
+        behind
+            .settled(side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
+            .await;
+        behind.halt(side);
+    }
+    behind.proxy.set(case.fault.clone());
+    behind.run(side);
+    let seen = if matches!(case.fault, Fault::Hang(_)) {
+        hung_start(behind, side, case).await
+    } else {
+        behind
+            .settled(
+                side,
+                "the first pass",
+                |s| s["passes"] == 1 || s["failures"] == 1,
+                passed,
+            )
+            .await;
+        vec![behind.seen(side, SETTLED).await]
+    };
+    behind.halt(side);
+    seen
+}
+
+/// Ready, and serving the flag if the pass that `/info` counts found it.
+fn passed(s: &Value) -> Shows {
+    Shows {
+        ready: true,
+        value: (s["flags"].as_u64() > Some(0)).then_some(1),
+    }
+}
+
+/// What the relay of `side` shows when its store hangs at the start, over the cut pass and after the next one.
+async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value> {
     // what a pass that the start bound cut leaves, and the one after it. Not `startTimedOut`: the image in use says it
     // only when its timer is read before the cut pass
     const HUNG: &[&str] = &[
@@ -3635,73 +3962,41 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         "flagSets",
         "restoredUnconfirmed",
     ];
-    if case.cached {
-        behind.proxy.set(Fault::None);
-        behind.run(side);
+    let restored = u64::from(case.cached);
+    behind
+        .settled(
+            side,
+            "the hung start",
+            |s| !s.is_null() && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored,
+            // the restored copy is served before a pass counts it
+            |_| Shows {
+                ready: false,
+                value: case.cached.then_some(1),
+            },
+        )
+        .await;
+    let mut seen = vec![
         behind
-            .settled(side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
-            .await;
-        behind.halt(side);
-    }
-    behind.proxy.set(case.fault.clone());
-    behind.run(side);
-    let mut seen = Vec::new();
-    // ready, and serving the flag if the pass that `/info` counts found it
-    let passed = |s: &Value| Shows {
-        ready: true,
-        value: (s["flags"].as_u64() > Some(0)).then_some(1),
-    };
-    if matches!(case.fault, Fault::Hang(_)) {
-        let restored = u64::from(case.cached);
-        behind
-            .settled(
+            .seen(
                 side,
-                "the hung start",
-                |s| {
-                    !s.is_null()
-                        && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
-                },
-                // the restored copy is served before a pass counts it
-                |_| Shows {
-                    ready: false,
-                    value: case.cached.then_some(1),
-                },
+                &["restoredUnconfirmed", "invalidCount", "flagSets", "flags"],
             )
-            .await;
-        seen.push(
-            behind
-                .seen(
-                    side,
-                    &["restoredUnconfirmed", "invalidCount", "flagSets", "flags"],
-                )
-                .await,
-        );
-        behind
-            .settled(side, "the cut pass", |s| s["passesSeen"] == 1, passed)
-            .await;
-        // a restored flag set source moves it at its first pass here (README)
-        let mut fields = HUNG.to_vec();
-        if case.places == THE_BLOCK_POLLED {
-            fields.push("generation");
-        }
-        seen.push(behind.seen(side, &fields).await);
-        behind.proxy.set(Fault::None);
-        behind
-            .settled(side, "the next pass", |s| s["passesSeen"] == 2, passed)
-            .await;
-        seen.push(behind.seen(side, &fields).await);
-    } else {
-        behind
-            .settled(
-                side,
-                "the first pass",
-                |s| s["passes"] == 1 || s["failures"] == 1,
-                passed,
-            )
-            .await;
-        seen.push(behind.seen(side, SETTLED).await);
+            .await,
+    ];
+    behind
+        .settled(side, "the cut pass", |s| s["passesSeen"] == 1, passed)
+        .await;
+    // a restored flag set source moves it at its first pass here (README)
+    let mut fields = HUNG.to_vec();
+    if case.places == THE_BLOCK_POLLED {
+        fields.push("generation");
     }
-    behind.halt(side);
+    seen.push(behind.seen(side, &fields).await);
+    behind.proxy.set(Fault::None);
+    behind
+        .settled(side, "the next pass", |s| s["passesSeen"] == 2, passed)
+        .await;
+    seen.push(behind.seen(side, &fields).await);
     seen
 }
 

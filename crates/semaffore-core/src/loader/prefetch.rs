@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use semaffore_config::Entry;
+
 use super::{Loader, SetDef, require_yaml};
-use crate::source::{ObjectInfo, SourceError, Version};
+use crate::source::{FolderPage, ObjectInfo, Source, SourceError, Version};
 
 /// The most pages one folder is listed for in a pass (`maxGroupPages`).
 const MAX_PAGES: usize = 2;
@@ -88,6 +90,67 @@ struct Scan {
     seen: BTreeMap<String, ObjectInfo>,
 }
 
+impl Scan {
+    fn saw_all(&self, members: &BTreeSet<String>) -> bool {
+        members.iter().all(|key| self.seen.contains_key(key))
+    }
+
+    /// Keep the wanted entries of a page and where to go on; whether it was the last page of the folder.
+    fn take(&mut self, page: FolderPage) -> bool {
+        self.pages = self.pages.saturating_add(1);
+        let wanted = &self.wanted;
+        self.seen.extend(
+            page.entries
+                .into_iter()
+                .filter(|o| wanted.contains(&o.key))
+                .map(|o| (o.key.clone(), o)),
+        );
+        let last = page.next.is_none();
+        if !last {
+            self.token = page.next;
+        }
+        last
+    }
+}
+
+/// How the pages of one pass over a folder ended.
+#[derive(Default)]
+struct ScanEnd {
+    complete: bool,
+    failed: Option<SourceError>,
+}
+
+/// What the flag sets name: the prefixes and keys to ask about, and every key named.
+#[derive(Default)]
+struct NamedKeys {
+    prefixes: Vec<Group>,
+    keys: BTreeMap<Group, Namers>,
+    // every key a flag set names, also of the ones this pass does not read: their records stay
+    known: BTreeSet<Group>,
+}
+
+impl NamedKeys {
+    /// One entry of a flag set on `connection`: its key with the flag set file that names it, or its prefix.
+    fn add(&mut self, def: &SetDef, connection: &str, entry: &Entry) {
+        match (&entry.key, &entry.prefix) {
+            (Some(key), _) if require_yaml(key).is_ok() => {
+                let namers = self
+                    .keys
+                    .entry((connection.to_owned(), key.clone()))
+                    .or_insert_with(|| Some(BTreeSet::new()));
+                match (namers.as_mut(), &def.file) {
+                    (Some(files), Some(_)) => {
+                        files.insert(def.object_version.clone());
+                    }
+                    _ => *namers = None,
+                }
+            }
+            (None, Some(prefix)) => self.prefixes.push((connection.to_owned(), prefix.clone())),
+            _ => {}
+        }
+    }
+}
+
 /// The parent folder of a key: up to and including its last slash, empty at the root.
 fn folder_of(key: &str) -> &str {
     let end = key.rfind('/').map_or(0, |at| at.saturating_add(1));
@@ -102,46 +165,62 @@ impl Loader {
     /// Ask about the keys that no listing of the pass covers. The answers go into the round, where the builds find
     /// them. A refusal of the limit is counted when a build asks for what was refused.
     pub(super) async fn prefetch(&mut self, defs: &[SetDef]) {
-        let mut prefixes: Vec<Group> = Vec::new();
-        let mut keys: BTreeMap<Group, Namers> = BTreeMap::new();
-        // every key a flag set names, also of the ones this pass does not read: their records stay
-        let mut known: BTreeSet<Group> = BTreeSet::new();
+        let NamedKeys {
+            prefixes,
+            keys,
+            known,
+        } = self.named_keys(defs);
+        // the prefixes first: a key under one of them is not asked for alone
+        for (connection, prefix) in &prefixes {
+            self.probe(connection, prefix, false).await;
+        }
+        self.folders.pass = self.folders.pass.saturating_add(1);
+        let (named, wanted) = self.keys_to_ask(&keys);
+        let mut alone_keys: Vec<Group> = Vec::new();
+        self.folders
+            .per_key
+            .retain(|group, _| named.contains(group));
+        self.folders
+            .partial
+            .retain(|group, _| named.contains(group));
+        for (group, members) in wanted {
+            self.ask_folder(group, members, &mut alone_keys).await;
+        }
+        if self.starting.on {
+            self.ask_keys(&alone_keys).await;
+        }
+        self.note_misses(&known, &keys, &alone_keys);
+    }
+
+    /// The keys and prefixes the flag sets name that this pass has to ask about.
+    fn named_keys(&self, defs: &[SetDef]) -> NamedKeys {
+        let mut named = NamedKeys::default();
         for def in defs {
             let left = def.cached || super::refused_entries(def).is_some();
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
             for entry in def.entries.iter().chain(segments.into_iter().flatten()) {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);
                 if let Some(key) = &entry.key {
-                    known.insert((connection.clone(), key.clone()));
+                    named.known.insert((connection.clone(), key.clone()));
                 }
                 if left || !self.sources.contains_key(connection) {
                     continue;
                 }
-                match (&entry.key, &entry.prefix) {
-                    (Some(key), _) if require_yaml(key).is_ok() => {
-                        let namers = keys
-                            .entry((connection.clone(), key.clone()))
-                            .or_insert_with(|| Some(BTreeSet::new()));
-                        match (namers.as_mut(), &def.file) {
-                            (Some(files), Some(_)) => {
-                                files.insert(def.object_version.clone());
-                            }
-                            _ => *namers = None,
-                        }
-                    }
-                    (None, Some(prefix)) => prefixes.push((connection.clone(), prefix.clone())),
-                    _ => {}
-                }
+                named.add(def, connection, entry);
             }
         }
-        // the prefixes first: a key under one of them is not asked for alone
-        for (connection, prefix) in &prefixes {
-            self.probe(connection, prefix, false).await;
-        }
+        named
+    }
+
+    /// Answer what the round already covers or what is not looked for yet; the folders of the named keys, and the
+    /// keys still to ask about in each.
+    fn keys_to_ask(
+        &mut self,
+        keys: &BTreeMap<Group, Namers>,
+    ) -> (BTreeSet<Group>, BTreeMap<Group, BTreeSet<String>>) {
         let mut named: BTreeSet<Group> = BTreeSet::new();
         let mut wanted: BTreeMap<Group, BTreeSet<String>> = BTreeMap::new();
-        self.folders.pass = self.folders.pass.saturating_add(1);
-        for ((connection, key), namers) in &keys {
+        for ((connection, key), namers) in keys {
             let group = (connection.clone(), folder_of(key).to_owned());
             named.insert(group.clone());
             if let Some(found) = self.round.covering(connection, key) {
@@ -156,44 +235,42 @@ impl Loader {
                 wanted.entry(group).or_default().insert(key.clone());
             }
         }
-        let mut alone_keys: Vec<Group> = Vec::new();
-        self.folders
-            .per_key
-            .retain(|group, _| named.contains(group));
-        self.folders
-            .partial
-            .retain(|group, _| named.contains(group));
-        for (group, members) in wanted {
-            let pass = self.folders.pass;
-            let due = |since: &u64| pass.saturating_sub(*since) >= RETRY_PASSES;
-            if self.folders.per_key.get(&group).is_some_and(due) {
-                self.folders.per_key.remove(&group);
-            }
-            let alone = members.len() == 1 && !self.folders.partial.contains_key(&group);
-            let lists = self
-                .sources
-                .get(&group.0)
-                .is_some_and(|source| source.lists_folders());
-            if alone || !lists || self.folders.per_key.contains_key(&group) {
-                for key in members {
-                    // the start has one deadline for all of them: they are asked together, after the folders
-                    if !self.starting.on {
-                        self.probe(&group.0, &key, true).await;
-                    }
-                    alone_keys.push((group.0.clone(), key));
-                }
-            } else {
-                let fell_back = self.list_folder(&group, &members).await;
-                if !fell_back.is_empty() {
-                    alone_keys.extend(fell_back.into_iter().map(|key| (group.0.clone(), key)));
-                    self.folders.per_key.insert(group, pass);
-                }
-            }
+        (named, wanted)
+    }
+
+    /// The keys wanted in one folder: asked for alone, or looked for in a listing of the folder. Those asked for alone
+    /// are added to `alone_keys`.
+    async fn ask_folder(
+        &mut self,
+        group: Group,
+        members: BTreeSet<String>,
+        alone_keys: &mut Vec<Group>,
+    ) {
+        let pass = self.folders.pass;
+        let due = |since: &u64| pass.saturating_sub(*since) >= RETRY_PASSES;
+        if self.folders.per_key.get(&group).is_some_and(due) {
+            self.folders.per_key.remove(&group);
         }
-        if self.starting.on {
-            self.ask_keys(&alone_keys).await;
+        let alone = members.len() == 1 && !self.folders.partial.contains_key(&group);
+        let lists = self
+            .sources
+            .get(&group.0)
+            .is_some_and(|source| source.lists_folders());
+        if alone || !lists || self.folders.per_key.contains_key(&group) {
+            for key in members {
+                // the start has one deadline for all of them: they are asked together, after the folders
+                if !self.starting.on {
+                    self.probe(&group.0, &key, true).await;
+                }
+                alone_keys.push((group.0.clone(), key));
+            }
+            return;
         }
-        self.note_misses(&known, &keys, &alone_keys);
+        let fell_back = self.list_folder(&group, &members).await;
+        if !fell_back.is_empty() {
+            alone_keys.extend(fell_back.into_iter().map(|key| (group.0.clone(), key)));
+            self.folders.per_key.insert(group, pass);
+        }
     }
 
     /// Remember the keys this pass asked for alone and found missing, and forget the ones that are there now or are no
@@ -273,12 +350,27 @@ impl Loader {
                 wanted: members.clone(),
                 ..Scan::default()
             });
-        let all =
-            |seen: &BTreeMap<String, ObjectInfo>| members.iter().all(|key| seen.contains_key(key));
-        let mut complete = false;
-        let mut failed = None;
+        let end = self
+            .scan_pages(source.as_ref(), group, members, &mut scan)
+            .await;
+        let fell_back = self.keep_scanned(connection, members, &scan, &end).await;
+        if end.failed.as_ref().is_some_and(refused) {
+            self.folders.partial.insert(group.clone(), scan);
+        }
+        fell_back
+    }
+
+    /// Pages of a folder until every wanted key is seen, the folder ends, a page fails or the bound of a pass is met.
+    async fn scan_pages(
+        &mut self,
+        source: &dyn Source,
+        (connection, folder): &Group,
+        members: &BTreeSet<String>,
+        scan: &mut Scan,
+    ) -> ScanEnd {
+        let mut end = ScanEnd::default();
         while scan.pages < MAX_PAGES {
-            if all(&scan.seen) {
+            if scan.saw_all(members) {
                 break;
             }
             let request = source.list_folder(folder, scan.token.as_deref());
@@ -290,42 +382,49 @@ impl Loader {
             match outcome {
                 Ok(page) => {
                     self.round.paid_part();
-                    scan.pages = scan.pages.saturating_add(1);
-                    let wanted = &scan.wanted;
-                    scan.seen.extend(
-                        page.entries
-                            .into_iter()
-                            .filter(|o| wanted.contains(&o.key))
-                            .map(|o| (o.key.clone(), o)),
-                    );
-                    complete = page.next.is_none();
-                    if complete {
+                    end.complete = scan.take(page);
+                    if end.complete {
                         break;
                     }
-                    scan.token = page.next;
                 }
                 Err(error) => {
-                    if !refused(&error) {
-                        self.round
-                            .note::<()>(connection, folder, &Err(error.clone()));
-                    }
-                    if matches!(error, SourceError::Denied) {
-                        self.round.refuse_folder(connection, folder);
-                    }
-                    failed = Some(error);
+                    self.note_page_failure(connection, folder, &error);
+                    end.failed = Some(error);
                     break;
                 }
             }
         }
-        let found_all = all(&scan.seen);
+        end
+    }
+
+    /// What a failed page of a folder tells the round.
+    fn note_page_failure(&mut self, connection: &str, folder: &str, error: &SourceError) {
+        if !refused(error) {
+            self.round
+                .note::<()>(connection, folder, &Err(error.clone()));
+        }
+        if matches!(error, SourceError::Denied) {
+            self.round.refuse_folder(connection, folder);
+        }
+    }
+
+    /// What a scan tells the round of each wanted key; the keys it says nothing of are asked for alone and returned.
+    async fn keep_scanned(
+        &mut self,
+        connection: &str,
+        members: &BTreeSet<String>,
+        scan: &Scan,
+        end: &ScanEnd,
+    ) -> Vec<String> {
+        let found_all = scan.saw_all(members);
         let mut fell_back = Vec::new();
         for key in members {
             if let Some(info) = scan.seen.get(key) {
                 self.round
                     .keep(connection, key, true, std::slice::from_ref(info));
-            } else if complete || found_all {
+            } else if end.complete || found_all {
                 self.round.keep(connection, key, true, &[]);
-            } else if let Some(error) = &failed {
+            } else if let Some(error) = &end.failed {
                 if refused(error) {
                     self.round.fail(connection, key, true, error);
                 } else {
@@ -338,9 +437,6 @@ impl Loader {
                 fell_back.push(key.clone());
                 self.probe(connection, key, true).await;
             }
-        }
-        if failed.as_ref().is_some_and(refused) {
-            self.folders.partial.insert(group.clone(), scan);
         }
         fell_back
     }

@@ -63,6 +63,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # dev-dependency only: every table test is `#[rstest]` cases, one test per row
 rstest = { version = "0.29", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# checked float to integer conversions (it is already in the tree)
+num-traits = { version = "0.2", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -79,6 +81,11 @@ cargo = { level = "deny", priority = -1 }
 # The official AWS SDK and its TLS stack, GLIDE (valkey-glide) and other dependencies pull second versions of about 30
 # crates that we can not unify.
 multiple_crate_versions = "allow"
+# contradicts rustc `unreachable_pub`, which stays denied: an item that sibling modules of a crate share can satisfy only
+# one of the two
+redundant_pub_crate = "allow"
+# a function over `cognitive-complexity-threshold` (clippy.toml) is split; the lint is in no group above
+cognitive_complexity = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

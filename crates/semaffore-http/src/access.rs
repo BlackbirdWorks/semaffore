@@ -28,6 +28,26 @@ const QUIET_PATHS: [&str; 6] = [
 /// The route of a request that no route serves (the fallback pattern of semaphore).
 const UNMATCHED: &str = "/";
 
+/// The event of a line. The route and the latency are made only when the level is on. A macro, since the level of an
+/// event is part of its call site.
+macro_rules! line {
+    ($level:expr, $line:expr, $route:expr, $answer:expr) => {
+        if tracing::enabled!($level) {
+            tracing::event!(
+                $level,
+                method = $line.method,
+                route = $route(),
+                status = $answer.status,
+                latency = ?$answer.now.saturating_sub($line.started),
+                size = $answer.size,
+                error = $answer.error,
+                "{}",
+                message_of($answer.status)
+            );
+        }
+    };
+}
+
 /// The listener of a request, whose routes its line names.
 ///
 /// ```
@@ -121,33 +141,47 @@ impl Line {
         let level = level_of(status, || {
             quiet.is_some() || [UNMATCHED, ApiDocs::ASSET_ROUTE].contains(&route())
         });
-        let message = match status {
-            500.. => "Server error",
-            400..500 => "Client error",
-            300..400 => "Redirection",
-            _ => "Success",
+        let answer = Answer {
+            now,
+            status,
+            size,
+            error,
         };
-        macro_rules! line {
-            ($level:expr) => {
-                if tracing::enabled!($level) {
-                    tracing::event!(
-                        $level,
-                        method = self.method,
-                        route = route(),
-                        status,
-                        latency = ?now.saturating_sub(self.started),
-                        size,
-                        error,
-                        "{message}"
-                    );
-                }
-            };
-        }
+        self.tell(level, route, &answer);
+    }
+
+    /// The event of the line at `level`.
+    fn tell(&self, level: Level, route: impl Fn() -> &'static str, answer: &Answer) {
         match level {
-            Level::ERROR => line!(Level::ERROR),
-            Level::WARN => line!(Level::WARN),
-            _ => line!(Level::DEBUG),
+            Level::ERROR | Level::WARN => self.tell_fault(level, route, answer),
+            _ => line!(Level::DEBUG, self, route, answer),
         }
+    }
+
+    /// The event of the line of a request that failed.
+    fn tell_fault(&self, level: Level, route: impl Fn() -> &'static str, answer: &Answer) {
+        match level {
+            Level::ERROR => line!(Level::ERROR, self, route, answer),
+            _ => line!(Level::WARN, self, route, answer),
+        }
+    }
+}
+
+/// What a request was answered with, and when.
+struct Answer {
+    now: Duration,
+    status: u16,
+    size: u64,
+    error: Option<&'static str>,
+}
+
+/// The message of the line of a request with that status.
+const fn message_of(status: u16) -> &'static str {
+    match status {
+        500.. => "Server error",
+        400..500 => "Client error",
+        300..400 => "Redirection",
+        _ => "Success",
     }
 }
 

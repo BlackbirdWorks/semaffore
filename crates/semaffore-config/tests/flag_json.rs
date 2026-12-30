@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use rstest::rstest;
 use semaffore_config::{Flags, gojson};
 use serde::Deserialize;
 
@@ -48,4 +49,22 @@ fn a_written_flag_reads_back_and_writes_the_same_text() {
         let again = String::from_utf8(gojson::to_vec(&read.0["f"]).unwrap()).unwrap();
         assert_eq!(again, written, "{key}");
     }
+}
+
+#[rstest]
+#[case::none("f: {disable: true}", r#"{"disable":true}"#)]
+#[case::null("f: {disable: true, metadata: null}", r#"{"disable":true}"#)]
+#[case::empty("f: {metadata: {}}", r#"{"metadata":{}}"#)]
+#[case::some(
+    "f: {metadata: {b: [1], a: {d: 1, c: x}}}",
+    r#"{"metadata":{"a":{"c":"x","d":1},"b":[1]}}"#
+)]
+#[case::step(
+    "f: {scheduledRollout: [{metadata: {b: 1, a: 2}}, {disable: true}]}",
+    r#"{"scheduledRollout":[{"metadata":{"a":2,"b":1}},{"disable":true}]}"#
+)]
+fn metadata_is_written_when_held(#[case] yaml: &str, #[case] want: &str) {
+    let (flags, _) = Flags::from_yaml_noting(yaml).unwrap();
+    let got = String::from_utf8(gojson::to_vec(&flags.0["f"]).unwrap()).unwrap();
+    assert_eq!(got, want);
 }

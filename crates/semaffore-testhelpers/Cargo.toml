@@ -23,6 +23,7 @@ reqwest.workspace = true
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "process", "macros"] }

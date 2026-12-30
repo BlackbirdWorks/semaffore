@@ -18,7 +18,6 @@ mod saves;
 #[cfg(test)]
 mod segments;
 
-use futures_util::FutureExt as _;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,7 +34,7 @@ use semaffore_core::{
 };
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
-use semaffore_rules::{SegmentLookup as _, SegmentState};
+use semaffore_rules::SegmentState;
 use semaffore_testhelpers::{
     FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout,
 };

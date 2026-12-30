@@ -1,6 +1,11 @@
 //! What a restart restores from the copy, and what it keeps or drops.
 
-use super::*;
+use super::{
+    Arc, BTreeMap, Break, Bucket, Cache, FLAG, KEY_AAA, KEY_BBB, Loader, LoaderConfig,
+    ManualWaiter, PANICS, PollSettings, ROOT, Readiness, Registry, Schedule, SetSource, Source,
+    SourceError, Spread, Status, Waiter, empty, key_of, loader, lock, look, not_listed, put,
+    refused, run, run_lanes, source, strings, test_timeout, unparsable, watch,
+};
 use rstest::rstest;
 
 fn broken_block(files: &Bucket) {

@@ -2,8 +2,13 @@
 
 use semaffore_testhelpers::within_test_timeout;
 
-use super::*;
+use super::{
+    Arc, Break, Bucket, Cache, ManualWaiter, PollSettings, Registry, Schedule, SegmentConflict,
+    SegmentState, SegmentsHandle, SourceError, Spread, Status, Trace, Waiter, capture_logs, loader,
+    lock, look, put, run, run_lanes, seen, source, watch,
+};
 use rstest::rstest;
+use semaffore_rules::SegmentLookup as _;
 
 fn denied_segments(files: &Bucket) {
     lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
@@ -54,7 +59,9 @@ async fn restart_providers(
         None,
     ));
     // the lanes list only after every place was restored
-    let asked = within_test_timeout("a place is listed", listed.changed()).await;
+    let asked = within_test_timeout("a place is listed", listed.changed())
+        .await
+        .unwrap();
     assert!(asked.is_ok(), "no place was listed");
     let restored = provider(&registry);
     files.held.send_replace(false);
@@ -65,11 +72,12 @@ async fn restart_providers(
         seen.wait_for(|passes| *passes >= want),
     )
     .await
+    .unwrap()
     .is_ok();
     assert!(looked, "not every place was looked at");
     let serving = provider(&registry);
     stop.send_replace(true);
-    let joined = within_test_timeout("the loop ends", task).await;
+    let joined = within_test_timeout("the loop ends", task).await.unwrap();
     assert!(joined.is_ok(), "the loop is joined");
     (restored, serving)
 }

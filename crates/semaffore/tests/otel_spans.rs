@@ -1,4 +1,5 @@
 //! The server span and the background root span, read from an in-memory exporter behind the tracing port.
+#![cfg(test)]
 
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
@@ -946,10 +947,6 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
 }
 
 /// A loader of one flag set of one flag, from files in `dir`.
-#[expect(
-    clippy::unwrap_used,
-    reason = "a fixture of tests: a failure ends the test"
-)]
 async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     std::fs::create_dir_all(dir.join("sets")).unwrap();
     std::fs::write(

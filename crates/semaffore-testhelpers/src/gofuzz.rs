@@ -2,6 +2,8 @@
 //!
 //! A file is `go test fuzz v1` and one typed value per line: the seeds of `semaphore` under `testdata/fuzz/`.
 
+use crate::NoAnswer;
+
 /// One value of a corpus entry.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -104,43 +106,41 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
 
 /// Run `work` on a thread with the given stack and wait at most `limit` for it.
 ///
-/// A hang fails the test with a message instead of stalling the run. Under Miri the bound is 100 times `limit`: the
-/// interpreter runs thousands of times slower, so a bound of a plain run fails work that ends.
+/// A hang is an error instead of a stalled run. Under Miri the bound is 100 times `limit`: the interpreter runs
+/// thousands of times slower, so a bound of a plain run fails work that ends.
+///
+/// # Errors
+/// [`NoAnswer::TimedOut`] when `work` gives no answer within `limit`, [`NoAnswer::NoThread`] when no thread can be
+/// started.
 ///
 /// # Panics
-/// When `work` gives no answer within `limit` or no thread can be started; a panic of `work` is passed on to the caller.
-#[expect(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "a test helper reports a failure by panicking"
-)]
+/// A panic of `work` is passed on to the caller.
 pub fn bounded<T: Send + 'static>(
     limit: std::time::Duration,
     stack: usize,
     work: impl FnOnce() -> T + Send + 'static,
-) -> T {
+) -> Result<T, NoAnswer> {
     let limit = if cfg!(miri) {
         limit.saturating_mul(100)
     } else {
         limit
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
     let handle = std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let _ = tx.send(work());
-        })
-        .expect("spawn");
-    match rx.recv_timeout(limit) {
-        Ok(value) => {
-            handle.join().expect("worker");
+            let value = work();
+            let _ = done.send(());
             value
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no answer within {limit:?}"),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            std::panic::resume_unwind(handle.join().expect_err("worker ended without an answer"))
-        }
+        })
+        .map_err(NoAnswer::NoThread)?;
+    // a worker that panics drops `done`, which ends the wait; the join then passes its panic on
+    if finished.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        return Err(NoAnswer::TimedOut(format!("no answer within {limit:?}")));
     }
+    Ok(handle
+        .join()
+        .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)))
 }
 
 /// `text` with the `len` characters from character `at` (counted modulo its length) replaced by `piece`: the edit that

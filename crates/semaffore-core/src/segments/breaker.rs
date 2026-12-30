@@ -394,7 +394,8 @@ impl Machine {
 mod tests {
     //! An admission with its refusal is not public.
 
-    use super::*;
+    use super::{Breaker, BreakerState, BreakerTuning, CallOutcome, Refusal};
+    use std::time::Duration;
 
     /// A probe that succeeds right after a lookup was refused changes nothing of what that lookup was told.
     #[test]

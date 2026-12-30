@@ -126,15 +126,102 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
     }
 }
 
-async fn seen(server: &str) -> Seen {
+/// The API of the relay of a case, as the holder of the key of its flag set.
+struct Client {
+    http: reqwest::Client,
+    api: String,
+    key: String,
+}
+
+impl Client {
+    async fn post(&self, path: &str, body: &str) -> (u16, String) {
+        let answer = self
+            .http
+            .post(format!("{}{path}", self.api))
+            .bearer_auth(&self.key)
+            .header("content-type", "application/json")
+            .body(body.to_owned())
+            .send()
+            .await
+            .expect("answered");
+        let status = answer.status().as_u16();
+        (status, answer.text().await.expect("a body"))
+    }
+
+    async fn status_of(&self, path: &str) -> u16 {
+        let request = self
+            .http
+            .get(format!("{}{path}", self.api))
+            .bearer_auth(&self.key);
+        request.send().await.expect("answered").status().as_u16()
+    }
+}
+
+fn json(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).expect("JSON")
+}
+
+/// Publish three values of the flag, and what the single and the bulk call answer for each.
+async fn values_seen(registry: &Registry, client: &Client) -> Vec<(u64, u64)> {
+    let segments = static_segments();
+    let context = r#"{"context":{"targetingKey":"u"}}"#;
+    let mut values = Vec::new();
+    for value in 1..=3 {
+        registry.store(Snapshot::new(vec![flag_set(&client.key, &segments, value)]));
+        let (status, single) = client.post("/ofrep/v1/evaluate/flags/f", context).await;
+        assert_eq!(status, 200, "{single}");
+        let (status, bulk) = client.post("/ofrep/v1/evaluate/flags", context).await;
+        assert_eq!(status, 200, "{bulk}");
+        values.push((
+            json(&single)["value"].as_u64().expect("a value"),
+            json(&bulk)["flags"][0]["value"].as_u64().expect("a value"),
+        ));
+    }
+    values
+}
+
+/// The names of [`ALL`] that the relay does, `tasks_run` telling whether it has a task.
+async fn of_both_seen(
+    registry: &Registry,
+    client: &Client,
+    ops: &str,
+    tasks_run: bool,
+) -> Vec<&'static str> {
+    let sse = client.status_of(SSE_PATH).await;
+    let ws = client.status_of(WS_PATH).await;
+    let (configuration, rules) = client.post("/v1/flag/configuration", "{}").await;
+    let info = reqwest::get(format!("{ops}/info")).await.expect("answered");
+    let info = json(&info.text().await.expect("a body"));
+    let found = [
+        registry.publications().differences > 0,
+        info.get("streams").is_some(),
+        sse != 404,
+        ws != 404,
+        configuration != 404,
+        rules.contains("alice"),
+        tasks_run,
+    ];
+    ALL.into_iter()
+        .zip(found)
+        .filter_map(|(name, is)| is.then_some(name))
+        .collect()
+}
+
+/// The settings of a relay of the `server` block `server`.
+async fn wired(server: &str) -> (semaffore_config::Bootstrap, Settings) {
     let bootstrap = semaffore_testhelpers::bootstrap(&format!(
         "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n{server}"
     ))
     .expect("bootstrap");
-    let mut settings = from_bootstrap(&bootstrap, &|_| None, None)
+    let settings = from_bootstrap(&bootstrap, &|_| None, None)
         .await
         .expect("parts")
         .settings;
+    (bootstrap, settings)
+}
+
+async fn seen(server: &str) -> Seen {
+    let (bootstrap, mut settings) = Box::pin(wired(server)).await;
     let clients = prepare(&bootstrap, &mut settings);
     let registry = Arc::new(Registry::new());
     let (stop, stopped) = watch::channel(false);
@@ -151,62 +238,15 @@ async fn seen(server: &str) -> Seen {
     };
     let (api, main_done, main_task) = serve(router(state.clone())).await;
     let (ops, ops_done, ops_task) = serve(ops_router(state)).await;
-
-    let key = String::from_utf8(BASE64.decode(KEY_ONE).expect("base64")).expect("text");
-    let segments = static_segments();
-
-    let http = reqwest::Client::new();
-    let post = |path: &str, body: &str| {
-        let request = http
-            .post(format!("{api}{path}"))
-            .bearer_auth(&key)
-            .header("content-type", "application/json")
-            .body(body.to_owned());
-        async move {
-            let answer = request.send().await.expect("answered");
-            let status = answer.status().as_u16();
-            (status, answer.text().await.expect("a body"))
-        }
+    let client = Client {
+        http: reqwest::Client::new(),
+        api,
+        key: String::from_utf8(BASE64.decode(KEY_ONE).expect("base64")).expect("text"),
     };
-    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("JSON");
-    let context = r#"{"context":{"targetingKey":"u"}}"#;
-    let mut values = Vec::new();
-    for value in 1..=3 {
-        registry.store(Snapshot::new(vec![flag_set(&key, &segments, value)]));
-        let (status, single) = post("/ofrep/v1/evaluate/flags/f", context).await;
-        assert_eq!(status, 200, "{single}");
-        let (status, bulk) = post("/ofrep/v1/evaluate/flags", context).await;
-        assert_eq!(status, 200, "{bulk}");
-        values.push((
-            json(&single)["value"].as_u64().expect("a value"),
-            json(&bulk)["flags"][0]["value"].as_u64().expect("a value"),
-        ));
-    }
 
-    let get = |url: String| {
-        let request = http.get(url).bearer_auth(&key);
-        async move { request.send().await.expect("answered").status().as_u16() }
-    };
-    let sse = get(format!("{api}{SSE_PATH}")).await;
-    let ws = get(format!("{api}{WS_PATH}")).await;
-    let (configuration, rules) = post("/v1/flag/configuration", "{}").await;
-    let info = reqwest::get(format!("{ops}/info")).await.expect("answered");
-    let info = json(&info.text().await.expect("a body"));
-    let found = [
-        registry.publications().differences > 0,
-        info.get("streams").is_some(),
-        sse != 404,
-        ws != 404,
-        configuration != 404,
-        rules.contains("alice"),
-        !tasks.is_empty(),
-    ];
-    let of_both = ALL.into_iter().zip(found);
     let seen = Seen {
-        values,
-        of_both: of_both
-            .filter_map(|(name, is)| is.then_some(name))
-            .collect(),
+        values: values_seen(&registry, &client).await,
+        of_both: of_both_seen(&registry, &client, &ops, !tasks.is_empty()).await,
     };
     let _ = stop.send(true);
     for task in tasks {

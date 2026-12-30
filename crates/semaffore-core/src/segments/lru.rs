@@ -188,7 +188,7 @@ impl Lru {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ShardedLru, lock};
 
     // semaphore `lrucache.New`: at most `max_entries` shards, the remainder to the first, the bound exact
     #[test]

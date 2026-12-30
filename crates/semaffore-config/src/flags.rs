@@ -2,6 +2,7 @@
 //! know are ignored, as semaphore reports them without failing.
 
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
@@ -133,13 +134,9 @@ pub struct ScheduledStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(
-        default,
-        deserialize_with = "metadata_values",
-        serialize_with = "json::metadata"
-    )]
+    #[serde(default, deserialize_with = "metadata_values")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<BTreeMap<String, Value>>,
+    pub metadata: Option<Metadata>,
     /// A step cannot change the span attributes of a flag: one that has the block is refused.
     #[serde(skip_serializing)]
     pub span_attributes: Option<FlagSpanAttributes>,
@@ -210,13 +207,9 @@ pub struct Flag {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(
-        default,
-        deserialize_with = "metadata_values",
-        serialize_with = "json::metadata"
-    )]
+    #[serde(default, deserialize_with = "metadata_values")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<BTreeMap<String, Value>>,
+    pub metadata: Option<Metadata>,
     /// Converter.
     #[serde(skip_serializing)]
     pub converter: Option<String>,
@@ -393,6 +386,43 @@ impl From<BTreeMap<String, Value>> for Variations {
     fn from(map: BTreeMap<String, Value>) -> Self {
         // the order and the unique names of the map are what `get` searches by
         Self(map.into_iter().collect())
+    }
+}
+
+/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use semaffore_config::{Metadata, gojson};
+///
+/// let metadata = Metadata::from(BTreeMap::from([("team".to_owned(), "core".into())]));
+/// assert!(metadata.contains_key("team"));
+/// assert_eq!(gojson::to_vec(&metadata)?, br#"{"team":"core"}"#);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Metadata(BTreeMap<String, Value>);
+
+impl Deref for Metadata {
+    type Target = BTreeMap<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Metadata {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<BTreeMap<String, Value>> for Metadata {
+    fn from(map: BTreeMap<String, Value>) -> Self {
+        Self(map)
     }
 }
 
@@ -825,44 +855,54 @@ impl SegmentsDocument {
             return faults;
         };
         for (index, part) in items.iter().enumerate() {
-            let judged = yamltree::judge::<SegmentDefinition>(tree, part);
-            tree.note_ignored(part, ignored);
-            let refused = !judged.faults.is_empty();
-            let lines: Vec<String> = judged
-                .faults
-                .into_iter()
-                .map(yamltree::fault_line)
-                .collect();
-            // the rules are those of every field that reads, whatever another one is refused for
-            let mut untold = 0;
-            let (read, places) = if !refused || judged.stop {
-                (judged.value, BTreeMap::new())
-            } else {
-                let fields = yamltree::fields_of::<SegmentDefinition>(tree, part);
-                untold = fields.lost.len().saturating_sub(lines.len());
-                let read = fields.value;
-                (
-                    read.map(|read| standing_in(&read, &fields.lost)),
-                    fields.places,
-                )
-            };
-            if let Some(definition) = &read {
-                let own = format!("segments[{index}]");
-                let places = places
-                    .into_iter()
-                    .map(|(list, kept)| (format!("{own}.{list}"), kept))
-                    .collect();
-                faults.extend(definition_rules(tree, part, index, definition, &places));
-            }
-            faults.extend(lines);
-            if judged.more {
-                faults.push(yamltree::more_faults(part, untold.max(1)));
-            }
-            if judged.stop {
+            if Self::definition_faults(tree, (index, part), ignored, &mut faults) {
                 break;
             }
         }
         faults
+    }
+
+    /// The faults of one definition of the list; true when nothing after it can be judged.
+    fn definition_faults(
+        tree: &mut yamltree::Tree,
+        (index, part): (usize, &yamltree::Part),
+        ignored: &mut yamltree::Ignored,
+        faults: &mut Vec<String>,
+    ) -> bool {
+        let judged = yamltree::judge::<SegmentDefinition>(tree, part);
+        tree.note_ignored(part, ignored);
+        let refused = !judged.faults.is_empty();
+        let lines: Vec<String> = judged
+            .faults
+            .into_iter()
+            .map(yamltree::fault_line)
+            .collect();
+        // the rules are those of every field that reads, whatever another one is refused for
+        let mut untold = 0;
+        let (read, places) = if !refused || judged.stop {
+            (judged.value, BTreeMap::new())
+        } else {
+            let fields = yamltree::fields_of::<SegmentDefinition>(tree, part);
+            untold = fields.lost.len().saturating_sub(lines.len());
+            let read = fields.value;
+            (
+                read.map(|read| standing_in(&read, &fields.lost)),
+                fields.places,
+            )
+        };
+        if let Some(definition) = &read {
+            let own = format!("segments[{index}]");
+            let places = places
+                .into_iter()
+                .map(|(list, kept)| (format!("{own}.{list}"), kept))
+                .collect();
+            faults.extend(definition_rules(tree, part, index, definition, &places));
+        }
+        faults.extend(lines);
+        if judged.more {
+            faults.push(yamltree::more_faults(part, untold.max(1)));
+        }
+        judged.stop
     }
 
     /// The definitions that can be read, broken rules or not, of a file that may not load: each with its place in the
@@ -976,8 +1016,8 @@ fn variations<'de, D: serde::Deserializer<'de>>(
 /// The metadata of a flag or a step: the deserializer reads each value as metadata (a timestamp is no string).
 fn metadata_values<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    named_values::<D, true>(deserializer)
+) -> Result<Option<Metadata>, D::Error> {
+    Ok(named_values::<D, true>(deserializer)?.map(Metadata::from))
 }
 
 fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(

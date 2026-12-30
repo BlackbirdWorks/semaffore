@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use proptest::prelude::*;
+use proptest::prelude::{
+    Just, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest,
+};
 use rstest::rstest;
 use semaffore_eval::bucket::{MULTIPLIER, hash, percentage_variation};
 use semaffore_testhelpers::gofuzz;

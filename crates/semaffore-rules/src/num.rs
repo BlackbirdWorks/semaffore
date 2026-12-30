@@ -2,32 +2,22 @@
 
 use std::cmp::Ordering;
 
+use num_traits::ToPrimitive;
+
 /// An integer as a float (Go `float64(int)`).
 #[must_use]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "Go converts int to float64 the same way in toFloat"
-)]
-pub const fn int_to_float(value: i64) -> f64 {
-    value as f64
+pub fn int_to_float(value: i64) -> f64 {
+    // both halves and the high one's scale are exact, so the sum rounds once, to nearest even, like Go
+    let [h0, h1, h2, h3, l0, l1, l2, l3] = value.to_be_bytes();
+    let high = f64::from(i32::from_be_bytes([h0, h1, h2, h3])) * 4_294_967_296.0;
+    let low = f64::from(u32::from_be_bytes([l0, l1, l2, l3]));
+    high + low
 }
 
 /// A float cut to an integer (Go `int(float64)`), `None` when it is not finite or out of range.
 #[must_use]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "Go converts float64 to int by truncation; the range is checked first"
-)]
 pub fn float_to_int(value: f64) -> Option<i64> {
-    // 2^63 as a float; the upper bound is exclusive
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    if value.is_finite() && (-LIMIT..LIMIT).contains(&value) {
-        Some(value.trunc() as i64)
-    } else {
-        None
-    }
+    value.to_i64()
 }
 
 /// A float against an integer by exact value (semaphore's `cmpFloatInt64`), `None` for NaN.
@@ -141,19 +131,7 @@ fn underscores_ok(text: &str) -> bool {
 /// The text after `0x`: hexadecimal digits with one optional point and a mandatory binary exponent.
 fn parse_hex(text: &str) -> Option<f64> {
     let (mantissa, exponent) = text.split_once('p')?;
-    let exponent: i64 = {
-        let (sign, digits) = match exponent.as_bytes().first() {
-            Some(b'-') => (-1_i64, exponent.get(1..)?),
-            Some(b'+') => (1, exponent.get(1..)?),
-            _ => (1, exponent),
-        };
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        // an exponent beyond any range saturates: the result is then zero or infinite
-        let magnitude = digits.parse::<i64>().unwrap_or(1 << 40).min(1 << 40);
-        magnitude.checked_mul(sign)?
-    };
+    let exponent = binary_exponent(exponent)?;
     let mut value: u128 = 0;
     let mut sticky = false;
     let mut shift: i64 = 0;
@@ -192,6 +170,21 @@ fn parse_hex(text: &str) -> Option<f64> {
         value |= 1;
     }
     Some(scale(value, exponent.checked_add(shift)?))
+}
+
+/// The signed decimal exponent after `p`.
+fn binary_exponent(text: &str) -> Option<i64> {
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'-') => (-1_i64, text.get(1..)?),
+        Some(b'+') => (1, text.get(1..)?),
+        _ => (1, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // an exponent beyond any range saturates: the result is then zero or infinite
+    let magnitude = digits.parse::<i64>().unwrap_or(1 << 40).min(1 << 40);
+    magnitude.checked_mul(sign)
 }
 
 /// `value * 2^exponent`, rounded once to the nearest even float.

@@ -2,11 +2,13 @@
 //! `FlagSetDocument::from_yaml`): no panic, no hang, and a file is read to what it says or refused. A crash found by a
 //! run becomes a row of `REGRESSIONS`.
 
+#![cfg(test)]
+
 use rstest::rstest;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Strategy, any, prop, prop_assert, prop_assert_eq, proptest};
 use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile, valid_name};
 use semaffore_testhelpers::gofuzz;
 
@@ -49,7 +51,8 @@ fn read(text: String) {
             FlagSetDocument::from_yaml(&text).ok(),
             "unstable for {text:?}"
         );
-    });
+    })
+    .unwrap();
 }
 
 fn damaged() -> impl Strategy<Value = String> {

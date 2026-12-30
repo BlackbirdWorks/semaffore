@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -274,28 +275,10 @@ where
             () = &mut shutdown => break,
             // at the limit nothing is accepted until `join_next` below sees a connection end
             accepted = listener.accept(), if waiting.is_none() && !count.full() => match accepted {
-                Ok((stream, peer)) => {
-                    // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
-                    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
-                    if send_without_delay(&stream) {
-                        count.without_delay.fetch_add(1, Ordering::Relaxed);
-                    }
-                    waiting = Some((stream, peer));
-                }
+                Ok((stream, peer)) => waiting = Some(received(stream, peer, &count)),
                 Err(error) => {
-                    // a client that gave up before the accept is not the listener's failure; anything else (no
-                    // descriptor left) is waited out, unless the stop comes first
-                    if !matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionAborted
-                            | std::io::ErrorKind::ConnectionReset
-                            | std::io::ErrorKind::Interrupted
-                    ) {
-                        tracing::warn!(error = %error, "accepting a connection failed");
-                        tokio::select! {
-                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
-                            () = &mut shutdown => break,
-                        }
+                    if refused_accept(&error, shutdown.as_mut()).await.is_break() {
+                        break;
                     }
                 }
             },
@@ -326,27 +309,70 @@ where
     }
     drop(listener);
     let _ = drain.send(true);
-    let finished = tokio::time::timeout(limits.drain, all_closed(&mut connections, &count)).await;
-    if finished.is_err() {
-        // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
-        let aborted = connections.len();
-        let cut = flight.in_flight();
-        connections.abort_all();
-        all_closed(&mut connections, &count).await;
-        if cut > 0 {
-            tracing::error!(
-                connections = aborted,
-                in_flight_requests = cut,
-                "the server was closed at the hard stop, requests in flight were cut"
-            );
-        } else {
-            tracing::debug!(
-                connections = aborted,
-                "the server was closed at the hard stop, no request in flight"
-            );
-        }
-    }
+    close_all(&mut connections, &count, &flight, limits.drain).await;
     Ok(())
+}
+
+/// An accepted connection, ready to be served once it has a place.
+fn received(stream: TcpStream, peer: SocketAddr, count: &Connections) -> (TcpStream, SocketAddr) {
+    // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
+    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
+    if send_without_delay(&stream) {
+        count.without_delay.fetch_add(1, Ordering::Relaxed);
+    }
+    (stream, peer)
+}
+
+/// What a failed accept means for the listener: `Break` when the stop came while it was waited out.
+async fn refused_accept(
+    error: &std::io::Error,
+    shutdown: Pin<&mut impl Future<Output = ()>>,
+) -> ControlFlow<()> {
+    // a client that gave up before the accept is not the listener's failure; anything else (no descriptor left) is
+    // waited out, unless the stop comes first
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+    ) {
+        return ControlFlow::Continue(());
+    }
+    tracing::warn!(error = %error, "accepting a connection failed");
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_secs(1)) => ControlFlow::Continue(()),
+        () = shutdown => ControlFlow::Break(()),
+    }
+}
+
+/// Wait `drain` for the connections to end on their own, then close what is left.
+async fn close_all(
+    connections: &mut JoinSet<()>,
+    count: &Connections,
+    flight: &Flight,
+    drain: Duration,
+) {
+    let finished = tokio::time::timeout(drain, all_closed(connections, count)).await;
+    if finished.is_ok() {
+        return;
+    }
+    // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
+    let aborted = connections.len();
+    let cut = flight.in_flight();
+    connections.abort_all();
+    all_closed(connections, count).await;
+    if cut > 0 {
+        tracing::error!(
+            connections = aborted,
+            in_flight_requests = cut,
+            "the server was closed at the hard stop, requests in flight were cut"
+        );
+    } else {
+        tracing::debug!(
+            connections = aborted,
+            "the server was closed at the hard stop, no request in flight"
+        );
+    }
 }
 
 /// Wait for the end of every connection, and keep the count of those that are left.
@@ -910,24 +936,45 @@ where
     } = ends;
     tokio::select! {
         ended = connection.as_mut() => log_end(ended),
-        () = stopped(&mut drained) => {
-            tokio::select! {
-                biased;
-                () = may_close(requests, unasked_since) => {
-                    stop(connection.as_mut());
-                    log_end(connection.as_mut().await);
-                }
-                ended = connection.as_mut() => log_end(ended),
-            }
-        }
-        () = idle_h2(requests, idle) => {
-            // the GOAWAY first, so a request sent at this moment is not lost; then a client that does not leave
+        () = stopped(&mut drained) => close_when_free(connection, stop, requests, unasked_since).await,
+        () = idle_h2(requests, idle) => close_idle(connection, stop, requests).await,
+    }
+}
+
+/// The listener is stopping: ask `connection` to finish as soon as it may be closed, and run it to its end.
+async fn close_when_free<C, E>(
+    mut connection: Pin<&mut C>,
+    stop: impl Fn(Pin<&mut C>),
+    requests: &Requests,
+    unasked_since: Option<tokio::time::Instant>,
+) where
+    C: Future<Output = Result<(), E>>,
+    E: std::fmt::Display,
+{
+    tokio::select! {
+        biased;
+        () = may_close(requests, unasked_since) => {
             stop(connection.as_mut());
-            tokio::select! {
-                ended = connection.as_mut() => log_end(ended),
-                () = idle_h2(requests, H2_GOAWAY_TIMEOUT) => {}
-            }
+            log_end(connection.as_mut().await);
         }
+        ended = connection.as_mut() => log_end(ended),
+    }
+}
+
+/// An idle HTTP/2 connection: the GOAWAY first, so a request sent at this moment is not lost; then a client that does
+/// not leave is left.
+async fn close_idle<C, E>(
+    mut connection: Pin<&mut C>,
+    stop: impl Fn(Pin<&mut C>),
+    requests: &Requests,
+) where
+    C: Future<Output = Result<(), E>>,
+    E: std::fmt::Display,
+{
+    stop(connection.as_mut());
+    tokio::select! {
+        ended = connection.as_mut() => log_end(ended),
+        () = idle_h2(requests, H2_GOAWAY_TIMEOUT) => {}
     }
 }
 

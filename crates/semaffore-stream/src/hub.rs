@@ -4,6 +4,7 @@
 //! reads slowly costs no memory of its own and skips the events in between: an event only tells a client to fetch
 //! again. A publication never waits for a client.
 
+use std::num::NonZeroI64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,7 +62,7 @@ impl Config {
         let data = Data {
             kind: "refetchEvaluation",
             etag: &self.etag,
-            last_modified: self.modified.unwrap_or(0),
+            last_modified: self.modified.and_then(NonZeroI64::new),
         };
         serde_json::to_string(&data).unwrap_or_default()
     }
@@ -83,13 +84,8 @@ struct Data<'a> {
     kind: &'static str,
     #[serde(skip_serializing_if = "str::is_empty")]
     etag: &'a str,
-    #[serde(rename = "lastModified", skip_serializing_if = "is_zero")]
-    last_modified: i64,
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it so")]
-const fn is_zero(number: &i64) -> bool {
-    *number == 0
+    #[serde(rename = "lastModified", skip_serializing_if = "Option::is_none")]
+    last_modified: Option<NonZeroI64>,
 }
 
 /// An event, made once for all the clients of a group.

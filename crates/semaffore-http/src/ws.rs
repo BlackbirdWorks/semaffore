@@ -557,31 +557,9 @@ impl<S: Socket> Connection<S> {
                 () = tokio::time::sleep_until(silent_at) => return End::Gone,
                 // one a second at most, so it holds back nothing below
                 _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
-                notice = notices.recv() => match notice {
-                    Ok(notice) if notice.snapshot < floor => {
-                        self.broadcaster.stale.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                    Ok(notice) => {
-                        if let Some(end) = self.send(Message::Text(notice.text)).await {
-                            return end;
-                        }
-                        self.broadcaster.writes.fetch_add(1, Ordering::Relaxed);
-                        // what the client sent is read between two changes (semaphore reads beside its writers):
-                        // changes that keep coming hold back neither its pong nor its close
-                        let Some(received) = self.socket.next().now_or_never() else {
-                            continue;
-                        };
-                        if let Some(end) = heard(received, &mut silent_at) {
-                            return end;
-                        }
-                        continue;
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.broadcaster.queue_full.fetch_add(1, Ordering::Relaxed);
-                        return End::Gone;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return End::Away,
+                notice = notices.recv() => match self.deliver(notice, floor, &mut silent_at).await {
+                    Some(end) => return end,
+                    None => continue,
                 },
                 // last, so that a client that never stops sending holds back nothing above
                 received = self.socket.next() => match heard(received, &mut silent_at) {
@@ -592,6 +570,36 @@ impl<S: Socket> Connection<S> {
             if let Some(end) = self.send(next).await {
                 return end;
             }
+        }
+    }
+
+    /// Hand one notice of a change to the client, then hear what it has sent. How the connection ends, if it does.
+    async fn deliver(
+        &mut self,
+        notice: Result<Notice, broadcast::error::RecvError>,
+        floor: u64,
+        silent_at: &mut Instant,
+    ) -> Option<End> {
+        match notice {
+            Ok(notice) if notice.snapshot < floor => {
+                self.broadcaster.stale.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            Ok(notice) => {
+                if let Some(end) = self.send(Message::Text(notice.text)).await {
+                    return Some(end);
+                }
+                self.broadcaster.writes.fetch_add(1, Ordering::Relaxed);
+                // what the client sent is read between two changes (semaphore reads beside its writers):
+                // changes that keep coming hold back neither its pong nor its close
+                let received = self.socket.next().now_or_never()?;
+                heard(received, silent_at)
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                self.broadcaster.queue_full.fetch_add(1, Ordering::Relaxed);
+                Some(End::Gone)
+            }
+            Err(broadcast::error::RecvError::Closed) => Some(End::Away),
         }
     }
 

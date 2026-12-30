@@ -1,6 +1,10 @@
 //! Flag set files of one name.
 
-use super::*;
+use super::{
+    ApiKey, Arc, BASE64, Bucket, Cache, Registry, Restarted, SetRecord, SourceError, Status, down,
+    key_of, listed, loader, lock, look, put, set_id, set_key,
+};
+use base64::Engine as _;
 use rstest::rstest;
 
 /// No flag.
@@ -449,8 +453,51 @@ async fn no_state_of_two_files_of_one_name_gives_restored_content_to_another_key
     assert_eq!((rows, leaks), (300, Vec::<String>::new()));
 }
 
+/// Bring both files and their flag files to their state at the restart.
+fn bring_to(files: &Bucket, then: [(AtRestart, bool); 2]) {
+    use AtRestart::{KeyedGone, KeyedUnread, PublicUnread};
+    for ((set_file, flags, ..), (state, readable)) in OF_X.into_iter().zip(then) {
+        if state == KeyedGone {
+            lock(&files.files).remove(set_file);
+        }
+        if matches!(state, KeyedUnread | PublicUnread) {
+            lock(&files.fails).insert(set_file, || SourceError::failed("down"));
+        }
+        if !readable {
+            lock(&files.fails).insert(flags, || SourceError::failed("down"));
+        }
+    }
+}
+
+/// Whether `got` holds a flag that `who`, the holder of the key of a file or of none, may not get.
+fn beyond_reach(who: Option<usize>, public: [bool; 2], got: &[String]) -> bool {
+    let may: Vec<&str> = OF_X
+        .iter()
+        .zip(public)
+        .enumerate()
+        .filter(|(at, (_, public))| who.map_or(*public, |who| who == *at && !public))
+        .map(|(_, ((_, _, flag, _), _))| *flag)
+        .collect();
+    got.iter().any(|flag| !may.contains(&flag.as_str()))
+}
+
+fn of_one_file(record: &SetRecord, public: [bool; 2]) -> bool {
+    OF_X.iter()
+        .zip(public)
+        .any(|((file, flags, _, key), public)| {
+            let keys = (!public).then(|| key_of(key));
+            record.id == set_id(Some(("c", file)))
+                && record.objects.iter().all(|o| o.key == *flags)
+                && record
+                    .api_keys
+                    .iter()
+                    .map(ApiKey::expose)
+                    .eq(keys.as_deref())
+        })
+}
+
 async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String> {
-    use AtRestart::{KeyedGone, KeyedUnread, PublicRead, PublicUnread};
+    use AtRestart::{PublicRead, PublicUnread};
     let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
     let public = then.map(|(state, _)| matches!(state, PublicRead | PublicUnread));
     let access = |there: [bool; 2]| {
@@ -464,17 +511,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
     put_of_x(&files, access(first));
     look(&files, &cache, "").await;
     put_of_x(&files, access([true, true]));
-    for ((set_file, flags, ..), (state, readable)) in OF_X.into_iter().zip(then) {
-        if state == KeyedGone {
-            lock(&files.files).remove(set_file);
-        }
-        if matches!(state, KeyedUnread | PublicUnread) {
-            lock(&files.fails).insert(set_file, || SourceError::failed("down"));
-        }
-        if !readable {
-            lock(&files.fails).insert(flags, || SourceError::failed("down"));
-        }
-    }
+    bring_to(&files, then);
     let mut leaks = Vec::new();
     for restart in ["first", "second"] {
         // a file that nothing was saved for and that cannot be read leaves its place unread: passes are waited for
@@ -482,14 +519,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
         let [a, b, _, none] = seen_behind(&relay.registry);
         relay.stopped().await;
         for (who, got) in [(Some(0), a), (Some(1), b), (None, none)] {
-            let may: Vec<&str> = OF_X
-                .iter()
-                .zip(public)
-                .enumerate()
-                .filter(|(at, (_, public))| who.map_or(*public, |who| who == *at && !public))
-                .map(|(_, ((_, _, flag, _), _))| *flag)
-                .collect();
-            if got.iter().any(|flag| !may.contains(&flag.as_str())) {
+            if beyond_reach(who, public, &got) {
                 leaks.push(format!(
                     "{first:?} {then:?} {restart}: {who:?} gets {got:?}"
                 ));
@@ -497,20 +527,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
         }
         // a saved copy is of one file, with that file's keys and content
         for record in lock(&cache.0).iter() {
-            let owned = OF_X
-                .iter()
-                .zip(public)
-                .any(|((file, flags, _, key), public)| {
-                    let keys = (!public).then(|| key_of(key));
-                    record.id == set_id(Some(("c", file)))
-                        && record.objects.iter().all(|o| o.key == *flags)
-                        && record
-                            .api_keys
-                            .iter()
-                            .map(ApiKey::expose)
-                            .eq(keys.as_deref())
-                });
-            if !owned {
+            if !of_one_file(record, public) {
                 leaks.push(format!("{first:?} {then:?} {restart}: a copy of another"));
             }
         }

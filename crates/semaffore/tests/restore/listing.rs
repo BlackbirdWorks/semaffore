@@ -1,6 +1,11 @@
 //! What `/info` lists and which files a restored flag set comes from.
 
-use super::*;
+use super::{
+    Arc, Break, Bucket, Cache, FLAG, Failure, ManualWaiter, Ordering, PANICS, PollSettings,
+    Readiness, Registry, Schedule, SourceError, Spread, Status, Waiter, answers, as_it_is, down,
+    loader, lock, look, put, run, run_lanes, seen, source, strings, test_timeout, unparsable,
+    watch,
+};
 use rstest::rstest;
 
 fn two_claim(files: &Bucket) {

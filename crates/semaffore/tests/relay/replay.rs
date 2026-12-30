@@ -65,23 +65,10 @@ fn list(keys: &str) -> String {
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the table of the requests of the fixture rows"
-)]
-fn cases() -> Vec<Case> {
+/// The single evaluations, and the first bulk calls.
+fn evaluation_cases() -> Vec<Case> {
     let vip = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
     let plain = r#"{"context":{"targetingKey":"user-1"}}"#;
-    let tenant = decode(TENANT);
-    let body = r#"{"context":{"targetingKey":"u"}}"#;
-    let auth_case = |name: &'static str, headers: Vec<(&'static str, String)>| Case {
-        name,
-        path: "/ofrep/v1/evaluate/flags/bool-flag".to_owned(),
-        body: body.to_owned(),
-        headers,
-        marker: Marker::No,
-    };
-    let json = || ("Content-Type", "application/json".to_owned());
     vec![
         one("ofrep-bool-vip", "bool-flag", vip),
         one("ofrep-bool-default", "bool-flag", plain),
@@ -149,6 +136,22 @@ fn cases() -> Vec<Case> {
             r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["bool-flag"]}}}"#,
             Marker::No,
         ),
+    ]
+}
+
+/// Keys in each header and form that the relay reads or refuses.
+fn auth_cases() -> Vec<Case> {
+    let tenant = decode(TENANT);
+    let body = r#"{"context":{"targetingKey":"u"}}"#;
+    let auth_case = |name: &'static str, headers: Vec<(&'static str, String)>| Case {
+        name,
+        path: "/ofrep/v1/evaluate/flags/bool-flag".to_owned(),
+        body: body.to_owned(),
+        headers,
+        marker: Marker::No,
+    };
+    let json = || ("Content-Type", "application/json".to_owned());
+    vec![
         auth_case("auth-X-API-Key", key(&tenant)),
         auth_case("auth-bearer", auth(format!("Bearer {tenant}"))),
         auth_case(
@@ -194,6 +197,12 @@ fn cases() -> Vec<Case> {
             headers: key(&decode(UNKNOWN)),
             marker: Marker::No,
         },
+    ]
+}
+
+/// Bulk calls over contexts and flag lists.
+fn bulk_cases() -> Vec<Case> {
+    vec![
         bulk("bulk-all-flags", VIP, Marker::No),
         bulk(
             "bulk-all-flags-other-user",
@@ -279,6 +288,12 @@ fn cases() -> Vec<Case> {
         ),
         bulk("bulk-no-context", "{}", Marker::No),
         bulk("bulk-invalid-json", "{", Marker::No),
+    ]
+}
+
+/// Bulk calls that name a tag.
+fn revalidation_cases() -> Vec<Case> {
+    vec![
         bulk("bulk-revalidate-all-flags", VIP, Marker::Strong),
         bulk("bulk-revalidate-weak-all-flags", VIP, Marker::Weak),
         bulk(
@@ -317,6 +332,14 @@ fn cases() -> Vec<Case> {
             Marker::Literal("\"another\", \"and-another\""),
         ),
     ]
+}
+
+fn cases() -> Vec<Case> {
+    let mut cases = evaluation_cases();
+    cases.extend(auth_cases());
+    cases.extend(bulk_cases());
+    cases.extend(revalidation_cases());
+    cases
 }
 
 struct Expected {

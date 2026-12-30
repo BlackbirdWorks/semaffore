@@ -20,8 +20,11 @@ use super::{
 };
 use crate::{
     DEFINED_TWICE, ObjectId, Refusal, Segments,
+    lanes::Gather,
     poll::Waiter,
-    source::{MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version},
+    source::{
+        MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+    },
 };
 
 /// How bad a [`Finding`] is.
@@ -161,6 +164,33 @@ fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
 
 mod partial;
 
+/// One pass of each place, in the order of the configuration, delivered as the supervisor of the relay does.
+async fn pass_each_place(gather: &Gather, lanes: &mut [Loader]) {
+    let abandoned = AtomicBool::new(false);
+    for lane in &mut *lanes {
+        lane.keep(gather);
+        lane.marked_pass(&abandoned).await;
+        if let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out())
+            && let Some(merged) = gather.publish(&key, out)
+        {
+            lane.answered(&merged);
+        }
+    }
+    for lane in lanes {
+        lane.keep(gather);
+    }
+}
+
+/// The segment definitions of the files of one flag set, and where each is written.
+#[derive(Default)]
+struct Defined {
+    definitions: Vec<SegmentDefinition>,
+    // the file, the index and the line of each
+    places: Vec<(String, usize, Option<usize>)>,
+    // the files of the definitions, as a built flag set names them
+    kept_in: Vec<String>,
+}
+
 impl Loader {
     /// One pass of each place, in lanes as the relay runs them, and everything it found: every fault of each refused file, the files that are
     /// missing or unreadable, the segments that are not served, the flag sets that lose a name, API key or public flag key, and the keys that are ignored.
@@ -188,20 +218,7 @@ impl Loader {
         if lanes.is_empty() {
             gather.settle_empty();
         }
-        // one pass of each place, in the order of the configuration, delivered as the supervisor of the relay does
-        let abandoned = AtomicBool::new(false);
-        for lane in &mut lanes {
-            lane.keep(&gather);
-            lane.marked_pass(&abandoned).await;
-            if let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out())
-                && let Some(merged) = gather.publish(&key, out)
-            {
-                lane.answered(&merged);
-            }
-        }
-        for lane in &mut lanes {
-            lane.keep(&gather);
-        }
+        pass_each_place(&gather, &mut lanes).await;
         let mut found = BTreeSet::new();
         // as `/info` lists them under `invalid`
         let mut lost_names = Vec::new();
@@ -221,17 +238,23 @@ impl Loader {
             }
         }
         told_once(&mut found);
+        found.extend(self.no_set_file(&lanes));
+        found.into_iter().collect()
+    }
+
+    /// The warning of `flagSets.sources` under which no lane found any flag set file.
+    fn no_set_file(&self, lanes: &[Self]) -> Option<Finding> {
         let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
         let unlisted = lanes.iter().any(|lane| !lane.pass.unlisted.is_empty());
         // a set file that is empty or unreadable is in no map of set files, only among the problems of the pass
         let refused = lanes.iter().any(|lane| !lane.pass.problems.is_empty());
-        if !self.cfg.set_sources.is_empty() && !listed && !unlisted && !refused {
-            found.insert(Finding::warning(
+        let none = !self.cfg.set_sources.is_empty() && !listed && !unlisted && !refused;
+        none.then(|| {
+            Finding::warning(
                 "bootstrap",
                 "no flag set file was found under flagSets.sources",
-            ));
-        }
-        found.into_iter().collect()
+            )
+        })
     }
 
     /// The flags and segments files whose faults the pass of this lane told.
@@ -280,14 +303,26 @@ impl Loader {
 
     /// What the last pass of this lane found wrong.
     async fn findings(&self) -> BTreeSet<Finding> {
-        let mut found = BTreeSet::new();
+        let mut found = self.segment_findings();
         for place in &self.pass.unlisted {
             found.insert(Finding::problem(
                 &place.source,
                 format!("cannot be listed: {}", place.code),
             ));
         }
-        // what the pass warned of the segments, in the same words
+        self.explain_problems(&mut found).await;
+        for id in self.objects.flag_ids() {
+            found.extend(self.notes(id, FileKind::Flags).await);
+        }
+        for id in self.objects.segment_ids() {
+            found.extend(self.notes(id, FileKind::Segments).await);
+        }
+        found
+    }
+
+    /// What the last pass warned or refused of the segments, in the same words.
+    fn segment_findings(&self) -> BTreeSet<Finding> {
+        let mut found = BTreeSet::new();
         for (set, undefined) in self.told.all_undefined() {
             found.extend(undefined.iter().map(|(flag, segment)| {
                 Finding::warning(
@@ -316,6 +351,11 @@ impl Loader {
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
         }
+        found
+    }
+
+    /// Every fault of each file the last pass refused, the files of a collapsed problem one by one.
+    async fn explain_problems(&self, found: &mut BTreeSet<Finding>) {
         for (name, problem) in &self.pass.problems {
             match self
                 .pass
@@ -331,13 +371,6 @@ impl Loader {
                 None => found.extend(self.explain(name, problem).await),
             }
         }
-        for id in self.objects.flag_ids() {
-            found.extend(self.notes(id, FileKind::Flags).await);
-        }
-        for id in self.objects.segment_ids() {
-            found.extend(self.notes(id, FileKind::Segments).await);
-        }
-        found
     }
 
     /// The name of a flag or segments file in a finding: with several connections, one key is a file of each.
@@ -610,6 +643,30 @@ impl Loader {
         entries: Vec<(EntryAt, Entry)>,
         told: &BTreeSet<(FileKind, ObjectId)>,
     ) -> Vec<Finding> {
+        let (files, mut found) = self.files_named(set, own, entries).await;
+        let mut defined = Defined::default();
+        for (of, id) in &files {
+            found.extend(self.named_file(id, *of, set, told).await);
+            if *of == FileKind::Segments {
+                self.keep_definitions(id, &mut defined).await;
+            }
+        }
+        found.extend(self.unserved(&defined.definitions, &defined.places));
+        // told of a set that is not built as well; one that is built says the same line, and each is told once
+        if let Some(set) = set {
+            found.extend(self.names_defined_twice(set, &defined).await);
+        }
+        found
+    }
+
+    /// The files that sound entries name, each once and in the order of the entries, and the prefixes that could not
+    /// be listed, told on the flag set file.
+    async fn files_named(
+        &self,
+        set: Option<&ObjectId>,
+        own: &str,
+        entries: Vec<(EntryAt, Entry)>,
+    ) -> (Vec<(FileKind, ObjectId)>, Vec<Finding>) {
         let mut found = Vec::new();
         let mut files: Vec<(FileKind, ObjectId)> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -624,83 +681,96 @@ impl Loader {
             let Some(source) = self.sources.get(connection) else {
                 continue;
             };
-            let keys = if let Some(key) = &entry.key {
-                vec![key.clone()]
-            } else {
-                prefixes = prefixes.saturating_add(1);
-                let Some(mut prefix) = entry.prefix.clone() else {
-                    continue;
-                };
-                if prefixes > MAX_PREFIX_ENTRIES {
-                    continue;
-                }
-                as_folder(&mut prefix);
-                // under the bound of a load: a prefix over it refuses the set, and none of its files is read
-                let listing = || async { source.list_bounded(&prefix, MAX_PREFIX_KEYS).await.0 };
-                let problem = match waited(self.check_waiter.as_ref(), listing).await {
-                    Ok(objects) if objects.len() > MAX_PREFIX_KEYS => {
-                        format!("{list}[{at}]: a prefix holds more than {MAX_PREFIX_KEYS} keys")
-                    }
-                    Ok(objects) => {
-                        // as the relay lists a prefix: no hidden file, nothing that is not named as YAML
-                        let listed = objects.into_iter().map(|object| object.key);
-                        for key in listed.filter(|key| is_listed(key)) {
-                            let id = (connection.to_owned(), key);
-                            if seen.insert((list, id.clone())) {
-                                files.push((of, id));
-                            }
+            let listed = self
+                .entry_keys(source.as_ref(), (list, at), &entry, &mut prefixes)
+                .await;
+            match listed {
+                Ok(keys) => {
+                    for key in keys {
+                        let id = (connection.to_owned(), key);
+                        if seen.insert((list, id.clone())) {
+                            files.push((of, id));
                         }
-                        continue;
                     }
-                    Err(error) => format!("{list}[{at}]: a prefix cannot be listed: {error}"),
-                };
-                if let Some(set) = set {
-                    let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
-                    let path = format!("{list}[{at}]");
-                    let line = SetFile::lines_of(&text, std::iter::once(path.as_str()));
-                    let line = line.into_iter().next().flatten().unwrap_or(1);
-                    let problem = format!("line {line}: {problem}");
-                    found.push(Finding::problem(&label(set), problem));
                 }
-                continue;
-            };
-            for key in keys {
-                let id = (connection.to_owned(), key);
-                if seen.insert((list, id.clone())) {
-                    files.push((of, id));
+                Err(problem) => {
+                    if let Some(set) = set {
+                        found.push(self.prefix_finding(set, (list, at), &problem).await);
+                    }
                 }
             }
         }
-        let mut definitions = Vec::new();
-        let mut places = Vec::new();
-        // the files of the definitions, as a built flag set names them
-        let mut kept_in = Vec::new();
-        for (of, id) in &files {
-            found.extend(self.named_file(id, *of, set, told).await);
-            if *of == FileKind::Segments
-                && let Some(text) = self.text_of(*of, id).await
-            {
-                for (index, line, definition) in SegmentsDocument::sound_definitions(&text) {
-                    places.push((self.file_of(id), index, line));
-                    kept_in.push(format!("{}/{}", id.0, id.1));
-                    definitions.push(definition);
-                }
-            }
+        (files, found)
+    }
+
+    /// The keys one entry names: its key, or what its prefix lists; why a prefix gives none when it is refused.
+    async fn entry_keys(
+        &self,
+        source: &dyn Source,
+        (list, at): EntryAt,
+        entry: &Entry,
+        prefixes: &mut usize,
+    ) -> Result<Vec<String>, String> {
+        if let Some(key) = &entry.key {
+            return Ok(vec![key.clone()]);
         }
-        found.extend(self.unserved(&definitions, &places));
-        // told of a set that is not built as well; one that is built says the same line, and each is told once
-        if let Some(set) = set {
-            let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
-            let written = SetFile::partial(&text).and_then(|fields| fields.name);
-            let name = match written.filter(|name| !name.is_empty()) {
-                Some(name) if valid_name(&name) => name,
-                // a refused name is the same text for every file that writes it at one place: the file goes with it
-                Some(told) => format!("{told} of {}", label(set)),
-                None => crate::loader::stem(&set.1),
-            };
-            found.extend(defined_twice(&name, &definitions, &kept_in));
+        *prefixes = prefixes.saturating_add(1);
+        let Some(mut prefix) = entry.prefix.clone() else {
+            return Ok(Vec::new());
+        };
+        if *prefixes > MAX_PREFIX_ENTRIES {
+            return Ok(Vec::new());
         }
-        found
+        as_folder(&mut prefix);
+        // under the bound of a load: a prefix over it refuses the set, and none of its files is read
+        let listing = || async { source.list_bounded(&prefix, MAX_PREFIX_KEYS).await.0 };
+        match waited(self.check_waiter.as_ref(), listing).await {
+            Ok(objects) if objects.len() > MAX_PREFIX_KEYS => Err(format!(
+                "{list}[{at}]: a prefix holds more than {MAX_PREFIX_KEYS} keys"
+            )),
+            // as the relay lists a prefix: no hidden file, nothing that is not named as YAML
+            Ok(objects) => Ok(objects
+                .into_iter()
+                .map(|object| object.key)
+                .filter(|key| is_listed(key))
+                .collect()),
+            Err(error) => Err(format!("{list}[{at}]: a prefix cannot be listed: {error}")),
+        }
+    }
+
+    /// A refused prefix on its flag set file, at the line of its entry.
+    async fn prefix_finding(&self, set: &ObjectId, (list, at): EntryAt, problem: &str) -> Finding {
+        let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
+        let path = format!("{list}[{at}]");
+        let line = SetFile::lines_of(&text, std::iter::once(path.as_str()));
+        let line = line.into_iter().next().flatten().unwrap_or(1);
+        let problem = format!("line {line}: {problem}");
+        Finding::problem(&label(set), problem)
+    }
+
+    /// The definitions of one segments file that read as sound, and where each is written.
+    async fn keep_definitions(&self, id: &ObjectId, defined: &mut Defined) {
+        let Some(text) = self.text_of(FileKind::Segments, id).await else {
+            return;
+        };
+        for (index, line, definition) in SegmentsDocument::sound_definitions(&text) {
+            defined.places.push((self.file_of(id), index, line));
+            defined.kept_in.push(format!("{}/{}", id.0, id.1));
+            defined.definitions.push(definition);
+        }
+    }
+
+    /// The segment names a flag set defines twice, told under the name of the set.
+    async fn names_defined_twice(&self, set: &ObjectId, defined: &Defined) -> Vec<Finding> {
+        let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
+        let written = SetFile::partial(&text).and_then(|fields| fields.name);
+        let name = match written.filter(|name| !name.is_empty()) {
+            Some(name) if valid_name(&name) => name,
+            // a refused name is the same text for every file that writes it at one place: the file goes with it
+            Some(told) => format!("{told} of {}", label(set)),
+            None => crate::loader::stem(&set.1),
+        };
+        defined_twice(&name, &defined.definitions, &defined.kept_in)
     }
 
     /// The definitions of one flag set that the relay rejects (semaphore `CheckDynamic`): the first of a name stands.

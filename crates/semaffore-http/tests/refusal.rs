@@ -17,7 +17,7 @@ mod rows {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
-    use proptest::prelude::*;
+    use proptest::prelude::{Just, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest};
     use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};

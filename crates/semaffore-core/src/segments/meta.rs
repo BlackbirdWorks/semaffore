@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{
-    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLines, SdkMeta, Segments,
+    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, MetaTable, PassLines, SdkMeta, Segments,
     SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
 use crate::{
@@ -527,6 +527,49 @@ struct MetaPass {
 
 /// `(segment, key)` of the segments of one flag set that follow a version of one connection.
 type Keys = Vec<(String, String)>;
+
+/// The keys one read of a connection asked for, and those it could not read.
+struct Answered<'a> {
+    connection: &'a str,
+    segs: &'a Keys,
+    failed: &'a HashSet<String>,
+}
+
+impl<'a> Answered<'a> {
+    /// The segments the read answered for.
+    fn names(&self) -> impl Iterator<Item = &'a String> {
+        let failed = self.failed;
+        self.segs
+            .iter()
+            .map(|(name, _)| name)
+            .filter(move |name| !failed.contains(*name))
+    }
+}
+
+/// What the last good read said of the segments that failed now stands; a newly malformed one is told.
+fn keep_last_read(
+    table: &MetaTable,
+    answered: &Answered<'_>,
+    seen: &mut HashMap<String, SdkMeta>,
+    bad: &mut HashSet<String>,
+) {
+    let connection = answered.connection;
+    for (name, _) in answered.segs {
+        if answered.failed.contains(name) {
+            if let Some(meta) = table.seen.get(name) {
+                seen.insert(name.clone(), meta.clone());
+            }
+            if table.bad.contains(name) {
+                bad.insert(name.clone());
+            }
+        }
+    }
+    for name in &*bad {
+        if !table.bad.contains(name) {
+            tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
+        }
+    }
+}
 
 /// What these segments want read at one tick of the watcher: the declared version keys and the metadata keys.
 #[derive(Default)]
@@ -1400,34 +1443,54 @@ impl Segments {
         match verdict {
             Verdict::StillOff => return,
             Verdict::Denied => {
-                for (name, _) in segs {
-                    table.seen.remove(name);
-                    table.failed.remove(name);
-                    table.bad.remove(name);
-                    table.unsupported.remove(name);
-                    self.set_unsupported(name, false);
-                }
+                self.forget_denied(&mut table, segs);
                 return;
             }
             Verdict::Read => {}
         }
+        let answered = Answered {
+            connection,
+            segs,
+            failed: &failed,
+        };
+        keep_last_read(&table, &answered, &mut seen, &mut bad);
+        self.note_formats(&mut table, &answered, &unsupported);
+        self.note_mismatches(&mut table, &answered, &seen);
         for (name, _) in segs {
-            if failed.contains(name) {
-                if let Some(meta) = table.seen.get(name) {
-                    seen.insert(name.clone(), meta.clone());
-                }
-                if table.bad.contains(name) {
-                    bad.insert(name.clone());
-                }
+            table.seen.remove(name);
+            table.failed.remove(name);
+            table.bad.remove(name);
+            if !failed.contains(name) {
+                table.answered.insert(name.clone());
             }
         }
-        for name in &bad {
-            if !table.bad.contains(name) {
-                tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
-            }
+        self.keep_said(segs, &failed, &unsupported, &seen);
+        table.seen.extend(seen);
+        table.failed.extend(failed);
+        table.bad.extend(bad);
+    }
+
+    /// Drop what was read of the metadata of a connection that refuses to give it.
+    fn forget_denied(&self, table: &mut MetaTable, segs: &Keys) {
+        for (name, _) in segs {
+            table.seen.remove(name);
+            table.failed.remove(name);
+            table.bad.remove(name);
+            table.unsupported.remove(name);
+            self.set_unsupported(name, false);
         }
+    }
+
+    /// Mark the segments whose metadata is in a format the relay does not read, and tell of each change.
+    fn note_formats(
+        &self,
+        table: &mut MetaTable,
+        answered: &Answered<'_>,
+        unsupported: &HashMap<String, (Option<u64>, bool)>,
+    ) {
+        let connection = answered.connection;
         // a read that failed says nothing of the format: what the last good read said stands
-        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+        for name in answered.names() {
             let found = unsupported.get(name);
             let before = match found {
                 Some(format) => table.unsupported.insert(name.clone(), *format),
@@ -1449,8 +1512,18 @@ impl Segments {
                 }
             }
         }
+    }
+
+    /// Tell of each segment whose writer records other settings than the relay has, once while they stay the same.
+    fn note_mismatches(
+        &self,
+        table: &mut MetaTable,
+        answered: &Answered<'_>,
+        seen: &HashMap<String, SdkMeta>,
+    ) {
+        let connection = answered.connection;
         // as for the format, a read that failed says nothing of the writer's settings
-        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+        for name in answered.names() {
             let differ = seen.get(name).map(|meta| self.mismatches(name, meta));
             let told = differ
                 .unwrap_or_default()
@@ -1467,18 +1540,6 @@ impl Segments {
                 tracing::warn!(connection = %connection, segment = %name, mismatches = %told, "a segment writer setting differs from the relay configuration");
             }
         }
-        for (name, _) in segs {
-            table.seen.remove(name);
-            table.failed.remove(name);
-            table.bad.remove(name);
-            if !failed.contains(name) {
-                table.answered.insert(name.clone());
-            }
-        }
-        self.keep_said(segs, &failed, &unsupported, &seen);
-        table.seen.extend(seen);
-        table.failed.extend(failed);
-        table.bad.extend(bad);
     }
 
     /// Keeps what a read of the metadata answered for the snapshots that follow each key: what a lookup read is as
