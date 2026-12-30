@@ -958,6 +958,7 @@ const PUBLIC_OF_TWO_SETS: Sets = Sets {
 #[rstest]
 #[case::nothing_changed(VIP, FLAGS, None, HIT)]
 #[case::a_flag_changed(VIP, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
+#[case::a_listed_flag_changed(LIST_A, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
 #[case::a_segments_file_changed(VIP, FLAGS, Some(("seg/s.yaml", OTHER_MEMBERS)), ANEW)]
 #[case::a_flag_outside_the_list_changed(LIST_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), HIT)]
 #[case::a_scheduled_rollout_is_never_remembered(VIP, SCHEDULED, None, EVALUATED)]
@@ -1193,4 +1194,76 @@ async fn a_stale_snapshot_changes_the_tag() {
     assert!(!stale.remembered);
     let whole = relay.send(ask(VIP), None).await;
     assert_eq!(stale.tag, whole.tag);
+}
+
+/// The second relay never saw the context: its 304 notes no count of evaluated flags.
+#[rstest]
+#[case::plain_set(Asks::Nothing)]
+#[case::static_segments(Asks::StaticMembers)]
+#[tokio::test]
+async fn a_cold_relay_answers_304_with_no_evaluation(#[case] asks: Asks) {
+    let issued = relay_that(asks).send(ask(VIP), None).await;
+    let spans = Spans::default();
+    let trace = Trace::on(Arc::new(spans.clone()));
+    let got = relay_that(asks)
+        .send_traced(ask(VIP), Some(&issued.tag), trace)
+        .await;
+    assert_eq!((got.status, got.remembered), HIT);
+    let got = spans.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let counted = got.iter().any(|(_, keys)| keys.contains(&COUNT));
+    assert_eq!((got.len(), counted), (1, false));
+}
+
+/// A member added to a snapshot set changes the tag of that member's context alone.
+#[rstest]
+#[case::the_context_of_the_new_member("user-2", ANEW)]
+#[case::another_context("user-3", HIT)]
+#[tokio::test]
+async fn a_snapshot_answer_is_per_context(#[case] user: &str, #[case] want: (StatusCode, bool)) {
+    let store = Arc::new(MemoryStore::new());
+    let name = default_key("", "audience", Layout::Set);
+    store.put_set(&name, &["user-1"]);
+    store.put_version("ver", "1");
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: audience, connection: v, mode: snapshot, version: {key: ver, interval: 1s}}\n",
+        &store,
+    );
+    assert_eq!(segments.refresh().await, 0);
+    let relay = relay();
+    let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+    relay.state.registry.store(Snapshot::new(vec![held]));
+    let body = format!(r#"{{"context":{{"targetingKey":"{user}"}}}}"#);
+    let issued = relay.send(ask(&body), None).await;
+
+    store.put_set(&name, &["user-1", "user-2"]);
+    store.put_version("ver", "2");
+    let snapshot = relay.state.registry.load();
+    let handle = snapshot
+        .told_set("tenant")
+        .and_then(|set| set.segments.as_ref())
+        .unwrap();
+    let _due = handle
+        .0
+        .watch_due("v", std::time::Duration::ZERO, &mut |_| {
+            std::time::Duration::ZERO
+        });
+    assert_eq!(watch_pass(&handle.0, "v", Due::ALL, None).await, 0);
+    let got = relay.send(ask(&body), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+}
+
+/// The same answer from a static segment and from a store is not the same answer to a client that caches.
+#[tokio::test]
+async fn a_segment_that_turns_dynamic_changes_the_tag() {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    let store = Arc::new(MemoryStore::new());
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: beta, connection: v, mode: lookup, lru: {enabled: false}}\n",
+        &store,
+    );
+    let held = over("tenant", &[KEY_ONE], FLAGS, segments);
+    relay.state.registry.store(Snapshot::new(vec![held]));
+    let got = relay.send(ask(VIP), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), ANEW);
 }

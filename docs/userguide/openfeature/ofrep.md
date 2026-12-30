@@ -37,7 +37,7 @@ curl -si -X POST http://127.0.0.1:1031/ofrep/v1/evaluate/flags \
 
 ```text
 HTTP/1.1 200 OK
-Etag: "266-<hash>"
+Etag: "in-<hash>"
 
 {"flags":[{"key":"banner-text","value":"Sale","reason":"STATIC","variant":"short"},{"key":"new-checkout","value":true,"reason":"STATIC","variant":"enabled"}],"eventStreams":[{"type":"sse","url":"http://127.0.0.1:1031/stream/v1/sse/flag/change?apiKey=<your-api-key>"}]}
 ```

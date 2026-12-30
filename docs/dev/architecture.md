@@ -471,7 +471,7 @@ measured.
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
 to choose. It is compiled for the baseline of the platform: any x86-64 CPU (SSE2) and any 64-bit Arm CPU (NEON) is
-enough. Some libraries use wider instructions when they find them at run time (the SHA-1 of a bulk `ETag` uses AVX2 on
+enough. Some libraries use wider instructions when they find them at run time (the SHA-1 of the `ETag` of a dated bulk answer uses AVX2 on
 x86-64, for one). There is no x86-64-v3 build: in a measurement on the request routes it showed no clear gain. An
 aarch64 build for newer cores was not measured.
 
@@ -512,6 +512,14 @@ lines to 1 s.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
+- The `ETag` of a bulk answer is `"in-<hex>"`, a SHA-256 over the inputs of the answer, and not the length and SHA-1 of
+  the body: any relay with the same build, settings and content confirms it with no flag evaluated. It changes when an
+  input changes, also where the answer of a context does not: an edit of any flag of a request for all flags, or
+  another context with the same values, is a 200. Flags that the date decides keep the tag of the body. Two steps of the
+  OFREP scenarios expect 200 for this where the Go relay answers 304 (`TAG_OF_INPUTS` in `provider_scenarios.rs`).
+- A `flagList` of strings is read as a set: it reaches the evaluation sorted, each name once. A rule that reads the
+  list as an attribute sees that order.
+- `flagsetDigests` of `/info` (the content digest of each flag set served) is an addition of this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
 
 - The command line flags are those of semaphore, with four differences: a refusal never repeats a value (an unexpected
