@@ -6696,81 +6696,71 @@ struct History {
 /// semaphore `main`; one marked "from reading" follows its source: a failed or abandoned pass keeps the units (so the
 /// cut read stays listed), a panic or an abandoned pass leaves a place incomplete and lists no file, and
 /// `startTimedOut` is never taken back.
-fn histories() -> Vec<History> {
-    let row = |restored, first, want| History {
+const fn row(restored: bool, first: Read, want: [Seen272; 5]) -> History {
+    History {
         restored,
         beside: false,
         first,
         want,
-    };
-    let beside = |first, want| History {
+    }
+}
+
+const fn beside(first: Read, want: [Seen272; 5]) -> History {
+    History {
         restored: false,
         beside: true,
         first,
         want,
-    };
-    let fails = |kept| {
-        [
-            degraded(kept, true, false),
-            degraded(kept, true, false),
-            degraded(kept, true, false),
-            serving(false),
-            empty(false),
-        ]
-    };
-    let answers = || {
-        [
-            serving(false),
-            serving(false),
-            serving(false),
-            serving(false),
-            empty(false),
-        ]
-    };
-    let cut = |kept| {
-        [
-            waiting(kept),
-            degraded(kept, true, true),
-            degraded(kept, true, true),
-            serving(true),
-            empty(true),
-        ]
-    };
-    let late = |kept| {
-        [
-            waiting(kept),
-            degraded(kept, true, true),
-            serving(true),
-            serving(true),
-            empty(true),
-        ]
-    };
-    let lost = |kept| {
-        [
-            degraded(kept, false, false),
-            degraded(kept, false, false),
-            degraded(kept, false, false),
-            serving(false),
-            empty(false),
-        ]
-    };
-    vec![
-        row(false, Read::Answers, answers()),            // from reading
-        row(true, Read::Answers, answers()),             // from reading
-        row(false, Read::Fails, fails(false)),           // run: before and at the bound
-        row(true, Read::Fails, fails(true)),             // run: before and at the bound
-        row(false, Read::Hangs, cut(false)),             // run: before and at the bound
-        row(true, Read::Hangs, cut(true)),               // run: before and at the bound
-        row(false, Read::HangsThenErrors, cut(false)),   // from reading: the late outcome
-        row(true, Read::HangsThenErrors, cut(true)),     // from reading: the late outcome
-        row(false, Read::HangsThenAnswers, late(false)), // from reading
-        row(true, Read::HangsThenAnswers, late(true)),   // run: up to the late answer
-        row(false, Read::Panics, lost(false)),           // from reading
-        row(true, Read::Panics, lost(true)),             // from reading
-        row(false, Read::Abandoned, lost(false)),        // from reading
-        row(true, Read::Abandoned, lost(true)),          // from reading
-        beside(Read::Hangs, cut(false)),                 // from reading (the bound itself was run)
-        beside(Read::HangsThenErrors, cut(false)),       // from reading
+    }
+}
+
+fn fails(kept: bool) -> [Seen272; 5] {
+    [
+        degraded(kept, true, false),
+        degraded(kept, true, false),
+        degraded(kept, true, false),
+        serving(false),
+        empty(false),
+    ]
+}
+
+fn answers() -> [Seen272; 5] {
+    [
+        serving(false),
+        serving(false),
+        serving(false),
+        serving(false),
+        empty(false),
+    ]
+}
+
+fn cut(kept: bool) -> [Seen272; 5] {
+    [
+        waiting(kept),
+        degraded(kept, true, true),
+        degraded(kept, true, true),
+        serving(true),
+        empty(true),
+    ]
+}
+
+fn late(kept: bool) -> [Seen272; 5] {
+    [
+        waiting(kept),
+        degraded(kept, true, true),
+        serving(true),
+        serving(true),
+        empty(true),
+    ]
+}
+
+fn lost(kept: bool) -> [Seen272; 5] {
+    [
+        degraded(kept, false, false),
+        degraded(kept, false, false),
+        degraded(kept, false, false),
+        serving(false),
+        empty(false),
     ]
 }
 
@@ -6992,8 +6982,41 @@ async fn remove_the_block(rig: &Rig, which: &[usize]) {
 
 /// The state table of the `flags` block (issue #272): {no restored copy, a restored one} x {how the first read goes} x
 /// {the moment it is looked at}.
+#[rstest]
+// from reading
+#[case::cold_answers(row(false, Read::Answers, answers()))]
+// from reading
+#[case::restored_answers(row(true, Read::Answers, answers()))]
+// run: before and at the bound
+#[case::cold_fails(row(false, Read::Fails, fails(false)))]
+// run: before and at the bound
+#[case::restored_fails(row(true, Read::Fails, fails(true)))]
+// run: before and at the bound
+#[case::cold_hangs(row(false, Read::Hangs, cut(false)))]
+// run: before and at the bound
+#[case::restored_hangs(row(true, Read::Hangs, cut(true)))]
+// from reading: the late outcome
+#[case::cold_hangs_then_errors(row(false, Read::HangsThenErrors, cut(false)))]
+// from reading: the late outcome
+#[case::restored_hangs_then_errors(row(true, Read::HangsThenErrors, cut(true)))]
+// from reading
+#[case::cold_hangs_then_answers(row(false, Read::HangsThenAnswers, late(false)))]
+// run: up to the late answer
+#[case::restored_hangs_then_answers(row(true, Read::HangsThenAnswers, late(true)))]
+// from reading
+#[case::cold_panics(row(false, Read::Panics, lost(false)))]
+// from reading
+#[case::restored_panics(row(true, Read::Panics, lost(true)))]
+// from reading
+#[case::cold_abandoned(row(false, Read::Abandoned, lost(false)))]
+// from reading
+#[case::restored_abandoned(row(true, Read::Abandoned, lost(true)))]
+// from reading (the bound itself was run)
+#[case::beside_a_source_hangs(beside(Read::Hangs, cut(false)))]
+// from reading
+#[case::beside_a_source_hangs_then_errors(beside(Read::HangsThenErrors, cut(false)))]
 #[tokio::test(flavor = "multi_thread")]
-async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
+async fn every_state_of_the_flags_block_is_as_semaphore_has_it(#[case] history: History) {
     const MOMENTS: [&str; 5] = [
         "before the start bound",
         "at the start bound",
@@ -7001,32 +7024,19 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
         "after a read that works",
         "after the block is removed",
     ];
-    // side by side in this task: a row that waits by polling is not `Send`
-    let rows = histories().into_iter().map(|history| async move {
-            let History {
-                restored,
-                beside,
-                first,
-                want,
-            } = history;
-            let seen = run_history(restored, beside, first).await;
-            MOMENTS
-                .iter()
-                .zip(seen.into_iter().zip(want))
-                .filter(|(_, (seen, want))| seen != want)
-                .map(|(moment, (seen, want))| {
-                    format!(
-                        "restored={restored} beside={beside} {first:?}, {moment}:\n  seen {seen:?}\n  want {want:?}"
-                    )
-                })
-                .collect::<Vec<_>>()
-    });
-    let mut wrong: Vec<String> = futures_util::future::join_all(rows)
-        .await
-        .into_iter()
-        .flatten()
+    let History {
+        restored,
+        beside,
+        first,
+        want,
+    } = history;
+    let seen = run_history(restored, beside, first).await;
+    let wrong: Vec<String> = MOMENTS
+        .iter()
+        .zip(seen.into_iter().zip(want))
+        .filter(|(_, (seen, want))| seen != want)
+        .map(|(moment, (seen, want))| format!("{moment}:\n  seen {seen:?}\n  want {want:?}"))
         .collect();
-    wrong.sort();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
