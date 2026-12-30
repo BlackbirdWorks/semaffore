@@ -426,6 +426,7 @@ impl Bootstrap {
             }
         }
         self.validate_sections(&mut errs);
+        self.evaluation.check(&mut errs);
         self.validate_flag_sets(&mut errs);
         self.server.check_streaming(&mut errs);
         self.validate_config_sync(&mut errs);

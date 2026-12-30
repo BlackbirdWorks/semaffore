@@ -20,6 +20,21 @@ Semaffore does the S3 and Valkey relay job of [Semaphore](https://github.com/Bla
 | Admin / debug | Ops `/info` & probes only | Also admin API, manifest route, `pprof`, usage read API |
 | Other routes | OFREP + opt-in `/v1/flag/change`, `/v1/flag/configuration`, `/v1/data/collector`, `/stream/v1/{sse,ws}/flag/change` (see [Endpoints](../relay-proxy/endpoints.md)) | Also `/v1/allflags`, `/ws/v1/flag/change` |
 
+## Moving JSON or TOML files
+
+Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before you move. Semaffore does not read them:
+
+- A folder that holds such files gets one `warn` line, `JSON and TOML files are not read`, with the folder, how many files
+  there are and the first few names. The line is written again when those files change.
+- A file named by its `key` is refused with `only YAML is read`.
+- A flag set whose folders hold no YAML flag file is not served, and its API keys answer `401`.
+
+`/readyz` still answers `200` in these cases, so check before you move:
+
+- [`semaffore check`](../tooling/check.md) warns about each folder that holds such files and names the first few of them.
+- The log has the `warn` line above.
+- `/info` lists only a flag set that is not served, with its reason. It does not list files left out of a served one.
+
 ## Configuration & runtime differences
 
 - **Circuit breaker per segment**: A lookup segment definition takes a `breaker` block (`enabled`, `failures`, `cooldown`) that overrides `segments.resolver.default.breaker` for that segment. Semaphore has one setting for all segments; it reports `breaker` as an unknown field and ignores it, so a file whose blocks are valid on lookup segments can be written for both relays. Semaffore refuses the whole segments file for a block on a static or `snapshot` segment, an unknown key in the block or a bad value, where Semaphore serves it. `config.segmentBindings.lookups` on `/info` shows the settings in force.
