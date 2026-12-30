@@ -820,13 +820,6 @@ body {
   line-height: 1;
 }
 
-.hero-flag-latency {
-  padding-inline-start: 0.35rem;
-  border-inline-start: 1px solid currentColor;
-  opacity: 0.72;
-  font-weight: 500;
-}
-
 /* Documentation Reading Surface & Typography */
 .VPDoc .content-container {
   position: relative;
@@ -870,6 +863,16 @@ body {
   background-color: var(--bbw-bg-subtle);
   color: var(--bbw-text);
   font-size: 0.85em;
+}
+
+.vp-doc a > code {
+  color: var(--vp-c-brand-1);
+  transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+.vp-doc a:hover > code {
+  color: var(--vp-c-brand-2);
+  border-color: var(--vp-c-brand-1);
 }
 
 /* Fenced code blocks — dark terminal panels in both light and dark modes */

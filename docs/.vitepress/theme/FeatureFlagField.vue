@@ -674,6 +674,7 @@ onMounted(() => {
     canvas.height = Math.floor(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawFrame(false, 1);
+    if (pointer.active) wake();
   };
 
   const onPointerMove = (event: PointerEvent) => {
@@ -711,7 +712,10 @@ onMounted(() => {
   };
 
   const onScroll = () => {
-    if (rafId === null) drawFrame(false, 1);
+    if (rafId === null) {
+      drawFrame(false, 1);
+      if (pointer.active) wake();
+    }
   };
 
   const onMotionChange = () => {

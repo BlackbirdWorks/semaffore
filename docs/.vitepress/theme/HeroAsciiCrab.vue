@@ -7,10 +7,10 @@ type EvalOutcome = 'enabled' | 'nil' | 'error';
 const cardRef = ref<HTMLElement | null>(null);
 const outcome = ref<EvalOutcome>('enabled');
 
-const OUTCOMES: Record<EvalOutcome, { symbol: string; label: string; latency: string }> = {
-  enabled: { symbol: '✓', label: 'enabled', latency: '0.04ms' },
-  nil: { symbol: '∅', label: 'nil', latency: '0.03ms' },
-  error: { symbol: '✕', label: 'error', latency: '0.05ms' },
+const OUTCOMES: Record<EvalOutcome, { symbol: string; label: string }> = {
+  enabled: { symbol: '✓', label: 'enabled' },
+  nil: { symbol: '∅', label: 'nil' },
+  error: { symbol: '✕', label: 'error' },
 };
 
 const current = computed(() => OUTCOMES[outcome.value]);
@@ -127,12 +127,11 @@ function handlePointerMove(event: PointerEvent) {
         type="button"
         class="hero-flag-outcome"
         :class="`is-${outcome}`"
-        title="Click to cycle evaluation outcome"
+        title="Sample preview — click to cycle state"
         @click="cycleOutcome"
       >
         <span class="hero-flag-symbol" aria-hidden="true">{{ current.symbol }}</span>
         <span>{{ current.label }}</span>
-        <span class="hero-flag-latency">{{ current.latency }}</span>
       </button>
     </div>
   </div>
