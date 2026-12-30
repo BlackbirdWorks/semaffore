@@ -57,6 +57,7 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **`SIGHUP` on `flags` block**: Removing all API keys from `flags` drops the set immediately and re-serves it publicly only after a fresh pass reads the new block.
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
 - **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
+- **Last use of a flag after a clock step**: Semaffore never dates a use later than the time of the drain that hands it over, and each drain starts the last use again. Semaphore keeps the start of a window in the future when a flush ran while the clock was ahead, so it dates later uses with that time until the real clock reaches it.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 
 Contributors can find the full list of differences in the [Semaffore repository](https://github.com/BlackbirdWorks/semaffore).
