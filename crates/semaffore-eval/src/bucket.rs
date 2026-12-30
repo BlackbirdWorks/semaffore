@@ -32,7 +32,8 @@ pub fn hash(flag_key: &str, bucketing_key: &str, modulus: u32) -> u32 {
     value.checked_rem(modulus).unwrap_or(0)
 }
 
-/// A float cut to `u32` the way Go does for in-range values; negative and non-finite give 0 and large saturate.
+/// A float cut to `u32` the way Go does for in-range values; NaN and negative values give 0, large values and
+/// positive infinity saturate at `u32::MAX`.
 #[must_use]
 pub fn trunc_u32(value: f64) -> u32 {
     let saturated = if value > 0.0 { u32::MAX } else { 0 };
