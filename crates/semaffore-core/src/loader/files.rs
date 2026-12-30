@@ -518,12 +518,7 @@ impl Loader {
             .flags(&id)
             .filter(|c| !late && *c.version() == info.version && owner.may_take(c.keyed()))
         {
-            let Some(reason) = self
-                .objects
-                .flags(&id)
-                .and_then(FlagsEntry::reason)
-                .cloned()
-            else {
+            let Some(reason) = self.objects.flags(&id).and_then(FlagsEntry::reason) else {
                 return cached.content().map(|content| (content.clone(), true));
             };
             // a refused object is not read again until it changes
@@ -583,9 +578,9 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
-                self.note_child(owner, Child::flags(&id), invalid(reason.clone()), kept);
+                self.note_child(owner, Child::flags(&id), invalid(reason), kept);
                 let listed = object.version.clone();
-                let refused = FlagsEntry::refused(listed, object.version, parse, reason);
+                let refused = FlagsEntry::refused(listed, object.version, parse);
                 self.objects.put_refused_flags(&id, refused);
                 stand_in
             }

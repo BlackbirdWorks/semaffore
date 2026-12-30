@@ -283,10 +283,7 @@ impl Refresher {
     /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
     /// later asks for the one after. The causes of the pass come with it and are forgotten here (`takeCauses`): one
     /// step, so an ask for the pass after it keeps its cause.
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "the pass begins whether or not the caller reads the answer"
-    )]
+    #[must_use]
     pub fn begin(&self) -> (bool, Vec<SpanLink>) {
         let mut state = self.state();
         (state.start(), std::mem::take(&mut state.causes))

@@ -249,15 +249,13 @@ struct CachedFlags {
     /// The stamp of the object the content was read at: what a flag set that serves it is versioned by.
     version: Version,
     flags: Arc<FlagMap>,
-    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
-    rejected: usize,
     queries: Arc<Queries>,
     /// The bytes and date, for the cache directory (empty without one).
     body: Arc<[u8]>,
     modified: Option<jiff::Timestamp>,
     digest: ContentDigest,
-    // held, never read: the parse lives while this object refers to it
-    _parse: Arc<Parse>,
+    /// The shared parse of this content: [`Parses`] finds it for as long as this object holds it.
+    parse: Arc<Parse>,
     unknown: Option<UnknownFields>,
 }
 
@@ -269,12 +267,11 @@ impl CachedFlags {
             keyed: read.keyed,
             version: read.version,
             flags,
-            rejected: parsed.rejected,
             queries,
             body: read.body,
             modified: read.modified,
             digest: read.digest,
-            _parse: parse,
+            parse,
             unknown: read.unknown,
         }
     }
@@ -304,8 +301,10 @@ impl CachedFlags {
         &self.queries
     }
 
-    const fn rejected(&self) -> usize {
-        self.rejected
+    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
+    fn rejected(&self) -> usize {
+        let parsed = self.parse.as_ref().as_ref();
+        parsed.map_or(0, |parsed| parsed.rejected)
     }
 
     const fn body(&self) -> &Arc<[u8]> {

@@ -874,7 +874,7 @@ pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'stat
 /// ```
 pub fn begin_place(places: &Places, place: usize) {
     if let Some(refresher) = places.get(place) {
-        refresher.begin();
+        _ = refresher.begin();
     }
 }
 
