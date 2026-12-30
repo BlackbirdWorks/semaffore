@@ -240,6 +240,18 @@ impl Recovery {
 
     /// Notes the lookups of a call that failed, to be asked about: one probe for each node, `node` naming the node of
     /// a slot. `told`: a reply said that the slot has no primary.
+    ///
+    /// ```
+    /// use semaffore_core::Command;
+    /// let recovery = semaffore_valkey::Recovery::default();
+    /// let lookup = Command::Exists { key: "segment:vip:alice".to_owned() };
+    /// assert!(recovery.idle());
+    /// recovery.heard([(&lookup, false)], |_| 0);
+    /// assert!(!recovery.idle());
+    /// // with no reconnect running, a served lookup of the node leaves nothing to ask
+    /// recovery.served([&lookup], |_| 0);
+    /// assert!(recovery.idle());
+    /// ```
     pub fn heard<'a>(
         &self,
         failed: impl IntoIterator<Item = (&'a Command, bool)>,
