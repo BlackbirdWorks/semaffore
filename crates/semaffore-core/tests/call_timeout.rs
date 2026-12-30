@@ -1,15 +1,15 @@
 //! `segments.resolver.callTimeout` (semaphore `resolver.Options.CallTimeout`): one lookup call to a store ends at
 //! the bound, and the segment then follows its `onError`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, Class, Command, MetaRead, Reply, SegmentSetup, Store, StoreError, Trace,
-    Waiter,
+    BoxFuture, CallBound, Class, Command, Members, MetaRead, Reply, SegmentSetup, Store,
+    StoreError, Trace, Waiter,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -88,10 +88,7 @@ impl Store for Failing {
         Box::pin(async { Ok(replies) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(pending())
     }
 

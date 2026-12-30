@@ -1,7 +1,7 @@
 //! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
 //! the store call, and the privacy scan of everything that was exported.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,8 +12,8 @@ use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
-    StoreError, default_key,
+    BoxFuture, Command, DialState, InProcess, Members, MetaRead, Reply, SegmentSetup, SharedTracer,
+    Store, StoreError, default_key,
 };
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;
@@ -415,10 +415,7 @@ impl Store for Undialled {
         self.inner.round_trip(commands)
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 
@@ -624,10 +621,7 @@ impl Store for Faulty {
         }
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 

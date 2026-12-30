@@ -3,8 +3,9 @@
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, Route, SlotType, ValkeyValue, pipe};
 use semaffore_core::{
-    Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, MetaRead, Reply,
-    SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
+    Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, Members, MetaRead,
+    Reply, SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span,
+    sent_span,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -811,7 +812,7 @@ impl ValkeyStore {
 
     /// Reads a whole set with `SSCAN`. A cursor means something only to the server that gave it, so a scan that
     /// met another server is thrown away and started again from the first page, [`SCAN_ATTEMPTS`] times in all.
-    async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
+    async fn scan_all(&self, key: &str) -> Result<Option<Members>, StoreError> {
         let mut attempts = 1;
         loop {
             match self.scan_once(key, attempts > 1).await {
@@ -866,7 +867,7 @@ impl ValkeyStore {
     ///
     /// A first page answered with `ASK` (the key has moved in a migration that has not ended) starts the scan on the
     /// named node, with `ASKING` in front of each page; with no client of that node the cluster client scans.
-    async fn scan_once(&self, key: &str, again: bool) -> Result<Option<HashSet<String>>, ScanEnd> {
+    async fn scan_once(&self, key: &str, again: bool) -> Result<Option<Members>, ScanEnd> {
         self.phases
             .ready(self.io_timeout)
             .await
@@ -1282,10 +1283,7 @@ impl Store for ValkeyStore {
         Box::pin(self.traced_round_trip(commands, trace))
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(self.scan_all(key))
     }
 

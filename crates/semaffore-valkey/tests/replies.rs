@@ -16,9 +16,9 @@ use std::time::Duration;
 use semaffore_config::Connection;
 use semaffore_core::{
     Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, FlushSettings, Flusher,
-    MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span,
-    SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageLedger,
-    UsageRecord, UsageSink, run_check,
+    Members, MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement,
+    Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError,
+    UsageLedger, UsageRecord, UsageSink, run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -1674,20 +1674,14 @@ struct ScanRow {
     ids: &'static [&'static str],
     runs: &'static [char],
     pages: Vec<String>,
-    want: (
-        Result<Option<HashSet<String>>, StoreError>,
-        &'static [&'static str],
-    ),
+    want: (Result<Option<Members>, StoreError>, &'static [&'static str]),
 }
 
 /// A standalone server that keeps its run id.
 fn scan_of(
     ids: &'static [&'static str],
     pages: Vec<String>,
-    want: (
-        Result<Option<HashSet<String>>, StoreError>,
-        &'static [&'static str],
-    ),
+    want: (Result<Option<Members>, StoreError>, &'static [&'static str]),
 ) -> ScanRow {
     ScanRow {
         cluster: false,
@@ -1701,25 +1695,19 @@ fn scan_of(
 }
 
 /// A scan that ends with these members.
-fn found(members: &[&str]) -> HashSet<String> {
-    members.iter().map(|m| (*m).to_owned()).collect()
+fn found(members: &[&str]) -> Members {
+    members.iter().collect()
 }
 
 /// The scan that started again and read the second copy of the set.
-fn started_again() -> (
-    Result<Option<HashSet<String>>, StoreError>,
-    &'static [&'static str],
-) {
+fn started_again() -> (Result<Option<Members>, StoreError>, &'static [&'static str]) {
     (Ok(Some(found(&["bob", "cyd"]))), &["0", "5", "0", "5"])
 }
 
 /// Both pages of one scan.
 fn both(
     cursors: &'static [&'static str],
-) -> (
-    Result<Option<HashSet<String>>, StoreError>,
-    &'static [&'static str],
-) {
+) -> (Result<Option<Members>, StoreError>, &'static [&'static str]) {
     (Ok(Some(found(&["ada", "bob"]))), cursors)
 }
 
@@ -1893,10 +1881,7 @@ async fn a_set_of_one_page_needs_no_command_that_names_the_server(#[case] cluste
     } else {
         connected(store(fake.port, "").await).await
     };
-    assert_eq!(
-        client.members("k").await,
-        Ok(Some(HashSet::from(["ada".to_owned()])))
-    );
+    assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
 }
 
 /// Who a user refused both commands that name the server reads with.
