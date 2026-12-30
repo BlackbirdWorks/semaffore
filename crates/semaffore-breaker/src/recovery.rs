@@ -600,6 +600,8 @@ impl<P: Clone> Claim<P> {
             let gap = link.wait(REVIVE_GAP);
             if self.recovery.all_held() {
                 gap.await;
+                // the time of the round starts again: it did not run while the store had nothing to answer
+                over = link.round_over();
             } else if before(gap, &mut over).await.is_none() {
                 return false;
             }

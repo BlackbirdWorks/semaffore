@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use futures::FutureExt as _;
@@ -587,4 +588,76 @@ fn a_slow_probe_takes_no_answer_of_another_node(#[case] late_rounds: usize) {
     };
     let _ = claim.run(&script).now_or_never();
     assert_eq!(recovery.succeeded(), 1);
+}
+
+/// A round may last this many gaps.
+const ROUND_GAPS: usize = 2;
+
+/// A node that always answers, after the try that asks it has been looked at once, as a real send does; the time of a
+/// round is counted in the gaps waited since it began.
+struct Timed {
+    cluster: bool,
+    gaps: AtomicUsize,
+}
+
+impl Lifeline<Key> for Timed {
+    fn cluster(&self) -> bool {
+        self.cluster
+    }
+
+    fn probe(&self, _: Key) -> Pending<'_, Probed> {
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            Probed::Answered
+        })
+    }
+
+    fn probe_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
+    fn wait(&self, _: Duration) -> Pending<'_, ()> {
+        self.gaps.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+
+    fn round_over(&self) -> Pending<'_, ()> {
+        let end = self.gaps.load(Ordering::SeqCst).saturating_add(ROUND_GAPS);
+        Box::pin(std::future::poll_fn(move |_| {
+            if self.gaps.load(Ordering::SeqCst) < end {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }))
+    }
+
+    fn answered(&self) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn report(&self, _: Note) {}
+}
+
+/// An answer that is held back longer than a round lasts is still counted: the time of a round does not run while
+/// every node is held.
+#[rstest]
+#[case::one_server(false)]
+#[case::cluster(true)]
+#[tokio::test]
+async fn a_held_answer_keeps_its_count(#[case] cluster: bool) {
+    let recovery = Arc::new(Recovery::default());
+    let node = Timed {
+        cluster,
+        gaps: AtomicUsize::new(0),
+    };
+    // the second reconnect asks a node that was counted and not served since: its answer is held for three gaps
+    for _ in 0..2 {
+        recovery.heard(["a"], one_node, Some);
+        claims(&recovery, NO_PRIMARY, cluster)
+            .unwrap()
+            .run(&node)
+            .await;
+    }
+    assert_eq!(recovery.succeeded(), 2);
 }
