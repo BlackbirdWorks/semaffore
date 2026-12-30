@@ -790,6 +790,28 @@ fn bindings(snapshot: &Snapshot) -> impl Iterator<Item = &Arc<Segments>> {
         .filter(move |set| seen.insert(Arc::as_ptr(set).addr()))
 }
 
+/// The [`bindings`] of the snapshot served, gathered once for each snapshot: most ticks find the last one, and then
+/// walk no flag set.
+#[derive(Default)]
+struct Gathered {
+    of: Option<Arc<Snapshot>>,
+    bindings: Vec<Arc<Segments>>,
+}
+
+impl Gathered {
+    fn of(&mut self, snapshot: Arc<Snapshot>) -> &[Arc<Segments>] {
+        if !self
+            .of
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &snapshot))
+        {
+            self.bindings = bindings(&snapshot).cloned().collect();
+            self.of = Some(snapshot);
+        }
+        &self.bindings
+    }
+}
+
 /// The round of the holder on one connection, and the bindings whose read panicked in it.
 struct HeldPass {
     connection: String,
@@ -854,7 +876,7 @@ async fn hold_round(
     }
     // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
     if news {
-        if connection_down(&connection, &snapshot) {
+        if connection_down(&connection, bindings(&snapshot)) {
             tracing::debug!(
                 failed,
                 "held segment sets could not be read, the last set keeps answering until its ttl"
@@ -1016,6 +1038,7 @@ pub async fn run_meta_watch(
     let mut running: Option<Running> = None;
     let mut down = false;
     let mut resting = Resting::default();
+    let mut gathered = Gathered::default();
     let mut tick = waiter.wait(META_TICK);
     loop {
         let ended = tokio::select! {
@@ -1043,8 +1066,8 @@ pub async fn run_meta_watch(
         crate::guard::guarded_call("segment watcher", || {
             now = now.saturating_add(META_TICK);
             resting.round();
-            let snapshot = registry.load();
-            for set in bindings(&snapshot) {
+            let served = gathered.of(registry.load());
+            for set in served {
                 if !resting.holds(set)
                     && crate::guard::guarded_call("segment watcher", || {
                         set.release_unheld();
@@ -1057,7 +1080,7 @@ pub async fn run_meta_watch(
             }
             if running.is_none() {
                 let mut asked_sets = Vec::new();
-                for set in bindings(&snapshot) {
+                for set in served {
                     if resting.holds(set) {
                         continue;
                     }
@@ -1094,7 +1117,7 @@ pub async fn run_meta_watch(
             report(
                 &connection,
                 &mut down,
-                hung || connection_down(&connection, &snapshot),
+                hung || connection_down(&connection, served),
             );
         });
     }
@@ -1176,7 +1199,8 @@ fn watch_work(
                         }
                         // the lines after every read, by the state of the whole connection (`reportErrors`)
                         if !lines.is_empty() {
-                            let down = connection_down(&name, &served.load());
+                            let now = served.load();
+                            let down = connection_down(&name, bindings(&now));
                             lines.write(&name, down);
                         }
                         done(false);
@@ -1199,10 +1223,13 @@ fn report(connection: &str, down: &mut bool, now: bool) {
 }
 
 /// Does the store of `connection` fail for the segments served (semaphore `connectionFailing`)?
-fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
+fn connection_down<'a>(
+    connection: &str,
+    served: impl IntoIterator<Item = &'a Arc<Segments>>,
+) -> bool {
     let (mut failing, mut total) = (0_usize, 0_usize);
     // each binding once: the flag sets that list one segments file share its segments
-    for binding in bindings(snapshot) {
+    for binding in served {
         let (lookups, sets_failing, sets) = binding.health(connection);
         if lookups {
             return true;
