@@ -165,12 +165,12 @@ enum Flags {
 /// A file written before a pass (none: nothing changes), the store failures of the pass and what is served.
 type Write = (Option<(&'static str, &'static str)>, usize, Flags);
 
-/// A pass after a good one. A file that does not parse keeps the last good state and is counted once. An object of
+/// A pass after a good one. A file that does not parse keeps the last good state and delays no pass. An object of
 /// zero bytes keeps the last good content and is no store failure (`polling/load.go`), for a flag set file too; a file
 /// of blank lines is a file with no flags.
 #[rstest]
 #[case::an_unparsable_file_keeps_the_last_good_state(vec![
-    (Some(("flags-a.yaml", "this: [is not a flag file")), 1, Flags::Count(9)),
+    (Some(("flags-a.yaml", "this: [is not a flag file")), 0, Flags::Count(9)),
     (None, 0, Flags::Count(9)),
     (Some(("flags-a.yaml", ONLY)), 0, Flags::Keys(vec!["only".to_owned()])),
 ])]

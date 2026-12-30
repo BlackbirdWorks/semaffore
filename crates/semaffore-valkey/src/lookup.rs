@@ -4,8 +4,8 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, Route, SlotType, ValkeyValue, pipe};
 use semaffore_core::{
     Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, Members, MetaRead,
-    Reply, SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span,
-    sent_span,
+    Reply, SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, Waiter, WatchRead,
+    client_span, sent_span,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -16,10 +16,11 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Address, Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES,
-    REVIVE_GAP, ReadFrom, Reviving, SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards,
-    TIMED_OUT, ValkeyStore, Via, backoff,
+    Address, Client, Endpoint, FAILED, Failure, GlideNode, Link, MAX_CLUSTER_CONCURRENCY, ReadFrom,
+    SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via,
+    backoff,
     errors::{classify, is_no_primary, reply_code},
+    recovery::{Lifeline, Probed, Told, no_primary},
     reply_error,
     shards::primary_in,
     slots::slot_of,
@@ -29,6 +30,7 @@ use crate::{
     connect::Login,
     connector,
     reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
+    stall::Remaker,
 };
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
@@ -440,6 +442,9 @@ impl ValkeyStore {
             }
             Ok(Err(err)) => {
                 call.failed(FAILED, "the call failed");
+                if let Some(code) = reply_code(&err) {
+                    self.revival.refused(&code);
+                }
                 Err(Failure::of(&err))
             }
             Err(_) => {
@@ -722,70 +727,79 @@ impl ValkeyStore {
         decode_replies(commands, values?)
     }
 
-    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
-    /// did not answer, one task sends the commands of the last one until the store answers or the connect timeout
-    /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
-    /// of it when the open breakers let no lookup through.
+    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): [`Recovery`] decides, and one task
+    /// asks each node that lookups failed at until it answers.
     fn revive_after(
         &self,
         commands: &[Command],
         values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
     ) {
-        let lost = match values {
-            Ok(replies) => replies
-                .iter()
-                .any(|reply| reply.as_ref().is_err_and(unanswered)),
-            Err(err) if unanswered(err) => true,
-            Err(_) => return,
+        let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        // the node of a slot; one server is one node, and with no slot table each slot stands for one
+        let node = |slot: u16| {
+            if cluster {
+                let owner = self.endpoint.shards.owner(slot);
+                owner.map_or_else(|| usize::from(slot), |shard| Arc::as_ptr(&shard).addr())
+            } else {
+                usize::MAX
+            }
         };
-        if !lost {
-            self.revival.streak.store(0, Ordering::Relaxed);
-            return;
-        }
-        let streak = self.revival.streak.fetch_add(1, Ordering::Relaxed);
-        if streak.saturating_add(1) < REVIVE_AFTER_FAILURES
-            || self.phases.now() != connector::Phase::Up
-            || self.revival.running.swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-        let claim = Reviving(Arc::clone(&self.revival));
-        let pipeline = Self::batch(&commands.iter().collect::<Vec<_>>(), false);
-        let endpoint = Arc::clone(&self.endpoint);
-        let waiter = Arc::clone(&self.waiter);
-        let remake = self.remake.clone();
-        let lookup_timeout = self.lookup_timeout;
-        let (name, bound) = (self.name.clone(), self.connect_timeout);
-        let task = tokio::spawn(async move {
-            tracing::info!(connection = %name, "segment store: opening the lost connection again");
-            let answered = tokio::time::timeout(bound, async {
-                loop {
-                    let client = endpoint.client.load_full();
-                    let sent = Instant::now();
-                    match Self::run_on(&client, &pipeline, false).await {
-                        Err(err) if unanswered(&classify(&err)) => {
-                            // a silent connection is not opened again by sending on it: these sends count towards a
-                            // new client, which the next turn takes
-                            if matches!(err, GlideError::Timeout(_)) {
-                                remake.unanswered(&client, sent.elapsed(), lookup_timeout);
+        let (mut failed, mut served) = (Vec::new(), Vec::new());
+        let mut call = Told {
+            replied: values.is_ok(),
+            ..Told::default()
+        };
+        match values {
+            Ok(replies) => {
+                for (command, reply) in commands.iter().zip(replies) {
+                    match reply {
+                        Ok(value) => match error_code(value) {
+                            Some(code) if no_primary(code) => {
+                                call.no_primary = true;
+                                failed.push(command);
                             }
-                            waiter.wait(REVIVE_GAP).await;
+                            Some(_) => {}
+                            None => served.push(command),
+                        },
+                        Err(err) if unanswered(err) => {
+                            call.lost = true;
+                            failed.push(command);
                         }
-                        Ok(_) | Err(_) => return,
+                        Err(_) => {}
                     }
                 }
-            })
-            .await
-            .is_ok();
-            if answered {
-                claim.0.succeeded.fetch_add(1, Ordering::Release);
-                tracing::info!(connection = %name, "segment store: the connection is open again");
-            } else {
-                tracing::info!(connection = %name, "segment store: the connection could not be opened again");
             }
-            waiter.wait(REVIVE_GAP).await;
-        });
-        self.revive.keep(task);
+            Err(err) if unanswered(err) => {
+                call.lost = true;
+                failed.extend(commands);
+            }
+            Err(_) => {}
+        }
+        if !failed.is_empty() {
+            self.revival.heard(failed, node);
+        }
+        self.revival.served(served, node);
+        let up = self.phases.now() == connector::Phase::Up;
+        let Some(claim) = self.revival.claim(call, cluster, up) else {
+            return;
+        };
+        // asked for by a reply outside the lookups (`Recovery::refused`): these lookups say what to ask
+        if self.revival.idle() {
+            self.revival.heard(commands, node);
+        }
+        let reconnect = Reconnect {
+            endpoint: Arc::clone(&self.endpoint),
+            waiter: Arc::clone(&self.waiter),
+            remake: self.remake.clone(),
+            lookup_timeout: self.lookup_timeout,
+            bound: self.connect_timeout,
+            link: self.cluster_link.clone(),
+            io_bound: self.io_timeout,
+        };
+        let name = self.name.clone();
+        self.revive.keep(tokio::spawn(async move {
+            claim.run(&reconnect, &name).await;
+        }));
     }
 
     /// One send of background work with its client span under the segment pass of this task.
@@ -842,10 +856,7 @@ impl ValkeyStore {
     /// A new client, or a connection that was opened again, may be of a user with other permissions: the commands
     /// that name the server are asked once more.
     fn ask_naming_again(&self, client: &Arc<Client>) {
-        let now = (
-            Arc::as_ptr(client).addr(),
-            self.revival.succeeded.load(Ordering::Acquire),
-        );
+        let now = (Arc::as_ptr(client).addr(), self.revival.succeeded());
         let mut asked = self.asked_on.lock().unwrap_or_else(PoisonError::into_inner);
         if asked.replace(now).is_some_and(|before| before != now) {
             self.client_id_refused.store(false, Ordering::Relaxed);
@@ -1241,7 +1252,7 @@ impl Store for ValkeyStore {
     }
 
     fn reconnects(&self) -> u64 {
-        self.revival.succeeded.load(Ordering::Acquire)
+        self.revival.succeeded()
     }
 
     fn declare(&self, plan: &semaffore_core::ProbePlan) {
@@ -1460,6 +1471,105 @@ fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, 
         groups.entry(slot_of(key)).or_default().push(index);
     }
     (slots.into_values().collect(), plain.into_values().collect())
+}
+
+/// One probe: dropped while it still holds the reconnect (given up by its bound, or timed out in the client), it had
+/// no answer.
+struct Unheard<'a> {
+    remake: Option<&'a Remaker>,
+    client: &'a Arc<Client>,
+    sent: Instant,
+    bound: Duration,
+}
+
+impl Drop for Unheard<'_> {
+    fn drop(&mut self) {
+        if let Some(remake) = self.remake {
+            remake.unanswered(self.client, self.sent.elapsed(), self.bound);
+        }
+    }
+}
+
+/// What the reconnect of a connection does, for its [`Claim`].
+struct Reconnect {
+    endpoint: Arc<Endpoint>,
+    waiter: Arc<dyn Waiter>,
+    remake: Remaker,
+    lookup_timeout: Duration,
+    bound: Duration,
+    link: Link,
+    io_bound: Duration,
+}
+
+impl Lifeline for Reconnect {
+    fn cluster(&self) -> bool {
+        matches!(**self.endpoint.client.load(), Client::Cluster(_))
+    }
+
+    fn probe(&self, command: Command) -> BoxFuture<'_, Probed> {
+        Box::pin(async move {
+            let pipeline = ValkeyStore::batch(&[&command], false);
+            let client = self.endpoint.client.load_full();
+            let mut call = Unheard {
+                remake: Some(&self.remake),
+                client: &client,
+                sent: Instant::now(),
+                bound: self.lookup_timeout,
+            };
+            let result = ValkeyStore::run_on(&client, &pipeline, false).await;
+            // a silent connection is not opened again by sending on it: the sends that were given up or timed out
+            // count towards a new client, which the next turn takes
+            if !matches!(result, Err(GlideError::Timeout(_))) {
+                call.remake = None;
+            }
+            match result {
+                Err(err) if unanswered(&classify(&err)) => Probed::Silent,
+                Err(err) => Probed::Told(reply_code(&err).into_iter().collect()),
+                Ok(values) => Probed::Told(
+                    values
+                        .iter()
+                        .filter_map(error_code)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+            }
+        })
+    }
+
+    fn probe_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(self.lookup_timeout))
+    }
+
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        self.waiter.wait(delay)
+    }
+
+    fn round_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(self.bound))
+    }
+
+    // the lookups go node by node: read the slots before the breakers probe (semaphore `loadShards`)
+    fn answered(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            let client = self.endpoint.client.load_full();
+            if matches!(*client, Client::Cluster(_)) {
+                // a read that runs may have asked before the failover was over: read once more after it
+                self.endpoint.shards.claim_after_running().await;
+                self.endpoint
+                    .shards
+                    .load(&self.link, &client, self.io_bound)
+                    .await;
+            }
+        })
+    }
+}
+
+/// The error code of a reply that is one.
+fn error_code(value: &ValkeyValue) -> Option<&str> {
+    match value {
+        ValkeyValue::ServerError(err) => Some(err.err_code()),
+        _ => None,
+    }
 }
 
 /// What every batch of one lookup call shares.
