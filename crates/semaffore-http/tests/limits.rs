@@ -618,6 +618,7 @@ mod rows {
     const RST_STREAM: u8 = 3;
     const GOAWAY: u8 = 7;
     const CONTINUATION: u8 = 9;
+    const DATA: u8 = 0;
     const END_STREAM: u8 = 1;
     const END_HEADERS: u8 = 4;
 
@@ -628,8 +629,22 @@ mod rows {
 
     /// `GET /stuck`, whose handler never answers: the fields of the static table, then the path as it is.
     fn asks(stream: u32) -> Vec<u8> {
-        let block = [&[0x82, 0x86, 0x04, 6][..], b"/stuck"].concat();
-        frame(HEADERS_FRAME, END_STREAM | END_HEADERS, stream, &block)
+        get_of(stream, "/stuck")
+    }
+
+    /// The header block of a request of `path`, with the method as its index in the static table.
+    fn block(method: u8, path: &str) -> Vec<u8> {
+        let length = u8::try_from(path.len()).expect("a short path");
+        [&[method, 0x86, 0x04, length][..], path.as_bytes()].concat()
+    }
+
+    fn get_of(stream: u32, path: &str) -> Vec<u8> {
+        frame(
+            HEADERS_FRAME,
+            END_STREAM | END_HEADERS,
+            stream,
+            &block(0x82, path),
+        )
     }
 
     /// `count` requests, each on a stream of its own.
@@ -637,11 +652,13 @@ mod rows {
         (1..).step_by(2).take(count).map(|at| (at, asks(at)))
     }
 
+    /// The request `ask` of stream `at`, and its `RST_STREAM(CANCEL)`.
+    fn cancelled((at, ask): (u32, Vec<u8>)) -> Vec<u8> {
+        [ask, frame(RST_STREAM, 0, at, &[0, 0, 0, 8])].concat()
+    }
+
     fn opened_and_reset(count: usize) -> Vec<u8> {
-        let cancel = [0, 0, 0, 8];
-        asked(count)
-            .flat_map(|(at, ask)| [ask, frame(RST_STREAM, 0, at, &cancel)].concat())
-            .collect()
+        asked(count).flat_map(cancelled).collect()
     }
 
     fn opened(count: usize) -> Vec<u8> {
@@ -656,14 +673,20 @@ mod rows {
         bytes
     }
 
+    /// The next frame: its type, its stream and its payload.
+    async fn next_frame(client: &mut (impl AsyncRead + Unpin)) -> (u8, u32, Vec<u8>) {
+        let mut head = [0_u8; 9];
+        client.read_exact(&mut head).await.expect("a frame");
+        let [a, b, c, kind, _, stream @ ..] = head;
+        let mut payload = vec![0; u32::from_be_bytes([0, a, b, c]).try_into().expect("size")];
+        client.read_exact(&mut payload).await.expect("its payload");
+        (kind, u32::from_be_bytes(stream), payload)
+    }
+
     /// The type of the first frame that refuses a stream or the connection, and its error code.
     async fn refused(client: &mut TcpStream) -> (u8, u32) {
         loop {
-            let mut head = [0_u8; 9];
-            client.read_exact(&mut head).await.expect("a frame");
-            let [a, b, c, kind, ..] = head;
-            let mut payload = vec![0; u32::from_be_bytes([0, a, b, c]).try_into().expect("size")];
-            client.read_exact(&mut payload).await.expect("its payload");
+            let (kind, _, payload) = next_frame(client).await;
             if [RST_STREAM, GOAWAY].contains(&kind) {
                 // the code ends the first and follows the last stream of the second
                 let code = payload.get(if kind == GOAWAY { 4.. } else { 0.. });
@@ -698,6 +721,200 @@ mod rows {
             .expect("the listener refuses");
         assert_eq!(got, want);
         drop(client);
+        server.end().await;
+    }
+
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+
+    /// `MaxConcurrentStreams` of the relay.
+    const STREAM_LIMIT: usize = 250;
+
+    /// `/upload` answers with the size of its body and tells `entered` that it has the request; `/stuck` never answers
+    /// and counts its starts.
+    fn stalled(entered: tokio::sync::mpsc::Sender<()>, started: Arc<AtomicUsize>) -> Router {
+        Router::new()
+            .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/upload",
+                post(move |body: axum::body::Body| async move {
+                    entered.send(()).await.expect("the row listens");
+                    let body = axum::body::to_bytes(body, 16).await.expect("body");
+                    body.len().to_string()
+                }),
+            )
+            .route(
+                "/stuck",
+                get(move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    pending::<&'static str>()
+                }),
+            )
+    }
+
+    /// A connection whose stream 1 is an upload that the relay has, with a part of its body.
+    async fn uploading(
+        address: SocketAddr,
+        entered: &mut tokio::sync::mpsc::Receiver<()>,
+    ) -> TcpStream {
+        let head = frame(HEADERS_FRAME, END_HEADERS, 1, &block(0x83, "/upload"));
+        let client = sent(
+            address,
+            &[PREFACE, &head, &frame(DATA, 0, 1, b"a")].concat(),
+        )
+        .await;
+        within_test_timeout("the upload", entered.recv())
+            .await
+            .expect("in time")
+            .expect("the handler runs");
+        client
+    }
+
+    /// `count` requests after stream 1 that their client gave up, and then the end of the upload.
+    fn given_up_and_the_end(count: usize) -> Vec<u8> {
+        let given_up = asked(count.saturating_add(1)).skip(1).flat_map(cancelled);
+        given_up.chain(frame(DATA, END_STREAM, 1, b"b")).collect()
+    }
+
+    /// The first HEADERS of `stream`, or the first GOAWAY and its code.
+    async fn answer_of(client: &mut TcpStream, stream: u32) -> (u8, u32) {
+        loop {
+            let (kind, at, payload) = next_frame(client).await;
+            if kind == HEADERS_FRAME && at == stream {
+                return (kind, 0);
+            }
+            if kind == GOAWAY {
+                let code = payload.get(4..).and_then(|rest| rest.first_chunk());
+                return (kind, u32::from_be_bytes(*code.expect("a code")));
+            }
+        }
+    }
+
+    /// What a relay that stood still reads at once: requests with their cancels, as many as a client may have open. The
+    /// connection stays, the upload in flight is answered and so is a later request.
+    #[rstest]
+    #[case::twenty(20)]
+    #[case::twenty_one(21)]
+    #[case::fifty(50)]
+    #[case::the_stream_limit(STREAM_LIMIT)]
+    #[tokio::test]
+    async fn requests_given_up_in_one_read_leave_the_connection(#[case] count: usize) {
+        let (entered, mut uploads) = tokio::sync::mpsc::channel(1);
+        let router = stalled(entered, Arc::default());
+        let server = start_with(router, ListenLimits::api(true, Duration::ZERO)).await;
+        let mut client = uploading(server.address, &mut uploads).await;
+        send(&mut client, &given_up_and_the_end(count)).await;
+        let got = within_test_timeout("the upload's answer", answer_of(&mut client, 1)).await;
+        assert_eq!(got.expect("in time"), (HEADERS_FRAME, 0));
+        let (later, _) = asked(count.saturating_add(2)).last().expect("a stream");
+        send(&mut client, &get_of(later, "/ok")).await;
+        let got = within_test_timeout("a later answer", answer_of(&mut client, later)).await;
+        assert_eq!(got.expect("in time"), (HEADERS_FRAME, 0));
+        drop(client);
+        server.end().await;
+    }
+
+    /// One more than a client may have open is not a stall of an honest client: the connection ends, and the log says
+    /// how many requests it cut.
+    #[rstest]
+    #[case::one_over_the_stream_limit(STREAM_LIMIT.saturating_add(1))]
+    #[tokio::test]
+    async fn more_requests_given_up_in_one_read_end_the_connection(#[case] count: usize) {
+        let logs = capture_logs();
+        let (entered, mut uploads) = tokio::sync::mpsc::channel(1);
+        let router = stalled(entered, Arc::default());
+        let server = start_with(router, ListenLimits::api(true, Duration::ZERO)).await;
+        let mut client = uploading(server.address, &mut uploads).await;
+        send(&mut client, &given_up_and_the_end(count)).await;
+        let got = within_test_timeout("a refusal", answer_of(&mut client, 1)).await;
+        assert_eq!(got.expect("in time"), (GOAWAY, 11));
+        within_test_timeout("the close", until_closed(&mut client))
+            .await
+            .expect("closed");
+        let line = "an HTTP/2 connection was ended with ENHANCE_YOUR_CALM, for too many reset streams or header frames in_flight_requests=1";
+        assert_eq!(logs.lines_with(line), 1, "{}", logs.text());
+        server.end().await;
+    }
+
+    /// Opens and resets streams without end, `batch` at a write, until the connection takes no more.
+    async fn flood(mut client: tokio::net::tcp::OwnedWriteHalf, batch: usize) {
+        let cancels = |from: u32| {
+            (from..)
+                .step_by(2)
+                .take(batch)
+                .flat_map(|at| cancelled((at, asks(at))))
+                .collect::<Vec<u8>>()
+        };
+        let step = u32::try_from(batch.saturating_mul(2)).expect("a batch");
+        let mut from = 1;
+        while client.write_all(&cancels(from)).await.is_ok() {
+            from = from.saturating_add(step);
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// `GET /ok` over a connection of the `h2` client.
+    async fn ok_over(client: &h2::client::SendRequest<axum::body::Bytes>) -> u16 {
+        let mut client = client.clone().ready().await.expect("ready");
+        let request = axum::http::Request::get("http://relay/ok")
+            .body(())
+            .expect("a request");
+        let (answer, _) = client.send_request(request, true).expect("sent");
+        answer.await.expect("answered").status().as_u16()
+    }
+
+    /// The rapid reset attack: the relay ends the connection after a bounded number of streams and starts no handler
+    /// for them, and a second connection is served before, during and after.
+    #[rstest]
+    #[case::a_flood(1000)]
+    #[tokio::test]
+    async fn an_endless_flood_of_reset_streams_ends_its_connection_alone(#[case] batch: usize) {
+        let logs = capture_logs();
+        let started = Arc::new(AtomicUsize::new(0));
+        let (entered, _uploads) = tokio::sync::mpsc::channel(1);
+        let router = stalled(entered, Arc::clone(&started));
+        let server = start_with(router, ListenLimits::api(true, Duration::ZERO)).await;
+        let (honest, connection) = h2::client::handshake(connect(server.address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        assert_eq!(ok_over(&honest).await, 200);
+
+        let (mut read, write) = sent(server.address, PREFACE).await.into_split();
+        let writer = tokio::spawn(flood(write, batch));
+        let goaway = async {
+            loop {
+                let (kind, _, payload) = next_frame(&mut read).await;
+                if kind == GOAWAY {
+                    return payload;
+                }
+            }
+        };
+        let both = async { tokio::join!(goaway, ok_over(&honest)) };
+        let (payload, during) = within_test_timeout("a refusal", both)
+            .await
+            .expect("in time");
+        assert_eq!(during, 200);
+        let (last, code) = payload.split_first_chunk().expect("a last stream");
+        assert_eq!(
+            code.first_chunk().map(|code| u32::from_be_bytes(*code)),
+            Some(11)
+        );
+        let processed = u32::from_be_bytes(*last);
+        let (bound, _) = asked(STREAM_LIMIT.saturating_add(1))
+            .last()
+            .expect("a stream");
+        assert!(processed <= bound, "{processed}");
+
+        within_test_timeout("the end of the flood", writer)
+            .await
+            .expect("in time")
+            .expect("the writer ends");
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        let line = "an HTTP/2 connection was ended with ENHANCE_YOUR_CALM, for too many reset streams or header frames in_flight_requests=0";
+        assert_eq!(logs.lines_with(line), 1, "{}", logs.text());
+        assert_eq!(ok_over(&honest).await, 200);
+        drop(honest);
+        connection.abort();
         server.end().await;
     }
 

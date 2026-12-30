@@ -43,6 +43,7 @@ Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a 
 | --- | --- | --- |
 | `400 INVALID_CONTEXT` on deeply nested JSON | Evaluation context nested deeper than ~125 levels. | Flatten deeply nested context objects. |
 | `401` when using an admin key | Admin keys never evaluate flags. | Send a client API key belonging to the flag set. |
+| `warn` line `an HTTP/2 connection was ended with ENHANCE_YOUR_CALM` | A client reset more than 250 requests before the relay took them, or sent too many header frames. | For callers that gave up during a stall, give the pod more CPU. See [HTTP/2 limits](../reference/configuration.md#http2-limits). |
 | `404` on `/v1/allflags`, `/metrics`, or `/ws/v1/flag/change` | Route is not served by Semaffore. | Use `/ofrep/v1/evaluate/flags`, OpenTelemetry OTLP metrics, and `/stream/v1/ws/flag/change`. |
 | `503` on `POST /v1/data/collector` | Too much collector data is being read at once. | Back off/retry from the provider, or raise/tune `server.collector.maxBodySize` if memory allows. |
 | `costly rule` warning or `overBudget` in `/info` | JSON Logic rule hit 100,000 steps / 16 MiB (or >= 10,000 steps / 1,000 nodes). | Simplify the rule or move large ID lists into a segment. |
