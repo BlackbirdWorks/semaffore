@@ -1,5 +1,7 @@
 //! The client of a provider driver: the `/v1` contract of BlackbirdWorks/ofrep-providers (`docs/driver.md`).
 
+use std::fmt;
+
 use reqwest::StatusCode;
 use semaffore_testhelpers::test_timeout;
 use serde::de::DeserializeOwned;
@@ -7,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// One SDK and provider instance to create.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Create {
     /// The kind name of the driver contract.
@@ -22,6 +24,18 @@ pub(crate) struct Create {
     pub(crate) context: Option<Value>,
     /// What the SDK is set up with.
     pub(crate) options: Options,
+}
+
+impl fmt::Debug for Create {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Create")
+            .field("kind", &self.kind)
+            .field("relay_url", &self.relay_url)
+            .field("api_key", &"[redacted]")
+            .field("context", &self.context)
+            .field("options", &self.options)
+            .finish()
+    }
 }
 
 /// The options of an SDK; each kind has only some of them.

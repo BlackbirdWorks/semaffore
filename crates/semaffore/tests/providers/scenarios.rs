@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Details, Type};
@@ -16,9 +17,12 @@ const SCENARIOS: &str = include_str!("../../../../provider_tests/ofrep-scenarios
 const GOFF_FLAGS: &str = include_str!("../../../../provider_tests/flags.yaml");
 const GOFF_SCENARIOS: &str = include_str!("../../../../provider_tests/flags-scenarios.json");
 
-/// The fields of a scenario that an SDK can show.
+/// A scenario. An unknown field fails to load, so every expectation of the data is either checked by a row or one of the
+/// fields named `_`, which are those no SDK shows; `provider_scenarios.rs` checks each of those on the wire. Also unseen:
+/// a remote SDK drops an object, list or null in metadata itself, so for those keys of `absentMetadata`
+/// its row cannot tell whether the relay left them out.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Scenario {
     /// Its name.
     pub(crate) name: String,
@@ -30,13 +34,46 @@ pub(crate) struct Scenario {
     /// The evaluation context.
     pub(crate) context: Value,
     /// What the relay answers.
-    pub(crate) body: Map<String, Value>,
+    body: Body,
     /// Metadata entries the answer holds.
     #[serde(default)]
     pub(crate) metadata: Map<String, Value>,
     /// Metadata entries it does not hold.
     #[serde(default)]
     pub(crate) absent_metadata: Vec<String>,
+    /// The HTTP status: an SDK shows the error code, not the status.
+    #[serde(default, rename = "status")]
+    _status: IgnoredAny,
+    /// The bulk item: only the web SDK asks in bulk, and it shows an omitted or a failed item as it shows the single
+    /// answer of the scenario.
+    #[serde(default, rename = "bulk")]
+    _bulk: IgnoredAny,
+    /// Fields the answer does not have. An absent value is seen: the SDK gives the code default, which `want` expects
+    /// of a body with no value. An absent reason is not: the SDK names `ERROR` itself.
+    #[serde(default, rename = "absent")]
+    _absent: IgnoredAny,
+    /// Not an expectation: who relies on the scenario.
+    #[serde(default, rename = "source")]
+    _source: IgnoredAny,
+    /// Not an expectation: why it is so.
+    #[serde(default, rename = "basis")]
+    _basis: IgnoredAny,
+}
+
+/// The fields of the answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Body {
+    /// The flag key: the details of a driver have none.
+    #[serde(default, rename = "key")]
+    _key: IgnoredAny,
+    value: Option<Value>,
+    #[serde(default)]
+    variant: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    error_code: String,
 }
 
 #[derive(Deserialize)]
@@ -164,7 +201,7 @@ impl Scenario {
         if let Some(kind) = self.evaluate_as {
             return kind;
         }
-        match self.body.get("value") {
+        match &self.body.value {
             Some(Value::Bool(_)) => Type::Boolean,
             Some(Value::String(_)) => Type::String,
             Some(Value::Number(number)) if number.is_i64() => Type::Integer,
@@ -178,7 +215,7 @@ impl Scenario {
     /// A default that differs from what the scenario expects, so that a default is told from an answer.
     pub(crate) fn default_value(&self) -> Value {
         match self.kind() {
-            Type::Boolean => json!(self.body.get("value") != Some(&json!(true))),
+            Type::Boolean => json!(self.body.value != Some(json!(true))),
             Type::String => json!("the-default"),
             Type::Integer => json!(-1),
             Type::Float => json!(-1.5),
@@ -186,29 +223,20 @@ impl Scenario {
         }
     }
 
-    fn text(&self, field: &str) -> String {
-        let value = self.body.get(field).and_then(Value::as_str);
-        value.unwrap_or_default().to_owned()
-    }
-
     /// What the SDK shows of the relay's answer: an error gives the default with reason `ERROR`, an answer with no
     /// value (a disabled flag) the default with the reason of the answer.
     pub(crate) fn want(&self) -> Details {
-        let error_code = self.text("errorCode");
-        let reason = if error_code.is_empty() {
-            self.text("reason")
+        let body = &self.body;
+        let reason = if body.error_code.is_empty() {
+            body.reason.clone()
         } else {
             "ERROR".to_owned()
         };
         Details {
-            value: self
-                .body
-                .get("value")
-                .cloned()
-                .unwrap_or_else(|| self.default_value()),
-            variant: self.text("variant"),
+            value: body.value.clone().unwrap_or_else(|| self.default_value()),
+            variant: body.variant.clone(),
             reason,
-            error_code,
+            error_code: body.error_code.clone(),
             ..Details::default()
         }
     }

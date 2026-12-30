@@ -155,9 +155,7 @@ impl Row {
         relay.stop().await;
         let key = format!("{}/flags/{}.yaml", self.id, self.id);
         self.stack.put(&key, meanwhile).await;
-        relay.child = Relay::spawn(relay.dir.path());
-        let ready = relay.ready().await;
-        assert!(ready, "relay not ready again: {}", relay.log_of());
+        start_again(relay).await;
     }
 
     /// Where the files of the row are in the bucket.
@@ -272,6 +270,13 @@ impl Row {
         .await
         .expect("no configurationChanged event")
     }
+}
+
+/// Start the stopped `relay` again, on its ports and bootstrap file, and wait until it is ready.
+pub(crate) async fn start_again(relay: &mut Relay) {
+    relay.child = Relay::spawn(relay.dir.path());
+    let ready = relay.ready().await;
+    assert!(ready, "relay not ready again: {}", relay.log_of());
 }
 
 /// The context of the rows that do not come from a scenario.

@@ -1,11 +1,12 @@
 //! The sequences of `ofrep-scenarios/sequences.json`, run through an SDK: what a step expects of the flags is asked of
-//! one instance per key and context, and `publish` changes the flag files. What an SDK cannot show (statuses of 304,
-//! tags, the stream fields) is left to `provider_scenarios.rs`, which sends the requests itself.
+//! one instance per key and context, and `publish` changes the flag files. What an SDK cannot show (the fields of
+//! [`Expect`] named `_`) is left to `provider_scenarios.rs`, which sends the requests itself.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
 use crate::driver::Type;
@@ -206,9 +207,8 @@ impl Request {
 }
 
 /// What a step expects of the flags.
-#[derive(Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-#[derive(Default)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Expect {
     pub(crate) status: u16,
     pub(crate) values: Map<String, Value>,
@@ -217,4 +217,16 @@ pub(crate) struct Expect {
     pub(crate) absent: Vec<String>,
     pub(crate) flag_metadata: BTreeMap<String, Map<String, Value>>,
     pub(crate) error_code: Option<String>,
+    /// The tag of the answer: a driver shows none.
+    #[serde(rename = "etag")]
+    _etag: IgnoredAny,
+    /// A 304 has no body: the SDK answers from what it holds.
+    #[serde(rename = "emptyBody")]
+    _empty_body: IgnoredAny,
+    /// The stream fields of the answer.
+    #[serde(rename = "eventStreams")]
+    _event_streams: IgnoredAny,
+    /// The metadata of the answer as a whole, not of a flag.
+    #[serde(rename = "metadata")]
+    _metadata: IgnoredAny,
 }

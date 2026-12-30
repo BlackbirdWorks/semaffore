@@ -92,11 +92,13 @@ fn dotnet_contrib(scenario: &Scenario, want: &mut Details) {
 }
 
 /// Whether the SDK shows a metadata entry that the relay leaves out of its answer: a provider that evaluates in process
-/// has the flag file. The Java one shows an object or a list as text and drops a null.
+/// has the flag file, so it shows what the file holds, never a `semaphore_` key, which the relay alone adds. The Java
+/// one shows an object or a list as text and drops a null.
 ///
 /// Source: observed from the in process providers, at the versions of `versions.json`.
 pub(crate) fn keeps(kind: Kind, key: &str) -> bool {
-    kind.in_process() && !(kind == Kind::JavaInProcess && key == "none")
+    let in_file = !key.starts_with("semaphore_");
+    kind.in_process() && in_file && !(kind == Kind::JavaInProcess && key == "none")
 }
 
 /// Whether the SDK shows the metadata of this answer: the .NET contrib provider has none for a disabled flag.

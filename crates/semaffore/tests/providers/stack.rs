@@ -2,13 +2,14 @@
 //! container of each driver image. The first row starts them, the last one that holds them removes them.
 
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
-use semaffore_testhelpers::{GOPHERSTACK_IMAGE, behind_registry, containers, pulled, wait_until};
+use semaffore_testhelpers::{
+    GOPHERSTACK_IMAGE, behind_registry, containers, pulled, test_timeout, wait_until,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -53,19 +54,16 @@ struct Container {
 impl Drop for Container {
     fn drop(&mut self) {
         // no panic in a drop that may run during a panic
-        let _ = Command::new("docker").args(["rm", "-f", &self.id]).output();
+        let _removed = containers::output_within("docker", &["rm", "-f", &self.id], test_timeout());
     }
 }
 
 /// The standard output of `docker` with these arguments.
 fn docker(args: &[&str]) -> String {
-    let out = Command::new("docker").args(args).output().unwrap();
-    assert!(
-        out.status.success(),
-        "docker {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    let bound = test_timeout();
+    let out = containers::output_within("docker", args, bound)
+        .unwrap_or_else(|| panic!("docker {args:?} failed or did not end within {bound:?}"));
+    String::from_utf8_lossy(&out).trim().to_owned()
 }
 
 impl Container {
@@ -120,7 +118,7 @@ impl Container {
 }
 
 /// How one relay of the test differs from the shared one.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct RelaySetup {
     /// Where its flag set files are in the bucket, before `flagsets/`.
     pub(crate) prefix: String,
@@ -371,7 +369,7 @@ pub(crate) struct SetFiles<'a> {
 }
 
 /// Wait until `relay` answers a bulk request with this key.
-async fn until_served(relay: &Relay, key: Option<&str>) {
+pub(crate) async fn until_served(relay: &Relay, key: Option<&str>) {
     let http = http_client();
     let url = format!("{}/ofrep/v1/evaluate/flags", relay.api);
     let served = wait_until(TICK, async || {
@@ -388,5 +386,5 @@ async fn until_served(relay: &Relay, key: Option<&str>) {
             .is_ok_and(|response| response.status() == 200)
     })
     .await;
-    assert!(served, "{key:?} not served: {}", relay.log_of());
+    assert!(served, "flag set not served: {}", relay.log_of());
 }

@@ -5,10 +5,14 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "providers/checks.rs"]
+mod checks;
 #[path = "providers/deviations.rs"]
 mod deviations;
 #[path = "providers/driver.rs"]
 mod driver;
+#[path = "providers/pods.rs"]
+mod pods;
 #[path = "common/relay_process.rs"]
 mod relay_process;
 #[path = "providers/row.rs"]
@@ -77,11 +81,10 @@ fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> 
         .metadata
         .iter()
         .all(|(key, value)| got.flag_metadata.get(key) == shown.then_some(value));
-    let metadata_absent = scenario.metadata.is_empty()
-        || scenario
-            .absent_metadata
-            .iter()
-            .all(|key| got.flag_metadata.contains_key(key) == deviations::keeps(kind, key));
+    let metadata_absent = scenario
+        .absent_metadata
+        .iter()
+        .all(|key| got.flag_metadata.contains_key(key) == deviations::keeps(kind, key));
     (answer(&want) != answer(got) || !metadata_held || !metadata_absent)
         .then(|| format!("{}: want {:?}, got {got:?}", scenario.name, answer(&want)))
 }
@@ -878,7 +881,9 @@ async fn refused_key(
 #[case::python("python")]
 #[tokio::test]
 async fn sdk_versions(#[case] image: &str) {
-    let url = format!("{}/v1/health", stack().driver(image).await);
+    // held to the end: the containers go with the last holder
+    let held = stack();
+    let url = format!("{}/v1/health", held.driver(image).await);
     let response = http_client().get(url).send().await.unwrap();
     versions::check(image, &response.text().await.unwrap());
 }

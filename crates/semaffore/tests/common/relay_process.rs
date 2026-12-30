@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -133,15 +134,15 @@ impl Relay {
     ///
     /// # Panics
     ///
-    /// When it does not end.
+    /// When it does not end within [`test_timeout`]; it is killed first.
     pub(crate) async fn stop(&mut self) {
         let target = signal_target(self.child.id()).unwrap();
-        let sent = Command::new("kill")
-            .args(["-TERM", &target.to_string()])
-            .status()
-            .unwrap();
-        assert!(sent.success(), "kill");
+        assert!(signal("-TERM", target), "kill");
         let ended = wait_until(TICK, async || self.child.try_wait().unwrap().is_some()).await;
+        if !ended {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         assert!(
             ended,
             "the relay did not end on SIGTERM and was killed: {}",
@@ -180,21 +181,53 @@ impl Relay {
     }
 }
 
+/// Send `name` to `id`; whether `kill` did.
+fn signal(name: &str, id: u32) -> bool {
+    Command::new("kill")
+        .args([name, &id.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// End `child`: SIGTERM to `term`, which is [`signal_target`] of the relay, so it ends by itself and an instrumented
+/// build writes its coverage, and a kill when it has not ended after `within`. Whether it needed no kill. It never
+/// panics.
+pub(crate) fn end(child: &mut Child, term: Option<u32>, within: Duration) -> bool {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return true;
+    }
+    if !term.is_some_and(|target| signal("-TERM", target)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    let pid = child.id();
+    let (ended, waiting) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        // waits on the channel, which closes when the child has ended
+        let watchdog = scope.spawn(move || {
+            let late = waiting.recv_timeout(within) == Err(RecvTimeoutError::Timeout);
+            if late {
+                signal("-KILL", pid);
+            }
+            !late
+        });
+        let _ = child.wait();
+        drop(ended);
+        watchdog.join().unwrap_or(false)
+    })
+}
+
 impl Drop for Relay {
     fn drop(&mut self) {
-        // SIGTERM, so the relay ends by itself and an instrumented build writes its coverage; no panic in a drop that may
-        // run during a panic
-        let running = matches!(self.child.try_wait(), Ok(None));
-        let asked = running
-            && signal_target(self.child.id()).is_some_and(|target| {
-                Command::new("kill")
-                    .args(["-TERM", &target.to_string()])
-                    .status()
-                    .is_ok_and(|status| status.success())
-            });
-        if !asked {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        let bound = test_timeout();
+        let target = signal_target(self.child.id());
+        let clean = end(&mut self.child, target, bound);
+        // a second panic during a panic would abort the test process
+        assert!(
+            clean || std::thread::panicking(),
+            "the relay did not end within {bound:?} of SIGTERM and was killed: {}",
+            self.log_of()
+        );
     }
 }

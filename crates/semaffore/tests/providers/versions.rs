@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-const VERSIONS: &str = include_str!("../../../../provider_tests/versions.json");
+pub(crate) const VERSIONS: &str = include_str!("../../../../provider_tests/versions.json");
 const DOCS: &str = include_str!("../../../../docs/userguide/openfeature/sdks.md");
 
 /// The `OpenFeature` SDK a provider runs on.
@@ -75,6 +75,14 @@ pub(crate) fn check(image: &str, health: &str) {
             "provider_tests/versions.json, image {image}, kind {}: the driver has {:?}",
             provider.kind,
             provider.packages()
+        );
+    }
+    for provider in &want {
+        assert!(
+            got.iter()
+                .any(|other| other.packages() == provider.packages()),
+            "provider_tests/versions.json, image {image}: the driver does not report kind {}",
+            provider.kind
         );
     }
     assert_eq!(

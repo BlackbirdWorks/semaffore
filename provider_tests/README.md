@@ -11,6 +11,9 @@ segments from Valkey, whose members `tools/sdkwriter` writes, so the Go toolchai
 
 The drivers reach the relay as `relay`, which the test maps to the host.
 
+The rows `two_relays_share_the_bulk_tag` use no driver: two relays over the same stores must give one bulk evaluation the
+same tag, and no SDK shows a tag.
+
 ## What is here
 
 | Path | What it is |
@@ -26,14 +29,16 @@ The `README.md` in `ofrep-scenarios/` is semaphore's own and speaks of its suite
 
 ## Behind a mirror
 
-Behind a registry mirror, name its host (and path) in place of `ghcr.io`; the digests stay the same:
+Behind a registry mirror, two variables name it; the digests stay the same. `PROVIDER_IMAGE_REGISTRY` takes the place
+of `ghcr.io` in the names of the driver images. `IMAGE_REGISTRY` is put in front of the full name of every other image
+(`mirror.example/proxy/ghcr.io/...`): the emulator and Valkey, which the provider tests start too. Unset, the names are
+as written.
 
 ```sh
-PROVIDER_IMAGE_REGISTRY=mirror.example/ghcr task provider-tests
+IMAGE_REGISTRY=mirror.example/proxy PROVIDER_IMAGE_REGISTRY=mirror.example/ghcr task provider-tests
 ```
 
-The emulator and differential tests (`task test-emulator`, `task coverage`) start containers too: `IMAGE_REGISTRY` is put
-in front of the full name of each of their images (`mirror.example/proxy/ghcr.io/...`); unset, the names are as written.
+The emulator and differential tests (`task test-emulator`, `task coverage`) start containers too, with `IMAGE_REGISTRY`.
 
 ```sh
 IMAGE_REGISTRY=mirror.example/proxy task test-emulator
