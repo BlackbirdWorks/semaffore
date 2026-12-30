@@ -36,3 +36,60 @@ against the Go relay of semaphore too (run a suite with `RELAY_BIN` naming a bui
 | Go, JavaScript, Java | a key that the relay refuses fails the start of the provider, which reads the flags then | `go/inprocess_test.go`, `js-provider/provider.test.js` |
 | Java | a disabled flag is `DISABLED` in process and `FLAG_NOT_FOUND` in remote mode; an integer flag asked as a double is answered in process | `EvaluationModesTest.java` |
 | .NET | answers of another type and disabled flags | `dotnet-inprocess-tests/differences.txt` |
+
+## Behind a proxy or a private mirror
+
+`run.sh` hands the settings of your environment to every tool it starts. With none of them set, nothing changes. It
+prints the names it uses, never a value. `provider_tests/run.sh --print-plan` shows what each tool would be handed and
+runs nothing (`task provider-tests-plan` checks that plan).
+
+All suites:
+
+- `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, or the lower-case forms. With a proxy set, `localhost`, `127.0.0.1` and
+  `::1` are added to `NO_PROXY`, so that the suites reach their own relays directly.
+- `EXTRA_CA_BUNDLE`, or `SSL_CERT_FILE`: one PEM file with your CA. It is trusted by Go and .NET (`SSL_CERT_FILE`),
+  Node (`NODE_EXTRA_CA_CERTS`), pip and Python (`PIP_CERT`, `REQUESTS_CA_BUNDLE`) and Maven (a temporary copy of the
+  Java trust store). Some of these replace the system certificates, so put every CA that is needed into the file. A
+  variable of one tool that you set yourself stays as it is.
+
+```sh
+export HTTPS_PROXY=http://proxy.example:3128
+export EXTRA_CA_BUNDLE=/path/to/ca.pem
+```
+
+Go (`GOPROXY`, `GONOSUMDB`, `GONOSUMCHECK`, `GOPRIVATE`, `GOFLAGS`):
+
+```sh
+GOPROXY=https://mirror.example/go provider_tests/run.sh
+```
+
+JavaScript (`NPM_CONFIG_REGISTRY`, or a file in `NPM_CONFIG_USERCONFIG`):
+
+```sh
+NPM_CONFIG_REGISTRY=https://mirror.example/npm/ provider_tests/run.sh
+```
+
+Python (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_TRUSTED_HOST`):
+
+```sh
+PIP_INDEX_URL=https://mirror.example/pypi/simple provider_tests/run.sh
+```
+
+Java (`MAVEN_SETTINGS`, passed as `-s` in place of `maven-settings.xml`):
+
+```sh
+MAVEN_SETTINGS=/path/to/settings.xml provider_tests/run.sh
+```
+
+Without `MAVEN_SETTINGS`, a proxy of the environment is written into a temporary copy of `maven-settings.xml`; that
+copy names environment variables and holds no value. With your own file, put the proxy into that file.
+
+.NET (`NUGET_CONFIG`, passed as `--configfile`):
+
+```sh
+NUGET_CONFIG=/path/to/nuget.config provider_tests/run.sh
+```
+
+Cargo, which builds the relay, takes `CARGO_HTTP_PROXY` and `CARGO_HTTP_CAINFO`; a registry replacement belongs into
+your own cargo configuration. The container images of the emulator and differential tests are not covered by these
+variables: use the proxy and mirror settings of your Docker daemon.

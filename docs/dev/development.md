@@ -13,6 +13,11 @@ task fmt-check
 
 `SEMAPHORE_SRC=/path/to/semaphore task test` also walks every in-scope YAML example of a semaphore checkout.
 
+## Provider suites
+
+`task provider-tests` runs the OpenFeature providers against the built relay. Its settings for a restricted network are
+in [Behind a proxy or a private mirror](../../provider_tests/README.md#behind-a-proxy-or-a-private-mirror).
+
 ## Test timeouts
 
 A test waits for an event or a resource, never for an amount of time, so it passes on a slow machine. What ends a test

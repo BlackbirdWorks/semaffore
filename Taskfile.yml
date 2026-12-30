@@ -65,7 +65,12 @@ tasks:
   provider-tests:
     desc: OpenFeature providers against the built relay (CI job provider-tests; a suite whose toolchain is missing is skipped)
     cmds:
+      - task: provider-tests-plan
       - provider_tests/run.sh
+  provider-tests-plan:
+    desc: What run.sh passes to each tool for each proxy, mirror and CA variable; no toolchain needed (CI job provider-tests)
+    cmds:
+      - provider_tests/run_plan_test.sh
   fuzz-smoke:
     desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.2.4)
     cmds:
