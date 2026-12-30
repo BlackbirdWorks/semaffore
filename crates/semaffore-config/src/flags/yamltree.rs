@@ -3369,10 +3369,10 @@ impl Cursor<'_> {
 }
 
 // here because the bound is a constant of 64 MiB: the public API reaches it only with a text that the interpreter of
-// the nightly run does not get through
+// the nightly run, which takes no unit tests, does not get through
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ALIASED_BYTES, Tree};
+    use super::Tree;
     use crate::{ConfigError, Entry};
 
     /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
@@ -3381,8 +3381,6 @@ mod tests {
         let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
         let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
         let mut tree = Tree::parse_as(&text, true).unwrap();
-        // the public read passes no bound of its own: a parsed tree carries it
-        assert_eq!(tree.max_copied, MAX_ALIASED_BYTES);
         tree.max_copied = 4_000;
         let [flags] = ConfigError::items_of::<Entry, 1>(tree, ["flags"]);
         let kept = flags
@@ -3391,5 +3389,19 @@ mod tests {
             .count();
         // the written entry and, of the 10 aliases, those that fit into the bound
         assert!((2..=5).contains(&kept), "{kept}");
+    }
+
+    /// The public read holds a file to the 64 MiB: no bound of its own replaces the one of the parsed tree.
+    #[test]
+    fn the_read_of_a_set_file_bounds_aliased_text() {
+        let entry = format!("&e {{key: \"{}\"}}", "k".repeat(1 << 20));
+        let text = format!("flags: [{entry}{}]\n", ", *e".repeat(80));
+        let [flags] = ConfigError::set_file_items::<Entry, 1>(&text, ["flags"]);
+        let kept = flags
+            .iter()
+            .filter(|(_, entry, _)| entry.key.as_ref().is_some_and(|key| key.len() > 1))
+            .count();
+        // the written entry and the aliases of 1 MiB that fit into the bound, of the 80
+        assert!((60..=65).contains(&kept), "{kept}");
     }
 }

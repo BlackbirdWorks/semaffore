@@ -1156,6 +1156,13 @@ impl Segments {
         drop(watches);
     }
 
+    /// [`Self::note_class`] for a set that was read outside a pass: a connection with no watch yet was told nothing.
+    pub(super) fn forget_class(&self, connection: &str, name: &str) {
+        if let Some(watch) = lock(&self.watch).get_mut(connection) {
+            watch.classes.remove(name);
+        }
+    }
+
     fn has_snapshots(&self, connection: &str) -> bool {
         self.snapshots
             .values()

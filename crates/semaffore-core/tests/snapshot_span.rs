@@ -210,17 +210,19 @@ async fn a_span_fails_for_a_new_failure_only(
     assert_eq!(*ended.lock().unwrap(), want);
 }
 
-/// Publishes the segments as those of the one flag set that is served.
-fn publish(registry: &Registry, segments: &Arc<Segments>) {
-    let set = semaffore_testhelpers::flag_set(
-        "set".to_owned(),
-        Vec::new(),
-        (BTreeMap::new(), Queries::default()),
-        "v".to_owned(),
-        Arc::new(AtomicU64::new(0)),
-    )
-    .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
-    registry.store(Snapshot::new(vec![set]));
+/// Publishes each of the segments as those of a flag set of its own.
+fn publish(registry: &Registry, segments: &[&Arc<Segments>]) {
+    let sets = segments.iter().enumerate().map(|(at, segments)| {
+        semaffore_testhelpers::flag_set(
+            format!("set{at}"),
+            Vec::new(),
+            (BTreeMap::new(), Queries::default()),
+            "v".to_owned(),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))))
+    });
+    registry.store(Snapshot::new(sets.collect()));
 }
 
 /// Ticks the watcher until `spans` snapshot refresh spans have ended.
@@ -247,17 +249,52 @@ async fn watch_until(
 /// The set of [`FIXED`] under a changed definition.
 const REPLACED: &str = "  - {name: s, connection: a, mode: snapshot, version: {value: y}}\n";
 
+#[derive(Clone, Copy)]
+enum Turn {
+    /// The store starts or stops answering that the set is of the wrong type.
+    Wrong(bool),
+    /// The watcher goes on until this many more spans have ended.
+    Spans(usize),
+    /// A content with this definition of the set is built (its sets that never loaded are read) and served.
+    Reload(&'static str),
+    /// As `Reload`, after a flag set that keeps the first content: a pass reads its set first.
+    ReloadBeside(&'static str),
+    /// As `Reload`, ahead of a flag set that keeps the first content.
+    ReloadAhead(&'static str),
+}
+
 /// A content of the file that a reload made keeps the last class of a set that it takes, loaded or not (semaphore
-/// `takeHolder`); a set whose definition changed is a new one (`carryOf`).
+/// `takeHolder`), until its own binding reads the set (`refreshHolders`); a set whose definition changed is a new one
+/// (`carryOf`).
 #[rstest]
-#[case::loaded_set(false, FIXED, [true, false])]
-#[case::set_that_never_loaded(true, FIXED, [true, false])]
-#[case::replaced_definition_of_a_set_that_never_loaded(true, REPLACED, [true, true])]
+#[case::loaded_set(false, vec![
+    Turn::Wrong(true), Turn::Spans(1), Turn::Reload(FIXED), Turn::Spans(1),
+], vec![true, false])]
+#[case::set_that_never_loaded(true, vec![
+    Turn::Spans(1), Turn::Reload(FIXED), Turn::Spans(1),
+], vec![true, false])]
+#[case::replaced_definition_of_a_set_that_never_loaded(true, vec![
+    Turn::Spans(1), Turn::Reload(REPLACED), Turn::Spans(1),
+], vec![true, true])]
+#[case::set_that_the_reload_loads(true, vec![
+    Turn::Spans(1), Turn::Wrong(false), Turn::Reload(FIXED), Turn::Wrong(true), Turn::Spans(1),
+], vec![true, true])]
+#[case::set_that_the_earlier_binding_loads(true, vec![
+    Turn::Spans(1), Turn::Wrong(false), Turn::Spans(1), Turn::Wrong(true), Turn::Reload(FIXED), Turn::Spans(1),
+], vec![true, false, true])]
+// one read of the set in a pass serves both bindings (`takeRefresh`): the one that is first tells what is new to it,
+// which is nothing for the earlier binding, and the other takes the outcome over and tells nothing
+#[case::set_shared_with_the_earlier_binding_first(true, vec![
+    Turn::Spans(1), Turn::Wrong(false), Turn::ReloadBeside(FIXED), Turn::Wrong(true), Turn::Spans(2),
+], vec![true, false, false])]
+#[case::set_shared_with_the_loading_binding_first(true, vec![
+    Turn::Spans(1), Turn::Wrong(false), Turn::ReloadAhead(FIXED), Turn::Wrong(true), Turn::Spans(2),
+], vec![true, true, false])]
 #[tokio::test]
 async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     #[case] fails_from_the_start: bool,
-    #[case] reloaded: &str,
-    #[case] want: [bool; 2],
+    #[case] turns: Vec<Turn>,
+    #[case] want: Vec<bool>,
 ) {
     let store = Arc::new(MemoryStore::new());
     let setup = set_up(&store);
@@ -266,10 +303,9 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     let (earlier, failed) = loaded_content(&setup, FIXED).await;
     assert_eq!(failed, usize::from(fails_from_the_start));
     let earlier = Arc::new(earlier);
-    publish(&registry, &earlier);
+    publish(&registry, &[&earlier]);
     let statuses = Statuses::default();
     let ended = Arc::clone(&statuses.0);
-    store.set_wrong_type(true);
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -283,14 +319,26 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
         let waiter = Arc::clone(&waiter);
         async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
     });
-    watch_until(&waiter, &passes, &ended, 1).await;
-    let (later, _) = loaded_content(
-        &setup,
-        &[reloaded, "  - {name: other, members: [zed]}\n"].concat(),
-    )
-    .await;
-    publish(&registry, &Arc::new(later));
-    watch_until(&waiter, &passes, &ended, 2).await;
+    let mut spans = 0_usize;
+    for turn in turns {
+        match turn {
+            Turn::Wrong(wrong) => store.set_wrong_type(wrong),
+            Turn::Spans(more) => {
+                spans = spans.saturating_add(more);
+                watch_until(&waiter, &passes, &ended, spans).await;
+            }
+            Turn::Reload(set) | Turn::ReloadBeside(set) | Turn::ReloadAhead(set) => {
+                let text = [set, "  - {name: other, members: [zed]}\n"].concat();
+                let (later, _) = loaded_content(&setup, &text).await;
+                let later = Arc::new(later);
+                match turn {
+                    Turn::ReloadBeside(_) => publish(&registry, &[&earlier, &later]),
+                    Turn::ReloadAhead(_) => publish(&registry, &[&later, &earlier]),
+                    _ => publish(&registry, &[&later]),
+                }
+            }
+        }
+    }
     stop.send(true).unwrap();
     task.await.unwrap();
     assert_eq!(*ended.lock().unwrap(), want);
