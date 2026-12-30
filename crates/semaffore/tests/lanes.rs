@@ -1298,6 +1298,7 @@ struct HeldFlagCase {
     delete: false,
     want: Some(1),
 })]
+// a prefix is a folder: `sets/x/` holds nothing of `sets/x.yaml`
 #[case::a_refused_folder_beside_the_deleted_file_does_not_cover_it(HeldFlagCase {
     keys: "apiKeys: [set-x]\n",
     denied: "sets/x/",
@@ -4386,6 +4387,8 @@ fn default_places(keys: Option<&[&str]>) -> ReloadedPlaces {
 
 /// Whether the first and the second key, and no key, reach the flag set.
 type Held = (bool, bool, bool);
+
+/// The reloads made while a pass hangs.
 struct KeyCase {
     name: &'static str,
     /// The keys of a reload that the hung lane never looks at, before the next one.
@@ -4506,6 +4509,7 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store(#[case] ca
 /// The flags that the first, the second and the third key reach, none for a refused one, and whether no key does.
 type Reach = ([Option<usize>; 3], bool);
 
+/// The reloads that change the flag files of the `flags` block, and one that does not.
 struct MoveCase {
     name: &'static str,
     before: &'static [&'static str],
@@ -4644,6 +4648,7 @@ fn read_block(keys: &[&str], flags: &[&str], segments: &[&str]) -> ReloadedPlace
 /// The flags a key reaches and the name of the segment it sees, none for a refused key.
 type Seen = Option<(usize, &'static str)>;
 
+/// The reloads with one file of the new block that cannot be listed or read.
 struct PartCase {
     name: &'static str,
     /// The flag files and the segments place before the reload.
@@ -9340,6 +9345,7 @@ struct FileWasCase {
 /// No more than 8 reads run at once, also with a file that was not read ahead, and the files of a flag set file that
 /// takes a name over are read with the others.
 #[rstest]
+// what is held was read under a key: a public flag set reads it again
 #[case::a_public_file_that_names_what_another_one_holds_under_its_key(FileWasCase {
     first: &[(
         "sets/a.yaml",

@@ -53,7 +53,6 @@ async fn a_password_without_tls_is_warned_about_once(#[case] case: PasswordWitho
         .with_ansi(false)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    log.clear();
     let exporter = if case.exporter {
         "exporters:\n  usage: {kind: valkey, connection: seg-store, eventType: usage}\n"
     } else {
