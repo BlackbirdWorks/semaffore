@@ -2,7 +2,6 @@
 //! its own, so a slow machine does not turn it red; the guard only ends a test that would never end. It is never what a
 //! test asserts. Read here, in the test harness only, never in the relay.
 
-use std::fmt;
 use std::str::FromStr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -75,24 +74,15 @@ pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> Result<F::
 }
 
 /// Why work run under a guard gave no answer.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum NoAnswer {
     /// The guard was over first; the text says what was waited for.
+    #[error("{0}")]
     TimedOut(String),
     /// No thread could be started for the work.
-    NoThread(std::io::Error),
+    #[error("no thread for the work")]
+    NoThread(#[source] std::io::Error),
 }
-
-impl fmt::Display for NoAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TimedOut(what) => f.write_str(what),
-            Self::NoThread(error) => write!(f, "no thread for the work: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for NoAnswer {}
 
 /// What `future` gives, or `None` when [`test_timeout`] is over first.
 async fn guarded<F: Future>(future: F) -> Option<F::Output> {

@@ -1,8 +1,10 @@
 //! The guard of `TEST_TIMEOUT`.
 
+use std::error::Error as _;
 use std::time::Duration;
 
-use semaffore_testhelpers::test_timeout_from;
+use rstest::rstest;
+use semaffore_testhelpers::{NoAnswer, test_timeout_from};
 
 #[test]
 fn the_guard_is_the_written_duration() {
@@ -45,4 +47,24 @@ fn a_bad_value_fails_with_its_name() {
         let text = failed.downcast_ref::<String>().unwrap();
         assert!(text.starts_with("TEST_TIMEOUT is "), "{value:?}: {text}");
     }
+}
+
+#[rstest]
+#[case::timed_out(NoAnswer::TimedOut("a number".to_owned()), "a number", None)]
+#[case::no_thread(
+    NoAnswer::NoThread(std::io::Error::other("refused")),
+    "no thread for the work",
+    Some("refused")
+)]
+fn no_answer_keeps_its_cause(
+    #[case] error: NoAnswer,
+    #[case] text: &str,
+    #[case] cause: Option<&str>,
+) {
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map(ToString::to_string);
+    assert_eq!(error.to_string(), text);
+    assert_eq!(source.as_deref(), cause);
 }

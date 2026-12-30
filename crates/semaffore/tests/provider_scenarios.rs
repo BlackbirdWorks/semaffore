@@ -666,35 +666,41 @@ impl LiveStore {
     }
 
     /// Write a file aside and rename it, so a relay never reads half of it, dated [`Self::published`].
-    fn put(&self, key: &str, content: &str) {
-        let full = self.dir.path().join(key);
-        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-        let aside = full.with_extension("tmp");
-        std::fs::write(&aside, content).unwrap();
-        File::options()
-            .write(true)
-            .open(&aside)
-            .unwrap()
-            .set_modified(
-                UNIX_EPOCH
-                    .checked_add(Duration::from_secs(self.published))
-                    .unwrap(),
-            )
-            .unwrap();
-        std::fs::rename(aside, full).unwrap();
+    fn put(&self, at: &str, key: &str, content: &str) {
+        self.write(key, content)
+            .unwrap_or_else(|error| panic!("{at}: writing {key}: {error}"));
     }
 
-    fn publish(&mut self, sets: &[FlagSet], documents: &BTreeMap<String, String>) {
+    fn write(&self, key: &str, content: &str) -> std::io::Result<()> {
+        let full = self.dir.path().join(key);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let aside = full.with_extension("tmp");
+        std::fs::write(&aside, content)?;
+        let date = UNIX_EPOCH
+            .checked_add(Duration::from_secs(self.published))
+            .ok_or_else(|| std::io::Error::other("the date is out of range"))?;
+        File::options()
+            .write(true)
+            .open(&aside)?
+            .set_modified(date)?;
+        std::fs::rename(aside, full)
+    }
+
+    /// Publish the next generation; `at` names the step in a panic.
+    fn publish(&mut self, at: &str, sets: &[FlagSet], documents: &BTreeMap<String, String>) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{at}: the clock: {error}"))
             .as_secs();
         // two generations are told apart by their dates: each at least a second after the one before
         self.published = now.max(self.published.saturating_add(1));
         for set in sets {
             self.put(
+                at,
                 &format!("flags/{}.yaml", set.name),
-                &documents[&set.document],
+                named(documents, &set.document, at, "document"),
             );
         }
         for set in sets {
@@ -705,6 +711,7 @@ impl LiveStore {
                 format!("apiKeys: [{}]\n", set.keys.join(", "))
             };
             self.put(
+                at,
                 &format!("flagsets/{name}.yaml"),
                 &format!("name: {name}\n{keys}flags:\n  - {{key: flags/{name}.yaml}}\n"),
             );
@@ -712,7 +719,7 @@ impl LiveStore {
         for gone in &self.sets {
             if sets.iter().all(|set| &set.name != gone) {
                 std::fs::remove_file(self.dir.path().join(format!("flagsets/{gone}.yaml")))
-                    .unwrap();
+                    .unwrap_or_else(|error| panic!("{at}: removing the flag set {gone}: {error}"));
             }
         }
         self.sets = sets.iter().map(|set| set.name.clone()).collect();
@@ -722,23 +729,37 @@ impl LiveStore {
 /// A saved response tag, or the fields of a change notification.
 type Saved = BTreeMap<String, BTreeMap<&'static str, String>>;
 
+/// The entry `name` of `map`; without it, a panic that names the step `at` and the `kind` of entry.
+fn named<'a, T>(map: &'a BTreeMap<String, T>, name: &str, at: &str, kind: &str) -> &'a T {
+    map.get(name)
+        .unwrap_or_else(|| panic!("{at}: no {kind} {name:?}"))
+}
+
 /// `$name` is the tag of a saved response, `$name.etag` and `$name.lastModified` the fields of an event.
-fn resolve(vars: &Saved, text: &str) -> String {
+fn resolve(vars: &Saved, text: &str, at: &str) -> String {
     let Some(name) = text.strip_prefix('$') else {
         return text.to_owned();
     };
     let (name, field) = name.split_once('.').unwrap_or((name, "etag"));
-    vars[name][field].clone()
+    named(vars, name, at, "saved value")
+        .get(field)
+        .unwrap_or_else(|| panic!("{at}: no field {field:?} saved as {name:?}"))
+        .clone()
 }
 
 fn etag_failure(got: Option<&str>, want: &str, vars: &Saved) -> Option<String> {
-    let saved = |name: &str| vars[name]["etag"].as_str();
+    // a name that nothing was saved as fails the step, which the caller names
+    let saved = |name: &str| {
+        vars.get(name)
+            .and_then(|fields| fields.get("etag"))
+            .map(String::as_str)
+    };
     let holds = if want == "present" {
         got.is_some_and(|tag| !tag.is_empty())
     } else if let Some(name) = want.strip_prefix("same:") {
-        got == Some(saved(name))
+        saved(name).is_some() && got == saved(name)
     } else if let Some(name) = want.strip_prefix("differs:") {
-        got.is_some_and(|tag| !tag.is_empty() && tag != saved(name))
+        saved(name).is_some_and(|saved| got.is_some_and(|tag| !tag.is_empty() && tag != saved))
     } else {
         false
     };
@@ -863,6 +884,34 @@ fn an_empty_body_passes_only_a_step_that_expects_one(#[case] step: Value, #[case
     };
     let got = step_failures(&answer, &step, None, &Saved::new());
     assert_eq!(got, want);
+}
+
+#[test]
+#[should_panic(expected = "s [step 0]: no context \"gone\"")]
+fn a_missing_context_names_the_step() {
+    named(
+        &BTreeMap::<String, Value>::new(),
+        "gone",
+        "s [step 0]",
+        "context",
+    );
+}
+
+#[test]
+#[should_panic(expected = "s [step 0]: no saved value \"gone\"")]
+fn a_missing_saved_value_names_the_step() {
+    resolve(&Saved::new(), "$gone", "s [step 0]");
+}
+
+#[test]
+#[should_panic(expected = "s [step 0]: no document \"gone\"")]
+fn a_missing_document_names_the_step() {
+    let set = FlagSet {
+        name: "a".to_owned(),
+        document: "gone".to_owned(),
+        keys: Vec::new(),
+    };
+    LiveStore::new().publish("s [step 0]", &[set], &BTreeMap::new());
 }
 
 /// One answer for the document check.
@@ -1089,7 +1138,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
     for (index, step) in sequence.steps.iter().enumerate() {
         let at = format!("{} [step {index}]", sequence.name);
         match step.r#do {
-            Do::Publish => run.publish(step),
+            Do::Publish => run.publish(&at, step),
             Do::Connect | Do::Event => run.stream_step(&at, step),
             Do::Request => run.request(&at, step).await,
         }
@@ -1116,7 +1165,7 @@ impl<'a> SequenceRun<'a> {
         let not_served = NOT_SERVED.contains(&sequence.name.as_str());
         let client = http_client();
         let mut store = LiveStore::new();
-        store.publish(&sequence.store, &file.documents);
+        store.publish(&sequence.name, &sequence.store, &file.documents);
         let default = BTreeMap::from([("a".to_owned(), RelayOptions::default())]);
         let options = if sequence.relays.is_empty() {
             &default
@@ -1142,8 +1191,8 @@ impl<'a> SequenceRun<'a> {
         }
     }
 
-    fn publish(&mut self, step: &Step) {
-        self.store.publish(&step.store, &self.file.documents);
+    fn publish(&mut self, at: &str, step: &Step) {
+        self.store.publish(at, &step.store, &self.file.documents);
         self.ran.publishes = self.ran.publishes.saturating_add(1);
     }
 
@@ -1172,15 +1221,18 @@ impl<'a> SequenceRun<'a> {
         let vars = &self.vars;
         let call = Call {
             at,
-            base: &self.relays[step.relay.as_str()].api,
+            base: &named(&self.relays, &step.relay, at, "relay").api,
             single: step.single.as_deref(),
             key: &step.key,
-            context: &self.file.contexts[&step.context],
-            if_none_match: step.if_none_match.as_ref().map(|tag| resolve(vars, tag)),
+            context: named(&self.file.contexts, &step.context, at, "context"),
+            if_none_match: step
+                .if_none_match
+                .as_ref()
+                .map(|tag| resolve(vars, tag, at)),
             query: step
                 .query
                 .iter()
-                .map(|(name, value)| (name.clone(), resolve(vars, value)))
+                .map(|(name, value)| (name.clone(), resolve(vars, value, at)))
                 .collect(),
         };
         let client = &self.client;
