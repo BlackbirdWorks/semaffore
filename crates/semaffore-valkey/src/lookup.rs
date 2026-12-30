@@ -756,14 +756,14 @@ impl ValkeyStore {
                         Ok(value) => match error_code(value) {
                             Some(code) if no_primary(code) => {
                                 call.no_primary = true;
-                                failed.push((command, true));
+                                failed.push(command);
                             }
                             Some(_) => {}
                             None => served.push(command),
                         },
                         Err(err) if unanswered(err) => {
                             call.lost = true;
-                            failed.push((command, false));
+                            failed.push(command);
                         }
                         Err(_) => {}
                     }
@@ -771,7 +771,7 @@ impl ValkeyStore {
             }
             Err(err) if unanswered(err) => {
                 call.lost = true;
-                failed.extend(commands.iter().map(|command| (command, false)));
+                failed.extend(commands);
             }
             Err(_) => {}
         }
@@ -785,8 +785,7 @@ impl ValkeyStore {
         };
         // asked for by a reply outside the lookups (`Recovery::refused`): these lookups say what to ask
         if self.revival.idle() {
-            self.revival
-                .heard(commands.iter().map(|command| (command, true)), node);
+            self.revival.heard(commands, node);
         }
         let reconnect = Reconnect {
             endpoint: Arc::clone(&self.endpoint),

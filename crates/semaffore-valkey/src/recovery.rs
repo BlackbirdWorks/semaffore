@@ -4,11 +4,13 @@
 
 //!
 //! A reconnect asks about every node that a lookup failed at since it was last answered, and is counted (which lets the
-//! open breakers probe at once) when such a node answers and that is news: it did not answer a probe before, a reply
-//! said its slot has no primary, or nothing was counted for it since a lookup of it was last served. So a store that
-//! answers probes while its lookups keep failing is counted once, and its breakers keep to their cool-down.
+//! open breakers probe at once) when such a node answers. An answer of a node that was silent, or had no primary, at a
+//! probe, or that nothing was counted for since a lookup of it was last served, is counted at once. Any other is one
+//! that the last count did not help with: it is counted after a wait that doubles each time, from two [`REVIVE_GAP`]s
+//! to [`MAX_HOLD`] of them. So a breaker that probed too early is let through again soon, and a store that answers
+//! probes while its lookups keep failing is soon tried no oftener than by the breakers' own cool-down.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,6 +28,8 @@ use crate::slot_of;
 const REVIVE_AFTER_FAILURES: u32 = 2;
 /// The most nodes a reconnect asks about. Without a slot table a node is not known and each slot counts as one.
 const MAX_ASKED: usize = 64;
+/// The longest wait, in [`REVIVE_GAP`]s, before a count that the last one did not help with (16 s).
+const MAX_HOLD: u32 = 64;
 /// The wait between two tries of a reconnect, and after one before the next may start (semaphore `reviveGap`).
 ///
 /// ```
@@ -187,15 +191,44 @@ struct Asked {
     command: Command,
     /// A probe of it was not answered.
     down: bool,
-    /// A reply said that its slot has no primary.
-    told: bool,
+    /// The rounds left before it is asked again, to be counted then.
+    hold: u32,
+    /// It has been held: its next answer is counted.
+    held: bool,
 }
 
 #[derive(Debug, Default)]
 struct Nodes {
     asked: Vec<Asked>,
-    /// The nodes a reconnect was counted for, with no lookup of them served since.
-    counted: HashSet<usize>,
+    /// The counts for a node since a lookup of it was last served.
+    counted: HashMap<usize, u32>,
+}
+
+impl Nodes {
+    /// Takes the answer of one try. True when it is to be counted now, see the module.
+    fn settle(&mut self, node: usize, answers: bool) -> bool {
+        let Some(at) = self.asked.iter().position(|asked| asked.node == node) else {
+            return false;
+        };
+        let Some(asked) = self.asked.get_mut(at) else {
+            return false;
+        };
+        if !answers {
+            asked.down = true;
+            return false;
+        }
+        let counts = self.counted.get(&node).copied().unwrap_or_default();
+        if counts > 0 && !asked.down && !asked.held {
+            asked.hold = 1_u32.checked_shl(counts).unwrap_or(MAX_HOLD).min(MAX_HOLD);
+            asked.held = true;
+            return false;
+        }
+        // a node that was down and is back starts its waits again
+        let counts = if asked.down { 0 } else { counts };
+        self.counted.insert(node, counts.saturating_add(1));
+        self.asked.remove(at);
+        true
+    }
 }
 
 /// The state of the reconnect of a connection (semaphore `reconnectState`).
@@ -239,14 +272,14 @@ impl Recovery {
     }
 
     /// Notes the lookups of a call that failed, to be asked about: one probe for each node, `node` naming the node of
-    /// a slot. `told`: a reply said that the slot has no primary.
+    /// a slot.
     ///
     /// ```
     /// use semaffore_core::Command;
     /// let recovery = semaffore_valkey::Recovery::default();
     /// let lookup = Command::Exists { key: "segment:vip:alice".to_owned() };
     /// assert!(recovery.idle());
-    /// recovery.heard([(&lookup, false)], |_| 0);
+    /// recovery.heard([&lookup], |_| 0);
     /// assert!(!recovery.idle());
     /// // with no reconnect running, a served lookup of the node leaves nothing to ask
     /// recovery.served([&lookup], |_| 0);
@@ -254,22 +287,22 @@ impl Recovery {
     /// ```
     pub fn heard<'a>(
         &self,
-        failed: impl IntoIterator<Item = (&'a Command, bool)>,
+        failed: impl IntoIterator<Item = &'a Command>,
         node: impl Fn(u16) -> usize,
     ) {
         let mut nodes = self.nodes();
-        for (command, told) in failed {
+        for command in failed {
             let node = node(slot_of(key_of(command)));
-            if let Some(held) = nodes.asked.iter_mut().find(|held| held.node == node) {
-                held.told |= told;
-            } else if nodes.asked.len() < MAX_ASKED
+            if nodes.asked.len() < MAX_ASKED
+                && !nodes.asked.iter().any(|asked| asked.node == node)
                 && let Some(command) = probe_of(command)
             {
                 nodes.asked.push(Asked {
                     node,
                     command,
                     down: false,
-                    told,
+                    hold: 0,
+                    held: false,
                 });
             }
         }
@@ -292,7 +325,7 @@ impl Recovery {
             let node = node(slot_of(key_of(command)));
             nodes.counted.remove(&node);
             if !running {
-                nodes.asked.retain(|held| held.node != node);
+                nodes.asked.retain(|asked| asked.node != node);
             }
         }
         let noted = !nodes.asked.is_empty() || !nodes.counted.is_empty();
@@ -306,33 +339,35 @@ impl Recovery {
         self.nodes().asked.is_empty()
     }
 
+    /// The probes of one round: those of the nodes that are not held back.
     fn to_ask(&self) -> Vec<(usize, Command)> {
-        let nodes = self.nodes();
-        nodes
-            .asked
-            .iter()
-            .map(|held| (held.node, held.command.clone()))
-            .collect()
+        let mut nodes = self.nodes();
+        let due = nodes.asked.iter_mut().filter_map(|asked| {
+            if asked.hold > 0 {
+                asked.hold = asked.hold.saturating_sub(1);
+                return None;
+            }
+            Some((asked.node, asked.command.clone()))
+        });
+        let due = due.collect();
+        drop(nodes);
+        due
     }
 
-    /// Takes the answers of one try of each node. True when one of them is news, see the module.
+    /// Is every node that is noted held back? The time of a round does not run then: the store answered.
+    fn all_held(&self) -> bool {
+        self.nodes().asked.iter().all(|asked| asked.held)
+    }
+
+    /// Takes the answers of one try of each node. True when one of them is to be counted now.
     fn settle(&self, answers: &[(usize, Probed)]) -> bool {
-        let mut guard = self.nodes();
-        let Nodes { asked, counted } = &mut *guard;
-        let mut news = false;
+        let mut nodes = self.nodes();
+        let mut counts = false;
         for (node, probed) in answers {
-            let Some(at) = asked.iter().position(|held| held.node == *node) else {
-                continue;
-            };
-            if probed.answers() {
-                let held = asked.remove(at);
-                news |= counted.insert(*node) || held.down || held.told;
-            } else if let Some(held) = asked.get_mut(at) {
-                held.down = true;
-            }
+            counts |= nodes.settle(*node, probed.answers());
         }
-        drop(guard);
-        news
+        drop(nodes);
+        counts
     }
 
     fn owe(&self) {
@@ -458,11 +493,11 @@ impl Claim {
     /// is counted at once, whatever the others do.
     async fn round(&self, link: &dyn Lifeline, name: &str) -> bool {
         let mut over = link.round_over();
+        if self.recovery.idle() {
+            return true;
+        }
         loop {
             let asked = self.recovery.to_ask();
-            if asked.is_empty() {
-                return true;
-            }
             let tries = join_all(
                 asked
                     .into_iter()
@@ -479,7 +514,10 @@ impl Claim {
             if self.recovery.idle() {
                 return true;
             }
-            if before(link.wait(REVIVE_GAP), &mut over).await.is_none() {
+            let gap = link.wait(REVIVE_GAP);
+            if self.recovery.all_held() {
+                gap.await;
+            } else if before(gap, &mut over).await.is_none() {
                 return false;
             }
         }

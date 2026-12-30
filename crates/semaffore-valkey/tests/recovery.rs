@@ -171,7 +171,7 @@ impl Lifeline for Script {
             && reloaded
             && !self.failed_late.swap(true, Ordering::SeqCst)
         {
-            recovery.heard([(&members("a"), true)], one_node);
+            recovery.heard([&members("a")], one_node);
             assert!(recovery.claim(NO_PRIMARY, self.cluster, true).is_none());
         }
         Box::pin(async {})
@@ -210,7 +210,7 @@ fn moved() -> Probed {
 #[case::moved_is_no_answer((true, 0, false), vec![Some(moved()), Some(Probed::Silent), Some(reply())], "probe wait probe wait probe reload wait", 1)]
 #[case::a_cluster_goes_on_after_a_late_round((true, 1, false), vec![Some(Probed::Silent), None, Some(reply())], "probe wait probe wait probe reload wait", 1)]
 #[case::one_server_gives_up((false, 1, false), vec![Some(Probed::Silent), None], "probe wait probe wait", 0)]
-#[case::a_failure_as_it_ends_gets_a_round((true, 0, true), vec![Some(reply()), Some(reply())], "probe reload wait probe reload wait", 2)]
+#[case::a_failure_as_it_ends_gets_a_round((true, 0, true), vec![Some(reply()), Some(reply()), Some(reply())], "probe reload wait probe wait wait wait probe reload wait", 2)]
 #[tokio::test]
 async fn the_reconnect_runs(
     #[case] (cluster, late_rounds, late_failure): (bool, usize, bool),
@@ -219,7 +219,7 @@ async fn the_reconnect_runs(
     #[case] counted: u64,
 ) {
     let recovery = Arc::new(Recovery::default());
-    recovery.heard([(&members("a"), true)], one_node);
+    recovery.heard([&members("a")], one_node);
     let claim = claims(&recovery, NO_PRIMARY, cluster).unwrap();
     let script = Script {
         cluster,
@@ -351,7 +351,7 @@ impl Traffic {
             Store::OtherNodeDown => "b",
             _ => "a",
         };
-        self.recovery.heard([(&members(key), false)], second_node);
+        self.recovery.heard([&members(key)], second_node);
         if let Some(claim) = self.recovery.claim(LOST, self.cluster, true) {
             assert!(seen.claim.replace(claim).is_none());
         }
@@ -418,7 +418,8 @@ impl Lifeline for Traffic {
 }
 
 /// What a store that stays down costs in 30 s of lookups: what is sent to it is what the breaker settings say (the
-/// failures that open it, then one probe each cool-down), and the reconnect is counted at most once.
+/// failures that open it, then one probe each cool-down) and the reconnect is not counted. A store that answers probes
+/// and no lookups adds one try for each count, which come after waits that double.
 #[rstest]
 #[case::down_default(Store::Down, true, Some((5, 10)), 7, 0)]
 #[case::down_one_failure(Store::Down, true, Some((1, 2)), 15, 0)]
@@ -426,9 +427,9 @@ impl Lifeline for Traffic {
 #[case::down_one_server(Store::Down, false, Some((5, 10)), 7, 0)]
 #[case::slow(Store::Slow, true, Some((1, 2)), 15, 0)]
 #[case::slow_one_server(Store::Slow, false, Some((5, 10)), 7, 0)]
-#[case::only_probes_pass(Store::OnlyProbesPass, true, Some((5, 10)), 7, 1)]
-#[case::only_probes_pass_one_failure(Store::OnlyProbesPass, true, Some((1, 2)), 16, 1)]
-#[case::only_probes_pass_one_server(Store::OnlyProbesPass, false, Some((5, 10)), 7, 1)]
+#[case::only_probes_pass(Store::OnlyProbesPass, true, Some((5, 10)), 11, 6)]
+#[case::only_probes_pass_one_failure(Store::OnlyProbesPass, true, Some((1, 2)), 19, 6)]
+#[case::only_probes_pass_one_server(Store::OnlyProbesPass, false, Some((5, 10)), 10, 4)]
 #[case::another_node_down(Store::OtherNodeDown, true, Some((5, 10)), 7, 1)]
 fn a_store_that_stays_down_is_tried_at_the_breakers_pace(
     #[case] store: Store,
@@ -457,9 +458,7 @@ fn a_store_that_stays_down_is_tried_at_the_breakers_pace(
         }),
     };
     if store == Store::OtherNodeDown {
-        traffic
-            .recovery
-            .heard([(&members("a"), false)], second_node);
+        traffic.recovery.heard([&members("a")], second_node);
         let claim = traffic.recovery.claim(LOST, cluster, true);
         traffic.seen.lock().unwrap().claim = claim;
     }
@@ -527,10 +526,10 @@ fn each_node_is_counted_when_it_answers(
         }
     }
     let recovery = Arc::new(Recovery::default());
-    recovery.heard([(&members("a"), false)], second_node);
+    recovery.heard([&members("a")], second_node);
     let claim = claims(&recovery, LOST, true).unwrap();
     // the second node's lookup is lost while the reconnect runs
-    recovery.heard([(&members("b"), false)], second_node);
+    recovery.heard([&members("b")], second_node);
     let nodes = Nodes {
         tries,
         round: AtomicUsize::new(0),
@@ -541,32 +540,45 @@ fn each_node_is_counted_when_it_answers(
     assert_eq!(*nodes.counted.lock().unwrap(), counted_after);
 }
 
-/// A served lookup makes the next answer of its node news again.
+/// A node that was counted and not served since is counted again only after a wait that doubles; a served lookup of it
+/// makes its next answer count at once again.
 #[rstest]
-#[case::not_served(false, 1)]
-#[case::served(true, 2)]
+#[case::not_served(false, &["probe reload wait", "probe wait wait wait probe reload wait", "probe wait wait wait wait wait probe reload wait"])]
+#[case::served(true, &["probe reload wait", "probe reload wait", "probe reload wait"])]
 #[tokio::test]
-async fn a_served_lookup_lets_the_node_be_counted_again(
+async fn a_count_that_did_not_help_is_followed_by_a_longer_wait(
     #[case] served: bool,
-    #[case] counted: u64,
+    #[case] claims_did: &[&str],
 ) {
     let recovery = Arc::new(Recovery::default());
-    for again in [false, true] {
-        if again && served {
+    let mut did = Vec::new();
+    for _ in claims_did {
+        if served {
             recovery.served([&members("a")], one_node);
         }
-        recovery.heard([(&members("a"), false)], one_node);
+        recovery.heard([&members("a")], one_node);
         let script = Script {
             cluster: true,
-            probed: Mutex::new([Some(reply())].into()),
+            probed: Mutex::new([Some(reply()), Some(reply())].into()),
             ..Script::default()
         };
         claims(&recovery, LOST, true)
             .unwrap()
             .run(&script, "v")
             .await;
+        let asked = script.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        did.push(asked.join(" "));
     }
-    assert_eq!(recovery.succeeded(), counted);
+    assert_eq!(
+        (did.as_slice(), recovery.succeeded()),
+        (
+            &claims_did
+                .iter()
+                .map(|one| (*one).to_owned())
+                .collect::<Vec<_>>()[..],
+            3
+        )
+    );
 }
 
 /// The claim on the read of the slots waits for the read that runs.
