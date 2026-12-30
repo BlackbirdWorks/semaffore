@@ -2892,10 +2892,10 @@ impl ConfigError {
         text: &str,
         lists: [&str; N],
     ) -> [Vec<(usize, T, Vec<String>)>; N] {
-        match Tree::parse_as(text, true) {
-            Ok(tree) => Self::items_of(tree, lists),
-            Err(_) => lists.map(|_| Vec::new()),
-        }
+        Tree::parse_as(text, true).map_or_else(
+            |_| lists.map(|_| Vec::new()),
+            |tree| Self::items_of(tree, lists),
+        )
     }
 
     /// [`ConfigError::set_file_items`] of a parsed file, within the bounds that its tree carries.
