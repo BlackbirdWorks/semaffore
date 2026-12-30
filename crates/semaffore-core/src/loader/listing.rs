@@ -164,9 +164,14 @@ impl Loader {
     pub(super) fn note_refused_entry(&mut self, err: &SourceError, probe: Option<&SourceError>) {
         let store_fails = matches!(
             probe,
-            Some(SourceError::Failed { .. } | SourceError::StillRunning(_) | SourceError::StartCut)
+            Some(
+                SourceError::Failed { .. }
+                    | SourceError::Waiting { .. }
+                    | SourceError::StillRunning(_)
+                    | SourceError::StartCut
+            )
         );
-        if *err == SourceError::Denied && !store_fails {
+        if err.is_denied() && !store_fails {
             self.pass.refused_listings = self.pass.refused_listings.saturating_add(1);
         }
     }
