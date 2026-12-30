@@ -43,16 +43,13 @@ fn a_member_of_a_written_list(
     assert_eq!(asked(&query, value), (want, steps));
 }
 
-/// The long list; under Miri a shorter one, as asking for each of 5000 elements does not end within the nightly job.
-const LONG: usize = if cfg!(miri) { 200 } else { 5000 };
-
 /// Every element of a list of each size is a member, and what lies beside an element is not.
 #[rstest]
 #[case::one(1)]
 #[case::two(2)]
 #[case::ten(10)]
 #[case::a_hundred(100)]
-#[case::long(LONG)]
+#[case::five_thousand(5000)]
 fn every_element_is_a_member(#[case] size: usize) {
     let ids: Vec<String> = (0..size).rev().map(|at| format!("id-{at}")).collect();
     let text = ids.iter().map(|id| format!("\"{id}\"")).collect::<Vec<_>>();
