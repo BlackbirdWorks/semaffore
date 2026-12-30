@@ -24,7 +24,10 @@ use hashbrown::HashTable;
 /// ```
 #[derive(Clone, Default)]
 pub struct Members {
-    hasher: foldhash::fast::RandomState,
+    /// The standard library's hasher (`SipHash`), not `foldhash`: the ids are user data (from a store or a segments
+    /// file) and the id looked up comes from a request, so either may be chosen to collide. `foldhash` does not claim
+    /// to resist that; its `quality` variant is for statistics, not for attackers. A lookup costs about 18 ns more.
+    hasher: std::hash::RandomState,
     /// One, until its text is too long for a [`Place`]; none for an empty set.
     blocks: Vec<Block>,
 }
