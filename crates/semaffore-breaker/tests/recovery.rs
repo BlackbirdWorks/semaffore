@@ -570,3 +570,21 @@ fn a_slot_lost_outside_the_lookups_is_asked_about_by_the_next_call() {
     let claim = recovery.looked_up(&wire, std::iter::once(("a", Looked::Served)));
     assert_eq!((claim.is_some(), recovery.idle()), (true, false));
 }
+
+/// The answer of one node is counted when it arrives, whether the try of another ends or the round does first.
+#[rstest]
+#[case::the_round_still_runs(0)]
+#[case::the_round_ends_first(1)]
+fn a_slow_probe_takes_no_answer_of_another_node(#[case] late_rounds: usize) {
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a", "b"], second_node, Some);
+    let claim = claims(&recovery, NO_PRIMARY, true).unwrap();
+    let script = Script {
+        cluster: true,
+        probed: Mutex::new([Some(Probed::Answered), None].into()),
+        late_rounds: AtomicUsize::new(late_rounds),
+        ..Script::default()
+    };
+    let _ = claim.run(&script).now_or_never();
+    assert_eq!(recovery.succeeded(), 1);
+}

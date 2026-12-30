@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures::future::{Either, join_all, select};
+use futures::future::{Either, select};
+use futures::stream::{FuturesUnordered, StreamExt as _};
 
 /// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
 /// `reviveAfterFailures`). A cluster needs one: the answers of the other nodes start a count again, and a breaker
@@ -560,6 +561,15 @@ impl<P: Clone> Claim<P> {
         }
     }
 
+    /// Settles these answers and counts them when one of them is to be counted now.
+    async fn count(&self, link: &dyn Lifeline<P>, answers: &[(usize, Probed)]) {
+        if self.recovery.settle(answers) {
+            link.answered().await;
+            self.recovery.succeeded.fetch_add(1, Ordering::Release);
+            link.report(Note::Open);
+        }
+    }
+
     /// Asks until every node noted has answered (true), or the time of the round is over (false). A node that answers
     /// is counted at once, whatever the others do.
     async fn round(&self, link: &dyn Lifeline<P>) -> bool {
@@ -569,18 +579,20 @@ impl<P: Clone> Claim<P> {
         }
         loop {
             let asked = self.recovery.to_ask();
-            let tries = join_all(
-                asked
-                    .into_iter()
-                    .map(|(node, probe)| try_one(link, node, probe)),
-            );
-            let Some(answers) = before(tries, &mut over).await else {
-                return false;
-            };
-            if self.recovery.settle(&answers) {
-                link.answered().await;
-                self.recovery.succeeded.fetch_add(1, Ordering::Release);
-                link.report(Note::Open);
+            // the answers that are there together are settled together; none waits for a slower one
+            let mut tries = asked
+                .into_iter()
+                .map(|(node, probe)| try_one(link, node, probe))
+                .collect::<FuturesUnordered<_>>()
+                .ready_chunks(MAX_ASKED);
+            loop {
+                let Some(next) = before(tries.next(), &mut over).await else {
+                    return false;
+                };
+                let Some(answers) = next else {
+                    break;
+                };
+                self.count(link, &answers).await;
             }
             if self.recovery.idle() {
                 return true;
