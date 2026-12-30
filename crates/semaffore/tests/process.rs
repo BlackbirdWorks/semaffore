@@ -116,6 +116,14 @@ impl Relay {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
+    /// The whole output, from a relay that was stopped here. The log has its own writer thread: only the output of a
+    /// relay that ended shows that a line was never written.
+    fn stopped_output(&mut self) -> String {
+        self.signal("TERM");
+        assert_eq!(self.code(), Some(0), "{}", self.output());
+        self.output()
+    }
+
     /// Wait until the output holds `text`, under the guard [`test_timeout`].
     fn has_logged(&mut self, text: &str) -> bool {
         self.has_logged_times(text, 1)
@@ -822,11 +830,8 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
     }
-    assert!(
-        !relay.output().contains("need a restart"),
-        "{}",
-        relay.output()
-    );
+    let output = relay.stopped_output();
+    assert!(!output.contains("need a restart"), "{output}");
 }
 
 /// API keys, in base64: plain strings as an operator writes them.
@@ -1034,7 +1039,10 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
             case.name
         );
     }
-    let output = relay.output();
+    let output = relay.stopped_output();
+    // the count of each step above was read from a running relay, so a warning too many could still have been on its way
+    let warned = flags_block_cases().last().map_or(0, |case| case.warned);
+    assert_eq!(output.matches(PUBLIC).count(), warned, "{output}");
     assert!(!output.contains("need a restart"), "{output}");
     for key in [first, second, set] {
         assert!(!output.contains(&key), "a key is in the log");
@@ -1198,7 +1206,7 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else(
     site.write(&text(&site, port));
     relay.signal("HUP");
     assert!(relay.has_logged(settings), "{}", relay.output());
-    let output = relay.output();
+    let output = relay.stopped_output();
     let line = output.lines().find(|l| l.contains(settings)).unwrap();
     assert!(line.contains("WARN") || line.contains("\"warn\""), "{line}");
     assert!(
@@ -1236,6 +1244,9 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
         relay.output()
     );
     assert_eq!(lines(&relay), 2, "{}", relay.output());
+    // no line was still on its way at either count
+    let output = relay.stopped_output();
+    assert_eq!(output.matches(MESSAGE).count(), 2, "{output}");
 }
 
 #[test]
@@ -1668,12 +1679,11 @@ fn the_variables_and_flags_are_applied(#[case] row: Applied) {
     if let Some(want) = row.want_log {
         assert!(relay.has_logged(want), "{}", relay.output());
     }
-    // the log has its own writer: only the log of a relay that ended shows that a line was never written
-    if row.absent.is_some() {
-        relay.signal("TERM");
-        assert_eq!(relay.code(), Some(0), "{}", relay.output());
-    }
-    let output = relay.output();
+    let output = if row.absent.is_some() {
+        relay.stopped_output()
+    } else {
+        relay.output()
+    };
     if row.plain {
         assert!(!output.trim_start().starts_with('{'), "{output}");
     }
@@ -2311,8 +2321,8 @@ fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
     ];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert!(ready(&mut relay, port), "{}", relay.output());
-    assert!(relay.has_logged("\"message\":\"OpenTelemetry\""));
-    let output = relay.output();
+    let output = relay.stopped_output();
+    assert!(output.contains("\"message\":\"OpenTelemetry\""), "{output}");
     let characters: Vec<char> = name.chars().collect();
     for piece in characters.windows(6) {
         let piece: String = piece.iter().collect();
@@ -2566,9 +2576,7 @@ fn the_start_says_what_telemetry_is_on(#[case] case: StartLine) {
     let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert!(ready(&mut relay, port), "{}", relay.output());
-    // the log is written by a thread of its own: wait for the line
-    assert!(relay.has_logged("\"message\":\"OpenTelemetry\""));
-    let output = relay.output();
+    let output = relay.stopped_output();
     let line = output
         .lines()
         .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
@@ -2655,13 +2663,9 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit(
         &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
     );
     assert!(ready(&mut relay, port), "{}", relay.output());
-    // the log is written by a thread of its own: only the log of a relay that ended shows that a line was never written
-    relay.signal("TERM");
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
-    let warned = relay
-        .output()
-        .contains("maxConnections is set on the only listener");
-    assert_eq!(warned, want, "{}", relay.output());
+    let output = relay.stopped_output();
+    let warned = output.contains("maxConnections is set on the only listener");
+    assert_eq!(warned, want, "{output}");
 }
 
 /// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
@@ -2773,11 +2777,7 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
         (running.0, running.1, Some(running.0 || running.1), reason),
         "{got}",
     );
-    // the log is written by a thread of its own: wait for the line
-    if failed.is_some() {
-        assert!(relay.has_logged("exporter cannot be built"));
-    }
-    let output = relay.output();
+    let output = relay.stopped_output();
     let errors: Vec<&str> = output
         .lines()
         .filter(|line| line.contains("exporter cannot be built"))

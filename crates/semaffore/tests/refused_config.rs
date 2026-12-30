@@ -33,7 +33,6 @@ fn run_with_env(yaml: &str, env: &[(&str, &str)]) -> (bool, String) {
     )
 }
 
-/// `yaml` with `@flags_connection` and `@flags` filled in is refused: stderr holds `want` and not `hidden`.
 /// `semaffore check` of the file: whether it passed, and what it wrote.
 fn check(yaml: &str) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -52,6 +51,7 @@ fn check(yaml: &str) -> (bool, String) {
     (checked.status.success(), text)
 }
 
+/// `yaml` with `@flags_connection` and `@flags` filled in is refused: stderr holds `want` and not `hidden`.
 #[rstest]
 #[case::a_refused_key_names_its_path(
     "version: 2\nserver:\n  unixSocketPath: /run/s\n",
@@ -192,6 +192,9 @@ fn an_unreadable_credentials_secret_fails_the_start_with_its_key_path(
     assert!(stderr.contains(key), "{stderr}");
     assert!(!stderr.contains("not-base64-marker"), "{stderr}");
 }
+
+// a mode added to the list does not compile until it has its value below
+const _: () = assert!(refused_s3::BAD_RETRY_MODES.len() == 4);
 
 /// `clientsection.go`: a retry mode other than standard or adaptive fails the start, where the client is built.
 #[rstest]
