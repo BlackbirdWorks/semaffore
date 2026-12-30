@@ -112,6 +112,8 @@ pub(super) struct BuildState {
     pub(super) modified: Option<jiff::Timestamp>,
     /// What is recorded for the cache directory.
     pub(super) records: Vec<ObjectRecord>,
+    /// The flag files that an entry has given: a later entry that names one adds nothing.
+    given: BTreeSet<ObjectId>,
     /// Why the set may not be served.
     pub(super) lacks: Lacks,
     /// What becomes served with the set (see [`Loader::commit_made`]).
@@ -490,6 +492,7 @@ impl Loader {
                 let lacks = &mut build.lacks;
                 if let Some(cached) =
                     self.missing_flag_file(&owner, &connection, key, (missed, lacks))
+                    && build.given.insert((connection.clone(), key.to_owned()))
                 {
                     versions.push(Self::version_line(def, &connection, key, &cached));
                     parts.push((Arc::clone(cached.flags()), Arc::clone(cached.queries())));
@@ -541,6 +544,13 @@ impl Loader {
         ),
     ) {
         for info in objects {
+            // semaphore `Consumer.add`: a file counts once, at the first entry that names it
+            if !build
+                .given
+                .insert((connection.to_owned(), info.key.clone()))
+            {
+                continue;
+            }
             build.modified = build.modified.max(modified_of(info));
             if let Some((cached, fresh)) = self.flag_file(owner, connection, info, failures).await {
                 if fresh {

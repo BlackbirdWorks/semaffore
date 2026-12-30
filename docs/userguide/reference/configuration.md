@@ -189,6 +189,9 @@ Segment members and usage counts. No flag files are read through Valkey.
 | `flags.segments[].prefix` | text | | A folder of segments files, read as `flags.sources[].prefix` is. |
 | `flags.apiKeys` | list of texts | none (public) | Keys that may read the flag set; no blank and no repeated key. |
 
+A file that two entries name (a folder and then a file of it, or the same `key` twice) is read once, at the place of the
+first entry that names it. The same holds for the `flags` and `segments` of a flag set file.
+
 ## Segments
 
 How segments are written: [segments](../configure-flags/segments.md).

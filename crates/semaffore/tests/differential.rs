@@ -245,6 +245,30 @@ fn hunt_key() -> String {
     format!("{}-hunt", decode(TENANT_B64))
 }
 
+fn overlap_key() -> String {
+    format!("{}-overlap", decode(TENANT_B64))
+}
+
+/// A flag set whose folder entry and key entry name one file: both relays read it once, at the folder.
+fn overlap_objects() -> Vec<(String, String)> {
+    let flags = |variation: &str| {
+        format!(
+            "banner:\n  variations: {{{variation}: {variation}}}\n  defaultRule: {{variation: {variation}}}\n"
+        )
+    };
+    vec![
+        (
+            "sets/overlap.yaml".to_owned(),
+            format!(
+                "name: overlap\napiKeys: [{}]\nflags:\n  - prefix: overlap/\n  - key: overlap/a.yaml\n",
+                overlap_key()
+            ),
+        ),
+        ("overlap/a.yaml".to_owned(), flags("a")),
+        ("overlap/b.yaml".to_owned(), flags("b")),
+    ]
+}
+
 /// The rows over [`HUNT_FLAGS`].
 fn hunt_cases(one: &str, bulk: &str) -> Vec<Case> {
     const CTX: &str = r#"{"context":{"targetingKey":"u1","plan":"free","company":"acme"}}"#;
@@ -257,6 +281,13 @@ fn hunt_cases(one: &str, bulk: &str) -> Vec<Case> {
         single("hunt/dynamic-segment-not-reached", "not-reached"),
         single("hunt/segment-behind-a-text", "behind-text"),
         single("hunt/segment-behind-a-text-jsonlogic", "outside"),
+        case(
+            "hunt/a-file-named-by-a-folder-and-a-key",
+            "POST",
+            &format!("{one}banner"),
+        )
+        .key(&overlap_key())
+        .json(CTX),
         case("hunt/bulk-failed-flag-with-metadata", "POST", bulk)
             .key(&hunt_key())
             .json(CTX),
@@ -1838,6 +1869,7 @@ fn bucket_objects() -> Vec<(String, String)> {
         ("hunt/flags.yaml".to_owned(), HUNT_FLAGS.to_owned()),
         ("hunt/segments.yaml".to_owned(), HUNT_SEGMENTS.to_owned()),
     ]);
+    objects.extend(overlap_objects());
     for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
         objects.push((
             format!("sets/single-{index}.yaml"),

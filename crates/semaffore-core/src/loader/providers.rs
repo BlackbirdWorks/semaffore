@@ -410,9 +410,10 @@ impl Loader {
                     self.missing_segments_file(owner, &connection, key, &mut build.lacks)
             {
                 let id = (connection.clone(), key.to_owned());
-                gathered.used.insert(id.clone());
-                gathered.take(&id, &copy);
-                Self::record_segments(id, copy, build);
+                if gathered.used.insert(id.clone()) {
+                    gathered.take(&id, &copy);
+                    Self::record_segments(id, copy, build);
+                }
             }
             let taken = (&mut *failures, &mut *build, &mut gathered);
             self.take_listed(owner, &connection, &objects, taken).await;
@@ -458,7 +459,10 @@ impl Loader {
         for info in objects {
             build.modified = build.modified.max(modified_of(info));
             let id = (connection.to_owned(), info.key.clone());
-            gathered.used.insert(id.clone());
+            // as a flag file: once, at the first entry that names it
+            if !gathered.used.insert(id.clone()) {
+                continue;
+            }
             if let Some(copy) =
                 Box::pin(self.segments_file(owner, connection, info, (failures, build))).await
             {
