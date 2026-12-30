@@ -91,7 +91,7 @@ A `:meta` hash needs all of `version` (a whole number), `updatedAt` (a time such
 When you change members by hand, bump `version` in `:meta` so Semaffore refreshes snapshots or drops cached lookup answers within one metadata interval instead of waiting for LRU TTL expiration:
 
 ```shell
-valkey-cli HSET 'semaphore:segment:{beta-testers}:meta' version 2
+valkey-cli HINCRBY 'semaphore:segment:{beta-testers}:meta' version 1
 ```
 
 A hash that lacks a field, or has a value that cannot be read, is ignored: the relay logs one `WARN` that names what is wrong (`fault="missing updatedAt, layout, mode"`) and `/info` shows it as `metadataError` on the segment:

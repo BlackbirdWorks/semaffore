@@ -269,7 +269,7 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
 }
 
 /// The commands of the user guide, "Quick local testing with `valkey-cli`" (`segments-sdk.md`): the hash they write is
-/// used, and raising its `version` shows a change within one metadata interval, with no wait for the cache to end.
+/// used, and raising its `version` shows each change within one metadata interval, with no wait for the cache to end.
 #[rstest]
 #[case::set_snapshot("snapshot", "set", "semaphore:segment:{beta-testers}", "beta-testers")]
 #[case::set_lookup("lookup", "set", "semaphore:segment:{beta-testers}", "beta-testers")]
@@ -317,8 +317,14 @@ async fn a_version_raised_by_hand_shows_the_change(
     let segments = segments(server.store().await, &yaml);
     pass(&segments).await;
     assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
+    // The same command each time: the version has to move on every change, not on the first alone.
+    let bump: &[&str] = &["HINCRBY", &meta, "version", "1"];
     server.cli(remove);
-    server.cli(&["HSET", &meta, "version", "2"]);
+    server.cli(bump);
     pass(&segments).await;
     assert_eq!(state(&segments, name, id).await.0, SegmentState::NotMember);
+    server.cli(add);
+    server.cli(bump);
+    pass(&segments).await;
+    assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
 }
