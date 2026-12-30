@@ -8,6 +8,7 @@ pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
@@ -671,12 +672,20 @@ async fn flaky_proxy(target: String) -> (String, Arc<AtomicBool>) {
     (address, failed)
 }
 
+/// `client.retryMode: adaptive` builds a working client that retries too (Go:
+/// `TestFactory_Set_ClientSectionRefused` holds the refusal of an unknown value; the config tests hold ours).
+#[rstest]
+#[case::the_default_mode("retry", "")]
+#[case::adaptive_retry_mode("adaptive", ", client: {retryMode: adaptive}")]
 #[tokio::test]
-async fn a_transient_failure_is_retried_once_and_the_pass_succeeds() {
-    let (emulator, _bucket, _) = Box::pin(seeded("retry", 2)).await;
+async fn a_transient_failure_is_retried_once_and_the_pass_succeeds(
+    #[case] name: &str,
+    #[case] client: &str,
+) {
+    let (emulator, _bucket, _) = Box::pin(seeded(name, 2)).await;
     let target = emulator.endpoint.trim_start_matches("http://").to_owned();
     let (proxy, failed) = flaky_proxy(target).await;
-    let mut flaky = rig(&proxy, "bucket-retry", 2).await;
+    let mut flaky = rig_with(&proxy, &format!("bucket-{name}"), 2, client).await;
     let report = flaky.loader.pass().await;
     assert!(
         failed.load(Ordering::Acquire),
@@ -715,26 +724,6 @@ async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
         "{refused:?}"
     );
     assert_eq!(limit.refused(), 2);
-}
-
-/// `client.retryMode: adaptive` builds a working client that retries (Go: `TestFactory_Set_ClientSectionRefused`
-/// holds the refusal of an unknown value; the config tests hold ours).
-#[tokio::test]
-async fn adaptive_retry_mode_retries_a_transient_failure() {
-    let (emulator, _bucket, _) = Box::pin(seeded("adaptive", 2)).await;
-    let target = emulator.endpoint.trim_start_matches("http://").to_owned();
-    let (proxy, failed) = flaky_proxy(target).await;
-    let mut flaky = rig_with(
-        &proxy,
-        "bucket-adaptive",
-        2,
-        ", client: {retryMode: adaptive}",
-    )
-    .await;
-    let report = flaky.loader.pass().await;
-    assert!(failed.load(Ordering::Acquire));
-    assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
-    assert_eq!(flaky.stats.retries(), 1);
 }
 
 /// A proxy that answers 403 `AccessDenied` while `deny` is set and forwards to the emulator otherwise.
