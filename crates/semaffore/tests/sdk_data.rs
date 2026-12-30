@@ -8,6 +8,7 @@
 #[path = "common/sdkwriter.rs"]
 pub mod sdkwriter;
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -560,8 +561,19 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
     }
 }
 
+#[rstest]
+#[case::ids_as_they_are_default_prefix(Setup {
+    name: "ids as they are, default prefix",
+    prefix: "",
+    normalize: "none",
+})]
+#[case::ids_trimmed_and_lowered_own_prefix(Setup {
+    name: "ids trimmed and lowered, own prefix",
+    prefix: "own:segment:",
+    normalize: "trimLower",
+})]
 #[tokio::test]
-async fn both_relays_follow_the_go_sdk_and_it_reads_their_counts() {
+async fn both_relays_follow_the_go_sdk_and_it_reads_their_counts(#[case] setup: Setup) {
     let present = Command::new("docker")
         .args(["image", "inspect", pulled(GO_RELAY_IMAGE).as_str()])
         .output()
@@ -578,19 +590,5 @@ async fn both_relays_follow_the_go_sdk_and_it_reads_their_counts() {
         );
         return;
     }
-    let writer = SdkWriter::build();
-    for setup in [
-        Setup {
-            name: "ids as they are, default prefix",
-            prefix: "",
-            normalize: "none",
-        },
-        Setup {
-            name: "ids trimmed and lowered, own prefix",
-            prefix: "own:segment:",
-            normalize: "trimLower",
-        },
-    ] {
-        check(&setup, &writer).await;
-    }
+    check(&setup, &SdkWriter::build()).await;
 }

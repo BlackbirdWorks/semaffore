@@ -932,8 +932,8 @@ fn oversized() -> String {
 #[case::a_key_and_a_prefix("{key: own/, prefix: /x}".to_owned(), EXACTLY_ONE)]
 #[case::neither_a_key_nor_a_prefix("{}".to_owned(), EXACTLY_ONE)]
 #[case::an_empty_key_and_an_empty_prefix("{key: \"\", prefix: \"\"}".to_owned(), EXACTLY_ONE)]
-#[case::a_lone_key_with("{key: \"own//a.yaml\"}".to_owned(), EMPTY_ELEMENT)]
-#[case::a_prefix_with("{prefix: \"own//\"}".to_owned(), EMPTY_ELEMENT)]
+#[case::a_key_with_an_empty_element("{key: \"own//a.yaml\"}".to_owned(), EMPTY_ELEMENT)]
+#[case::a_prefix_with_an_empty_element("{prefix: \"own//\"}".to_owned(), EMPTY_ELEMENT)]
 #[case::a_leading_slash(
     "{key: /own/a.yaml}",
     "flags: a key or prefix must not start with a slash"

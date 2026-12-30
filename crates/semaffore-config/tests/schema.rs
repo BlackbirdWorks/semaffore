@@ -1,6 +1,7 @@
 //! The schema table (`semaffore_config::schema`) decides which keys a finding names. Both tests walk the whole table,
 //! so a setting added to it is covered at once; a setting missing from it fails the field list test.
 
+use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -220,16 +221,19 @@ fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
 }
 
 /// A key spelled like a list index, a number or a path is a key all the same: below a value it is not told.
-#[test]
-fn keys_spelled_like_indices_or_paths_are_never_told() {
-    let cases = [
-        ("[0]", "[0]"),
-        ("[7351]", "7351"),
-        ("7352", "7352"),
-        ("zz[7353]", "7353"),
-        ("zz7354.b", "7354"),
-        ("zz7355: b", "7355"),
-    ];
+#[rstest]
+#[case::an_index_in_brackets("[0]", "[0]", 0)]
+#[case::a_number_in_brackets("[7351]", "7351", 1)]
+#[case::a_number("7352", "7352", 2)]
+#[case::a_name_with_an_index("zz[7353]", "7353", 3)]
+#[case::a_name_with_a_dot("zz7354.b", "7354", 4)]
+#[case::a_name_with_a_colon("zz7355: b", "7355", 0)]
+fn keys_spelled_like_indices_or_paths_are_never_told(
+    #[case] key: &str,
+    #[case] told_as: &str,
+    // under Miri one place for each key, each place in turn
+    #[case] miri_place: usize,
+) {
     let places = [
         "password: {fromEnv: @}",
         "password: {fromEnv: {a: @}}",
@@ -237,26 +241,23 @@ fn keys_spelled_like_indices_or_paths_are_never_told() {
         "path: @",
         "path: [@]",
     ];
-    for (at, (key, told_as)) in cases.into_iter().enumerate() {
-        let twice = format!("{{\"{key}\": 1, \"{key}\": 2}}");
-        // the element of the list is told as `[0]` itself
-        // under Miri one place for each key, each place in turn
-        let (skip, take) = if cfg!(miri) {
-            (at % places.len(), 1)
-        } else {
-            (0, places.len())
-        };
-        for place in places
-            .iter()
-            .skip(skip)
-            .take(take)
-            .filter(|it| key != "[0]" || !it.contains("[@]"))
-        {
-            let place = place.replace('@', &twice);
-            let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
-            let told = told(&document, BOOTSTRAP);
-            assert!(!told.contains(told_as), "{document}\n{told}");
-        }
+    let twice = format!("{{\"{key}\": 1, \"{key}\": 2}}");
+    let (skip, take) = if cfg!(miri) {
+        (miri_place, 1)
+    } else {
+        (0, places.len())
+    };
+    // the element of the list is told as `[0]` itself
+    for place in places
+        .iter()
+        .skip(skip)
+        .take(take)
+        .filter(|it| key != "[0]" || !it.contains("[@]"))
+    {
+        let place = place.replace('@', &twice);
+        let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
+        let told = told(&document, BOOTSTRAP);
+        assert!(!told.contains(told_as), "{document}\n{told}");
     }
 }
 

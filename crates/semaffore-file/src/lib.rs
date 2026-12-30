@@ -388,40 +388,22 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{list_files, read_file};
+    use rstest::rstest;
 
-    #[test]
-    fn a_file_written_while_it_is_read_is_read_again() {
-        struct Case {
-            name: &'static str,
-            written: &'static str,
-        }
-        let cases = [
-            Case {
-                name: "a longer content",
-                written: "the second content",
-            },
-            Case {
-                name: "a shorter content",
-                written: "2",
-            },
-        ];
-        for case in cases {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("f.yaml");
-            std::fs::write(&path, "first").unwrap();
-            let read = read_file(dir.path(), "f.yaml", || {
-                std::fs::write(&path, case.written).unwrap();
-            })
-            .unwrap();
-            assert_eq!(read.body, b"first", "{}", case.name);
-            let listed = list_files(dir.path(), &PathBuf::new(), "", true).unwrap();
-            let now = listed.first().map(|info| info.version.clone());
-            assert_ne!(
-                Some(read.version),
-                now,
-                "{}: the next look reads",
-                case.name
-            );
-        }
+    #[rstest]
+    #[case::a_longer_content("the second content")]
+    #[case::a_shorter_content("2")]
+    fn a_file_written_while_it_is_read_is_read_again(#[case] written: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.yaml");
+        std::fs::write(&path, "first").unwrap();
+        let read = read_file(dir.path(), "f.yaml", || {
+            std::fs::write(&path, written).unwrap();
+        })
+        .unwrap();
+        assert_eq!(read.body, b"first");
+        let listed = list_files(dir.path(), &PathBuf::new(), "", true).unwrap();
+        let now = listed.first().map(|info| info.version.clone());
+        assert_ne!(Some(read.version), now, "the next look reads");
     }
 }

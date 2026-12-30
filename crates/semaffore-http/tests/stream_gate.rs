@@ -474,8 +474,11 @@ mod rows {
         assert_eq!(limiter.open(), 0);
     }
 
+    #[rstest]
+    #[case::streams(true)]
+    #[case::no_streams(false)]
     #[tokio::test]
-    async fn info_shows_the_streams_when_the_relay_serves_them() {
+    async fn info_shows_the_streams_when_the_relay_serves_them(#[case] served: bool) {
         let limiter = limiter(1);
         let _open = limiter
             .acquire(Transport::Sse, semaffore_stream::limiter::Caller::Anonymous)
@@ -505,28 +508,27 @@ mod rows {
         // one client of the hub, as a stream that has started to write is
         let hub = Arc::new(semaffore_stream::hub::Hub::default());
         let _client = hub.subscribe("a", false);
-        for (name, streams, want) in [
-            ("streams", Some(limiter), Some(&shown)),
-            ("no streams", None, None),
-        ] {
-            let state = AppState {
-                settings: Arc::new(Settings {
-                    streams,
-                    sse: Some(semaffore_http::SseSettings {
-                        hub: Arc::clone(&hub),
-                        debug: false,
-                    }),
-                    ..Settings::default()
+        let (streams, want) = if served {
+            (Some(limiter), Some(&shown))
+        } else {
+            (None, None)
+        };
+        let state = AppState {
+            settings: Arc::new(Settings {
+                streams,
+                sse: Some(semaffore_http::SseSettings {
+                    hub: Arc::clone(&hub),
+                    debug: false,
                 }),
-                ..state(false)
-            };
-            let response = ops_router(state)
-                .oneshot(request("/info", &[]))
-                .await
-                .expect("answers");
-            let body: serde_json::Value =
-                serde_json::from_str(&text(response).await).expect("json");
-            assert_eq!(body.get("streams"), want, "{name}");
-        }
+                ..Settings::default()
+            }),
+            ..state(false)
+        };
+        let response = ops_router(state)
+            .oneshot(request("/info", &[]))
+            .await
+            .expect("answers");
+        let body: serde_json::Value = serde_json::from_str(&text(response).await).expect("json");
+        assert_eq!(body.get("streams"), want);
     }
 }

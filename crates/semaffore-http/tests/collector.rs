@@ -804,41 +804,64 @@ async fn a_client_that_leaves_stops_the_hand_over(#[case] at: u64) {
     server.abort();
 }
 
-/// Nothing a client sent is in a log line, an answer or a `Debug` form.
+/// The data of the client that no log line, answer or `Debug` form may hold.
+const MARK: &str = "marked-user-data";
+
+/// A body with [`MARK`] in it.
+#[derive(Clone, Copy)]
+enum Marked {
+    Events,
+    EventThatIsNoObject,
+    EventThatIsNoJson,
+}
+
+impl Marked {
+    fn body(self) -> String {
+        match self {
+            Self::Events => {
+                let event = format!(
+                    r#"{{"kind":"feature","key":"pub","creationDate":1680246000011,"userKey":"{MARK}","value":"{MARK}","metadata":{{"{MARK}":1}}}}"#
+                );
+                let wrong = format!(r#"{{"kind":"tracking","key":5,"userKey":"{MARK}"}}"#);
+                list(&[&event, &wrong])
+            }
+            Self::EventThatIsNoObject => format!(r#"{{"events":["{MARK}"]}}"#),
+            Self::EventThatIsNoJson => format!(r#"{{"events":[{{"{MARK}":}}]}}"#),
+        }
+    }
+}
+
+/// Nothing a client sent is in a log line, an answer or a `Debug` form. `line`: what the log does say of the body.
+#[rstest]
+#[case::events_with_one_invalid(
+    Marked::Events,
+    StatusCode::OK,
+    "events=2 invalid=1 creation_date_in_milliseconds=1"
+)]
+#[case::an_event_that_is_a_text_and_no_object(
+    Marked::EventThatIsNoObject,
+    StatusCode::BAD_REQUEST,
+    ""
+)]
+#[case::an_event_that_is_no_json(Marked::EventThatIsNoJson, StatusCode::BAD_REQUEST, "")]
 #[tokio::test]
-async fn nothing_of_the_body_is_told() {
-    const MARK: &str = "marked-user-data";
+async fn nothing_of_the_body_is_told(
+    #[case] marked: Marked,
+    #[case] status: StatusCode,
+    #[case] line: &str,
+) {
     let logs = capture_all_logs();
-    let event = format!(
-        r#"{{"kind":"feature","key":"pub","creationDate":1680246000011,"userKey":"{MARK}","value":"{MARK}","metadata":{{"{MARK}":1}}}}"#
-    );
-    let wrong = format!(r#"{{"kind":"tracking","key":5,"userKey":"{MARK}"}}"#);
     let sink = Recorder::new(u64::MAX, None);
     let relay = relay(
         Some(Arc::clone(&sink)),
         CollectLimits::default(),
         Vec::new(),
     );
-    for (body, status) in [
-        (list(&[&event, &wrong]), StatusCode::OK),
-        (
-            format!(r#"{{"events":["{MARK}"]}}"#),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            format!(r#"{{"events":[{{"{MARK}":}}]}}"#),
-            StatusCode::BAD_REQUEST,
-        ),
-    ] {
-        let (got, body) = answer(&relay, post(body)).await;
-        assert_eq!(got, status);
-        assert!(!body.contains(MARK), "{body}");
-    }
+    let (got, body) = answer(&relay, post(marked.body())).await;
+    assert_eq!(got, status);
+    assert!(!body.contains(MARK), "{body}");
     let told = logs.text();
-    assert!(
-        told.contains("events=2 invalid=1 creation_date_in_milliseconds=1"),
-        "{told}"
-    );
+    assert!(told.contains(line), "{told}");
     assert!(!told.contains(MARK), "{told}");
     let debug = format!("{:?} {:?}", sink.got.lock().unwrap(), relay.events);
     assert!(!debug.contains(MARK), "{debug}");

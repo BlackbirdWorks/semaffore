@@ -575,14 +575,16 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
     }
 }
 
-#[test]
-fn the_stream_paths_have_their_route_templates() {
-    for path in [SSE_PATH, WS_PATH] {
-        for method in [Method::GET, Method::HEAD] {
-            assert_eq!(route_template(&method, path), Some(path), "{method} {path}");
-        }
-        assert_eq!(route_template(&Method::POST, path), None, "{path}");
-    }
+#[rstest]
+#[case::get(Method::GET, true)]
+#[case::head(Method::HEAD, true)]
+#[case::post_is_not_a_stream_method(Method::POST, false)]
+fn the_stream_paths_have_their_route_templates(
+    #[case] method: Method,
+    #[case] routed: bool,
+    #[values(SSE_PATH, WS_PATH)] path: &str,
+) {
+    assert_eq!(route_template(&method, path), routed.then_some(path));
 }
 
 /// semaphore `StartWriteErrors`: a stream that ends before its first frames are written is counted, one that got them

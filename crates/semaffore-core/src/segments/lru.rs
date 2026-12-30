@@ -189,16 +189,20 @@ impl Lru {
 #[cfg(test)]
 mod tests {
     use super::{ShardedLru, lock};
+    use rstest::rstest;
 
     // semaphore `lrucache.New`: at most `max_entries` shards, the remainder to the first, the bound exact
-    #[test]
-    fn the_bound_is_split_over_the_shards_as_semaphore_splits_it() {
-        let rows: [(usize, usize, &[usize]); 3] =
-            [(10, 4, &[3, 3, 2, 2]), (3, 16, &[1, 1, 1]), (0, 16, &[0])];
-        for (entries, shards, want) in rows {
-            let cache = ShardedLru::new(entries, shards);
-            let got: Vec<usize> = cache.0.all().map(|s| lock(s).capacity).collect();
-            assert_eq!(got, want, "{entries} entries, {shards} shards");
-        }
+    #[rstest]
+    #[case::the_remainder_goes_to_the_first_shards(10, 4, &[3, 3, 2, 2])]
+    #[case::fewer_entries_than_shards(3, 16, &[1, 1, 1])]
+    #[case::no_entries(0, 16, &[0])]
+    fn the_bound_is_split_over_the_shards_as_semaphore_splits_it(
+        #[case] entries: usize,
+        #[case] shards: usize,
+        #[case] want: &[usize],
+    ) {
+        let cache = ShardedLru::new(entries, shards);
+        let got: Vec<usize> = cache.0.all().map(|s| lock(s).capacity).collect();
+        assert_eq!(got, want);
     }
 }

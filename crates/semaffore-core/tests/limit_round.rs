@@ -1811,16 +1811,12 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
 
 /// semaphore `probe`, `confirmAbsent`: after a first key that is refused, the next is still asked by itself, so that a
 /// refused listing it shows stops the keys after it.
+// refused as a read says it, and as `HeadObject` of the S3 store says it: a key it does not describe
+#[rstest]
+#[case::the_read_of_the_first_key_is_denied(false)]
+#[case::the_first_key_is_not_described(true)]
 #[tokio::test]
-async fn a_refused_first_key_does_not_send_the_rest_together() {
-    // refused as a read says it, and as `HeadObject` of the S3 store says it: a key it does not describe
-    for undescribed in [false, true] {
-        refused_first_key(undescribed).await;
-    }
-}
-
-#[cfg(test)]
-async fn refused_first_key(undescribed: bool) {
+async fn a_refused_first_key_does_not_send_the_rest_together(#[case] undescribed: bool) {
     let files = Arc::new(Files::default());
     let refused = if undescribed {
         &files.unlisted
