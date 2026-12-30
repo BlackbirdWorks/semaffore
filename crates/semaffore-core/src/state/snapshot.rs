@@ -77,7 +77,8 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// A snapshot of flag sets that follows `previous` (the empty one for the first). A key listed by two sets belongs
-    /// to the first; the keyless sets are merged into the public flag set, the first definition of a flag key wins. While the keyless flag sets hold the same content, the
+    /// to the first; the keyless sets are merged into the public flag set, the first definition of a flag key wins.
+    /// While the keyless flag sets hold the same content, the
     /// public flag set keeps the flags of `previous` and is not merged again (semaphore `buildPublic`).
     ///
     /// # Examples
