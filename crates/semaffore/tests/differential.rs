@@ -2891,8 +2891,9 @@ async fn both_relays_stream_alike(#[case] in_process: bool) {
     stream_changes_alike(in_process).await;
 }
 
-/// How far ahead the scheduled step of a comparison lies: the limit for both relays to load the file that holds it.
-const SCHEDULE_LEAD_SECS: i64 = 30;
+/// How far ahead the scheduled step of a comparison lies: the limit for both relays to load the file that holds it
+/// (they poll each second).
+const SCHEDULE_LEAD_SECS: i64 = 8;
 
 /// A Valkey server whose snapshot segment `snap` the Go SDK writes.
 struct Audience {
