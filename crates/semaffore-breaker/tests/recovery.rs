@@ -661,3 +661,45 @@ async fn a_held_answer_keeps_its_count(#[case] cluster: bool) {
     }
     assert_eq!(recovery.succeeded(), 2);
 }
+
+/// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.
+#[test]
+fn a_probe_is_what_ask_gave_and_never_the_lookup() {
+    struct Sent(Mutex<Vec<Key>>);
+    impl Lifeline<Key> for Sent {
+        fn cluster(&self) -> bool {
+            true
+        }
+        fn probe(&self, asked: Key) -> Pending<'_, Probed> {
+            self.0.lock().unwrap().push(asked);
+            Box::pin(async { Probed::Answered })
+        }
+        fn probe_over(&self) -> Pending<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn wait(&self, _: Duration) -> Pending<'_, ()> {
+            Box::pin(async {})
+        }
+        fn round_over(&self) -> Pending<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn answered(&self) -> Pending<'_, ()> {
+            Box::pin(async {})
+        }
+        fn report(&self, _: Note) {}
+    }
+    let recovery = Arc::new(Recovery::default());
+    let wire = Wire {
+        replied: false,
+        cluster: true,
+        up: true,
+        node: one_node,
+        ask: |_: Key| Some("probe"),
+    };
+    let claim = recovery
+        .looked_up(&wire, std::iter::once(("lookup", Looked::Unanswered)))
+        .unwrap();
+    let sent = Sent(Mutex::default());
+    let _ = claim.run(&sent).now_or_never();
+    assert_eq!(*sent.0.lock().unwrap(), ["probe"]);
+}
