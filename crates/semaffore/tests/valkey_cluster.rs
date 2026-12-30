@@ -72,6 +72,7 @@ impl Server {
         for _ in 0..3 {
             let (port, bus) = (free_port().to_string(), free_port().to_string());
             let owner = semaffore_testhelpers::containers::owned();
+            let image = semaffore_testhelpers::pulled(IMAGE);
             let mut args = vec![
                 "run",
                 "--label",
@@ -79,7 +80,7 @@ impl Server {
                 "-d",
                 "--network",
                 "host",
-                IMAGE,
+                &image,
                 "valkey-server",
                 "--bind",
                 "127.0.0.1",

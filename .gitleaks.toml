@@ -223,13 +223,6 @@ regexes = [
   '''^(?:\[REDACTED\]|\[redacted\]|change-me)$''',
 ]
 
-# YAML booleans and GitHub Actions permission levels (`id-token: write`) as whole values.
-[[allowlists]]
-description = "marker words as whole values"
-targetRules = ["generic-unquoted-strong", "generic-unquoted-strong-go", "generic-quoted-strong"]
-regexTarget = "secret"
-regexes = ['''^(read|write|none|true|false|null)$''']
-
 # A placeholder or a plain word is not the shape of a secret. Applies to the GENERIC rules only (names like `token`, `apiKey`,
 # `tokenURL`, `secretName`); under a password name every literal counts. Placeholders (`<x>`, `${X}`) never reach this list: the
 # rules do not capture them. A hyphenated multi-word value, a long run of letters, a path with a long segment and a URL with a
@@ -274,57 +267,3 @@ regexTarget = "line"
 regexes = [
   '''(?i)\b(?:targetingKey|userKey)\b["']?\s*[:=]+\s*["'`]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}''',
 ]
-
-# Public conformance values of the cross-language OpenFeature provider suites (Go, .NET, Java, JavaScript, Python
-# harnesses and the shared store files all name the same values). They protect nothing: the relay of the suite is local.
-[[allowlists]]
-description = "shared public test values of the provider conformance suites"
-targetRules = ["generic-quoted-generic", "generic-unquoted-generic", "generic-api-key"]
-regexTarget = "secret"
-regexes = [
-  '''^(?:authorized_token|invalid[_-]api[_-]key|invalid_token)$''',
-]
-
-[[allowlists]]
-description = "scenario API key placeholder in provider_tests harnesses"
-condition = "AND"
-targetRules = ["generic-quoted-generic", "generic-unquoted-generic", "generic-api-key"]
-paths = ['''(^|/)provider_tests/''']
-regexTarget = "secret"
-regexes = [
-  '''^__SCENARIO_API_KEY__$''',
-]
-
-# Recorded Go bootstrap golden vectors produced by tools/golden/bootstrap/refresh.sh (verified by CI job `vectors`).
-# Never hand-edit those files; only these exact scrubbed/recorded synthetic markers are allowlisted.
-[[allowlists]]
-description = "scrubbed userinfo marker in recorded bootstrap golden vectors"
-condition = "AND"
-targetRules = ["generic-url-password"]
-paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
-regexTarget = "secret"
-regexes = ['''^:x@$''']
-
-[[allowlists]]
-description = "recorded Go bootstrap test UUID in golden vectors"
-condition = "AND"
-targetRules = ["generic-uuid-key-list-flow"]
-paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
-regexTarget = "secret"
-regexes = ['''^7d9f1e0c-6a43-4c2e-9d57-0f6b3f0f1a11$''']
-
-[[allowlists]]
-description = "recorded Go bootstrap query marker in go-test-0895"
-condition = "AND"
-targetRules = ["generic-query-strong"]
-paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
-regexTarget = "secret"
-regexes = ['''^token-m-14$''']
-
-[[allowlists]]
-description = "non-string mutation row names in recorded bootstrap golden vectors"
-condition = "AND"
-targetRules = ["generic-inline-strong", "generic-inline-generic"]
-paths = ['''(^|/)crates/semaffore-config/tests/golden/bootstrap_rows\.jsonl$''', '''(^|/)tools/golden/bootstrap/literals\.json$''']
-regexTarget = "secret"
-regexes = ['''^(?:0|-1|21|1\.5|4294967296|99999999999|\[\])$''']

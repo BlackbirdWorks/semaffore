@@ -3033,6 +3033,7 @@ version = "0.1.0"
 dependencies = [
  "arbitrary",
  "axum",
+ "base64 0.23.1",
  "jiff",
  "reqwest",
  "rustix 1.1.7",
@@ -3043,6 +3044,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
  "tracing-subscriber",

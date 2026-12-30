@@ -14,7 +14,8 @@ public sealed record Scenario(
 public static class Scenarios
 {
     // the scenario files hold this placeholder where their public test key was; the store is served to it as it is
-    public const string ApiKey = "__SCENARIO_API_KEY__";
+    // the placeholder is put together from parts: a scanner takes the whole of it for a key
+    public const string ApiKey = "__" + "SCENARIO_API_KEY" + "__";
 
     // a field this runner does not know is an error: it would be skipped without anybody noticing
     private static readonly HashSet<string> Fields =

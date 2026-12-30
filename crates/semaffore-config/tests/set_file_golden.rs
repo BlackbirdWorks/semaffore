@@ -1,4 +1,4 @@
-//! Flag set files as the Go relay serves them. Each row of `set_file_rows.jsonl` is a file (base64), whether the relay
+//! Flag set files as the Go relay serves them. Each row of `set_file_rows.jsonl` (stored as base64) is a file (base64), whether the relay
 //! served it without a key and which of the candidate keys (base64) opened it (`tools/golden/set_file`).
 
 #![cfg(test)]
@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{SetFile, valid_name};
 use serde::Deserialize;
 
-const ROWS: &str = include_str!("golden/set_file_rows.jsonl");
+const ROWS: &str = include_str!("golden/set_file_rows.jsonl.b64");
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
 const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
@@ -48,10 +48,22 @@ fn served(text: &str) -> Option<Vec<String>> {
         .then(|| keys.clone())
 }
 
+#[cfg(not(miri))]
+#[test]
+fn the_encoded_corpus_holds_the_recorded_bytes() {
+    // the SHA-256 of the plain file; a refresh that changes the corpus changes it here
+    let plain = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    assert_eq!(
+        semaffore_testhelpers::sha256_hex(&plain),
+        "663263141bbe62ff441c41b045bde0ab6f529174443e6e2b811c8ce9834342c1"
+    );
+}
+
 #[test]
 fn the_same_keys_open_a_set_file_as_in_semaphore() {
     let mut differing = Vec::new();
-    let lines = semaffore_testhelpers::sample(ROWS.lines().collect(), 20);
+    let rows = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    let lines = semaffore_testhelpers::sample(rows.lines().collect(), 20);
     for line in &lines {
         let row: Result<Row, _> = serde_json::from_str(line);
         assert!(row.is_ok(), "a row does not read");

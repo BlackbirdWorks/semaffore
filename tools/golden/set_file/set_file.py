@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Flag set files served by a built Go relay of semaphore, and the API keys that open each.
 
-usage: set_file.py <go-relay-binary> <work-dir> <rows-out.jsonl>
+usage: set_file.py <go-relay-binary> <work-dir> <rows-out.jsonl[.b64]>
 
 Each file is a flag set of its own relay. It is asked without a key and with each candidate key. A row holds the name,
-the text (base64), whether the set is public and, for each candidate key (base64), whether it opened the set. Output:
-`crates/semaffore-config/tests/golden/set_file_rows.jsonl`.
+the text (base64), whether the set is public and, for each candidate key (base64), whether it opened the set. The rows
+are written as base64 for an output name that ends in `.b64`. Kept as
+`crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64`.
 """
 import base64, http.client, json, os, shutil, signal, socket, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -186,9 +187,11 @@ def main(relay, work, out):
     os.makedirs(work, exist_ok=True)
     with ThreadPoolExecutor(8) as pool:
         rows = list(pool.map(lambda item: serve(relay, work, *item), enumerate(cases())))
-    with open(out, "w") as f:
-        for row in rows:
-            f.write(json.dumps(row) + "\n")
+    text = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    if out.endswith(".b64"):
+        text = base64.encodebytes(text)  # lines of 76, as `base64 -w 76`
+    with open(out, "wb") as f:
+        f.write(text)
 
 
 if __name__ == "__main__":

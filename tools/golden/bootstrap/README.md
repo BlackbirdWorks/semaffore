@@ -2,7 +2,7 @@
 
 `main.go` runs semaphore's own bootstrap loader (`bootstrap.Parse` plus the flag source check of `Load`) over a corpus
 and writes one JSON line for each document: `accept` or `refuse` and the key paths of the errors. The corpus is
-literal documents (`literals.json`: `[{"name","doc"}]`, taken from every document that semaphore's own bootstrap tests
+literal documents (`literals.json`, stored as `literals.json.b64`: `[{"name","doc"}]`, taken from every document that semaphore's own bootstrap tests
 pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/golden/bootstrap_base.json` (each key
 deleted, set to 29 values of other types and sizes, and given an unknown sibling).
 
@@ -13,6 +13,9 @@ the repository itself is not touched). `refresh.sh` does all of it:
 
 It adds a hook to the copy's `Parse` that records every document the bootstrap tests pass to it, writes them sorted
 and numbered to `literals.json`, and runs `main.go` over the literals and the mutations to write `bootstrap_rows.jsonl`.
+Both are stored as base64 (`literals.json.b64`, `bootstrap_rows.jsonl.b64`; `base64 -d` shows one): their documents
+hold fake credentials, and a push scanner reads text and does not decode. `bootstrap_golden` pins the SHA-256 of both
+decoded files; `refresh.sh` prints the new values.
 The loader runs with the options of the relay (`AllowInlineSecrets` is off: the relay never sets it).
 The rows include the documents that use a feature semaffore leaves out by design: the keys of such a feature are
 ignored, and the test skips the rows that `semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`

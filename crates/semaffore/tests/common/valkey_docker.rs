@@ -66,6 +66,7 @@ pub async fn start(name: impl FnOnce(u16) -> String, replica_of: Option<u16>) ->
 pub async fn start_at(name: &str, port: u16, replica_of: Option<u16>) -> (Container, u16) {
     let port_text = port.to_string();
     let owner = semaffore_testhelpers::containers::owned();
+    let image = semaffore_testhelpers::pulled(IMAGE);
     let mut args = vec![
         "run",
         "--label",
@@ -76,7 +77,7 @@ pub async fn start_at(name: &str, port: u16, replica_of: Option<u16>) -> (Contai
         "host",
         "--name",
         name,
-        IMAGE,
+        &image,
         "valkey-server",
         "--bind",
         "127.0.0.1",

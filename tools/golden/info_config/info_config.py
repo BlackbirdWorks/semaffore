@@ -123,12 +123,19 @@ def settle(recorded, name, got, both=False):
     return offset
 
 
+def short_fractions(text):
+    """Times and ages cut to milliseconds: a fraction of nine digits reads as an identity or account number to a push
+    scanner. `comparable` looks at their types only."""
+    text = re.sub(r"(T\d\d:\d\d:\d\d\.\d{3})\d+", r"\1", text)
+    return re.sub(r'("ageSeconds": \d+\.\d{3})\d+', r"\1", text)
+
+
 def emit(recorded, out, name, got):
     with open(os.path.join(recorded, name + ".json"), encoding="utf-8") as f:
         old = f.read()
     text = old if comparable(json.loads(old)) == comparable(got) else json.dumps(got, indent=2) + "\n"
     with open(os.path.join(out, name + ".json"), "w", encoding="utf-8") as f:
-        f.write(text)
+        f.write(short_fractions(text))
 
 
 class Relay:

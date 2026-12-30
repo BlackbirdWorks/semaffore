@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use sdkwriter::SdkWriter;
-use semaffore_testhelpers::{GO_RELAY_IMAGE, containers, free_port, wait_until};
+use semaffore_testhelpers::{GO_RELAY_IMAGE, containers, free_port, pulled, wait_until};
 use serde_json::{Value, json};
 
 // valkey 9.1
@@ -441,7 +441,7 @@ async fn start_valkey(setup: &str) -> (Container, u16) {
     let port = free_port();
     let text = port.to_string();
     let valkey = Container::run(&[
-        VALKEY_IMAGE,
+        pulled(VALKEY_IMAGE).as_str(),
         "valkey-server",
         "--bind",
         "127.0.0.1",
@@ -499,7 +499,7 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
     let go = Container::run(&[
         "-v",
         &mount,
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         &go_config.display().to_string(),
     ]);
@@ -563,16 +563,18 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
 #[tokio::test]
 async fn both_relays_follow_the_go_sdk_and_it_reads_their_counts() {
     let present = Command::new("docker")
-        .args(["image", "inspect", GO_RELAY_IMAGE])
+        .args(["image", "inspect", pulled(GO_RELAY_IMAGE).as_str()])
         .output()
         .is_ok_and(|out| out.status.success());
     if !present {
         assert!(
             std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+            "the Go relay image is not pulled in CI: {}",
+            pulled(GO_RELAY_IMAGE)
         );
         eprintln!(
-            "\n*** SDK DATA TEST SKIPPED: the Go relay image is not in the local docker: docker pull {GO_RELAY_IMAGE} ***\n"
+            "\n*** SDK DATA TEST SKIPPED: the Go relay image is not in the local docker: docker pull {} ***\n",
+            pulled(GO_RELAY_IMAGE)
         );
         return;
     }

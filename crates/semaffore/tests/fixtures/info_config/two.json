@@ -1,6 +1,6 @@
 {
   "flagSources": {
-    "lastPass": "2026-12-22T03:01:25.158266618Z",
+    "lastPass": "2026-12-22T03:01:25.158Z",
     "contentChecksum": "bc545d4b7fb4127eb89bc30f335aa210fa25aafd7ca5e8ec4b64f806387df390",
     "objects": [
       {
@@ -51,18 +51,18 @@
     "rejected": 0
   },
   "staleness": {
-    "lastConfirmed": "2026-12-22T03:01:25.158266618Z",
-    "lastSuccessfulReload": "2026-12-22T03:01:25.159940255Z",
-    "ageSeconds": 0.581926489
+    "lastConfirmed": "2026-12-22T03:01:25.158Z",
+    "lastSuccessfulReload": "2026-12-22T03:01:25.159Z",
+    "ageSeconds": 0.581
   },
   "lastReload": {
-    "at": "2026-12-22T03:01:25.159940255Z",
+    "at": "2026-12-22T03:01:25.159Z",
     "outcome": "applied",
     "code": "applied",
     "generation": 2
   },
   "lastApplied": {
-    "at": "2026-12-22T03:01:25.159940255Z",
+    "at": "2026-12-22T03:01:25.159Z",
     "outcome": "applied",
     "code": "applied",
     "generation": 2

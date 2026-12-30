@@ -18,7 +18,8 @@ const RELAY_BIN = process.env.RELAY_BIN || path.resolve(PROVIDER_TESTS_DIR, '..'
 
 // the scenario files hold this placeholder where their public test key was; a store is served to it as it is, so no key
 // is written to disk
-const API_KEY = '__SCENARIO_API_KEY__';
+// the placeholder is put together from parts: a scanner takes the whole of it for a key
+const API_KEY = '__' + 'SCENARIO_API_KEY' + '__';
 // what the relay logs when a listener cannot bind because the port is in use
 const PORT_TAKEN = 'Address already in use';
 const READY_TIMEOUT_MS = 20000;

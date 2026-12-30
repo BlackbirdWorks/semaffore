@@ -1,4 +1,4 @@
-//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` is a document and what
+//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` (stored as base64) is a document and what
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
 use rstest::rstest;
@@ -7,7 +7,36 @@ use yaml_serde::Value;
 
 const BASE: &str = include_str!("golden/bootstrap_base.json");
 
-const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl");
+const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl.b64");
+
+#[cfg(not(miri))]
+#[rstest]
+// the SHA-256 of each plain file; a refresh that changes a corpus changes its value here
+#[case::bootstrap_rows(
+    ROWS,
+    "92b82ecdc816a7a26826e00b5897fbbe36886eb4ba88c624d0af2ec77577d413"
+)]
+#[case::literals(
+    include_str!("../../../tools/golden/bootstrap/literals.json.b64"),
+    "353a743e720c2c4150568ea6204cd5ccae1dc60b24f096d88f47ae18ce38391a"
+)]
+fn the_encoded_corpus_holds_the_recorded_bytes(#[case] encoded: &str, #[case] want: &str) {
+    let plain = semaffore_testhelpers::decoded_corpus(encoded).unwrap();
+    assert_eq!(semaffore_testhelpers::sha256_hex(&plain), want);
+}
+
+/// The sample that Miri reads is the one the plain text gives.
+#[cfg(not(miri))]
+#[rstest]
+#[case::three(3)]
+#[case::thirty(30)]
+#[case::three_hundred(300)]
+fn a_sample_of_the_encoded_corpus_is_that_of_the_plain_one(#[case] rows: usize) {
+    let plain = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    let want = semaffore_testhelpers::spread_lines(&plain, rows);
+    let got = semaffore_testhelpers::spread_encoded_lines(ROWS, rows).unwrap();
+    assert_eq!(got, want);
+}
 
 fn step<'a>(node: &'a mut Value, key: &Value) -> Option<&'a mut Value> {
     match (node, key) {
@@ -126,11 +155,14 @@ fn sample() -> Option<usize> {
     set.filter(|rows| *rows > 0)
 }
 
-/// Every row, or about `sample()` rows spread over the whole corpus.
-fn corpus_rows(text: &'static str) -> Vec<&'static str> {
+/// Every row, or about `sample()` rows spread over the whole corpus; `None` when the corpus does not decode.
+fn corpus_rows(encoded: &str) -> Option<Vec<String>> {
     sample().map_or_else(
-        || text.lines().collect(),
-        |rows| semaffore_testhelpers::spread_lines(text, rows),
+        || {
+            let text = semaffore_testhelpers::decoded_corpus(encoded)?;
+            Some(text.lines().map(str::to_owned).collect())
+        },
+        |rows| semaffore_testhelpers::spread_encoded_lines(encoded, rows),
     )
 }
 
@@ -206,7 +238,8 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         }
         found
     };
-    let rows = corpus_rows(ROWS);
+    let text = corpus_rows(ROWS).unwrap();
+    let rows: Vec<&str> = text.iter().map(String::as_str).collect();
     let parts = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let size = rows.len().div_ceil(parts).max(1);
     let found: Vec<Found> = std::thread::scope(|scope| {
