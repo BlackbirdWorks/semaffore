@@ -686,12 +686,12 @@ impl PassLine {
 impl Segments {
     /// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
     /// the `segments` list, key order within a prefix and document order within a file.
-    pub(crate) fn effective(
-        definitions: &[SegmentDefinition],
-    ) -> BTreeMap<&str, &SegmentDefinition> {
+    pub(crate) fn effective<'a>(
+        definitions: impl IntoIterator<Item = &'a SegmentDefinition, IntoIter: DoubleEndedIterator>,
+    ) -> BTreeMap<&'a str, &'a SegmentDefinition> {
         // a later entry of a map replaces an earlier one, so the first is put last
         definitions
-            .iter()
+            .into_iter()
             .rev()
             .map(|d| (d.name.as_str(), d))
             .collect()

@@ -591,7 +591,8 @@ type Written = Option<(&'static str, &'static str)>;
 #[case::unready_probe_quiet_by_its_cleaned_path(Listener::Ops, (INFO, "GET", "//readyz"), 503, None)]
 #[case::info_path_at_info(Listener::Ops, (INFO, "GET", "/info"), 200, None)]
 #[case::info_path_at_debug(Listener::Ops, (DEBUG, "GET", "/info"), 200, Some(("DEBUG", "/info")))]
-#[case::refused_preflight_warns(Listener::Main, (INFO, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, Some(("WARN", "/")))]
+#[case::refused_preflight_at_info(Listener::Main, (INFO, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, None)]
+#[case::refused_preflight_at_debug(Listener::Main, (DEBUG, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, Some(("DEBUG", "/")))]
 #[case::document(Listener::Documents(true), (DEBUG, "GET", "/swagger/openapi.json"), 200, Some(("DEBUG", "/swagger/openapi.json")))]
 #[case::document_without_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger"), 307, Some(("DEBUG", "/swagger")))]
 #[case::document_with_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger/"), 302, Some(("DEBUG", "/swagger/")))]
@@ -638,6 +639,58 @@ async fn the_line_of_a_request(
         .into_iter()
         .collect();
     assert_eq!(got, want);
+}
+
+/// Only a preflight that is refused is quiet: any other 403 is still a warning.
+#[rstest]
+#[case::cross_site_request(Listener::Documents(true), "/swagger/openapi.json", &[("Sec-Fetch-Site", "cross-site")])]
+#[case::websocket_from_a_foreign_origin(
+    Listener::Streams("{websocket: {enabled: true}, allowedOrigins: [https://app.example]}"),
+    "/stream/v1/ws/flag/change",
+    &[
+        ("Host", "relay.example"),
+        ("Origin", "https://page.example"),
+        ("Connection", "Upgrade"),
+        ("Upgrade", "websocket"),
+        ("Sec-WebSocket-Version", "13"),
+    ]
+)]
+#[tokio::test]
+async fn another_refusal_with_403_still_warns(
+    #[case] listener: Listener,
+    #[case] path: &str,
+    #[case] headers: &[(&str, &str)],
+) {
+    let sink = LogBuffer::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, INFO));
+    let asked = headers
+        .iter()
+        .fold(Request::get(path), |asked, (name, value)| {
+            asked.header(*name, *value)
+        })
+        .header("Authorization", format!("Bearer {}", decode(KEY_B64)))
+        .body(Body::empty())
+        .unwrap();
+
+    // the origin of a stream is looked at once the key is accepted
+    let answer = match listener {
+        Listener::Streams(streams) => router(AppState {
+            registry: registry(),
+            ..with_streams(streams)
+        })
+        .oneshot(asked)
+        .await
+        .unwrap(),
+        Listener::Main | Listener::Ops | Listener::Documents(_) => listener.answer(asked).await,
+    };
+
+    assert_eq!(answer.status().as_u16(), 403);
+    let got: Vec<Value> = parsed(&sink)
+        .iter()
+        .filter(|line| line.get("route").is_some())
+        .map(|line| json!([line["level"], line["status"]]))
+        .collect();
+    assert_eq!(got, [json!(["WARN", 403])]);
 }
 
 /// A registry with one flag set, of the key of the tests.

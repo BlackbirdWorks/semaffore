@@ -664,7 +664,11 @@ impl Loader {
     async fn load_claimed(&mut self, defs: &[SetDef], failures: &mut usize) -> Loaded {
         let mut loaded = Loaded::default();
         let mut claimed = KeyClaims::default();
-        for def in defs {
+        for (at, def) in defs.iter().enumerate() {
+            // a pass over many unchanged flag sets waits for nothing: the requests of this thread get their turn
+            if at % 16 == 15 {
+                tokio::task::yield_now().await;
+            }
             if let Some(first) = loaded
                 .names
                 .get(&def.name)

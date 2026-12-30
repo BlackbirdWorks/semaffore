@@ -1201,11 +1201,9 @@ fn report(connection: &str, down: &mut bool, now: bool) {
 /// Does the store of `connection` fail for the segments served (semaphore `connectionFailing`)?
 fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
     let (mut failing, mut total) = (0_usize, 0_usize);
-    for state in snapshot.sets() {
-        let Some(handle) = &state.segments else {
-            continue;
-        };
-        let (lookups, sets_failing, sets) = handle.0.health(connection);
+    // each binding once: the flag sets that list one segments file share its segments
+    for binding in bindings(snapshot) {
+        let (lookups, sets_failing, sets) = binding.health(connection);
         if lookups {
             return true;
         }

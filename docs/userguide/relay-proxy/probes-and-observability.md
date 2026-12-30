@@ -103,8 +103,8 @@ Each HTTP request logs `method`, `route` (route template, never raw path or quer
 | Response | Log level |
 | --- | --- |
 | `5xx` | `error` |
-| `4xx` (except `401`, unmatched `404`, client-gone `499`) | `warn` |
-| `401`, unmatched `404`, `499`, `< 400` | `debug` |
+| `4xx` (except `401`, refused CORS preflight, unmatched `404`, client-gone `499`) | `warn` |
+| `401`, refused CORS preflight (`403`), unmatched `404`, `499`, `< 400` | `debug` |
 
 Probe routes and `/info` log at `debug` level only.
 

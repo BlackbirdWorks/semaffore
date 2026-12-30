@@ -2,7 +2,6 @@
 //! know are ignored, as semaphore reports them without failing.
 
 use std::collections::BTreeMap;
-use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
@@ -365,6 +364,14 @@ impl Variations {
     }
 
     /// The values, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// assert_eq!(Metadata::default().values().count(), 0);
+    /// ```
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, value)| value)
     }
@@ -385,11 +392,12 @@ impl Variations {
 impl From<BTreeMap<String, Value>> for Variations {
     fn from(map: BTreeMap<String, Value>) -> Self {
         // the order and the unique names of the map are what `get` searches by
-        Self(map.into_iter().collect())
+        Self(fitted_entries(map))
     }
 }
 
-/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names.
+/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names. Held as one list, as
+/// [`Variations`] is.
 ///
 /// # Examples
 ///
@@ -399,30 +407,93 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// use semaffore_config::{Metadata, gojson};
 ///
 /// let metadata = Metadata::from(BTreeMap::from([("team".to_owned(), "core".into())]));
-/// assert!(metadata.contains_key("team"));
+/// assert_eq!(metadata.iter().count(), 1);
 /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"team":"core"}"#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Metadata(BTreeMap<String, Value>);
+pub struct Metadata(Box<[(String, Value)]>);
 
-impl Deref for Metadata {
-    type Target = BTreeMap<String, Value>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl Metadata {
+    /// The entries, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use semaffore_config::Metadata;
+    ///
+    /// let metadata = Metadata::from(BTreeMap::from([("b".to_owned(), 2.into()), ("a".to_owned(), 1.into())]));
+    /// let names: Vec<&String> = metadata.iter().map(|(name, _)| name).collect();
+    /// assert_eq!(names, ["a", "b"]);
+    /// ```
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(name, value)| (name, value))
     }
-}
 
-impl DerefMut for Metadata {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+    /// The values, in the order of the names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// assert_eq!(Metadata::default().values().count(), 0);
+    /// ```
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
+    /// Set the entry `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Metadata, gojson};
+    ///
+    /// let mut metadata = Metadata::default();
+    /// metadata.insert("team".to_owned(), "core".into());
+    /// metadata.insert("owner".to_owned(), "growth".into());
+    /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"owner":"growth","team":"core"}"#);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn insert(&mut self, name: String, value: Value) {
+        let mut entries: BTreeMap<String, Value> =
+            std::mem::take(&mut self.0).into_iter().collect();
+        entries.insert(name, value);
+        *self = entries.into();
     }
 }
 
 impl From<BTreeMap<String, Value>> for Metadata {
     fn from(map: BTreeMap<String, Value>) -> Self {
-        Self(map)
+        Self(fitted_entries(map))
+    }
+}
+
+fn fitted_entries(map: BTreeMap<String, Value>) -> Box<[(String, Value)]> {
+    map.into_iter()
+        .map(|(name, mut value)| {
+            fit(&mut value);
+            (name, value)
+        })
+        .collect()
+}
+
+/// Give back the room for more entries that the reader left in `value`: it is held as long as the flag is served.
+fn fit(value: &mut Value) {
+    match value {
+        Value::Mapping(entries) => {
+            entries.values_mut().for_each(fit);
+            entries.shrink_to_fit();
+        }
+        Value::Sequence(items) => {
+            items.iter_mut().for_each(fit);
+            items.shrink_to_fit();
+        }
+        Value::Tagged(tagged) => fit(&mut tagged.value),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
