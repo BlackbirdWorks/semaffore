@@ -28,6 +28,9 @@ const WITH_SEGMENT_PREFIX: &str =
 
 const AT_THE_INTERVAL: [u64; 4] = [60, 60, 60, 60];
 const BACKED_OFF: [u64; 4] = [120, 240, 300, 300];
+fn failed() -> SourceError {
+    SourceError::failed("service")
+}
 
 /// What is wrong with one place of the store.
 #[derive(Clone)]
@@ -35,6 +38,19 @@ enum Broken {
     Read(&'static str, SourceError),
     Text(&'static str, &'static str),
     Listing(&'static str, SourceError),
+    /// These, from the second pass on: the first loads all.
+    Later(Vec<Self>),
+}
+
+impl Broken {
+    /// What is wrong now.
+    fn now(&self, changed: bool) -> &[Self] {
+        match self {
+            Self::Later(faults) if changed => faults,
+            Self::Later(_) => &[],
+            one => std::slice::from_ref(one),
+        }
+    }
 }
 
 struct Store {
@@ -46,10 +62,13 @@ struct Store {
 impl Source for Store {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            if let Broken::Listing(at, error) = &self.broken
-                && *at == prefix
-            {
-                return Err(error.clone());
+            let now = self.broken.now(self.changed.load(Ordering::SeqCst));
+            for fault in now {
+                if let Broken::Listing(at, error) = fault
+                    && *at == prefix
+                {
+                    return Err(error.clone());
+                }
             }
             let keys = [
                 "sets/a.yaml",
@@ -78,15 +97,22 @@ impl Source for Store {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             let changed = self.changed.load(Ordering::SeqCst);
-            let body = match (&self.broken, key) {
-                (Broken::Read(at, error), _) if *at == key => return Err(error.clone()),
-                (Broken::Text(at, text), _) if *at == key => text,
-                (_, "sets/a.yaml") if changed => AFTER,
-                (_, "sets/a.yaml") => BEFORE,
-                (_, "sets/s.yaml") => self.of_s,
-                (_, "segs/s.yaml") => "segments:\n  - {name: beta, members: [alice]}\n",
+            let mut body = match key {
+                "sets/a.yaml" if changed => AFTER,
+                "sets/a.yaml" => BEFORE,
+                "sets/s.yaml" => self.of_s,
+                "segs/s.yaml" => {
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [alice]}\n"
+                }
                 _ => FLAG,
             };
+            for fault in self.broken.now(changed) {
+                match fault {
+                    Broken::Read(at, error) if *at == key => return Err(error.clone()),
+                    Broken::Text(at, text) if *at == key => body = text,
+                    _ => {}
+                }
+            }
             Ok(Object {
                 key: key.to_owned(),
                 version: Version::new(if changed && key == "sets/a.yaml" {
@@ -242,4 +268,35 @@ async fn a_store_that_fails_is_polled_less_often(
 ) {
     let (waits, _) = polled(of_s, broken).await;
     assert_eq!(waits.as_slice(), &BACKED_OFF[..]);
+}
+
+/// A read that fails in a pass that also has a refusal delays the next pass: each refusal is taken off once.
+#[rstest]
+#[case::a_refused_object(
+    WITH_FILE,
+    vec![Broken::Read("bad/f.yaml", SourceError::Denied), Broken::Read("sets/a.yaml", failed())]
+)]
+#[case::a_cut_listing_of_a_key_that_reads(
+    WITH_FILE,
+    vec![Broken::Listing("bad/f.yaml", SourceError::Throttled), Broken::Read("sets/a.yaml", failed())]
+)]
+#[case::a_cut_listing_of_a_segments_key_that_reads(
+    WITH_SEGMENTS,
+    vec![Broken::Listing("segs/s.yaml", SourceError::Throttled), Broken::Read("sets/a.yaml", failed())]
+)]
+#[case::a_refused_listing_of_a_key_that_fails(
+    WITH_FILE,
+    vec![Broken::Listing("bad/f.yaml", SourceError::Denied), Broken::Read("bad/f.yaml", failed())]
+)]
+#[case::a_refused_listing_of_a_segments_key_that_fails(
+    WITH_SEGMENTS,
+    vec![Broken::Listing("segs/s.yaml", SourceError::Denied), Broken::Read("segs/s.yaml", failed())]
+)]
+#[tokio::test]
+async fn a_failed_read_beside_a_refusal_delays_the_next_pass(
+    #[case] of_s: &'static str,
+    #[case] faults: Vec<Broken>,
+) {
+    let (waits, _) = polled(of_s, Broken::Later(faults)).await;
+    assert_eq!(waits.as_slice(), &[60, 120, 240, 300]);
 }
