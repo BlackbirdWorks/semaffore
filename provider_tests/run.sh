@@ -240,7 +240,7 @@ java_trust() {
 # %xx of a proxy URL
 decode() {
   local text=${1//\\/\\\\}
-  printf '%b' "${text//%/\\x}"
+  printf '%b' "${text//\%/\\x}"
 }
 
 # proxy_refused <variable> <reason>: names the variable, never its value
@@ -257,8 +257,13 @@ proxy_entry() {
   local kind=$1 name=$2 url rest user='' word='' host port='' prefix
   local broken='%($|[^0-9A-Fa-f]|[0-9A-Fa-f]($|[^0-9A-Fa-f]))'
   url=${!name}
-  if [[ ${url,,} == https://* ]]; then
-    proxy_refused "$name" 'Maven cannot reach a proxy over TLS: use an http:// URL, or your own MAVEN_SETTINGS'
+  # a scheme is read in any case; without one the URL is an HTTP proxy
+  if [[ $url == *://* ]]; then
+    case $(printf '%s' "${url%%://*}" | tr '[:upper:]' '[:lower:]') in
+      http) ;;
+      https) proxy_refused "$name" 'Maven cannot reach a proxy over TLS: use an http:// URL, or your own MAVEN_SETTINGS' ;;
+      *) proxy_refused "$name" 'Maven speaks only HTTP to a proxy: use an http:// URL, or your own MAVEN_SETTINGS' ;;
+    esac
   fi
   rest=${url#*://}
   if [[ $rest == */*@* ]]; then
@@ -294,7 +299,7 @@ proxy_entry() {
   if ! [[ $port =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
     proxy_refused "$name" 'the port is not a number from 1 to 65535'
   fi
-  prefix=SEMAFFORE_PROXY_${kind^^}
+  prefix=SEMAFFORE_PROXY_$(printf '%s' "$kind" | tr '[:lower:]' '[:upper:]')
   export "${prefix}_HOST=$host" "${prefix}_USER=$user" "${prefix}_PASSWORD=$word"
   printf '<proxy><id>env-%s</id><protocol>%s</protocol><host>${env.%s_HOST}</host><port>%s</port>' \
     "$kind" "$kind" "$prefix" "$port"

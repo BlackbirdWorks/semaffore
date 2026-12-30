@@ -43,6 +43,8 @@ against the Go relay of semaphore too (run a suite with `RELAY_BIN` naming a bui
 prints the names it uses, never a value. `provider_tests/run.sh --print-plan` shows what each tool would be handed and
 runs nothing (`task provider-tests-plan` checks that plan).
 
+The scripts run on bash 3.2 (the one of macOS) and newer.
+
 All suites:
 
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, or the lower-case forms. With a proxy set, `localhost`, `127.0.0.1` and

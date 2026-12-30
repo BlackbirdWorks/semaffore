@@ -145,7 +145,7 @@ skipped 'NO_PROXY with loopback' "$loopback,$loopback" "NO_PROXY=$loopback"
 skipped 'a *. domain is no *' "*.a.example,$loopback" 'NO_PROXY=*.a.example'
 
 # the Maven settings are written by a real run only: a mvn stub keeps the file it was handed and what it names
-for tool in cp find sed; do
+for tool in cp find sed tr; do
   ln -s "$(command -v "$tool")" "$stubs/$tool"
 done
 rm "$stubs/go"
@@ -186,7 +186,7 @@ cleared() {
 # written <NAME> <URL> <port> <host> <user> <word>: the settings Maven gets for this proxy
 written() {
   local what="Maven settings of $1 with port $3 and host $4" kind=${1%_*} got file named
-  kind=${kind^^}
+  kind=$(printf '%s' "$kind" | tr '[:lower:]' '[:upper:]')
   got=$(maven "$1=$2") || fail "$what: run.sh failed"
   lacks "$got" "$mark" "$what: a value was printed"
   cleared "$what"
@@ -237,6 +237,8 @@ refused() {
 # Maven speaks plain HTTP to a proxy
 refused "https://$host/" 'Maven cannot reach a proxy over TLS'
 refused "HTTPS://$user:$word@$host:3128" 'Maven cannot reach a proxy over TLS'
+# another scheme is not an HTTP proxy
+refused "socks5://$user:$word@$host:1080" 'Maven speaks only HTTP to a proxy'
 refused "http://$host:$word" 'the port is not a number'
 refused "http://$host:65536" 'the port is not a number'
 refused "http://$host:0" 'the port is not a number'
