@@ -91,6 +91,7 @@ fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> 
 #[case::targeting(Feature::Targeting)]
 #[case::rollout(Feature::Rollout)]
 #[case::targeting_key_missing(Feature::TargetingKeyMissing)]
+#[case::targeting_key_number(Feature::TargetingKeyNumber)]
 #[case::scheduled(Feature::Scheduled)]
 #[case::disabled(Feature::Disabled)]
 #[case::metadata(Feature::Metadata)]
@@ -121,29 +122,6 @@ async fn evaluation(
     kind: Kind,
 ) {
     scenario_row(kind, feature).await;
-}
-
-/// No Java rows: the Java driver sends a targeting key that is a number as text.
-#[rstest]
-#[tokio::test]
-async fn targeting_key_that_is_a_number(
-    #[values(
-        Kind::JsWeb,
-        Kind::JsServer,
-        Kind::JsGoff,
-        Kind::JsInProcess,
-        Kind::GoOfrep,
-        Kind::GoGoff,
-        Kind::GoInProcess,
-        Kind::PythonOfrep,
-        Kind::DotnetOfrep,
-        Kind::DotnetGoff,
-        Kind::DotnetInProcess,
-        Kind::DotnetContrib
-    )]
-    kind: Kind,
-) {
-    scenario_row(kind, Feature::TargetingKeyNumber).await;
 }
 
 /// Every scenario of the feature, asked of one instance.

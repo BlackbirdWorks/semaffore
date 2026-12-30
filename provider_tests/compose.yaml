@@ -3,12 +3,12 @@
 # Dependabot moves the pins. The file is not meant for `docker compose up`.
 services:
   dotnet:
-    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet:v0.2.0@sha256:4d91d9b446ae252a4263f75f79385ecc854a03cd2b12707a3fe9052ef698a81d
+    image: ghcr.io/blackbirdworks/ofrep-providers/dotnet:v0.3.0@sha256:565320ebd73418b7d471306d7aa20a0084066f1df92d51b69ff0601fe350cbf2
   go:
-    image: ghcr.io/blackbirdworks/ofrep-providers/go:v0.2.0@sha256:7b6b84d6621eba243b58f6f0bfca397ce7a756dfa10a054e5301fd572808672c
+    image: ghcr.io/blackbirdworks/ofrep-providers/go:v0.3.0@sha256:fd60c7faa3650bb645a80f6553a2babfd7bdfc77e026abbfa35cdf1ad647d97c
   java:
-    image: ghcr.io/blackbirdworks/ofrep-providers/java:v0.2.0@sha256:933fc72d45607a537f7a52567224f4697e7d4c4f2cd8dffaadfcd8920167093d
+    image: ghcr.io/blackbirdworks/ofrep-providers/java:v0.3.0@sha256:ce746cfb6e05570b5328dc61be137caa2b0645f5754e6fc7c4b6e46b4adbb1cd
   js:
-    image: ghcr.io/blackbirdworks/ofrep-providers/js:v0.2.0@sha256:49594daa4a46a677347b0514c4959b824841b60bc5b39b04f64d31d08dc25229
+    image: ghcr.io/blackbirdworks/ofrep-providers/js:v0.3.0@sha256:8f2d1e841a26ed7aed4778ca4f4af07b20b7c946ee2c6fa5577a37e6c2564aaf
   python:
-    image: ghcr.io/blackbirdworks/ofrep-providers/python:v0.2.0@sha256:a59dd0d540d326c2eeaa9ca99c764e759a95a83f534938984d1b1da0ae537481
+    image: ghcr.io/blackbirdworks/ofrep-providers/python:v0.3.0@sha256:de7631f797146b86b3868c7912ef67cd7dcf5692da3383f6e32fef8ed7524c0d

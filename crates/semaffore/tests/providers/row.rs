@@ -289,6 +289,8 @@ pub(crate) fn greeting(default: &str) -> String {
 }
 
 /// How the SDK shows a refused key: at the start when its provider calls the relay then, else on the first evaluation.
+///
+/// Source: observed from the SDKs, at the versions of `provider_tests/versions.json`.
 pub(crate) const fn refusal_of(kind: Kind) -> &'static str {
     match kind {
         Kind::JsWeb | Kind::JsInProcess | Kind::JavaInProcess => "start PROVIDER_FATAL",
