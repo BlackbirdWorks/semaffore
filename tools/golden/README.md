@@ -228,6 +228,9 @@ commit (`drift.sh --record <commit>`), change this relay to match, and write the
 
 ## Rows recorded from a running relay or from the readers
 
+The recorders that ask a built Go relay are one module, `live/`, which imports nothing of semaphore. Each is run from
+that directory with `GOWORK=off go run ./<name>`.
+
 - `live/flag_rows` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
   `flag_file_faults.jsonl`. The recorded file gives the cases; a new case is a new row with any answer.
 - `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
