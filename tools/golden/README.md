@@ -163,7 +163,9 @@ readiness waits for. It uses the test helpers of semaphore, so it runs from a sc
         ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
         GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
 
-semaphore v1.17.0 gives these rows, with the fix of BlackbirdWorks/semaphore#851. `cargo test -p semaffore-http --test
+semaphore v1.17.0 gives these rows, with the fix of BlackbirdWorks/semaphore#851. The second test of the recorder,
+`TestRecordFlagRoutes`, also writes `flag_routes_vectors/tags.txt` (the tags of the two flag configurations), which the
+`flag_routes` test expects of this relay. `cargo test -p semaffore-http --test
 inprocess_segments` compares the bytes.
 
 ## Data contract with the Go SDK
