@@ -3,6 +3,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::FailingSource;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,171 +24,178 @@ fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
         .map_or_else(Vec::new, |s| s.flags.keys().cloned().collect())
 }
 
-/// One invalid flag refuses the whole flag file (`flagcheck.Error`); the only file of the flag set is gone with it, so
-/// the set is absent (its key answers 401). `onError: bogus` is not a finding and serves everything.
-#[tokio::test]
-async fn one_invalid_flag_refuses_the_whole_file() {
-    struct Case {
-        name: &'static str,
-        bad: &'static str,
-        want_flags: usize,
-    }
-    let cases = [
-        Case {
-            name: "default rule names an unknown variation",
-            bad: "{variations: {a: 1, b: 2}, defaultRule: {variation: zzz}}",
-            want_flags: 0,
-        },
-        Case {
-            name: "variations of mixed types",
-            bad: "{variations: {a: 1, b: \"x\"}, defaultRule: {variation: a}}",
-            want_flags: 0,
-        },
-        Case {
-            name: "a query that does not parse",
-            bad: "{variations: {a: 1, b: 2}, targeting: [{query: 'size gt 10 and', variation: b}], defaultRule: {variation: a}}",
-            want_flags: 0,
-        },
-        Case {
-            name: "a null variation",
-            bad: "{variations: {a: 1, b: ~}, defaultRule: {variation: a}}",
-            want_flags: 0,
-        },
-        Case {
-            name: "trackEvents that is not a boolean",
-            bad: "{trackEvents: maybe, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
-            want_flags: 0,
-        },
-        Case {
-            name: "a flag-level onError is not a key of the flag and is not rejected",
-            bad: "{onError: bogus, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
-            want_flags: 10,
-        },
-    ];
-    for case in cases {
-        let broken = format!("{FLAGS_A}broken-flag: {}\n", case.bad);
-        let files = vec![
-            ("flagsets/tenant.yaml", tenant_set()),
-            ("flags-a.yaml", broken),
-        ];
-        let rig = Rig::start(&files, "").await;
-        assert_eq!(
-            flags_of(&rig, TENANT).len(),
-            case.want_flags,
-            "{}",
-            case.name
-        );
-        rig.stop().await;
-    }
+/// The files of a first-pass row: one flag set file and the flag file it names.
+fn tenant_with(flags: String) -> Vec<(&'static str, String)> {
+    vec![
+        ("flagsets/tenant.yaml", tenant_set()),
+        ("flags-a.yaml", flags),
+    ]
 }
 
+/// One broken flag beside the good ones of the flag file.
+fn with_flag(bad: &str) -> Vec<(&'static str, String)> {
+    tenant_with(format!("{FLAGS_A}broken-flag: {bad}\n"))
+}
+
+/// The tenant with a flag prefix in place of the named flag file, and `FLAGS_A` at `path`.
+fn under_prefix(path: &'static str) -> Vec<(&'static str, String)> {
+    let set = tenant_set().replace("key: flags-a.yaml", "prefix: fl/");
+    vec![("flagsets/tenant.yaml", set), (path, FLAGS_A.to_owned())]
+}
+
+/// The standard files with a comment of so many bytes after the set file and after the flag file.
+fn padded(set_bytes: usize, flag_bytes: usize) -> Vec<(&'static str, String)> {
+    let set = format!("{}# {}\n", tenant_set(), "x".repeat(set_bytes));
+    let flags = format!("{FLAGS_A}# {}\n", "x".repeat(flag_bytes));
+    vec![("flagsets/tenant.yaml", set), ("flags-a.yaml", flags)]
+}
+
+/// A flag set file at `path` with these lines before its one flag file; its key is `k1`.
+fn keyed(path: &'static str, lines: &str) -> Vec<(&'static str, String)> {
+    let set = format!("{lines}flags:\n  - key: flags-a.yaml\n");
+    vec![(path, set), ("flags-a.yaml", FLAGS_A.to_owned())]
+}
+
+const MIB: usize = 1 << 20;
+
+/// What the first pass serves under a key (`None`: the key of the tenant), as a number of flags; a set that is not
+/// served answers 401 and counts 0.
+///
+/// - One invalid flag refuses the whole flag file (`flagcheck.Error`), and the only file of the set is gone with it.
+///   `onError: bogus` is not a finding.
+/// - `polling/load.go`: an object of zero bytes is refused; a flag set whose only object is empty is not served.
+/// - `pass.go`: a prefix listing skips a key whose name starts with a dot; a key that is named is read (`contains`).
+/// - `pass_test.go`: a flag set file has a limit of 1 MiB and a flag file one of 16 MiB.
+/// - `consumer_test.go` and `flagspec.validateAPIKeys`: an invalid or reserved name and an empty or repeated API key
+///   make the flag set file a problem of that file.
+#[rstest]
+#[case::default_rule_names_an_unknown_variation(
+    with_flag("{variations: {a: 1, b: 2}, defaultRule: {variation: zzz}}"),
+    None,
+    0
+)]
+#[case::variations_of_mixed_types(
+    with_flag("{variations: {a: 1, b: \"x\"}, defaultRule: {variation: a}}"),
+    None,
+    0
+)]
+#[case::a_query_that_does_not_parse(
+    with_flag(
+        "{variations: {a: 1, b: 2}, targeting: [{query: 'size gt 10 and', variation: b}], defaultRule: {variation: a}}"
+    ),
+    None,
+    0
+)]
+#[case::a_null_variation(
+    with_flag("{variations: {a: 1, b: ~}, defaultRule: {variation: a}}"),
+    None,
+    0
+)]
+#[case::track_events_that_is_not_a_boolean(
+    with_flag("{trackEvents: maybe, variations: {a: 1, b: 2}, defaultRule: {variation: a}}"),
+    None,
+    0
+)]
+#[case::a_flag_level_on_error_is_not_rejected(
+    with_flag("{onError: bogus, variations: {a: 1, b: 2}, defaultRule: {variation: a}}"),
+    None,
+    10
+)]
+#[case::an_empty_flag_file(tenant_with(String::new()), None, 0)]
+#[case::an_empty_flag_set_file(
+    vec![("flagsets/tenant.yaml", String::new()), ("flags-a.yaml", FLAGS_A.to_owned())],
+    None,
+    0
+)]
+#[case::a_dot_set_file_under_the_set_prefix(
+    vec![("flagsets/.tenant.yaml", tenant_set()), ("flags-a.yaml", FLAGS_A.to_owned())],
+    None,
+    0
+)]
+#[case::a_dot_flag_file_under_a_flag_prefix(under_prefix("fl/.hidden.yaml"), None, 0)]
+#[case::a_visible_flag_file_under_a_flag_prefix(under_prefix("fl/shown.yaml"), None, 9)]
+#[case::a_flag_set_file_over_its_limit(padded(2 * MIB, 0), None, 0)]
+#[case::a_flag_set_file_under_its_limit(padded(MIB / 2, 0), None, 9)]
+#[case::a_flag_file_of_10_mib_is_under_its_limit(padded(0, 10 * MIB), None, 9)]
+#[case::a_flag_file_over_its_limit(padded(0, 17 * MIB), None, 0)]
+#[case::a_bad_flag_set_name(
+    keyed("flagsets/tenant.yaml", "name: Bad_Name!\napiKeys: [k1]\n"),
+    Some("k1"),
+    0
+)]
+#[case::the_name_default_is_reserved(
+    keyed("flagsets/tenant.yaml", "name: default\napiKeys: [k1]\n"),
+    Some("k1"),
+    0
+)]
+#[case::a_bad_file_stem_without_a_name(
+    keyed("flagsets/Tenant_X.yaml", "apiKeys: [k1]\n"),
+    Some("k1"),
+    0
+)]
+#[case::a_duplicate_api_key(keyed("flagsets/tenant.yaml", "apiKeys: [k1, k1]\n"), Some("k1"), 0)]
+#[case::an_empty_api_key(keyed("flagsets/tenant.yaml", "apiKeys: [\"\", k1]\n"), Some("k1"), 0)]
+#[case::a_valid_file(keyed("flagsets/tenant.yaml", "apiKeys: [k1]\n"), Some("k1"), 9)]
 #[tokio::test]
-async fn an_unparsable_file_keeps_the_last_good_state() {
-    let mut rig = Rig::start(&standard_files(), "").await;
-    assert_eq!(flags_of(&rig, TENANT).len(), 9);
-    std::fs::write(
-        rig.dir.path().join("flags-a.yaml"),
-        "this: [is not a flag file",
-    )
-    .unwrap();
-    let report = rig.loader.pass().await;
-    assert_eq!(
-        flags_of(&rig, TENANT).len(),
-        9,
-        "last good flags are served"
-    );
-    assert_eq!(report.failures, 1);
-    // the same bad content is not counted again
-    assert_eq!(rig.loader.pass().await.failures, 0);
-    // a good file replaces them
-    std::fs::write(
-        rig.dir.path().join("flags-a.yaml"),
-        "only:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
-    )
-    .unwrap();
-    rig.loader.pass().await;
-    assert_eq!(flags_of(&rig, TENANT), vec!["only".to_owned()]);
+async fn loader_pass_serves_after_the_first_read(
+    #[case] files: Vec<(&'static str, String)>,
+    #[case] key: Option<&str>,
+    #[case] want: usize,
+) {
+    let rig = Rig::start(&files, "").await;
+    let key = key.map_or_else(|| decode(TENANT), str::to_owned);
+    let served = rig
+        .registry
+        .load()
+        .resolve(&key)
+        .map_or(0, |s| s.flags.len());
+    assert_eq!(served, want);
     rig.stop().await;
 }
 
-/// `polling/load.go`: an object of zero bytes is the transient problem "the object is empty": the last good content
-/// stays, nothing counts as a store failure, and a set whose only object is empty is not served. The same holds for a
-/// flag set file. A file of blank lines is a file with no flags and is served.
+const ONLY: &str = "only:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+
+/// What is served after a pass over a changed file.
+#[derive(Debug, PartialEq)]
+enum Flags {
+    Count(usize),
+    Keys(Vec<String>),
+}
+
+/// A file written before a pass (none: nothing changes), the store failures of the pass and what is served.
+type Write = (Option<(&'static str, &'static str)>, usize, Flags);
+
+/// A pass after a good one. A file that does not parse keeps the last good state and is counted once. An object of
+/// zero bytes keeps the last good content and is no store failure (`polling/load.go`), for a flag set file too; a file
+/// of blank lines is a file with no flags.
+#[rstest]
+#[case::an_unparsable_file_keeps_the_last_good_state(vec![
+    (Some(("flags-a.yaml", "this: [is not a flag file")), 1, Flags::Count(9)),
+    (None, 0, Flags::Count(9)),
+    (Some(("flags-a.yaml", ONLY)), 0, Flags::Keys(vec!["only".to_owned()])),
+])]
+#[case::an_empty_flag_file_after_a_good_one(vec![(Some(("flags-a.yaml", "")), 0, Flags::Count(9))])]
+#[case::an_empty_flag_set_file_after_a_good_one(
+    vec![(Some(("flagsets/tenant.yaml", "")), 0, Flags::Count(9))]
+)]
+#[case::blank_lines_are_a_file_with_no_flags(vec![(Some(("flags-a.yaml", "\n\n")), 0, Flags::Count(0))])]
 #[tokio::test]
-async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
-    struct First {
-        name: &'static str,
-        input: Vec<(&'static str, String)>,
-    }
-    struct Case {
-        name: &'static str,
-        path: &'static str,
-        first: &'static str,
-        want_first: usize,
-        want_after_empty: usize,
-    }
-    let cases = [
-        Case {
-            name: "empty flag file after a good one",
-            path: "flags-a.yaml",
-            first: "",
-            want_first: 9,
-            want_after_empty: 9,
-        },
-        Case {
-            name: "empty flag set file after a good one",
-            path: "flagsets/tenant.yaml",
-            first: "",
-            want_first: 9,
-            want_after_empty: 9,
-        },
-        Case {
-            name: "blank lines are a file with no flags",
-            path: "flags-a.yaml",
-            first: "\n\n",
-            want_first: 9,
-            want_after_empty: 0,
-        },
-    ];
-    for case in cases {
-        let mut rig = Rig::start(&standard_files(), "").await;
-        assert_eq!(
-            flags_of(&rig, TENANT).len(),
-            case.want_first,
-            "{}",
-            case.name
-        );
-        std::fs::write(rig.dir.path().join(case.path), case.first).unwrap();
+async fn loader_pass_after_a_write(#[case] passes: Vec<Write>) {
+    let mut rig = Rig::start(&standard_files(), "").await;
+    assert_eq!(flags_of(&rig, TENANT).len(), 9);
+    for (write, failures, want) in passes {
+        if let Some((path, text)) = write {
+            std::fs::write(rig.dir.path().join(path), text).unwrap();
+        }
         let report = rig.loader.pass().await;
-        assert_eq!(report.failures, 0, "{}: not a store failure", case.name);
-        assert_eq!(
-            flags_of(&rig, TENANT).len(),
-            case.want_after_empty,
-            "{}",
-            case.name
-        );
-        rig.stop().await;
+        let flags = flags_of(&rig, TENANT);
+        let got = match want {
+            Flags::Count(_) => Flags::Count(flags.len()),
+            Flags::Keys(_) => Flags::Keys(flags),
+        };
+        assert_eq!((report.failures, got), (failures, want), "{write:?}");
     }
-    for First { name, input } in [
-        First {
-            name: "empty flag file at the first pass",
-            input: vec![
-                ("flagsets/tenant.yaml", tenant_set()),
-                ("flags-a.yaml", String::new()),
-            ],
-        },
-        First {
-            name: "empty flag set file at the first pass",
-            input: vec![
-                ("flagsets/tenant.yaml", String::new()),
-                ("flags-a.yaml", FLAGS_A.to_owned()),
-            ],
-        },
-    ] {
-        let rig = Rig::start(&input, "").await;
-        assert!(flags_of(&rig, TENANT).is_empty(), "{name}");
-        rig.stop().await;
-    }
+    rig.stop().await;
 }
 
 const UNKNOWN_SET: &str =
@@ -230,123 +238,78 @@ fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
         .collect()
 }
 
-/// `relaycore.unknownFields` (`TestCore_UnknownFields`, `logspam_test.go`): the unknown keys of the flag files are told
-/// once for a kind when the count or the paths change, in the order of the object names, ten paths at most, never a
-/// value; a kind that has none again tells that it is cleared; a pass that changes nothing tells nothing. The rows are
-/// what the Go relay logged for these files (the object names are hashes of the place and the content, so they are
-/// the same in both).
-#[tokio::test]
-async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
-    struct Case {
-        name: &'static str,
-        input: Vec<(&'static str, String)>,
-        want: Vec<String>,
-    }
-    let key = decode("azE=");
-    let files = vec![
-        ("flagsets/s.yaml", UNKNOWN_SET.replace("KEY", &key)),
-        ("flags.yaml", UNKNOWN_F1.to_owned()),
-        ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
-    ];
-    let sink = crate::capture();
-    let mut rig = Rig::start(&files, "").await;
-    let first = [
-        f1_paths(),
-        vec![format!("{UNKNOWN_F2_FILE}: g.<name on line 4 column 3>")],
-    ]
-    .concat();
-    let lines = unknown_lines(&sink);
-    assert_eq!(lines.len(), 1, "the first read: {lines:?}");
-    let both_files = format!("{UNKNOWN_F1_FILE}, {UNKNOWN_F2_FILE}");
-    for piece in warned(6, &both_files, &first) {
-        assert!(lines[0].contains(&piece), "the first read: {piece}");
-    }
-    let many_file = format!(
-        "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{}",
-        (0..14).fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))
-    );
-    let capped = [
-        f1_paths(),
-        (0..5)
-            .map(|n| format!("{UNKNOWN_F2_FILE}: g.<name on line {} column 3>", n + 4))
-            .collect(),
-    ]
-    .concat();
-    let moved = [
-        f1_paths(),
-        vec![format!("{UNKNOWN_F2_FILE}: g.<name on line 4 column 3>")],
-    ]
-    .concat();
-    // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
-    let steps = [
-        Case {
-            name: "the same content again",
-            input: vec![("flags.yaml", UNKNOWN_F1.to_owned())],
-            want: vec![],
-        },
-        Case {
-            name: "a path changes and the count stays",
-            input: vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
-            want: warned(6, &both_files, &moved),
-        },
-        Case {
-            name: "the flag files are clean",
-            input: vec![
-                ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
-                ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
-            ],
-            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
-        },
-        Case {
-            name: "nineteen keys, ten paths",
-            input: vec![
-                ("a/flags2.yaml", many_file),
-                ("flags.yaml", UNKNOWN_F1.to_owned()),
-            ],
-            want: warned(19, &both_files, &capped),
-        },
-    ];
-    let mut seen = 1;
-    for Case { name, input, want } in steps {
-        for (path, text) in input {
-            std::fs::write(rig.dir.path().join(path), text).unwrap();
-        }
-        rig.loader.pass().await;
-        let lines = unknown_lines(&sink);
-        let now = lines.get(seen..).unwrap_or_default();
-        assert_eq!(
-            now.len(),
-            usize::from(!want.is_empty()),
-            "{name}: {lines:?}"
-        );
-        for piece in &want {
-            assert!(
-                now[0].contains(piece.as_str()),
-                "{name}: {piece} in {}",
-                now[0]
-            );
-        }
-        seen = lines.len();
-    }
-    assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
-    rig.stop().await;
-}
-
 /// A public flag set file named `name` over the flag file `file`.
 fn set(name: &str, file: &str) -> String {
     format!("name: {name}\npublic: true\nflags:\n  - key: {file}\n")
 }
 
-/// Two flag set sources tell one report for both, as the Go relay with these files: the counts summed, ten paths over
-/// all of them in the order of the object names, cleared only when no source has any, and nothing of a flag set file
-/// whose name an earlier source holds.
-#[tokio::test]
-async fn unknown_keys_of_two_sources_are_told_together() {
-    struct Case {
-        name: &'static str,
-        input: Vec<(&'static str, String)>,
-        want: Vec<String>,
+/// The files written before a pass, and the pieces of the one line the pass tells (none: it tells nothing).
+type Told = (Vec<(&'static str, String)>, Vec<String>);
+
+/// The flag set prefixes, the files of the start and the passes; the first pass reads the files of the start.
+struct Telling {
+    prefixes: &'static [&'static str],
+    files: Vec<(&'static str, String)>,
+    passes: Vec<Told>,
+}
+
+const CLEARED: &str = "unknown fields cleared in flag files and segments files";
+
+/// One source: the flag set file names two flag files.
+fn one_source() -> Telling {
+    let both_files = format!("{UNKNOWN_F1_FILE}, {UNKNOWN_F2_FILE}");
+    let with_f2 = |lines: &[usize]| -> Vec<String> {
+        let f2 = lines
+            .iter()
+            .map(|line| format!("{UNKNOWN_F2_FILE}: g.<name on line {line} column 3>"));
+        f1_paths().into_iter().chain(f2).collect()
+    };
+    let many_file = format!(
+        "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{}",
+        (0..14).fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))
+    );
+    Telling {
+        prefixes: &["flagsets/"],
+        files: vec![
+            (
+                "flagsets/s.yaml",
+                UNKNOWN_SET.replace("KEY", &decode("azE=")),
+            ),
+            ("flags.yaml", UNKNOWN_F1.to_owned()),
+            ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
+        ],
+        passes: vec![
+            (vec![], warned(6, &both_files, &with_f2(&[4]))),
+            // the same content again
+            (vec![("flags.yaml", UNKNOWN_F1.to_owned())], vec![]),
+            // a path changes and the count stays
+            (
+                vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
+                warned(6, &both_files, &with_f2(&[4])),
+            ),
+            // the flag files are clean
+            (
+                vec![
+                    ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
+                    ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
+                ],
+                vec![CLEARED.to_owned()],
+            ),
+            // nineteen keys, ten paths
+            (
+                vec![
+                    ("a/flags2.yaml", many_file),
+                    ("flags.yaml", UNKNOWN_F1.to_owned()),
+                ],
+                warned(19, &both_files, &with_f2(&[4, 5, 6, 7, 8])),
+            ),
+        ],
     }
+}
+
+/// Two sources: the counts are summed, ten paths over all of them in the order of the object names, cleared only when
+/// no source has any, and nothing of a flag set file whose name an earlier source holds.
+fn two_sources() -> Telling {
     let flag = |key: &str, unknown: usize| {
         (0..unknown).fold(
             format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
@@ -355,21 +318,75 @@ async fn unknown_keys_of_two_sources_are_told_together() {
     };
     let logged = |file: &str, key: &str, count: usize| -> Vec<String> {
         (0..count)
-            .map(|n| format!("control/{file}: {key}.<name on line {} column 3>", n + 4))
+            .map(|n| {
+                format!(
+                    "control/{file}: {key}.<name on line {} column 3>",
+                    n.saturating_add(4)
+                )
+            })
             .collect()
     };
+    let both = [logged("flags2.yaml", "g", 8), logged("flags1.yaml", "f", 2)].concat();
+    Telling {
+        prefixes: &["one/", "two/"],
+        files: vec![
+            ("one/s.yaml", set("s", "flags1.yaml")),
+            ("two/t.yaml", set("t", "flags2.yaml")),
+            ("flags1.yaml", flag("f", 7)),
+            ("flags2.yaml", flag("g", 8)),
+        ],
+        passes: vec![
+            (
+                vec![],
+                warned(15, "control/flags2.yaml, control/flags1.yaml", &both),
+            ),
+            // one source is fixed
+            (
+                vec![("flags1.yaml", flag("f", 0))],
+                warned(8, "control/flags2.yaml", &logged("flags2.yaml", "g", 8)),
+            ),
+            // both are fixed
+            (
+                vec![("flags2.yaml", flag("g", 0))],
+                vec![CLEARED.to_owned()],
+            ),
+            // the second takes the name of the first
+            (
+                vec![
+                    ("two/t.yaml", set("s", "flags2.yaml")),
+                    ("flags2.yaml", flag("g", 3)),
+                ],
+                vec![],
+            ),
+        ],
+    }
+}
+
+/// `relaycore.unknownFields` (`TestCore_UnknownFields`, `logspam_test.go`): the unknown keys of the flag files are told
+/// once for a kind when the count or the paths change, in the order of the object names, ten paths at most, never a
+/// value; a kind that has none again tells that it is cleared; a pass that changes nothing tells nothing. The lines are
+/// what the Go relay logged for these files (the object names are hashes of the place and the content, so they are
+/// the same in both).
+#[rstest]
+#[case::of_one_source_once_per_change_and_once_when_cleared(one_source())]
+#[case::of_two_sources_together(two_sources())]
+#[tokio::test]
+async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
     let dir = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let target = dir.path().join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, text).unwrap();
     };
-    write("one/s.yaml", &set("s", "flags1.yaml"));
-    write("two/t.yaml", &set("t", "flags2.yaml"));
-    write("flags1.yaml", &flag("f", 7));
-    write("flags2.yaml", &flag("g", 8));
+    for (path, text) in &telling.files {
+        write(path, text);
+    }
+    let mut sources = String::new();
+    for prefix in telling.prefixes {
+        writeln!(sources, "    - {{connection: control, prefix: {prefix}}}").unwrap();
+    }
     let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: one/}}\n    - {{connection: control, prefix: two/}}\n",
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n{sources}",
         dir.path().display()
     );
     let parts = Box::pin(from_bootstrap(
@@ -385,53 +402,23 @@ async fn unknown_keys_of_two_sources_are_told_together() {
         Arc::new(Status::new()),
     ));
     let sink = crate::capture();
-
-    let both = [logged("flags2.yaml", "g", 8), logged("flags1.yaml", "f", 2)].concat();
-    let steps = [
-        Case {
-            name: "both sources have unknown keys",
-            input: vec![],
-            want: warned(15, "control/flags2.yaml, control/flags1.yaml", &both),
-        },
-        Case {
-            name: "one source is fixed",
-            input: vec![("flags1.yaml", flag("f", 0))],
-            want: warned(8, "control/flags2.yaml", &logged("flags2.yaml", "g", 8)),
-        },
-        Case {
-            name: "both are fixed",
-            input: vec![("flags2.yaml", flag("g", 0))],
-            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
-        },
-        Case {
-            name: "the second takes the name of the first",
-            input: vec![
-                ("two/t.yaml", set("s", "flags2.yaml")),
-                ("flags2.yaml", flag("g", 3)),
-            ],
-            want: vec![],
-        },
-    ];
-    let mut seen = 0;
-    for Case { name, input, want } in steps {
-        for (path, text) in input {
+    let mut seen = 0_usize;
+    for (number, (writes, want)) in telling.passes.into_iter().enumerate() {
+        for (path, text) in writes {
             write(path, &text);
         }
         loader.pass().await;
         let lines = unknown_lines(&sink);
-        if want.is_empty() {
-            assert_eq!(lines.len(), seen, "{name}: {lines:?}");
-            continue;
-        }
-        seen += 1;
-        assert_eq!(lines.len(), seen, "{name}: {lines:?}");
-        for piece in want {
+        seen = seen.saturating_add(usize::from(!want.is_empty()));
+        assert_eq!(lines.len(), seen, "pass {number}: {lines:?}");
+        for piece in &want {
             assert!(
-                lines[seen - 1].contains(&piece),
-                "{name}: {piece}: {lines:?}"
+                lines[seen.saturating_sub(1)].contains(piece.as_str()),
+                "pass {number}: {piece}: {lines:?}"
             );
         }
     }
+    assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
 }
 
 #[tokio::test]
@@ -508,47 +495,42 @@ async fn a_source_that_was_never_read_keeps_the_relay_unready() {
     );
 }
 
-#[test]
-fn the_delay_has_interval_jitter_and_backoff() {
+/// semaphore: the interval with its jitter, doubled for each failed pass up to the cap; with `jitter: 0` every wait is
+/// exact, the backoff too.
+#[rstest]
+#[case::middle(0.1, 0, 0.5, 60_000)]
+#[case::low_jitter(0.1, 0, 0.0, 54_000)]
+#[case::high_jitter(0.1, 0, 1.0, 66_000)]
+#[case::first_failure_full(0.1, 1, 1.0, 120_000)]
+#[case::first_failure_floor(0.1, 1, 0.0, 60_000)]
+#[case::second_failure(0.1, 2, 1.0, 240_000)]
+#[case::capped(0.1, 3, 1.0, 300_000)]
+#[case::capped_floor(0.1, 9, 0.0, 150_000)]
+#[case::no_jitter_no_failure(0.0, 0, 0.0, 60_000)]
+#[case::no_jitter_first_failure(0.0, 1, 0.0, 120_000)]
+#[case::no_jitter_second_failure(0.0, 2, 0.0, 240_000)]
+#[case::no_jitter_capped(0.0, 3, 0.0, 300_000)]
+fn poll_settings_delay(
+    #[case] jitter: f64,
+    #[case] failures: u32,
+    #[case] unit: f64,
+    #[case] want: u128,
+) {
     let settings = PollSettings {
         interval: Duration::from_secs(60),
-        jitter: 0.1,
+        jitter,
         backoff_max: Duration::from_secs(300),
     };
-    let rows = [
-        ("middle", 0, 0.5, 60_000),
-        ("low jitter", 0, 0.0, 54_000),
-        ("high jitter", 0, 1.0, 66_000),
-        ("first failure, full", 1, 1.0, 120_000),
-        ("first failure, floor", 1, 0.0, 60_000),
-        ("second failure", 2, 1.0, 240_000),
-        ("capped", 3, 1.0, 300_000),
-        ("capped, floor", 9, 0.0, 150_000),
-    ];
-    for (name, failures, unit, millis) in rows {
-        let got = settings.delay(failures, unit).as_millis();
-        assert_eq!(got, millis, "{name}");
-    }
+    assert_eq!(settings.delay(failures, unit).as_millis(), want);
+}
+
+#[test]
+fn poll_settings_from_no_bootstrap_block() {
     let defaults = PollSettings::from_bootstrap(None);
     assert_eq!(
         (defaults.interval, defaults.jitter),
         (Duration::from_secs(60), 0.1)
     );
-}
-
-/// semaphore: with `jitter: 0` every wait is exact, the backoff after a failed pass too.
-#[rstest]
-#[case::no_failure(0, 60_000)]
-#[case::first_failure(1, 120_000)]
-#[case::second_failure(2, 240_000)]
-#[case::capped(3, 300_000)]
-fn with_no_jitter_the_delay_is_exact(#[case] failures: u32, #[case] millis: u128) {
-    let exact = PollSettings {
-        interval: Duration::from_secs(60),
-        jitter: 0.0,
-        backoff_max: Duration::from_secs(300),
-    };
-    assert_eq!(exact.delay(failures, 0.0).as_millis(), millis);
 }
 
 /// A waiter that the test drives: each tick releases one wait.
@@ -662,173 +644,4 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
         "a changed file parses its own queries"
     );
     rig.stop().await;
-}
-
-/// `pass.go`: a prefix listing skips a key that ends in `/` and a key whose name starts with a dot, for flag set files
-/// and for flag files; a key that is named is read (`contains`).
-#[tokio::test]
-async fn a_hidden_key_of_a_prefix_listing_is_not_read() {
-    struct Case {
-        name: &'static str,
-        files: Vec<(&'static str, String)>,
-        want_tenant: usize,
-    }
-    let by_prefix = |flags_entry: &str| format!("apiKeys: [{}]\nflags:\n  - {flags_entry}\n", "k1");
-    let _ = by_prefix;
-    let cases = [
-        Case {
-            name: "a dot set file under the set prefix",
-            files: vec![
-                ("flagsets/.tenant.yaml", tenant_set()),
-                ("flags-a.yaml", FLAGS_A.to_owned()),
-            ],
-            want_tenant: 0,
-        },
-        Case {
-            name: "a dot flag file under a flag prefix",
-            files: vec![
-                (
-                    "flagsets/tenant.yaml",
-                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
-                ),
-                ("fl/.hidden.yaml", FLAGS_A.to_owned()),
-            ],
-            want_tenant: 0,
-        },
-        Case {
-            name: "a visible flag file under a flag prefix",
-            files: vec![
-                (
-                    "flagsets/tenant.yaml",
-                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
-                ),
-                ("fl/shown.yaml", FLAGS_A.to_owned()),
-            ],
-            want_tenant: 9,
-        },
-    ];
-    for case in cases {
-        let rig = Rig::start(&case.files, "").await;
-        assert_eq!(
-            flags_of(&rig, TENANT).len(),
-            case.want_tenant,
-            "{}",
-            case.name
-        );
-        rig.stop().await;
-    }
-}
-
-/// `pass_test.go`: "a flag set file over its limit" (1 MiB, the set is not served) and "a flag file over its limit"
-/// (16 MiB, a 10 MiB file is served).
-#[tokio::test]
-async fn set_files_and_flag_files_have_their_own_limits() {
-    struct Case {
-        name: &'static str,
-        set_padding: usize,
-        flag_padding: usize,
-        want_flags: usize,
-    }
-    const MIB: usize = 1 << 20;
-    let cases = [
-        Case {
-            name: "a flag set file over its limit",
-            set_padding: 2 * MIB,
-            flag_padding: 0,
-            want_flags: 0,
-        },
-        Case {
-            name: "a flag set file under its limit",
-            set_padding: MIB / 2,
-            flag_padding: 0,
-            want_flags: 9,
-        },
-        Case {
-            name: "a flag file of 10 MiB is under its limit",
-            set_padding: 0,
-            flag_padding: 10 * MIB,
-            want_flags: 9,
-        },
-        Case {
-            name: "a flag file over its limit",
-            set_padding: 0,
-            flag_padding: 17 * MIB,
-            want_flags: 0,
-        },
-    ];
-    for case in cases {
-        let set = format!("{}# {}\n", tenant_set(), "x".repeat(case.set_padding));
-        let flags = format!("{FLAGS_A}# {}\n", "x".repeat(case.flag_padding));
-        let files = vec![("flagsets/tenant.yaml", set), ("flags-a.yaml", flags)];
-        let rig = Rig::start(&files, "").await;
-        assert_eq!(
-            flags_of(&rig, TENANT).len(),
-            case.want_flags,
-            "{}",
-            case.name
-        );
-        rig.stop().await;
-    }
-}
-
-/// `consumer_test.go` "a bad flag set name is invalid", and `flagspec.validateAPIKeys`: an invalid or reserved name and
-/// an empty or repeated API key make the flag set file a problem of that file.
-#[tokio::test]
-async fn invalid_names_and_api_keys_refuse_the_flag_set_file() {
-    struct Case {
-        name: &'static str,
-        file: &'static str,
-        set: String,
-        want_flags: usize,
-    }
-    let flags = "flags:\n  - key: flags-a.yaml\n";
-    let cases = [
-        Case {
-            name: "a bad flag set name is invalid",
-            file: "flagsets/tenant.yaml",
-            set: format!("name: Bad_Name!\napiKeys: [k1]\n{flags}"),
-            want_flags: 0,
-        },
-        Case {
-            name: "the name default is reserved",
-            file: "flagsets/tenant.yaml",
-            set: format!("name: default\napiKeys: [k1]\n{flags}"),
-            want_flags: 0,
-        },
-        Case {
-            name: "a bad file stem without a name",
-            file: "flagsets/Tenant_X.yaml",
-            set: format!("apiKeys: [k1]\n{flags}"),
-            want_flags: 0,
-        },
-        Case {
-            name: "a duplicate API key",
-            file: "flagsets/tenant.yaml",
-            set: format!("apiKeys: [k1, k1]\n{flags}"),
-            want_flags: 0,
-        },
-        Case {
-            name: "an empty API key",
-            file: "flagsets/tenant.yaml",
-            set: format!("apiKeys: [\"\", k1]\n{flags}"),
-            want_flags: 0,
-        },
-        Case {
-            name: "a valid file",
-            file: "flagsets/tenant.yaml",
-            set: format!("apiKeys: [k1]\n{flags}"),
-            want_flags: 9,
-        },
-    ];
-    for case in cases {
-        let files = vec![(case.file, case.set), ("flags-a.yaml", FLAGS_A.to_owned())];
-        let rig = Rig::start(&files, "").await;
-        let served = rig
-            .registry
-            .load()
-            .resolve("k1")
-            .map_or(0, |s| s.flags.len());
-        assert_eq!(served, case.want_flags, "{}", case.name);
-        rig.stop().await;
-    }
 }
