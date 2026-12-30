@@ -1,18 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="s-rust-grad" x1="22" y1="22" x2="106" y2="106" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f59e0b" />
+    <linearGradient id="s-amber" x1="28" y1="24" x2="98" y2="71" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a" />
+      <stop offset="45%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <linearGradient id="s-rust" x1="30" y1="104" x2="100" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c2410c" />
       <stop offset="52%" stop-color="#ea580c" />
-      <stop offset="100%" stop-color="#c2410c" />
+      <stop offset="100%" stop-color="#fb923c" />
+    </linearGradient>
+    <linearGradient id="s-rim" x1="6" y1="6" x2="122" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#5a4236" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#ea580c" stop-opacity="0.55" />
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="#1b1411" />
-  <rect x="10" y="10" width="108" height="108" rx="26" stroke="url(#s-rust-grad)" stroke-width="2" stroke-opacity="0.45" />
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="#090c10" stroke="#263340" stroke-width="2" />
+  <rect x="10" y="10" width="108" height="108" rx="18" stroke="url(#s-rim)" stroke-width="1.25" />
   <path
-    d="M88 34 H46 A15 15 0 0 0 46 64 H82 A15 15 0 0 1 82 94 H40"
-    stroke="url(#s-rust-grad)"
-    stroke-width="18"
-    stroke-linecap="round"
-    stroke-linejoin="round"
+    fill="url(#s-amber)"
+    d="M 98 24 L 89 39 L 47 39 L 43 43 L 43 52 L 47 56 L 63 56 L 54 71 L 40 71 L 28 59 L 28 39 L 43 24 Z"
+  />
+  <path
+    fill="url(#s-rust)"
+    d="M 30 104 L 39 89 L 81 89 L 85 85 L 85 76 L 81 72 L 65 72 L 74 57 L 88 57 L 100 69 L 100 89 L 85 104 Z"
   />
 </svg>
