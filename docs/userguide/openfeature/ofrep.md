@@ -66,11 +66,34 @@ Etag: "in-<hash>"
 
 ## Client caching with `ETag` and change streams
 
-1. Save the `ETag` returned by `POST /ofrep/v1/evaluate/flags`.
-2. Send `If-None-Match: "<etag>"` on the next bulk call (supports a single tag, a comma-separated list, or `*`).
-3. If evaluations for that context did not change, Semaffore responds `304 Not Modified` with no body.
-4. Enable the SSE stream (`server.streams.sse.enabled: true`) and combine `ETag` caching with `GET /stream/v1/sse/flag/change` so clients refetch promptly when flags change instead of polling aggressively. See [Change streams](../relay-proxy/streams.md).
+The bulk call returns an `ETag`. A client that sends it back gets `304 Not Modified` while the answer is the same.
 
-You can also pass `flagConfigEtag` or `flagConfigLastModified` as query parameters on bulk calls to ask Semaffore to check its flag sources if it appears behind another replica (throttled by `server.configSync.minInterval`).
+1. Save the `ETag` of `POST /ofrep/v1/evaluate/flags`, together with the context you sent.
+2. Send `If-None-Match: "<etag>"` with the next bulk call for that context (one tag, a list separated by commas, or `*`).
+3. On `304` keep the flags you have. On `200` replace them and save the new `ETag`.
 
-Next: [OpenFeature SDKs](sdks.md).
+```sh
+curl -i -X POST http://localhost:1031/ofrep/v1/evaluate/flags \
+  -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+  -H 'If-None-Match: "in-0123456789abcdef0123456789abcdef"' \
+  -d '{"context":{"targetingKey":"user-1"}}'
+```
+
+A `304` means: the answer has not changed. Keep it until the backend changes (a flag or a segment) or your context
+differs.
+
+What makes a client read the flags again (`200`):
+
+- an edit of a flag of the request (of any flag of the flag set, when the request asks for all of them), even one that
+  does not change the answer for your context;
+- a change of a segment that the flags use;
+- any change of the context, including another order in `flagList`;
+- a relay setting that changes the answer, or an upgrade of the relay.
+
+Relay instances agree on the tag: with the same release, settings and content, any of them answers `304`, also one that
+never saw your context. During a rolling update or while a change spreads, instances can differ and you get a `200`.
+Flags that a date decides (a scheduled rollout, an experimentation window) use another tag form, which the relay checks by
+evaluating.
+
+To refetch when flags change instead of polling often, turn on the SSE stream (`server.streams.sse.enabled: true`) and
+listen on `GET /stream/v1/sse/flag/change`. See [Change streams](../relay-proxy/streams.md).

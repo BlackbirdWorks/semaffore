@@ -357,21 +357,6 @@ fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The list of flags is a set: its order and its repeats are neither in the body nor in the tag, so the evaluation
-/// reads it sorted, each name once.
-fn order_flag_lists(context: &mut Map<String, Value>) {
-    for name in ["semaphore", "gofeatureflag"] {
-        if let Some(Value::Array(items)) = context
-            .get_mut(name)
-            .and_then(|reserved| reserved.get_mut("flagList"))
-            && items.iter().all(Value::is_string)
-        {
-            items.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
-            items.dedup();
-        }
-    }
-}
-
 const fn ofrep_reason(reason: Reason) -> &'static str {
     match reason {
         Reason::Static => "STATIC",
@@ -804,7 +789,6 @@ pub async fn evaluate_bulk(
         Ok(set) => set,
         Err(response) => return response,
     };
-    order_flag_lists(&mut context);
     let wanted = flag_list(&context);
     let ctx = eval_context(context, &state.settings.context_enrichment);
     let legacy_only = state.settings.disable_semaphore_metadata;

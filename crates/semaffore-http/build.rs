@@ -22,6 +22,15 @@ fn main() -> std::io::Result<()> {
     writeln!(out, "cargo::rerun-if-changed=build.rs")?;
     let mut files = Vec::new();
     for source in SOURCES {
+        // a hash of fewer sources would let a relay confirm the answers of another behaviour, so there is no fallback
+        if !Path::new(source).exists() {
+            writeln!(
+                out,
+                "cargo::error=semaffore-http builds only inside the semaffore repository: the tag of a bulk answer \
+                 holds a hash of the sources beside it, and `{source}` is not there"
+            )?;
+            return Ok(());
+        }
         writeln!(out, "cargo::rerun-if-changed={source}")?;
         collect(Path::new(source), source.to_owned(), &mut files)?;
     }
