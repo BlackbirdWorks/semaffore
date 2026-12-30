@@ -163,6 +163,11 @@ impl MemoryStore {
         );
     }
 
+    /// Removes a set: a read of it then finds no key.
+    pub fn remove_set(&self, key: &str) {
+        lock(&self.sets).remove(key);
+    }
+
     /// Puts a plain key (the `keys` layout).
     pub fn put_key(&self, key: &str) {
         lock(&self.keys).insert(key.to_owned());

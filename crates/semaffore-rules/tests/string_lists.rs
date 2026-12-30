@@ -3,7 +3,9 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use semaffore_rules::{CompareOp, EvalContext, Literal, Match, NoSegments, Node, Query, StrList};
+use semaffore_rules::{
+    CompareOp, EvalContext, Literal, Match, NoSegments, Node, ParseError, Query, StrList,
+};
 use serde_json::json;
 
 fn asked(query: &Query, value: &str) -> (Match, usize) {
@@ -78,5 +80,8 @@ fn a_list_built_unsorted(#[case] value: &str, #[case] want: Match) {
 
 #[test]
 fn an_empty_list_is_refused() {
-    assert!(Query::parse("id in []").is_err());
+    assert!(matches!(
+        Query::parse("id in []"),
+        Err(ParseError::Syntax { .. })
+    ));
 }

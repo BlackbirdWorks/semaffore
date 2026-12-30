@@ -271,7 +271,13 @@ impl Segments {
             if held.is_some() {
                 let mut generations = lock(&snap.generations);
                 generations.retain(|old| old.strong_count() > 0);
-                generations.push(Arc::downgrade(&held));
+                // the held set comes here again when it is read the same but not kept: each set is listed once
+                if !generations
+                    .iter()
+                    .any(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(&held)))
+                {
+                    generations.push(Arc::downgrade(&held));
+                }
             }
             snap.members.store(held);
         }
