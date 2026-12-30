@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
+use rstest::rstest;
 use semaffore_testhelpers::{free_port, read_json, test_timeout};
 
 const FLAGS: &str = r#"plain:
@@ -41,7 +42,6 @@ fn keyed(text: &str) -> String {
 }
 
 struct Case {
-    name: &'static str,
     /// Connections besides `fs`, then the rest of the file.
     boot: (&'static str, String),
     files: Vec<(&'static str, String)>,
@@ -134,8 +134,7 @@ async fn check(case: Case) {
     while state(port).await.as_deref() != Some(case.state) {
         assert!(
             began.elapsed() < test_timeout(),
-            "{}: state {:?}: {}",
-            case.name,
+            "state {:?}: {}",
             state(port).await,
             std::fs::read_to_string(&log).unwrap_or_default()
         );
@@ -143,38 +142,29 @@ async fn check(case: Case) {
     }
     for (key, user, status, flags) in &case.asks {
         let got = ask(port, key, user).await;
-        assert_eq!(
-            got,
-            Some((*status, (*flags).to_owned())),
-            "{}: {key} {user}",
-            case.name
-        );
+        assert_eq!(got, Some((*status, (*flags).to_owned())), "{key} {user}");
     }
     for want in case.logs {
-        logged(&log, case.name, want).await;
+        logged(&log, want).await;
     }
 }
 
 /// Wait for `want` in the log: a problem of content is told after a second pass.
-async fn logged(log: &Path, name: &str, want: &str) {
+async fn logged(log: &Path, want: &str) {
     let began = Instant::now();
     loop {
         let text = std::fs::read_to_string(log).unwrap_or_default();
         if text.contains(want) {
             return;
         }
-        assert!(
-            began.elapsed() < test_timeout(),
-            "{name}: no {want:?} in {text}"
-        );
+        assert!(began.elapsed() < test_timeout(), "no {want:?} in {text}");
         tokio::task::yield_now().await;
     }
 }
 
-fn segments(name: &'static str, connections: &'static str, definition: &str) -> Case {
+fn segments(connections: &'static str, definition: &str) -> Case {
     let rejected = "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED";
     Case {
-        name,
         boot: (connections, DEFAULT.to_owned()),
         files: vec![
             ("flags.yaml", FLAGS.to_owned()),
@@ -189,9 +179,8 @@ fn segments(name: &'static str, connections: &'static str, definition: &str) -> 
     }
 }
 
-fn unusable(name: &'static str, rest: &str, files: Vec<(&'static str, String)>) -> Case {
+fn unusable(rest: &str, files: Vec<(&'static str, String)>) -> Case {
     Case {
-        name,
         boot: (REDIS, rest.to_owned()),
         files,
         state: "",
@@ -209,7 +198,6 @@ fn set_file(name: &str, keys: &str) -> String {
 }
 
 fn admins(
-    name: &'static str,
     sets: &[(&'static str, &'static str, &str)],
     state: &'static str,
     asks: Vec<(&'static str, &'static str, u16, &'static str)>,
@@ -220,7 +208,6 @@ fn admins(
             .map(|(path, set, keys)| (*path, set_file(set, keys))),
     );
     Case {
-        name,
         boot: ("", format!("auth: {{adminKeys: [KEY_A]}}\n{SETS}")),
         files,
         state,
@@ -233,136 +220,76 @@ fn admins(
     }
 }
 
-#[tokio::test]
-async fn segments_defined_for_the_default_set_answer_as_semaphore() {
-    let mut inline = segments("a static segment", "", "{name: vip, members: [alice]}");
-    inline.asks = vec![
-        ("KEY_S", "alice", 200, "deny=out:- plain=in:-"),
-        ("KEY_S", "bob", 200, "deny=in:- plain=out:-"),
-    ];
-    inline.logs = &[];
-    for case in [
-        inline,
-        segments(
-            "a connection that is not defined, onError member",
-            "",
-            "{name: vip, connection: nowhere, mode: lookup, onError: member}",
-        ),
-        segments(
-            "a connection that is not defined, snapshot",
-            "",
-            "{name: vip, connection: nowhere, onError: member}",
-        ),
-        segments(
-            "a connection that serves no segments",
-            "",
-            "{name: vip, connection: fs, mode: lookup, onError: member}",
-        ),
-    ] {
-        check(case).await;
+/// A static segment of the default set.
+fn static_segment() -> Case {
+    Case {
+        asks: vec![
+            ("KEY_S", "alice", 200, "deny=out:- plain=in:-"),
+            ("KEY_S", "bob", 200, "deny=in:- plain=out:-"),
+        ],
+        logs: &[],
+        ..segments("", "{name: vip, members: [alice]}")
     }
 }
 
-#[tokio::test]
-async fn a_set_that_needs_a_connection_of_an_unusable_type_is_not_served() {
-    let definition = format!("{HEAD}{{name: vip, connection: r, mode: lookup, onError: member}}\n");
-    let set =
-        "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\nsegments: [{key: segs.yaml}]\n";
-    let by_entry = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\nsegments: [{connection: r, key: segs.yaml}]\n";
-    for case in [
-        unusable(
-            "a segment of the default set",
-            DEFAULT,
-            vec![
-                ("flags.yaml", FLAGS.to_owned()),
-                ("segs.yaml", definition.clone()),
-            ],
-        ),
-        unusable(
-            "a segment of a flag set file",
-            SETS,
-            vec![
-                ("flags.yaml", FLAGS.to_owned()),
-                ("segs.yaml", definition),
-                ("sets/s.yaml", set.to_owned()),
-            ],
-        ),
-        unusable(
-            "a segments entry of a flag set file",
-            SETS,
-            vec![
-                ("flags.yaml", FLAGS.to_owned()),
-                ("sets/s.yaml", by_entry.to_owned()),
-            ],
-        ),
-    ] {
-        // semaphore, `Readiness.state`: an invalid flag set file is `degraded`, before `empty`
-        check(Case {
-            state: "degraded",
-            ..case
-        })
-        .await;
+/// A dynamic definition that the relay rejects.
+const LOOKUP: &str = "{name: vip, connection: r, mode: lookup, onError: member}";
+
+const BY_NAME: &str = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\n";
+
+fn definition() -> String {
+    format!("{HEAD}{LOOKUP}\n")
+}
+
+/// A flag set that needs the connection of an unusable type: semaphore, `Readiness.state`: an invalid flag set file is
+/// `degraded`, before `empty`.
+fn not_served(rest: &str, files: Vec<(&'static str, String)>) -> Case {
+    Case {
+        state: "degraded",
+        ..unusable(rest, files)
     }
 }
 
-#[tokio::test]
-async fn a_key_that_is_also_an_admin_key_grants_nothing() {
-    let served = "one=in:-";
-    for case in [
-        admins(
-            "an admin key only",
-            &[("sets/x.yaml", "x", "KEY_S")],
-            "serving",
-            vec![("KEY_A", "u", 401, ""), ("KEY_S", "u", 200, served)],
-        ),
-        admins(
-            "the only key of a set",
-            &[("sets/x.yaml", "x", "KEY_A")],
-            "degraded",
-            vec![("KEY_A", "u", 401, "")],
-        ),
-        admins(
-            "one of the keys of a set, another set beside it",
-            &[
-                ("sets/x.yaml", "x", "KEY_A, KEY_S"),
-                ("sets/y.yaml", "y", "KEY_T"),
-            ],
-            "degraded",
-            vec![
-                ("KEY_A", "u", 401, ""),
-                ("KEY_S", "u", 200, served),
-                ("KEY_T", "u", 200, served),
-            ],
-        ),
-    ] {
-        check(case).await;
-    }
+fn a_segment_of_the_default_set() -> Case {
+    not_served(
+        DEFAULT,
+        vec![
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", definition()),
+        ],
+    )
 }
 
-#[tokio::test]
-async fn a_definition_on_a_kind_that_serves_no_segments_is_rejected_alone() {
-    let lookup = "{name: vip, connection: r, mode: lookup, onError: member}";
-    for case in [
-        segments("postgresql", "  r: {type: postgresql}\n", lookup),
-        segments("http", "  r: {type: http}\n", lookup),
-        segments("kinesis", "  r: {type: kinesis}\n", lookup),
-        segments("sqs", "  r: {type: sqs}\n", lookup),
-        segments("mongodb, lookup", "  r: {type: mongodb}\n", lookup),
-    ] {
-        check(case).await;
-    }
+fn a_segment_of_a_flag_set_file() -> Case {
+    not_served(
+        SETS,
+        vec![
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", definition()),
+            (
+                "sets/s.yaml",
+                format!("{BY_NAME}segments: [{{key: segs.yaml}}]\n"),
+            ),
+        ],
+    )
+}
+
+fn a_segments_entry_of_a_flag_set_file() -> Case {
+    not_served(
+        SETS,
+        vec![
+            ("flags.yaml", FLAGS.to_owned()),
+            (
+                "sets/s.yaml",
+                format!("{BY_NAME}segments: [{{connection: r, key: segs.yaml}}]\n"),
+            ),
+        ],
+    )
 }
 
 /// A case of the default set with two segments files.
-fn two_files(
-    name: &'static str,
-    first: &str,
-    second: &str,
-    flags: &'static str,
-    state: &'static str,
-) -> Case {
+fn two_files(first: &str, second: &str, flags: &'static str) -> Case {
     Case {
-        name,
         boot: (
             "",
             DEFAULT.replace(
@@ -375,71 +302,33 @@ fn two_files(
             ("a.yaml", format!("{HEAD}{first}\n")),
             ("b.yaml", format!("{HEAD}{second}\n")),
         ],
-        state,
+        state: "serving",
         asks: vec![("KEY_S", "alice", 200, flags)],
         logs: &[],
     }
 }
 
-#[tokio::test]
-async fn the_first_definition_of_a_name_stands() {
-    let fixed = "{name: vip, members: [alice]}";
-    let dynamic = "{name: vip, connection: nowhere, mode: lookup, onError: member}";
-    for case in [
-        two_files(
-            "static then dynamic",
-            fixed,
-            dynamic,
-            "deny=out:- plain=in:-",
-            "serving",
-        ),
-        two_files(
-            "dynamic then static",
-            dynamic,
-            fixed,
-            "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
-            "serving",
-        ),
-    ] {
-        check(case).await;
-    }
-}
+const FIXED: &str = "{name: vip, members: [alice]}";
+const DYNAMIC: &str = "{name: vip, connection: nowhere, mode: lookup, onError: member}";
 
-#[tokio::test]
-async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
-    let flags = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\n";
-    for (name, set) in [
-        (
-            "a segments key",
-            format!("{flags}segments: [{{connection: nowhere, key: a.yaml}}]\n"),
-        ),
-        (
-            "a segments prefix",
-            format!("{flags}segments: [{{connection: nowhere, prefix: a/}}]\n"),
-        ),
-        (
-            "a flag file",
-            "name: s\napiKeys: [KEY_S]\nflags: [{connection: nowhere, key: flags.yaml}]\n"
-                .to_owned(),
-        ),
-    ] {
-        check(Case {
-            name,
-            boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
-            files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
-            state: "degraded",
-            asks: vec![("KEY_S", "alice", 401, "")],
-            logs: &[
-                "\"level\":\"WARN\"",
-                "flag data: a flag set file is not usable",
-            ],
-        })
-        .await;
+/// A flag set file with an entry of a connection that has no files.
+fn no_files(set: &str) -> Case {
+    Case {
+        boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
+        files: vec![
+            ("flags.yaml", FLAGS.to_owned()),
+            ("sets/s.yaml", set.to_owned()),
+        ],
+        state: "degraded",
+        asks: vec![("KEY_S", "alice", 401, "")],
+        logs: &[
+            "\"level\":\"WARN\"",
+            "flag data: a flag set file is not usable",
+        ],
     }
 }
 
 fn files_of(
-    name: &'static str,
     sets: &[(&'static str, &'static str, &str)],
     asks: Vec<(&'static str, &'static str, u16, &'static str)>,
 ) -> Case {
@@ -447,87 +336,34 @@ fn files_of(
         boot: ("", SETS.to_owned()),
         logs: &[],
         // a file that lost its claim is an invalid flag set file
-        ..admins(name, sets, "degraded", asks)
+        ..admins(sets, "degraded", asks)
     }
 }
 
-#[tokio::test]
-async fn a_set_file_that_names_a_key_of_an_earlier_one_is_not_served_at_all() {
-    let served = "one=in:-";
-    for case in [
-        files_of(
-            "the other key of the later file grants nothing",
-            &[
-                ("sets/a.yaml", "a", "KEY_S"),
-                ("sets/b.yaml", "b", "KEY_S, KEY_T"),
-            ],
-            vec![("KEY_S", "u", 200, served), ("KEY_T", "u", 401, "")],
-        ),
-        files_of(
-            "the later file claims nothing, so a third one has its key",
-            &[
-                ("sets/a.yaml", "a", "KEY_S"),
-                ("sets/b.yaml", "b", "KEY_S, KEY_T"),
-                ("sets/c.yaml", "c", "KEY_T, KEY_A"),
-            ],
-            vec![
-                ("KEY_S", "u", 200, served),
-                ("KEY_T", "u", 200, served),
-                ("KEY_A", "u", 200, served),
-            ],
-        ),
-    ] {
-        check(case).await;
-    }
-}
-
-#[tokio::test]
-async fn a_set_with_no_segments_document_reads_not_configured() {
+/// A flag set whose rules name a segment that no document of it defines.
+fn not_defined(segments: &str, flags: &'static str) -> Case {
     let matching = "m:\n  variations: {on: in, off: out}\n  targeting: [{query: 'targetingKey in segment(\"vip\")', onError: match, variation: on}]\n  defaultRule: {variation: off}\n";
-    let set = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\n";
-    for (name, segments, flags) in [
-        (
-            "no segments",
-            "",
-            "deny=in:NOT_CONFIGURED m=out:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
-        ),
-        (
-            "a prefix with no file",
-            "segments: [{prefix: none/}]\n",
-            "deny=in:NOT_CONFIGURED m=out:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
-        ),
-        (
-            "a document that defines other names",
-            "segments: [{key: a.yaml}]\n",
-            "deny=in:- m=out:- plain=out:-",
-        ),
-    ] {
-        check(Case {
-            name,
-            boot: ("", SETS.to_owned()),
-            files: vec![
-                ("flags.yaml", format!("{FLAGS}{matching}")),
-                (
-                    "a.yaml",
-                    format!("{HEAD}{{name: other, members: [alice]}}\n"),
-                ),
-                ("sets/s.yaml", format!("{set}{segments}")),
-            ],
-            state: "serving",
-            asks: vec![("KEY_S", "alice", 200, flags)],
-            logs: &["the rule uses a segment that is not defined"],
-        })
-        .await;
+    Case {
+        boot: ("", SETS.to_owned()),
+        files: vec![
+            ("flags.yaml", format!("{FLAGS}{matching}")),
+            (
+                "a.yaml",
+                format!("{HEAD}{{name: other, members: [alice]}}\n"),
+            ),
+            ("sets/s.yaml", format!("{BY_NAME}{segments}")),
+        ],
+        state: "serving",
+        asks: vec![("KEY_S", "alice", 200, flags)],
+        logs: &["the rule uses a segment that is not defined"],
     }
 }
 
-#[tokio::test]
-async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_all() {
+fn a_public_file_that_repeats_a_flag() -> Case {
     let public =
         |name: &str, file: &str| format!("name: {name}\npublic: true\nflags: [{{key: {file}}}]\n");
     let other = ONE.replace("one:", "two:");
-    check(Case {
-        name: "the later public file loses its other flags too",
+    Case {
         boot: ("", SETS.to_owned()),
         files: vec![
             ("one.yaml", ONE.to_owned()),
@@ -541,12 +377,101 @@ async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_
             "\"level\":\"ERROR\"",
             "flag data: a flag set file lost a name, API key or public flag key to another file",
         ],
-    })
-    .await;
+    }
+}
+
+const SERVED: &str = "one=in:-";
+const NOT_CONFIGURED: &str = "deny=in:NOT_CONFIGURED m=out:NOT_CONFIGURED plain=out:NOT_CONFIGURED";
+
+#[rstest]
+#[case::a_static_segment(static_segment())]
+#[case::a_connection_that_is_not_defined_on_error_member(segments(
+    "",
+    "{name: vip, connection: nowhere, mode: lookup, onError: member}"
+))]
+#[case::a_connection_that_is_not_defined_snapshot(segments(
+    "",
+    "{name: vip, connection: nowhere, onError: member}"
+))]
+#[case::a_connection_that_serves_no_segments(segments(
+    "",
+    "{name: vip, connection: fs, mode: lookup, onError: member}"
+))]
+#[case::unusable_type_a_segment_of_the_default_set(a_segment_of_the_default_set())]
+#[case::unusable_type_a_segment_of_a_flag_set_file(a_segment_of_a_flag_set_file())]
+#[case::unusable_type_a_segments_entry_of_a_flag_set_file(a_segments_entry_of_a_flag_set_file())]
+#[case::admin_key_only(admins(
+    &[("sets/x.yaml", "x", "KEY_S")],
+    "serving",
+    vec![("KEY_A", "u", 401, ""), ("KEY_S", "u", 200, SERVED)]
+))]
+#[case::admin_key_the_only_key_of_a_set(admins(
+    &[("sets/x.yaml", "x", "KEY_A")],
+    "degraded",
+    vec![("KEY_A", "u", 401, "")]
+))]
+#[case::admin_key_one_of_the_keys_of_a_set_another_set_beside_it(admins(
+    &[("sets/x.yaml", "x", "KEY_A, KEY_S"), ("sets/y.yaml", "y", "KEY_T")],
+    "degraded",
+    vec![
+        ("KEY_A", "u", 401, ""),
+        ("KEY_S", "u", 200, SERVED),
+        ("KEY_T", "u", 200, SERVED),
+    ]
+))]
+#[case::no_segments_on_postgresql(segments("  r: {type: postgresql}\n", LOOKUP))]
+#[case::no_segments_on_http(segments("  r: {type: http}\n", LOOKUP))]
+#[case::no_segments_on_kinesis(segments("  r: {type: kinesis}\n", LOOKUP))]
+#[case::no_segments_on_sqs(segments("  r: {type: sqs}\n", LOOKUP))]
+#[case::no_segments_on_mongodb_lookup(segments("  r: {type: mongodb}\n", LOOKUP))]
+#[case::first_definition_static_then_dynamic(two_files(FIXED, DYNAMIC, "deny=out:- plain=in:-"))]
+#[case::first_definition_dynamic_then_static(two_files(
+    DYNAMIC,
+    FIXED,
+    "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED"
+))]
+#[case::no_files_a_segments_key(no_files(&format!(
+    "{BY_NAME}segments: [{{connection: nowhere, key: a.yaml}}]\n"
+)))]
+#[case::no_files_a_segments_prefix(no_files(&format!(
+    "{BY_NAME}segments: [{{connection: nowhere, prefix: a/}}]\n"
+)))]
+#[case::no_files_a_flag_file(no_files(
+    "name: s\napiKeys: [KEY_S]\nflags: [{connection: nowhere, key: flags.yaml}]\n"
+))]
+#[case::the_other_key_of_the_later_file_grants_nothing(files_of(
+    &[("sets/a.yaml", "a", "KEY_S"), ("sets/b.yaml", "b", "KEY_S, KEY_T")],
+    vec![("KEY_S", "u", 200, SERVED), ("KEY_T", "u", 401, "")]
+))]
+#[case::the_later_file_claims_nothing_so_a_third_one_has_its_key(files_of(
+    &[
+        ("sets/a.yaml", "a", "KEY_S"),
+        ("sets/b.yaml", "b", "KEY_S, KEY_T"),
+        ("sets/c.yaml", "c", "KEY_T, KEY_A"),
+    ],
+    vec![
+        ("KEY_S", "u", 200, SERVED),
+        ("KEY_T", "u", 200, SERVED),
+        ("KEY_A", "u", 200, SERVED),
+    ]
+))]
+#[case::not_defined_no_segments(not_defined("", NOT_CONFIGURED))]
+#[case::not_defined_a_prefix_with_no_file(not_defined(
+    "segments: [{prefix: none/}]\n",
+    NOT_CONFIGURED
+))]
+#[case::not_defined_a_document_that_defines_other_names(not_defined(
+    "segments: [{key: a.yaml}]\n",
+    "deny=in:- m=out:- plain=out:-"
+))]
+#[case::the_later_public_file_loses_its_other_flags_too(a_public_file_that_repeats_a_flag())]
+#[tokio::test]
+async fn the_relay_answers_for_its_files_as_semaphore_does(#[case] case: Case) {
+    check(case).await;
 }
 
 /// Wait until `key` answers `want`.
-async fn answers(port: u16, name: &str, want: (u16, &str)) {
+async fn answers(port: u16, want: (u16, &str)) {
     let began = Instant::now();
     loop {
         let got = ask(port, "KEY_S", "u").await;
@@ -556,86 +481,74 @@ async fn answers(port: u16, name: &str, want: (u16, &str)) {
         {
             return;
         }
-        assert!(began.elapsed() < test_timeout(), "{name}: {got:?}");
+        assert!(began.elapsed() < test_timeout(), "{got:?}");
         tokio::task::yield_now().await;
     }
 }
 
+// `lost`: the second file takes a claim of the first, which the relay says at `error`. A repeated key: the first file
+// holds only the key it repeats, so nothing is lost to the second
+#[rstest]
+#[case::not_yaml("name: [\n", "", (200, "one=in:-"), (200, "two=in:-"), true)]
+#[case::an_unknown_field("@GOOD@zzz: 1\n", "", (200, "one=in:-"), (200, "two=in:-"), true)]
+#[case::a_repeated_key("@SET@", "KEY_T, KEY_T", (401, ""), (200, "two=in:-"), false)]
+#[case::an_entry_of_no_connection(
+    "@GOOD@segments: [{connection: nowhere, key: a.yaml}]\n",
+    "",
+    (200, "one=in:-"),
+    (200, "one=in:-"),
+    true
+)]
 #[tokio::test]
-async fn a_broken_set_file_gives_its_key_to_a_readable_one_as_semaphore() {
+async fn a_broken_set_file_gives_its_key_to_a_readable_one_as_semaphore(
+    #[case] broken: &str,
+    #[case] keys: &str,
+    #[case] alone: (u16, &str),
+    #[case] claimed: (u16, &str),
+    #[case] lost: bool,
+) {
     let good = set_file("s", "KEY_S");
     let other = "name: t\napiKeys: [KEY_S]\nflags: [{key: other.yaml}]\n";
-    // `lost`: the second file takes a claim of the first, which the relay says at `error`
-    for (name, broken, alone, claimed, lost) in [
-        (
-            "not yaml",
-            "name: [\n".to_owned(),
-            (200, "one=in:-"),
-            (200, "two=in:-"),
-            true,
-        ),
-        (
-            "an unknown field",
-            format!("{good}zzz: 1\n"),
-            (200, "one=in:-"),
-            (200, "two=in:-"),
-            true,
-        ),
-        (
-            "a repeated key",
-            set_file("s", "KEY_T, KEY_T"),
-            (401, ""),
-            (200, "two=in:-"),
-            // the first file holds only the key it repeats, so nothing is lost to the second
-            false,
-        ),
-        (
-            "an entry of no connection",
-            format!("{good}segments: [{{connection: nowhere, key: a.yaml}}]\n"),
-            (200, "one=in:-"),
-            (200, "one=in:-"),
-            true,
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let port = free_port();
-        let case = Case {
-            name,
-            boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
-            files: vec![
-                ("flags.yaml", ONE.to_owned()),
-                ("other.yaml", ONE.replace("one:", "two:")),
-                ("sets/s.yaml", good.clone()),
-            ],
-            state: "serving",
-            asks: vec![],
-            logs: &[],
-        };
-        write(dir.path(), &case, port);
-        let log = dir.path().join("relay.log");
-        let out = std::fs::File::create(&log).unwrap();
-        let _relay = Relay(
-            Command::new(env!("CARGO_BIN_EXE_semaffore"))
-                .env("SEMAPHORE_CONFIG", dir.path().join("bootstrap.yaml"))
-                .stdout(Stdio::from(out.try_clone().unwrap()))
-                .stderr(Stdio::from(out))
-                .spawn()
-                .unwrap(),
-        );
-        answers(port, name, (200, "one=in:-")).await;
-        std::fs::write(dir.path().join("sets/s.yaml"), keyed(&broken)).unwrap();
-        logged(&log, name, "flag data: a flag set file is not usable").await;
-        answers(port, name, alone).await;
-        std::fs::write(dir.path().join("sets/t.yaml"), keyed(other)).unwrap();
-        if lost {
-            logged(&log, name, "flag data: a flag set file lost a name").await;
-        }
-        answers(port, name, claimed).await;
-        let text = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(
-            text.contains("flag data: a flag set file lost a name"),
-            lost,
-            "{name}: {text}"
-        );
+    let broken = broken
+        .replace("@GOOD@", &good)
+        .replace("@SET@", &set_file("s", keys));
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let case = Case {
+        boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
+        files: vec![
+            ("flags.yaml", ONE.to_owned()),
+            ("other.yaml", ONE.replace("one:", "two:")),
+            ("sets/s.yaml", good.clone()),
+        ],
+        state: "serving",
+        asks: vec![],
+        logs: &[],
+    };
+    write(dir.path(), &case, port);
+    let log = dir.path().join("relay.log");
+    let out = std::fs::File::create(&log).unwrap();
+    let _relay = Relay(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", dir.path().join("bootstrap.yaml"))
+            .stdout(Stdio::from(out.try_clone().unwrap()))
+            .stderr(Stdio::from(out))
+            .spawn()
+            .unwrap(),
+    );
+    answers(port, (200, "one=in:-")).await;
+    std::fs::write(dir.path().join("sets/s.yaml"), keyed(&broken)).unwrap();
+    logged(&log, "flag data: a flag set file is not usable").await;
+    answers(port, alone).await;
+    std::fs::write(dir.path().join("sets/t.yaml"), keyed(other)).unwrap();
+    if lost {
+        logged(&log, "flag data: a flag set file lost a name").await;
     }
+    answers(port, claimed).await;
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text.contains("flag data: a flag set file lost a name"),
+        lost,
+        "{text}"
+    );
 }
