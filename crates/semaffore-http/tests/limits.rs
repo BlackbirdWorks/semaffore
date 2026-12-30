@@ -20,7 +20,7 @@ mod rows {
         DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT, READ_TIMEOUT,
         WRITE_TIMEOUT, serve_any, speaks_http,
     };
-    use semaffore_testhelpers::capture_logs;
+    use semaffore_testhelpers::{capture_logs, within_test_timeout};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
@@ -693,7 +693,8 @@ mod rows {
         .await;
         // the listener may close while the rest is still on its way
         let _ = client.write_all(&bytes).await;
-        assert_eq!(refused(&mut client).await, want);
+        let got = within_test_timeout("a refusal", refused(&mut client)).await;
+        assert_eq!(got.unwrap(), want);
         drop(client);
         server.end().await;
     }

@@ -7,13 +7,14 @@ use crate::{
 use rstest::rstest;
 use semaffore_config::Connection;
 use semaffore_core::{
-    BoxFuture, BreakerTuning, SegmentSetup, Store, SystemTicker, TimerWaiter, Waiter, default_key,
+    BoxFuture, BreakerTuning, Members, SegmentSetup, Store, SystemTicker, TimerWaiter, Waiter,
+    default_key,
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::{capture_logs, conformance};
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -839,7 +840,7 @@ async fn a_silent_standalone_connection_is_replaced() {
     wire.silenced
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     server.cli(&["SADD", "held", "bob"]);
-    let both = HashSet::from(["alice".to_owned(), "bob".to_owned()]);
+    let both: Members = ["alice", "bob"].into_iter().collect();
     let mut written = 1_u64;
     let followed = wait_until(Duration::from_millis(200), async || {
         let read = store.members("held").await == Ok(Some(both.clone()));
