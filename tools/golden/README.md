@@ -65,12 +65,13 @@ gives the file byte for byte.
 
 ## Conditional headers and 401 answers
 
-`http/http_parity.py` serves flag sets from a built Go relay, writes requests byte for byte on a socket (some header
-bytes are refused by client libraries) and writes `if_none_match.jsonl` (`If-None-Match` and date headers: each line as
-base64, Go's status, whether it sent an `ETag`) and `unauthorized.jsonl` (status, headers and body for each flag set
-state and way of sending a key). Usage, into `crates/semaffore/tests/fixtures`:
+`live/http` serves flag sets from a built Go relay, writes requests byte for byte on a socket (some header bytes are
+refused by client libraries) and writes `if_none_match.jsonl` (`If-None-Match` and date headers: each line as base64,
+Go's status, whether it sent an `ETag`), `unauthorized.jsonl` (status, headers and body for each flag set state and way
+of sending a key) and `auth_states.jsonl` (the rows of the recorded file, answered again). Usage, from
+`tools/golden/live`, into a directory whose files then take the place of those in `crates/semaffore/tests/fixtures`:
 
-    python3 -I <semaffore>/tools/golden/http/http_parity.py <go-relay-binary> <work-dir> <fixtures-dir> [port]
+    GOWORK=off go run ./http <go-relay-binary> <work-dir> <semaffore>/crates/semaffore/tests/fixtures/auth_states.jsonl <out-dir> [port]
 
 `cargo test -p semaffore --test relay http_parity` replays both files.
 
@@ -223,7 +224,7 @@ commit (`drift.sh --record <commit>`), change this relay to match, and write the
 
 `jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`, `collector/record_test.go` records
 `collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` from semaphore's
-`openapi.json`, and `http/http_parity.py` records `auth_states.jsonl`.
+`openapi.json`, and `live/http` records `auth_states.jsonl`.
 
 ## Rows recorded from a running relay or from the readers
 

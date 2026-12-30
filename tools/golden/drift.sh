@@ -218,8 +218,7 @@ if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   compare "$config/set_file_rows.jsonl.b64" "$new/set_file_rows.jsonl"
   live_tool flag_matrix "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" || rm -f "$new/flag_matrix_rows.jsonl"
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
-  python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
-    { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
+  live_tool http "$work/http" "$relay/auth_states.jsonl" "$new/http" || rm -rf "$new/http"
   for file in if_none_match.jsonl unauthorized.jsonl auth_states.jsonl; do
     compare "$relay/$file" "$new/http/$file"
   done

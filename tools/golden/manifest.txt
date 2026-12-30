@@ -37,9 +37,9 @@ recorded crates/semaffore-eval/tests/golden/eval.jsonl main.go
 recorded crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 bootstrap/main.go
 recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64 live/set_file/main.go
 recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl live/flag_matrix/main.go
-recorded crates/semaffore/tests/fixtures/if_none_match.jsonl http/http_parity.py
-recorded crates/semaffore/tests/fixtures/unauthorized.jsonl http/http_parity.py
-recorded crates/semaffore/tests/fixtures/auth_states.jsonl http/http_parity.py
+recorded crates/semaffore/tests/fixtures/if_none_match.jsonl live/http/main.go
+recorded crates/semaffore/tests/fixtures/unauthorized.jsonl live/http/main.go
+recorded crates/semaffore/tests/fixtures/auth_states.jsonl live/http/main.go
 recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
 recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
 recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
