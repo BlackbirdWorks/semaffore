@@ -97,6 +97,10 @@ async fn start_refusal(file: &Path) -> String {
     base("server:\n  listeners:\n    - {address: \":1\", maxConnections: -1}\n"),
     false
 )]
+#[case::an_enrichment_number_that_json_cannot_hold(
+    base("evaluation: {contextEnrichment: {limit: .inf}}\n"),
+    false
+)]
 #[case::a_valkey_server_name(
     with_connection(
         "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], tls: {enable: true, serverName: x}}\n"

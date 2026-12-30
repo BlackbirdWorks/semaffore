@@ -11,7 +11,7 @@ use yaml_serde::Value;
 use crate::connection::Connection;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::scalar::Duration;
-use crate::{ANY_KEYS, ENRICHMENT};
+use crate::{ANY_KEYS, ConfigError, ENRICHMENT, shown_name};
 
 mod connections;
 mod exporters;
@@ -226,6 +226,40 @@ fn enrichment<'de, D: serde::Deserializer<'de>>(
         }
     }
     deserializer.deserialize_struct(ENRICHMENT, &[], Entries)
+}
+
+impl Evaluation {
+    /// Every number of the enrichment that JSON can not hold, by its path (semaphore `checkAnyScalar`).
+    fn check(&self, errs: &mut Vec<ConfigError>) {
+        for (key, value) in &self.context_enrichment {
+            let path = format!("evaluation.contextEnrichment.{}", shown_name(key));
+            finite_numbers(&path, value, errs);
+        }
+    }
+}
+
+fn finite_numbers(path: &str, value: &Value, errs: &mut Vec<ConfigError>) {
+    match value {
+        Value::Number(number) => {
+            if number.as_f64().is_some_and(|float| !float.is_finite()) {
+                let reason = "expected a number that JSON can hold";
+                errs.push(ConfigError::invalid(path, reason));
+            }
+        }
+        Value::Sequence(items) => {
+            for (at, item) in items.iter().enumerate() {
+                finite_numbers(&format!("{path}[{at}]"), item, errs);
+            }
+        }
+        Value::Mapping(entries) => {
+            for (key, item) in entries {
+                let key = key.as_str().map_or_else(String::new, shown_name);
+                finite_numbers(&format!("{path}.{key}"), item, errs);
+            }
+        }
+        Value::Tagged(tagged) => finite_numbers(path, &tagged.value, errs),
+        Value::Null | Value::Bool(_) | Value::String(_) => {}
+    }
 }
 
 /// Whether `name` matches `^[a-z][a-z0-9-]{0,62}$`, the name rule of semaphore (`flagspec.ValidName`) for flag sets,
