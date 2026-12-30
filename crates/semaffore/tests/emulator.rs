@@ -439,7 +439,7 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     emulator.put(&bucket, "flags/f0.yaml", big).await;
     let gets = rig.stats.gets();
     let report = rig.loader.pass().await;
-    assert_eq!(report.failures, 1);
+    assert_eq!(report.failures, 0);
     assert_eq!(
         rig.stats.gets(),
         gets,

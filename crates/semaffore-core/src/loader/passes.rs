@@ -239,6 +239,8 @@ pub(super) struct PassState {
     /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
     /// `degraded`), or a key that could not be listed and was read.
     pub(super) refusal_failures: usize,
+    /// The listings of entries of flag sets that the store refused, among the failures.
+    pub(super) refused_listings: usize,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     pub(super) touched: BTreeSet<ObjectId>,
     // whether the last pass listed the flag set files of the place
@@ -277,6 +279,7 @@ impl Default for PassState {
             unlisted: Vec::new(),
             unlisted_entries: Vec::new(),
             refusal_failures: 0,
+            refused_listings: 0,
             touched: BTreeSet::new(),
             listing: Listing::Read,
             // a pass that was abandoned or panicked never handed this on
@@ -760,8 +763,8 @@ impl Loader {
         let flags = served.values().map(|s| s.flags.len()).sum();
         let sets = served.len();
         let failed = self.failed(failures, unlisted);
-        // a refused file was asked for and answered: the pass that only refusals failed has read the block
-        self.read_once |= failed <= self.pass.refusal_failures;
+        // a refused file was asked for and answered: the pass that only refused files failed has read the block
+        self.read_once |= failed == 0 && self.pass.refused_listings == 0;
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,

@@ -49,28 +49,29 @@ prints the context each gives, or an error. Run it like `text/main.go`, into
 
 ## Flag file matrix
 
-`flag_matrix/flag_matrix.py` builds one flag file for each field of the flag model and each way a YAML value can be
-written (plain, quoted, each core tag, YAML 1.1 forms, null forms, a map, a list, an alias), serves each from its own
-keyed flag set to a built Go relay of semaphore, and writes one row for each file: its text, whether the relay served
-it, and the bulk-route answer for two contexts. Usage:
+`live/flag_matrix` builds one flag file for each field of the flag model and each way a YAML value can be written
+(plain, quoted, each core tag, YAML 1.1 forms, null forms, a map, a list, an alias), serves each from its own keyed flag
+set to a built Go relay of semaphore, and writes one row for each file: its text, whether the relay served it, and the
+bulk-route answer for two contexts. Usage, from `tools/golden/live`:
 
-    python3 -I <semaffore>/tools/golden/flag_matrix/flag_matrix.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl [port]
+    GOWORK=off go run ./flag_matrix <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl [port]
 
 `cargo test -p semaffore-eval --test flag_matrix` asserts that this reader and engine serve or refuse each file as Go
 does and give the same value, variant, reason, error code and metadata; the rows that differ are in
 `flag_matrix_gaps.jsonl` with the reason.
 
-The generator keeps every number as the text the relay wrote (`parse_int` and `parse_float` keep the literal, and the row
-writer prints it unchanged), so `-0` stays `-0` and `1e21` stays `1e21`; a rerun gives the file byte for byte.
+The generator keeps every number as the text the relay wrote, so `-0` stays `-0` and `1e21` stays `1e21`; a rerun
+gives the file byte for byte.
 
 ## Conditional headers and 401 answers
 
-`http/http_parity.py` serves flag sets from a built Go relay, writes requests byte for byte on a socket (some header
-bytes are refused by client libraries) and writes `if_none_match.jsonl` (`If-None-Match` and date headers: each line as
-base64, Go's status, whether it sent an `ETag`) and `unauthorized.jsonl` (status, headers and body for each flag set
-state and way of sending a key). Usage, into `crates/semaffore/tests/fixtures`:
+`live/http` serves flag sets from a built Go relay, writes requests byte for byte on a socket (some header bytes are
+refused by client libraries) and writes `if_none_match.jsonl` (`If-None-Match` and date headers: each line as base64,
+Go's status, whether it sent an `ETag`), `unauthorized.jsonl` (status, headers and body for each flag set state and way
+of sending a key) and `auth_states.jsonl` (the rows of the recorded file, answered again). Usage, from
+`tools/golden/live`, into a directory whose files then take the place of those in `crates/semaffore/tests/fixtures`:
 
-    python3 -I <semaffore>/tools/golden/http/http_parity.py <go-relay-binary> <work-dir> <fixtures-dir> [port]
+    GOWORK=off go run ./http <go-relay-binary> <work-dir> <semaffore>/crates/semaffore/tests/fixtures/auth_states.jsonl <out-dir> [port]
 
 `cargo test -p semaffore --test relay http_parity` replays both files.
 
@@ -85,12 +86,13 @@ YAML event parser are listed by name in its `PARSER_LEVEL` table.
 
 ## Flag set files
 
-`set_file/set_file.py` serves one flag set file for each way an API key, `public` (and a few other fields) can be written, from a
+`live/set_file` serves one flag set file for each way an API key, `public` (and a few other fields) can be written, from a
 built Go relay of semaphore, and records whether the set is public and which candidate keys open it. Texts and keys are
 base64. The recorded file is stored as base64 as a whole (the recorder writes that form for an output name ending in
-`.b64`; `base64 -d` shows the rows), and `set_file_golden` pins the SHA-256 of the decoded file. Usage:
+`.b64`; `base64 -d` shows the rows), and `set_file_golden` pins the SHA-256 of the decoded file. Usage, from
+`tools/golden/live`:
 
-    python3 <semaffore>/tools/golden/set_file/set_file.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64
+    GOWORK=off go run ./set_file <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64
 
 `cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.
 
@@ -222,16 +224,19 @@ commit (`drift.sh --record <commit>`), change this relay to match, and write the
 
 `jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`, `collector/record_test.go` records
 `collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` from semaphore's
-`openapi.json`, and `http/http_parity.py` records `auth_states.jsonl`.
+`openapi.json`, and `live/http` records `auth_states.jsonl`.
 
 ## Rows recorded from a running relay or from the readers
 
-- `flag_rows/flag_rows.py` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
+The recorders that ask a built Go relay are one module, `live/`, which imports nothing of semaphore. Each is run from
+that directory with `GOWORK=off go run ./<name>`.
+
+- `live/flag_rows` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
   `flag_file_faults.jsonl`. The recorded file gives the cases; a new case is a new row with any answer.
 - `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
-- `info_config/info_config.py` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
+- `live/info_config` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
   `info_otel_*.json`.
-- `cache/cache.py` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
+- `live/cache` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
 
 The last two compare without what changes by run, and keep the recorded bytes when nothing else differs. A hand-edited
 vector fails the `vectors` job, except in what the recorders keep as recorded:

@@ -24,8 +24,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::{
-    Address, Client, GlideError, GlideNode, Link, Owned, ReadFrom, Shards, Table, ValkeyStore,
-    ValkeyValue, dial, pipe, reply::slot_ranges, reply_code,
+    Address, Client, GlideError, GlideNode, Link, LoadGate, Owned, ReadFrom, Shards, Table,
+    ValkeyStore, ValkeyValue, dial, pipe, reply::slot_ranges, reply_code,
 };
 
 /// The least time between two reads of the slots.
@@ -267,11 +267,11 @@ pub(super) fn primary_in(replies: Vec<ValkeyValue>, slot: u16) -> Option<ValkeyV
 }
 
 /// Clears the mark of a slot read however it ends, a panic included: a mark that stays would stop every later read.
-struct Loading<'a>(&'a AtomicBool);
+struct Loading<'a>(&'a LoadGate);
 
 impl Drop for Loading<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.finish();
     }
 }
 
@@ -286,7 +286,7 @@ impl Shards {
             waiter,
             table: ArcSwapOption::empty(),
             stale: AtomicBool::new(false),
-            loading: AtomicBool::new(false),
+            loading: LoadGate::default(),
             loaded: Mutex::new(None),
         }
     }
@@ -333,12 +333,17 @@ impl Shards {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some_and(|at| at.elapsed() < REFRESH_PAUSE);
-        !recent && !self.loading.swap(true, Ordering::AcqRel)
+        !recent && self.loading.claim_now()
     }
 
     /// The claim of [`Self::claim`] with no pause after the last read; false while one runs.
     pub(super) fn claim_now(&self) -> bool {
-        !self.loading.swap(true, Ordering::AcqRel)
+        self.loading.claim_now()
+    }
+
+    /// The claim of [`Self::claim`] with no pause after the last read, once the read that runs has ended.
+    pub(super) async fn claim_after_running(&self) {
+        self.loading.claim_after_running().await;
     }
 
     /// Reads the slots from the first that answers (the shards that are up, then the cluster client) and makes the
