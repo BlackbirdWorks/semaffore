@@ -83,7 +83,8 @@ cd "$root"
 
 # print the command and the settings it reads, each value as <set>
 plan() {
-  local arg name line='plan:'
+  local arg name line='plan:' registry=${PROVIDER_IMAGE_REGISTRY:-}
+  registry=${registry%/}
   local -a names=()
   case $(basename "$1") in
     cargo) names=("${proxy_names[@]}" SSL_CERT_FILE CARGO_HTTP_PROXY CARGO_HTTP_CAINFO) ;;
@@ -95,8 +96,8 @@ plan() {
     fi
   done
   for arg in "$@"; do
-    if [ -n "${PROVIDER_IMAGE_REGISTRY:-}" ]; then
-      arg=${arg/#"${PROVIDER_IMAGE_REGISTRY%/}"\//<set>\/}
+    if [ -n "$registry" ] && [[ $arg == "$registry"/* ]]; then
+      arg="<set>/${arg#"$registry"/}"
     fi
     line+=" $arg"
   done
