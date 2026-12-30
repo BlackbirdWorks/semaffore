@@ -141,19 +141,7 @@ fn underscores_ok(text: &str) -> bool {
 /// The text after `0x`: hexadecimal digits with one optional point and a mandatory binary exponent.
 fn parse_hex(text: &str) -> Option<f64> {
     let (mantissa, exponent) = text.split_once('p')?;
-    let exponent: i64 = {
-        let (sign, digits) = match exponent.as_bytes().first() {
-            Some(b'-') => (-1_i64, exponent.get(1..)?),
-            Some(b'+') => (1, exponent.get(1..)?),
-            _ => (1, exponent),
-        };
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        // an exponent beyond any range saturates: the result is then zero or infinite
-        let magnitude = digits.parse::<i64>().unwrap_or(1 << 40).min(1 << 40);
-        magnitude.checked_mul(sign)?
-    };
+    let exponent = binary_exponent(exponent)?;
     let mut value: u128 = 0;
     let mut sticky = false;
     let mut shift: i64 = 0;
@@ -192,6 +180,21 @@ fn parse_hex(text: &str) -> Option<f64> {
         value |= 1;
     }
     Some(scale(value, exponent.checked_add(shift)?))
+}
+
+/// The signed decimal exponent after `p`.
+fn binary_exponent(text: &str) -> Option<i64> {
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'-') => (-1_i64, text.get(1..)?),
+        Some(b'+') => (1, text.get(1..)?),
+        _ => (1, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // an exponent beyond any range saturates: the result is then zero or infinite
+    let magnitude = digits.parse::<i64>().unwrap_or(1 << 40).min(1 << 40);
+    magnitude.checked_mul(sign)
 }
 
 /// `value * 2^exponent`, rounded once to the nearest even float.

@@ -8,3 +8,4 @@ too-many-arguments-threshold = 5
 # the Valkey client has a telemetry of its own (its spans carry command text): semaffore never turns it on, the relay's
 # spans are the only ones (semaphore gives its client no telemetry hook)
 disallowed-methods = [{ path = "glide::telemetry::init", reason = "the Valkey client exports no telemetry of its own" }]
+cognitive-complexity-threshold = 13
