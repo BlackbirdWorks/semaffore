@@ -620,48 +620,41 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 
 /// Go `Provider.Init` / `probeMeta`: the `HMGET` of the first segment that follows the metadata is sent with the other
 /// probes. A user denied it passes the check, and the connection starts with the following off: its first read sends no
-/// `HMGET` (one warning and the retry schedule are the ones of a refusal found later), a snapshot with no version is read in full.
+/// `HMGET` (one warning and the retry schedule are the ones of a refusal found later), a snapshot with no version is read
+/// in full. A user that may read the metadata is checked and followed as before.
+/// `hmget`: the `HMGET` the check ran. `followed`: the metadata is read after the check and known.
+#[rstest]
+#[case::turns_the_metadata_off_when_hmget_is_denied("probe-meta", true, 0, false)]
+#[case::sends_the_metadata_read_and_follows_when_it_is_allowed("probe-meta-ok", false, 1, true)]
 #[tokio::test]
-async fn the_start_check_turns_the_metadata_off_when_hmget_is_denied() {
-    let server = Server::start("probe-meta").await;
+async fn the_start_check_of_the_metadata(
+    #[case] server_name: &str,
+    #[case] denied: bool,
+    #[case] hmget: u64,
+    #[case] followed: bool,
+) {
+    let server = Server::start(server_name).await;
     server.cli(&[
         "SADD",
         &default_key("", "a", semaffore_config::Layout::Set),
         "alice",
     ]);
     announce(&server, "a", "1");
-    server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
-    let store = server.store().await;
-    let segments = segments(Arc::clone(&store), META_DEFS);
-    segments.declare_uses();
-    assert_eq!(store.probe().await, Check::Passed);
-    assert_eq!(segments.follow_meta().await, 0);
-    // the denial was known at the check: no read of the metadata was sent, and none followed
-    assert_eq!(segments.stats().meta_reads, 0);
-    assert_eq!(segments.meta_of("a"), None);
-    assert_eq!(segments.refresh().await, 0);
-    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
-}
-
-/// A user that may read the metadata is checked and followed as before.
-#[tokio::test]
-async fn the_start_check_sends_the_metadata_read_and_follows_when_it_is_allowed() {
-    let server = Server::start("probe-meta-ok").await;
-    server.cli(&[
-        "SADD",
-        &default_key("", "a", semaffore_config::Layout::Set),
-        "alice",
-    ]);
-    announce(&server, "a", "1");
+    if denied {
+        server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    }
     let store = server.store().await;
     let segments = segments(Arc::clone(&store), META_DEFS);
     segments.declare_uses();
     let before = server.calls("hmget");
     assert_eq!(store.probe().await, Check::Passed);
-    assert_eq!(server.calls("hmget") - before, 1);
+    assert_eq!(server.calls("hmget") - before, hmget);
     assert_eq!(segments.follow_meta().await, 0);
-    assert_eq!(segments.stats().meta_reads, 1);
-    assert!(segments.meta_of("a").is_some());
+    // a denial known at the check: no read of the metadata was sent, and none followed
+    assert_eq!(segments.stats().meta_reads, u64::from(followed));
+    assert_eq!(segments.meta_of("a").is_some(), followed);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
 }
 
 #[test]
