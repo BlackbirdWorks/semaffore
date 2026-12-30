@@ -1,5 +1,6 @@
 //! The bucketing hash and the percentage arithmetic (port of `evalcore/hash.go` and `flagdef/percentage_plan.go`).
 
+use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
 
 const FNV_OFFSET: u32 = 2_166_136_261;
@@ -33,14 +34,9 @@ pub fn hash(flag_key: &str, bucketing_key: &str, modulus: u32) -> u32 {
 
 /// A float cut to `u32` the way Go does for in-range values; negative and non-finite give 0 and large saturate.
 #[must_use]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Go uint32(float64) truncates; a float to int cast in Rust saturates, which only differs out of range"
-)]
-pub const fn trunc_u32(value: f64) -> u32 {
-    value as u32
+pub fn trunc_u32(value: f64) -> u32 {
+    let saturated = if value > 0.0 { u32::MAX } else { 0 };
+    value.to_u32().unwrap_or(saturated)
 }
 
 /// The variation of a percentage rollout: `None` when no variation has a share.

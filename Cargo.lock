@@ -3649,6 +3649,7 @@ version = "0.1.0"
 dependencies = [
  "fnv",
  "jiff",
+ "num-traits",
  "proptest",
  "rstest",
  "semaffore-config",
@@ -3769,6 +3770,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "num-traits",
  "proptest",
  "regex-lite",
  "rstest",
