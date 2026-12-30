@@ -58,5 +58,6 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
 - **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
+- **Rule size limits**: Semaffore refuses at load a JSON Logic rule of more than 10,000 nodes (every reference to a variable counts as one), or one that compiles to more than 4 times the length of its text plus 1,024 units. Semaphore has neither limit and serves such a rule. Real rules have tens of nodes.
 
 Contributors can find the full list of differences in the [Semaffore repository](https://github.com/BlackbirdWorks/semaffore).

@@ -268,7 +268,7 @@ These are not supported and are warned about:
   each.
 - `OTEL_METRICS_PRODUCERS`, with a value other than `none`.
 
-A variable or value that is not supported is named in one warning at the start: those above, another exporter kind (the
+When traces or metrics are on, a variable or value that is not supported is named in one warning at the start: those above, another exporter kind (the
 relay still sends OTLP over `http/protobuf`), an unknown sampler or propagator, a bad sampler ratio. Telemetry never stops
 the relay: when an exporter cannot be built (for example a CA file that cannot be read), one error line says so and the
 relay serves without it.

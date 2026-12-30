@@ -48,7 +48,7 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
    new_adapter.rs` is a source and a store written from the public API alone.
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
    keys, ids or credentials. A source answers `SourceError::failed(words)`; a used-up request limit is
-   `SourceError::Throttled`, which `ratelimit::Limit::take` returns.
+   `SourceError::Throttled`, which `Limit::take` returns.
 4. Plug it in. These are all the product files outside the new crate that change. A new connection kind edits
    `semaffore-config`, a core crate; no other core, HTTP, evaluation or rules crate changes.
    - New `crates/semaffore-config/src/connection/foo.rs`: the struct, `SERVES`, `check` and the rules it needs
@@ -159,7 +159,7 @@ client span `valkey.dial`, a root of its own without `semaphore.work` (as in Go)
 `segments ...` root; the store port takes no `Trace` there, so the Valkey adapter reads the one of the pass from
 `PassTrace`. Each S3 operation of a flag source pass is
 one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the
-S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
+S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. A lookup that an open segment breaker refuses fails its `segmentLookups` span with `segment breaker open` and attributes of the breaker, which the Go relay does not do. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
 evaluation context, targeting key, flag value, credential or error text.
 
 One opt-in exception, `spanAttributes`, as in Go (`pkgs/spanattr`): nothing is added unless it is named. The bootstrap
@@ -304,6 +304,7 @@ cargo test --locked -p semaffore-valkey --features emulator --test valkey
 cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 cargo test --locked -p semaffore --features emulator --test differential --test sdk_data  # Docker: pinned Go relay image; Go toolchain
 cargo deny --locked check
+cargo deny --manifest-path fuzz/Cargo.toml --locked check
 cargo shear --deny-warnings --locked && cargo shear --deny-warnings fuzz   # unused dependencies (1.14.1)
 ```
 
