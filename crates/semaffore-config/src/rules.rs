@@ -899,14 +899,14 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
         if written {
             errs.push(invalid(
                 format!("segments.resolver.default.{key}"),
-                format!("this key is removed: write segments.resolver.default.{new}"),
+                format!("unknown key: \"{key}\" is removed: write segments.resolver.default.{new}"),
             ));
         }
     }
     if let Some(new) = tuning.and_then(|d| d.no_breaker) {
         errs.push(invalid(
             "segments.resolver.default.noBreaker",
-            format!("this key is removed: write segments.resolver.default.{new}"),
+            format!("unknown key: \"noBreaker\" is removed: write segments.resolver.default.{new}"),
         ));
     }
     let limit = tuning.and_then(|d| d.concurrency).and_then(|c| c.limit);

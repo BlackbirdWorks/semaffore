@@ -12,7 +12,7 @@ fn document(default: &str) -> String {
 
 fn gone(key: &str, new: &str) -> String {
     format!(
-        "segments.resolver.default.{key}: this key is removed: write segments.resolver.default.{new}"
+        "segments.resolver.default.{key}: unknown key: \"{key}\" is removed: write segments.resolver.default.{new}"
     )
 }
 

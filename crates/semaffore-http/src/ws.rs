@@ -489,8 +489,9 @@ impl<S> Socket for S where
 
 /// The task of one connection: serve the client on `socket` until either side ends it.
 ///
-/// The client is registered in `broadcaster` for as long as the call runs, and `socket` is dropped with it. A panic is
-/// logged, counted as a failed write and ends this client alone. The route calls this with the upgraded socket.
+/// The client is registered in `broadcaster` until the connection ends: it leaves before the hold that may follow a
+/// close frame. `socket` is dropped when the call returns. A panic is logged, counted as a failed write and ends this
+/// client alone. The route calls this with the upgraded socket.
 ///
 /// ```
 /// use std::sync::Arc;

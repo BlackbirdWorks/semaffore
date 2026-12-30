@@ -2,7 +2,7 @@ module github.com/blackbirdworks/semaphore/semaffore-golden/urls
 
 go 1.27.5
 
-require github.com/blackbirdworks/semaphore v1.16.1-0.20261229141410-4f4cf44c1cae
+require github.com/blackbirdworks/semaphore v1.17.0
 
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect

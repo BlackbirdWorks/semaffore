@@ -574,7 +574,7 @@ impl SnapshotSegment {
 //
 // Lock order: a lock is taken only while the locks to its left are held, never one to its right.
 //   `ConnState::gate` (async) and `ConnStates::units`, `ConnStates::holders` are outermost.
-//   `units` > `conns`, `sharers`.
+//   `units` > `conns`, `sharers`, `watch` (a reload keeps a set's last failure while `units` is held).
 //   `holders` > every lock below.
 //   `meta` > `SnapshotSegment::said` > `ConnState::said`; `meta` > `SaidCell`; `meta` > `seen_version`;
 //   `meta` > `hold_due`.
@@ -1453,6 +1453,10 @@ impl Segments {
     /// The snapshot part of [`Segments::keep_state`] (semaphore `carryOf`): an unchanged definition that a flag set
     /// holds shares the set and the version with the earlier content, so the store is asked for them once.
     fn keep_sets(&mut self, earlier: &Self) {
+        let told = self
+            .watch
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (name, snap) in &mut self.snapshots {
             let held = earlier.snapshots.get(name);
             let Some(held) = held.filter(|old| Arc::strong_count(old) > 1) else {
@@ -1464,9 +1468,19 @@ impl Segments {
             };
             new.set = Arc::clone(&held.set);
             *new.inherited.get_mut() = true;
+            // one that never loaded stands too: `forget` would erase the failure class that is kept below
+            *new.carried.get_mut() = true;
             if new.loaded.load(Ordering::Acquire) {
                 *new.taken.get_mut() = true;
-                *new.carried.get_mut() = true;
+            }
+            // semaphore `takeHolder`: the failure that the set was last told of stays told
+            let connection = &new.spec.connection;
+            let class = lock(&earlier.watch)
+                .get(connection)
+                .and_then(|watch| watch.classes.get(name).copied());
+            if let Some(class) = class {
+                let watch = told.entry(connection.clone()).or_default();
+                watch.classes.insert(name.clone(), class);
             }
             let mut sharers = lock(&held.set.sharers);
             sharers
