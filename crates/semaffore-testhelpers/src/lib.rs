@@ -37,7 +37,10 @@ pub use spread::spread_lines;
 pub use steps::Steps;
 pub use store_proxy::{Fault, StoreProxy};
 pub use switch_store::SwitchStore;
-pub use timeout::{NoAnswer, test_timeout, test_timeout_from, wait_until, within_test_timeout};
+pub use timeout::{
+    NoAnswer, test_timeout, test_timeout_from, wait_until, wait_until_within, within,
+    within_test_timeout,
+};
 
 /// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
 ///
