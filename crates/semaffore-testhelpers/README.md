@@ -40,7 +40,7 @@ flowchart LR
 
 ## Differences / parity role
 
-- Not part of the runtime relay; hosts the shared Go-corpus readers, rule-case differential harness, and port conformance suites that hold Semaffore to Semaphore v1.16.0 parity.
+- Not part of the runtime relay; hosts the shared Go-corpus readers, rule-case differential harness, and port conformance suites that hold Semaffore to Semaphore v1.17.0 parity.
 
 ## Testing & links
 

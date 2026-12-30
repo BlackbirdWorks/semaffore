@@ -223,10 +223,10 @@ jobs:
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
       - name: Pull the Go relay
-        # semaphore v1.16.0, by digest
+        # semaphore v1.17.0, by digest
         run: >-
           toolkit docker pull --fail-on-error
-          ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b
+          ghcr.io/blackbirdworks/semaphore@sha256:b138285c7e7df24190dba45616275a5dbec38499be6f103b764d56aa868b65b4
       # an hour of generated worlds, a new first seed for each run; a failure names the seed that repeats it
       - name: Compare the two relays on generated flag sets
         env:

@@ -70,22 +70,6 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
-    // the cases under `default/` run with the settings left out: `both_relays_differ_in_their_defaults_as_accepted`
-    (
-        &["default/collector", "default/flag-change"],
-        &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862): the data collector and the flag change route answer 404 unless `server.inProcessEvaluation` is true; v1.16.0 serves both always, semaphore `main` does as this relay (881)",
-    ),
-    (
-        &["default/stream"],
-        &["status"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#862, #864): both change streams are off unless their object says `enabled: true`; v1.16.0 serves them unless turned off, semaphore `main` does as this relay (879, 881)",
-    ),
-    (
-        &["default/removed-settings"],
-        &["start"],
-        "accepted by the maintainer (BlackbirdWorks/semaphore#864): the boolean stream switches and `server.ofrepEventStream` are refused at start with what to write; v1.16.0 takes them, semaphore `main` refuses them too (879)",
-    ),
 ];
 
 fn decode(b64: &str) -> String {
@@ -2122,7 +2106,7 @@ impl Tally {
 
     fn note_unmatched(&mut self) {
         for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
-            if !self.seen[i] && !prefixes.iter().all(|p| p.starts_with("default/")) {
+            if !self.seen[i] {
                 let _ = writeln!(
                     self.unexpected,
                     "known difference {prefixes:?} matched no differing case"
@@ -2163,50 +2147,36 @@ async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
         .unwrap();
 }
 
-/// The categories that [`KNOWN_DIFFERENCES`] lists for a case.
-fn listed(name: &str) -> &'static [&'static str] {
-    KNOWN_DIFFERENCES
-        .iter()
-        .find(|(prefixes, _, _)| prefixes.iter().any(|p| name.starts_with(p)))
-        .map_or(&[], |(_, categories, _)| categories)
-}
-
-/// With the settings of the routes and streams left out, both relays run over the same file and differ only as
-/// [`KNOWN_DIFFERENCES`] lists. The setting forms that semaphore has and this relay removed start the Go relay alone.
+/// With the settings of the routes and streams left out, both relays run over the same file and serve neither.
 #[tokio::test]
-async fn both_relays_differ_in_their_defaults_as_accepted() {
+async fn both_relays_leave_the_same_routes_out_by_default() {
     if without_go_image() {
         return;
     }
     let key = decode(TENANT_B64);
     let ports = [free_port(), free_port()];
-    let dir = default_files(ports, "");
+    let dir = default_files(ports);
     let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
-    // (case, method, path, the status of the Go relay, which serves the route)
-    for (name, method, path, served) in [
+    for (name, method, path) in [
         (
             "default/collector",
             reqwest::Method::POST,
             "/v1/data/collector",
-            200,
         ),
         (
             "default/flag-change",
             reqwest::Method::GET,
             "/v1/flag/change",
-            200,
         ),
         (
             "default/stream-sse",
             reqwest::Method::GET,
             "/stream/v1/sse/flag/change",
-            200,
         ),
         (
             "default/stream-websocket",
             reqwest::Method::GET,
             "/stream/v1/ws/flag/change",
-            400,
         ),
     ] {
         let mut statuses = Vec::new();
@@ -2223,32 +2193,13 @@ async fn both_relays_differ_in_their_defaults_as_accepted() {
             // the status alone: a stream has no end
             statuses.push(request.send().await.unwrap().status().as_u16());
         }
-        assert_eq!(statuses, [served, 404], "{name}");
-        assert_eq!(listed(name), ["status"], "{name}");
+        assert_eq!(statuses, [404, 404], "{name}");
     }
-
-    // the Go relay is ready on the removed forms; this relay refuses the same file
-    let ports = [free_port(), free_port()];
-    let old = default_files(
-        ports,
-        "  streams: {sse: true, websocket: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
-    );
-    let _pair = stream_pair(old.path(), ports).await;
-    let taken = std::fs::read_to_string(old.path().join("go.yaml")).unwrap();
-    let refused = semaffore_testhelpers::bootstrap(&taken).expect_err("the removed forms");
-    assert_eq!(
-        refused.to_string(),
-        "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true\n\
-         server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}\n\
-         server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}",
-        "default/removed-settings"
-    );
-    assert_eq!(listed("default/removed-settings"), ["start"]);
 }
 
 /// A directory with one flag set and a `go.yaml` and `semaffore.yaml` that leave the routes and streams out, at
-/// `ports`; `go_extra` ends the `server` block of the Go relay alone.
-fn default_files(ports: [u16; 2], go_extra: &str) -> tempfile::TempDir {
+/// `ports`.
+fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     // the Go image runs as a non-root user
     std::fs::set_permissions(
@@ -2273,21 +2224,21 @@ fn default_files(ports: [u16; 2], go_extra: &str) -> tempfile::TempDir {
     );
     replace_file(&dir.path().join("flags/main.yaml"), FLAGS);
     let host = dir.path().display().to_string();
-    for (name, root, port, extra) in [
-        ("go.yaml", "/cfg", ports[0], go_extra),
-        ("semaffore.yaml", host.as_str(), ports[1], ""),
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
     ] {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
     dir
 }
 
-/// `server.ofrepEventStream.baseUrl` values that the two relays judge differently: (the URL, whether the Go relay is the
+/// `server.streams.sse.publicUrl` values that the two relays judge differently: (the URL, whether the Go relay is the
 /// one that refuses it, note). A listed URL that starts to match fails the row, as in [`KNOWN_DIFFERENCES`].
 const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
     (
@@ -2302,93 +2253,29 @@ const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
     ),
 ];
 
-/// A refusal with the paths of this relay's stream settings written as semaphore's. The text of the URL that is given
-/// while its stream is off is each relay's own, so only its place is compared.
-fn in_semaphore_words(line: &str) -> String {
-    let line = [
-        ("server.streams.sse.enabled:", "server.streams.sse:"),
-        (
-            "server.streams.websocket.enabled:",
-            "server.streams.websocket:",
-        ),
-        (
-            "server.streams.sse.publicUrl:",
-            "server.ofrepEventStream.baseUrl:",
-        ),
-        (
-            "server.streams.sse.inactivityDelaySec:",
-            "server.ofrepEventStream.inactivityDelaySec:",
-        ),
-    ]
-    .iter()
-    .fold(line.to_owned(), |line, (ours, theirs)| {
-        line.replace(ours, theirs)
-    });
-    match line.split_once(": must not be set while") {
-        Some((path, _)) => format!("{path}: must not be set while the stream is off"),
-        None => line,
-    }
-}
-
-/// The server blocks of bad stream settings, each as the Go relay reads it and as this relay does: the same settings in
-/// its own form.
-fn bad_stream_files() -> &'static [(&'static str, &'static str)] {
+/// The server blocks of bad stream settings, which both relays read.
+fn bad_stream_files() -> &'static [&'static str] {
     &[
-        (
-            "  streams: {sse: true, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
-            "  streams: {sse: {enabled: true, inactivityDelaySec: -1}, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
-        ),
-        (
-            "  streams: {sse: false, websocket: true, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
-            "  streams: {sse: {enabled: false, publicUrl: \"https://flags.example.com\"}, websocket: {enabled: true}, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n",
-        ),
-        (
-            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
-            "  streams: {sse: {enabled: true, publicUrl: \"ftp://flags.example.com\"}}\n",
-        ),
-        (
-            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
-            "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com/?a=b\"}}\n",
-        ),
-        (
-            "  inProcessEvaluation: yes please\n",
-            "  inProcessEvaluation: yes please\n",
-        ),
+        "  streams: {sse: {enabled: true, inactivityDelaySec: -1}, maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+        "  streams: {sse: {enabled: false, publicUrl: \"https://flags.example.com\"}, websocket: {enabled: true}, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n",
+        "  streams: {sse: {enabled: true, publicUrl: \"ftp://flags.example.com\"}}\n",
+        "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com/?a=b\"}}\n",
+        "  inProcessEvaluation: yes please\n",
         // values that do not read: an unknown key, a repeated key, and several bad values told at once
-        (
-            "  streams: {zzqqbanana: 1}\n",
-            "  streams: {zzqqbanana: 1}\n",
-        ),
-        (
-            "  streams: {sse: true, sse: false}\n",
-            "  streams: {sse: {enabled: true}, sse: {enabled: false}}\n",
-        ),
-        (
-            "  streams: {sse: true, ? [a] : 1}\n",
-            "  streams: {sse: {enabled: true}, ? [a] : 1}\n",
-        ),
-        (
-            "  streams: {sse: 1, ? [a] : 1}\n",
-            "  streams: {sse: {enabled: 1}, ? [a] : 1}\n",
-        ),
-        (
-            "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
-            "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: {enabled: 1}\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
-        ),
-        ("  inProcessEvaluation: []\n", "  inProcessEvaluation: []\n"),
+        "  streams: {zzqqbanana: 1}\n",
+        "  streams: {sse: {enabled: true}, sse: {enabled: false}}\n",
+        "  streams: {sse: {enabled: true}, ? [a] : 1}\n",
+        "  streams: {sse: {enabled: 1}, ? [a] : 1}\n",
+        "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: {enabled: 1}\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+        "  inProcessEvaluation: []\n",
         // URLs that both `url.Parse` of Go and the `url` library refuse
-        (
-            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
-            "  streams: {sse: {enabled: true, publicUrl: \"http://[::1\"}}\n",
-        ),
-        (
-            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
-            "  streams: {sse: {enabled: true, publicUrl: \"http://[x]\"}}\n",
-        ),
-        (
-            "  streams: {sse: true}\n  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
-            "  streams: {sse: {enabled: true, publicUrl: \"http://%zz\"}}\n",
-        ),
+        "  streams: {sse: {enabled: true, publicUrl: \"http://[::1\"}}\n",
+        "  streams: {sse: {enabled: true, publicUrl: \"http://[x]\"}}\n",
+        "  streams: {sse: {enabled: true, publicUrl: \"http://%zz\"}}\n",
+        // the removed breaker keys
+        "  versionHeader: false\nsegments:\n  resolver:\n    default: {breakerFailures: 5, breakerCooldown: 1s, noBreaker: true}\n",
+        // the removed forms
+        "  streams: {sse: true, websocket: true}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
     ]
 }
 
@@ -2444,18 +2331,15 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     // the delay makes both relays refuse the file of a URL that only one of them refuses, so both list their faults
     let differing = KNOWN_URL_DIFFERENCES.iter().map(|&(url, go_refuses, _)| {
         let server = format!(
-            "  streams: {{sse: true}}\n  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n"
-        );
-        let ours = format!(
             "  streams: {{sse: {{enabled: true, inactivityDelaySec: -1, publicUrl: \"{url}\"}}}}\n"
         );
-        (server, ours, Some(go_refuses))
+        (server, Some(go_refuses))
     });
     let files = bad_stream_files()
         .iter()
-        .map(|&(server, ours)| (server.to_owned(), ours.to_owned(), None));
+        .map(|&server| (server.to_owned(), None));
     let mut used = vec![false; KNOWN_NAME_DIFFERENCES.len()];
-    for (server, ours, only_go) in files.chain(differing) {
+    for (server, only_go) in files.chain(differing) {
         let text = format!("{HEAD}{server}");
         let dir = tempfile::tempdir().unwrap();
         // the Go image runs as a non-root user: it must be able to read the file
@@ -2498,7 +2382,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 format!("{path}: {reason}")
             })
             .collect();
-        let refused = semaffore_testhelpers::bootstrap(&format!("{HEAD}{ours}")).expect_err(&ours);
+        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(&server);
         // the log of the Go relay hides what looks like a URL, also in this fixed text
         let mut ours: Vec<String> = refused
             .to_string()
@@ -2507,7 +2391,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 // a reading fault has the relay's own frame: `yaml:` and the place, which are not part of the text
                 let line = line.strip_prefix("yaml: ").unwrap_or(line);
                 let line = line.split_once(" at line ").map_or(line, |(line, _)| line);
-                in_semaphore_words(&line.replace("scheme://host[:port", "[REDACTED]"))
+                line.replace("scheme://host[:port", "[REDACTED]")
             })
             .collect();
         if let Some(go_refuses) = only_go {
@@ -2515,12 +2399,11 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
             let at = side
                 .iter()
                 .position(|line| {
-                    line == "server.ofrepEventStream.baseUrl: expected an http or https URL"
+                    line == "server.streams.sse.publicUrl: expected an http or https URL"
                 })
                 .unwrap_or_else(|| panic!("no refusal of the URL where one is listed: {server}"));
             side.remove(at);
         }
-        let mut go: Vec<String> = go.iter().map(|line| in_semaphore_words(line)).collect();
         go.sort_unstable();
         ours.sort_unstable();
         take_known_names(&mut go, &mut ours, &mut used);
@@ -3110,19 +2993,14 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     set("open", "public: true\n");
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
-    for (name, root, port, switches) in [
-        ("go.yaml", "/cfg", ports[0], "sse: true, websocket: true"),
-        (
-            "semaffore.yaml",
-            host.as_str(),
-            ports[1],
-            "sse: {enabled: true}, websocket: {enabled: true}",
-        ),
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
     ] {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{{switches}, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{sse: {{enabled: true}}, websocket: {{enabled: true}}, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
@@ -3312,19 +3190,10 @@ fn write_stream_bootstraps(
         ""
     };
     let host = dir.display().to_string();
-    for (name, root, port, streaming) in [
-        (
-            "go.yaml",
-            "/cfg",
-            ports[0],
-            "  streams: {sse: true, websocket: true, reconnectMin: 2s, reconnectMax: 2s}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}\n",
-        ),
-        (
-            "semaffore.yaml",
-            host.as_str(),
-            ports[1],
-            "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com\", inactivityDelaySec: 9}, websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 2s}\n",
-        ),
+    let streaming = "  streams: {sse: {enabled: true, publicUrl: \"https://flags.example.com\", inactivityDelaySec: 9}, websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 2s}\n";
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
     ] {
         replace_file(
             &dir.join(name),
@@ -4002,72 +3871,42 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
 /// The case of a restored `flags` block whose read hangs: the one in which semaphore has two answers.
 const RESTORED_HUNG_BLOCK: &str = "restored, the read hangs";
 
-/// The semaphore image that is known to have semaphore#858: it may drop the restored copy.
-const IMAGE_WITH_858: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b";
-
 /// What a relay shows of a restored `flags` block whose read hangs: before the start bound, after the pass that the
-/// bound cut, and after the next pass. With `kept`, the restored copy is still served after the cut pass.
-fn restored_hung_block(kept: bool) -> Vec<Value> {
+/// bound cut (the restored copy is still served, semaphore#873), and after the next pass.
+fn restored_hung_block() -> Vec<Value> {
     const WAITING: &str = r#"{"reason":"waiting-for-flag-sets","ready":false}"#;
     const DEGRADED: &str = r#"{"state":"degraded","ready":true}"#;
     const SERVING: &str = r#"{"state":"serving","ready":true}"#;
-    let cut = |eval: u16, value: Option<u64>, sets: u64, generation: u64| {
-        serde_json::json!({
-            "readyz": 200, "body": DEGRADED, "eval": eval, "value": value,
-            "info": {
-                "passes": 1, "failures": 1, "lastPass": true, "incompleteSources": null,
-                "lastError": "polling: pass failed: cannot read the connection \"s\": no read answered before its \
-                              deadline (1 objects took too long)",
-                "invalid": [{
-                    "file": "the flags section of the bootstrap file", "keptPrevious": kept,
-                    "reason": "flags s/flags.yaml: the read took longer than the start deadline allowed",
-                }],
-                "invalidCount": 1, "flags": sets, "flagSets": sets, "restoredUnconfirmed": null,
-                "generation": generation,
-            },
-        })
-    };
-    // the copy that stayed is what the next pass reads: the same generation. A dropped one comes back as a new one
-    let (at_bound, generation) = if kept {
-        (cut(200, Some(1), 1, 1), 1)
-    } else {
-        (cut(401, None, 0, 2), 3)
-    };
+    let at_bound = serde_json::json!({
+        "readyz": 200, "body": DEGRADED, "eval": 200, "value": 1,
+        "info": {
+            "passes": 1, "failures": 1, "lastPass": true, "incompleteSources": null,
+            "lastError": "polling: pass failed: cannot read the connection \"s\": no read answered before its \
+                          deadline (1 objects took too long)",
+            "invalid": [{
+                "file": "the flags section of the bootstrap file", "keptPrevious": true,
+                "reason": "flags s/flags.yaml: the read took longer than the start deadline allowed",
+            }],
+            "invalidCount": 1, "flags": 1, "flagSets": 1, "restoredUnconfirmed": null,
+            "generation": 1,
+        },
+    });
     vec![
         serde_json::json!({
             "readyz": 503, "body": WAITING, "eval": 200, "value": 1,
             "info": {"restoredUnconfirmed": 1, "invalidCount": 0, "flagSets": 0, "flags": 0},
         }),
         at_bound,
+        // the copy that stayed is what the next pass reads: the same generation
         serde_json::json!({
             "readyz": 200, "body": SERVING, "eval": 200, "value": 1,
             "info": {
                 "passes": 2, "failures": 1, "lastPass": true, "incompleteSources": null, "lastError": null,
                 "invalid": [], "invalidCount": 0, "flags": 1, "flagSets": 1, "restoredUnconfirmed": null,
-                "generation": generation,
+                "generation": 1,
             },
         }),
     ]
-}
-
-/// A restored `flags` block whose read hangs, semaphore#858. semaphore `main` keeps the restored copy at the start
-/// bound (#873), as this relay does. The pinned image predates that: with the timer of the bound handled first its
-/// `decide` finds nothing incomplete and drops the copy, the usual order; with the cut pass handled first it keeps it.
-fn compare_restored_hung_block(go: &[Value], ours: &[Value]) {
-    let kept = restored_hung_block(true);
-    assert_eq!(ours, kept, "{RESTORED_HUNG_BLOCK}: this relay");
-    if go == kept {
-        return;
-    }
-    assert_eq!(
-        go,
-        restored_hung_block(false),
-        "{RESTORED_HUNG_BLOCK}: semaphore gave neither of its two answers of semaphore#858"
-    );
-    assert_eq!(
-        GO_RELAY_IMAGE, IMAGE_WITH_858,
-        "{RESTORED_HUNG_BLOCK}: this semaphore image should keep the restored copy (semaphore#873)"
-    );
 }
 
 fn without_go_image() -> bool {
@@ -4159,10 +3998,9 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
             );
             answers.push(under_fault(&mut behind, &side, &case).await);
         }
+        assert_eq!(answers[1], answers[0], "{}", case.name);
         if case.name == RESTORED_HUNG_BLOCK {
-            compare_restored_hung_block(&answers[0], &answers[1]);
-        } else {
-            assert_eq!(answers[1], answers[0], "{}", case.name);
+            assert_eq!(answers[1], restored_hung_block(), "{}", case.name);
         }
     }
 }
