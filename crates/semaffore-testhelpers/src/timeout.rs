@@ -40,16 +40,17 @@ pub fn test_timeout() -> Duration {
 /// let guard = semaffore_testhelpers::test_timeout_from(|_| Some("90s".to_owned()));
 /// assert_eq!(guard, Duration::from_secs(90));
 /// ```
-#[expect(clippy::panic, reason = "a helper of tests fails its test by a panic")]
 #[must_use]
 pub fn test_timeout_from(var: impl FnOnce(&str) -> Option<String>) -> Duration {
     var("TEST_TIMEOUT").map_or(DEFAULT, |value| {
-        Written::from_str(&value).map_or_else(
-            |error| {
-                panic!("TEST_TIMEOUT is {value:?}, not a positive duration such as \"90s\" or \"10m\": {error}")
-            },
-            Written::get,
-        )
+        let written = Written::from_str(&value);
+        let problem = written.as_ref().err().map(ToString::to_string);
+        assert!(
+            written.is_ok(),
+            "TEST_TIMEOUT is {value:?}, not a positive duration such as \"90s\" or \"10m\": {}",
+            problem.unwrap_or_default()
+        );
+        written.map_or(DEFAULT, Written::get)
     })
 }
 

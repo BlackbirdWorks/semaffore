@@ -111,8 +111,7 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
 /// When `work` gives no answer within `limit` or no thread can be started; a panic of `work` is passed on to the caller.
 #[expect(
     clippy::expect_used,
-    clippy::panic,
-    reason = "a test helper reports a failure by panicking"
+    reason = "a test helper fails its test when no thread can be started"
 )]
 pub fn bounded<T: Send + 'static>(
     limit: std::time::Duration,
@@ -124,23 +123,21 @@ pub fn bounded<T: Send + 'static>(
     } else {
         limit
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
     let handle = std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let _ = tx.send(work());
+            let value = work();
+            let _ = done.send(());
+            value
         })
         .expect("spawn");
-    match rx.recv_timeout(limit) {
-        Ok(value) => {
-            handle.join().expect("worker");
-            value
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no answer within {limit:?}"),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            std::panic::resume_unwind(handle.join().expect_err("worker ended without an answer"))
-        }
-    }
+    // a worker that panics drops `done`, which ends the wait; the join then passes its panic on
+    let timed_out = finished.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+    assert!(!timed_out, "no answer within {limit:?}");
+    handle
+        .join()
+        .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
 }
 
 /// `text` with the `len` characters from character `at` (counted modulo its length) replaced by `piece`: the edit that
