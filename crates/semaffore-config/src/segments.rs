@@ -173,9 +173,12 @@ impl SegmentDefinition {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_config::SegmentDefinition;
+    /// use semaffore_config::SegmentsDocument;
     ///
-    /// assert_eq!(SegmentDefinition::default().static_members().count(), 0);
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: beta, members: [u]}]\n";
+    /// let (document, _) = SegmentsDocument::from_yaml_noting(text)?;
+    /// assert_eq!(document.segments[0].static_members().count(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn static_members(&self) -> impl Iterator<Item = &String> {
         let Self {
