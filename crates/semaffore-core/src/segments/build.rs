@@ -387,7 +387,7 @@ impl SegmentSetup {
 
     fn add(&self, segments: &mut Segments, def: &SegmentDefinition) {
         let (Some(connection), None) = (&def.connection, &def.members) else {
-            segments.add_static(&def.name, def.members.iter().flatten().cloned());
+            segments.add_static(&def.name, def.static_members().cloned());
             return;
         };
         // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its

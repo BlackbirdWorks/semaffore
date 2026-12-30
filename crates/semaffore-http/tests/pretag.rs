@@ -26,6 +26,8 @@ use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
 const KEY_ONE: &str = "a2V5LTE=";
 const KEY_TWO: &str = "a2V5LTI=";
 const KEY_THREE: &str = "a2V5LTM=";
+/// A key that no flag set holds.
+const WRONG_KEY: &str = "a2V5LTk=";
 
 const VIP: &str = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
 const SIZE: &str = r#"{"context":{"targetingKey":"user-1","n":1}}"#;
@@ -494,6 +496,9 @@ async fn the_binding_of_a_segment_is_part_of_the_tag(
 #[rstest]
 #[case::no_key_and_the_tag("", "TAG")]
 #[case::no_key_and_any("", "*")]
+#[case::wrong_key_and_the_tag(WRONG_KEY, "TAG")]
+#[case::wrong_key_and_a_weak_tag(WRONG_KEY, "W/TAG")]
+#[case::wrong_key_and_any(WRONG_KEY, "*")]
 #[tokio::test]
 async fn a_refused_request_gets_no_tag(#[case] api_key: &str, #[case] form: &str) {
     let relay = relay();
@@ -890,6 +895,7 @@ impl Source for Files {
 
 const MEMBERS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-9]}\n";
+const ANOTHER_SEGMENT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-9]}\n  - {name: gamma, members: [user-1]}\n";
 const OTHER_MEMBERS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-1]}\n";
 
@@ -958,6 +964,7 @@ const PUBLIC_OF_TWO_SETS: Sets = Sets {
 #[rstest]
 #[case::nothing_changed(VIP, FLAGS, None, HIT)]
 #[case::a_flag_changed(VIP, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
+#[case::an_unreferenced_segment_changed(VIP, FLAGS, Some(("seg/s.yaml", ANOTHER_SEGMENT)), HIT)]
 #[case::a_listed_flag_changed(LIST_A, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
 #[case::a_segments_file_changed(VIP, FLAGS, Some(("seg/s.yaml", OTHER_MEMBERS)), ANEW)]
 #[case::a_flag_outside_the_list_changed(LIST_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), HIT)]
@@ -1266,4 +1273,28 @@ async fn a_segment_that_turns_dynamic_changes_the_tag() {
     relay.state.registry.store(Snapshot::new(vec![held]));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), ANEW);
+}
+
+const KEYS_ONE: &[&str] = &[KEY_ONE];
+const NO_KEYS: &[&str] = &[];
+
+/// A flag set of one test row: its name, its keys and its flag file.
+type Held = (&'static str, &'static [&'static str], &'static str);
+
+/// A keyed flag set, the keyless public one and one of other flags give their own tags.
+#[rstest]
+#[case::keyed_against_public(("tenant", KEYS_ONE, FLAGS), ("open", NO_KEYS, FLAGS))]
+#[case::flags_against_none(("tenant", KEYS_ONE, FLAGS), ("tenant", KEYS_ONE, SECOND))]
+#[tokio::test]
+async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] second: Held) {
+    let mut tags = Vec::new();
+    for (name, keys, yaml) in [first, second] {
+        let relay = relay();
+        let held = set(name, keys, yaml, "user-9");
+        relay.state.registry.store(Snapshot::new(vec![held]));
+        let api_key = keys.first().copied().unwrap_or_default();
+        tags.push(relay.send(ask_with(VIP, api_key), None).await.tag);
+    }
+    assert!(tags.iter().all(|tag| tag.starts_with("\"in-")));
+    assert_ne!(tags.first(), tags.last());
 }
