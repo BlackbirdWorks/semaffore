@@ -17,7 +17,6 @@ fn flag(value: Option<i64>) -> Step {
 /// Every step of the passes over a flag set that names segments files. Each group of rows below says which rule of
 /// semaphore it holds.
 #[rstest]
-// a_pass_holds_what_the_last_listing_named
 // A segments file that the flag set names by its key and that is deleted keeps its last good document, as a flag
 // file does (`Consumer.serve` falls back for any problem of a file, flag or segments). One that no longer decodes
 // keeps it too, and the readiness says `degraded` on every pass (semaphore `Readiness.state`). A listing that fails
@@ -94,7 +93,6 @@ fn flag(value: Option<i64>) -> Step {
         See(vec![Held(1, 0, 1)]),
     ],
 )]
-// a_pass_keeps_what_was_served_while_a_place_cannot_be_listed
 // A prefix that cannot be listed is a problem of the whole flag set file (semaphore `resolvePrefix`, `failf`): the set
 // keeps the last good version, and the listing of another entry does not stand in for the prefix. semaphore keeps no
 // listing of a prefix, so this holds also when the prefix held nothing, or when its last listing named files. New
@@ -164,7 +162,6 @@ fn flag(value: Option<i64>) -> Step {
         flag(Some(2)),
     ],
 )]
-// a_pass_takes_nothing_of_a_build_that_is_not_served
 // Semaphore keeps the last good content of a file only when what holds it is served (`Consumer.variantOf` sets
 // `pending`, `assignClaims` promotes it): a build that is not served replaces no provider, no listing and no content,
 // and nothing of it stands in for a flag set that was never served.

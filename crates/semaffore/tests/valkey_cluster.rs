@@ -423,7 +423,7 @@ struct Case {
     bulk: &'static str,
     /// Then one flag alone, on a key of the seed node.
     seed_flag: &'static str,
-    /// The `MULTI` calls the nodes of the cluster count for the bulk answer.
+    /// The `MULTI` calls the servers of the row count for the bulk answer.
     transactions: u64,
 }
 
@@ -502,33 +502,35 @@ async fn seeded_alone() -> Server {
     0
 ))]
 #[case::cluster_database_number(case(Addresses::OneSeed, ", db: 1", "B", "B", 0))]
-#[case::standalone(case(Addresses::Standalone, "", "A", "A", 0))]
+#[case::standalone(case(Addresses::Standalone, "", "A", "A", 1))]
 #[case::standalone_forced_single_client(case(
     Addresses::Standalone,
     ", forceSingleClient: true",
     "A",
     "A",
-    0
+    1
 ))]
 // several addresses of a server that is no cluster are no connection
 #[case::standalone_two_addresses(case(Addresses::StandaloneTwice, "", "B", "B", 0))]
 #[tokio::test]
 async fn lookups_on_a_cluster_answer_as_semaphore_does(#[case] c: Case) {
-    let (nodes, _alone, addresses) = servers(c.addresses).await;
+    let (nodes, alone, addresses) = servers(c.addresses).await;
     let listed: Vec<String> = addresses.iter().map(|a| format!("\"{a}\"")).collect();
     let connection = format!(
         "{{type: valkey, addresses: [{}], lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}{}}}",
         listed.join(", "),
         c.extra
     );
-    for node in &nodes {
-        node.cli(&["CONFIG", "RESETSTAT"]).await;
+    // a row has a cluster or one server alone; the counts are read from whichever the relay asks
+    let asked: Vec<&Server> = nodes.iter().chain(&alone).collect();
+    for server in &asked {
+        server.cli(&["CONFIG", "RESETSTAT"]).await;
     }
     let relay = Relay::start(&connection, "tenant", "").await;
     assert_eq!(relay.values("").await, every(c.bulk));
     let mut transactions = 0_u64;
-    for node in &nodes {
-        transactions = transactions.saturating_add(node.calls("multi").await);
+    for server in &asked {
+        transactions = transactions.saturating_add(server.calls("multi").await);
     }
     // a transaction that a redirect broke is not counted the same way, so only the answered rows are
     if c.bulk == "A" {

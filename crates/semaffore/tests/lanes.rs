@@ -6692,10 +6692,6 @@ struct History {
     want: [Seen272; 5],
 }
 
-/// Every state of the `flags` block, as semaphore `flagdata.Consumer` has it. A row marked "run" was run against
-/// semaphore `main`; one marked "from reading" follows its source: a failed or abandoned pass keeps the units (so the
-/// cut read stays listed), a panic or an abandoned pass leaves a place incomplete and lists no file, and
-/// `startTimedOut` is never taken back.
 const fn row(restored: bool, first: Read, want: [Seen272; 5]) -> History {
     History {
         restored,
@@ -6981,7 +6977,10 @@ async fn remove_the_block(rig: &Rig, which: &[usize]) {
 }
 
 /// The state table of the `flags` block (issue #272): {no restored copy, a restored one} x {how the first read goes} x
-/// {the moment it is looked at}.
+/// {the moment it is looked at}. Every state is as semaphore `flagdata.Consumer` has it. A case marked "run" was run
+/// against semaphore `main`; one marked "from reading" follows its source: a failed or abandoned pass keeps the units
+/// (so the cut read stays listed), a panic or an abandoned pass leaves a place incomplete and lists no file, and
+/// `startTimedOut` is never taken back.
 #[rstest]
 // from reading
 #[case::cold_answers(row(false, Read::Answers, answers()))]
