@@ -13,15 +13,15 @@ use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    Attr, BoxFuture, CallBound, ConnStates, FlagSetState, Loader, LoaderConfig, Object, ObjectInfo,
-    Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot, Source,
-    SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
+    Attr, BoxFuture, CallBound, ConnStates, Due, FlagSetState, Loader, LoaderConfig, Object,
+    ObjectInfo, Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot,
+    Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
 };
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_http::{DEFAULT_BULK_TAG_MEMO, TagMemo};
-use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
 
 /// The test keys in base64: two of the first flag set and one of the second.
 const KEY_ONE: &str = "a2V5LTE=";
@@ -939,4 +939,42 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
         *during.lock().unwrap_or_else(PoisonError::into_inner),
         before
     );
+}
+
+/// A snapshot set that could not be read again still answers, marked stale: that is not the answer the tag was made of.
+#[tokio::test]
+async fn a_stale_snapshot_is_not_answered_from_the_memo() {
+    let store = Arc::new(MemoryStore::new());
+    let name = default_key("", "audience", Layout::Set);
+    store.put_set(&name, &["user-1"]);
+    store.put_version("ver", "1");
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: audience, connection: v, mode: snapshot, version: {key: ver, interval: 1s}}\n",
+        &store,
+    );
+    assert_eq!(segments.refresh().await, 0);
+    let relay = relay();
+    let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+    relay.state.registry.store(Snapshot::new(vec![held]));
+    let first = relay.send(ask(VIP), None).await;
+    let fresh = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!((fresh.status, fresh.remembered), HIT);
+
+    store.set_down(true);
+    let snapshot = relay.state.registry.load();
+    let handle = snapshot
+        .told_set("tenant")
+        .and_then(|set| set.segments.as_ref())
+        .unwrap();
+    let _due = handle
+        .0
+        .watch_due("v", std::time::Duration::ZERO, &mut |_| {
+            std::time::Duration::ZERO
+        });
+    assert_eq!(watch_pass(&handle.0, "v", Due::ALL, None).await, 1);
+    let stale = relay.send(ask(VIP), Some(&first.tag)).await;
+
+    assert!(!stale.remembered);
+    let whole = relay.send(ask(VIP), None).await;
+    assert_eq!(stale.tag, whole.tag);
 }
