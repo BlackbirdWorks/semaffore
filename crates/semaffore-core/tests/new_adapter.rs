@@ -4,13 +4,13 @@
 
 #![cfg(test)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, Child, Command, Loader, LoaderConfig, Object, ObjectInfo, Registry, Reply,
+    BoxFuture, Child, Command, Loader, LoaderConfig, Members, Object, ObjectInfo, Registry, Reply,
     SegmentSetup, SetSource, Source, SourceError, Status, Store, StoreError, SystemTicker, Version,
     default_key, evaluate_one_in,
 };
@@ -56,7 +56,7 @@ impl Source for MapSource {
 
 #[derive(Default)]
 struct MapStore {
-    sets: BTreeMap<String, HashSet<String>>,
+    sets: BTreeMap<String, Members>,
     values: BTreeMap<String, String>,
 }
 
@@ -87,10 +87,7 @@ impl Store for MapStore {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async move { Ok(self.sets.get(key).cloned()) })
     }
 
@@ -99,8 +96,8 @@ impl Store for MapStore {
     }
 }
 
-fn set_of(members: &[&str]) -> HashSet<String> {
-    members.iter().map(|id| (*id).to_owned()).collect()
+fn set_of(members: &[&str]) -> Members {
+    members.iter().collect()
 }
 
 #[tokio::test]

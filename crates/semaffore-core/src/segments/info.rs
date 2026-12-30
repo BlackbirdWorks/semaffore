@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, BreakerTuning, ConnState, FileId, MetaStatus, SegmentConflict, Segments,
+    BreakerState, BreakerTuning, ConnState, FileId, Members, MetaStatus, SegmentConflict, Segments,
     SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
@@ -245,7 +245,7 @@ impl SnapshotSegment {
             .load()
             .as_ref()
             .as_ref()
-            .map_or(0, HashSet::len);
+            .map_or(0, Members::len);
         into.members = into.members.saturating_add(members);
         let failing = self.failing.load(Ordering::Acquire);
         let state = if !failing && self.missing.load(Ordering::Acquire) {

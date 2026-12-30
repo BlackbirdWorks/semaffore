@@ -2880,6 +2880,7 @@ dependencies = [
  "fnv",
  "foldhash",
  "futures-util",
+ "hashbrown 0.17.2",
  "jiff",
  "lru 0.19.2",
  "radix_fmt",

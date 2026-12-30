@@ -93,7 +93,7 @@ pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,
     ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
     FileId, HeldSets, InitError, LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru,
-    MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched, ProbePlan,
+    Members, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched, ProbePlan,
     ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates, SegmentTally,
     Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState, SnapshotVersion,
     SpanNames, StatsView, Store, StoreCheck, StoreError, Stores, SystemTicker, Ticker, TooLong,
@@ -393,7 +393,7 @@ struct Dated {
 }
 
 /// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
-type HeldMembers = Option<HashSet<String>>;
+type HeldMembers = Option<Members>;
 
 /// What the in-process providers are told of a segment definition.
 #[derive(Debug, Clone, Copy)]

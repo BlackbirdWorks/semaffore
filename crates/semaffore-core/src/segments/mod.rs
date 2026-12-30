@@ -15,6 +15,7 @@ mod gate;
 mod info;
 mod inline;
 mod lru;
+mod members;
 mod meta;
 mod probe;
 mod request;
@@ -59,6 +60,7 @@ pub use info::{
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
+pub use members::Members;
 pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
@@ -425,7 +427,7 @@ impl Drop for Permit {
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
 struct HeldSet {
-    members: HashSet<String>,
+    members: Members,
     read_at: Duration,
 }
 
@@ -573,14 +575,15 @@ impl SnapshotSegment {
 
 /// The members of a segment written in a segments file, with their digest, made when they are read.
 struct StaticMembers {
-    members: HashSet<String>,
+    members: Members,
     digest: [u8; 32],
 }
 
 impl StaticMembers {
-    fn new(members: HashSet<String>) -> Self {
-        // the order of a hash set differs from process to process
-        let mut sorted: Vec<&str> = members.iter().map(String::as_str).collect();
+    fn new(members: Members) -> Self {
+        let members = members.fitted();
+        // the order of the ids in the set differs from one set to another, and from process to process
+        let mut sorted: Vec<&str> = members.iter().collect();
         sorted.sort_unstable();
         let mut framed = Framed::new("semaffore static segment");
         framed.count(sorted.len());
@@ -593,7 +596,7 @@ impl StaticMembers {
 }
 
 impl std::ops::Deref for StaticMembers {
-    type Target = HashSet<String>;
+    type Target = Members;
 
     fn deref(&self) -> &Self::Target {
         &self.members
