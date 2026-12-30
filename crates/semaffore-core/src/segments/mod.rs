@@ -58,6 +58,7 @@ pub use info::{
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
+pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
@@ -484,6 +485,36 @@ pub struct SnapshotSpec {
 
 struct SnapshotSegment {
     spec: SnapshotSpec,
+    /// What was read of the set. A reload that keeps the definition shares it, so it is read once for the flag sets
+    /// that keep the earlier content and those that follow the new one (semaphore: they share one `snapshot.Holder`).
+    set: Arc<SnapshotSet>,
+    /// The file whose definition this is (`checked_by_object`).
+    file: Option<FileId>,
+    /// As [`LookupSegment::taken`].
+    taken: AtomicBool,
+    /// What a reload compares to keep the set; `None` for a segment that no definition wrote.
+    definition: Option<SegmentDefinition>,
+    /// Its set was kept from an earlier content and no flag set took it yet: the first one that does keeps it.
+    carried: AtomicBool,
+    /// As [`LookupSegment::inherited`].
+    inherited: AtomicBool,
+    /// As [`LookupSegment::state`].
+    state: Arc<ConnState>,
+    /// Its claim on what was said of its metadata key ([`SnapshotSegment::said`]), given up when no flag set holds
+    /// it.
+    said: Mutex<Option<Arc<meta::SaidCell>>>,
+}
+
+impl std::ops::Deref for SnapshotSegment {
+    type Target = SnapshotSet;
+
+    fn deref(&self) -> &SnapshotSet {
+        &self.set
+    }
+}
+
+#[derive(Default)]
+struct SnapshotSet {
     /// As [`LookupSegment::unsupported`]: the set is not pulled.
     unsupported: AtomicBool,
     members: ArcSwap<HeldMembers>,
@@ -501,22 +532,35 @@ struct SnapshotSegment {
     overdue: AtomicBool,
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
-    /// The file whose definition this is (`checked_by_object`).
-    file: Option<FileId>,
-    /// As [`LookupSegment::taken`].
-    taken: AtomicBool,
-    /// What a reload compares to keep the set; `None` for a segment that no definition wrote.
-    definition: Option<SegmentDefinition>,
-    /// Its set was kept from an earlier content and no flag set took it yet: the first one that does keeps it.
-    carried: AtomicBool,
     /// The first load in flight: those that find the set not loaded share its result.
     first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
-    /// As [`LookupSegment::state`].
-    state: Arc<ConnState>,
-    /// Its claim on what was said of its metadata key ([`SnapshotSegment::said`]), given up when no flag set holds
-    /// it.
-    said: Mutex<Option<Arc<meta::SaidCell>>>,
     oversize: OversizeLog,
+    /// As [`Kept::sharers`].
+    sharers: Mutex<Vec<Weak<SnapshotSegment>>>,
+}
+
+impl SnapshotSet {
+    /// Drop all that was read.
+    fn clear(&self) {
+        let mut seen = lock(&self.seen_version);
+        self.members.store(Arc::new(None));
+        *seen = None;
+        for flag in [
+            &self.loaded,
+            &self.failing,
+            &self.broken,
+            &self.overdue,
+            &self.missing,
+        ] {
+            flag.store(false, Ordering::Release);
+        }
+        drop(seen);
+    }
+
+    /// As [`Kept::in_use`].
+    fn in_use(&self) -> bool {
+        lock(&self.sharers).iter().any(|s| s.strong_count() > 1)
+    }
 }
 
 impl SnapshotSegment {
@@ -973,7 +1017,12 @@ impl Segments {
             }
         }
         for (name, snap) in &self.snapshots {
-            if Arc::strong_count(snap) == 1 && snap.taken.swap(false, Ordering::AcqRel) {
+            if Arc::strong_count(snap) > 1 {
+                continue;
+            }
+            let taken = snap.taken.swap(false, Ordering::AcqRel);
+            let left = !snap.in_use() && snap.inherited.swap(false, Ordering::AcqRel);
+            if taken || left {
                 self.forget(name);
             }
         }
@@ -998,21 +1047,12 @@ impl Segments {
         }
         if let Some(snap) = self.snapshots.get(name) {
             connection = Some(snap.spec.connection.as_str());
-            let mut seen = lock(&snap.seen_version);
-            snap.members.store(Arc::new(None));
-            *seen = None;
             snap.carried.store(false, Ordering::Release);
             *lock(&snap.said) = None;
-            for flag in [
-                &snap.loaded,
-                &snap.failing,
-                &snap.broken,
-                &snap.overdue,
-                &snap.missing,
-            ] {
-                flag.store(false, Ordering::Release);
+            // what another content's segment still answers from stays
+            if !snap.in_use() {
+                snap.set.clear();
             }
-            drop(seen);
         }
         let Some(connection) = connection else {
             return;
@@ -1407,39 +1447,28 @@ impl Segments {
     }
 
     /// The snapshot part of [`Segments::keep_state`] (semaphore `carryOf`): an unchanged definition that a flag set
-    /// holds starts with the set and the version of the earlier content, so the store is not asked for it again.
+    /// holds shares the set and the version with the earlier content, so the store is asked for them once.
     fn keep_sets(&mut self, earlier: &Self) {
         for (name, snap) in &mut self.snapshots {
             let held = earlier.snapshots.get(name);
-            let Some(old) = held.filter(|old| Arc::strong_count(old) > 1) else {
+            let Some(held) = held.filter(|old| Arc::strong_count(old) > 1) else {
                 continue;
             };
-            let Some(new) = Arc::get_mut(snap).filter(|new| new.definition == old.definition)
+            let Some(new) = Arc::get_mut(snap).filter(|new| new.definition == held.definition)
             else {
                 continue;
             };
-            // the members are published under this lock, so they and the version are of one read
-            let seen = lock(&old.seen_version);
-            if !old.loaded.load(Ordering::Acquire) || old.unsupported.load(Ordering::Acquire) {
-                continue;
+            new.set = Arc::clone(&held.set);
+            *new.inherited.get_mut() = true;
+            if new.loaded.load(Ordering::Acquire) {
+                *new.taken.get_mut() = true;
+                *new.carried.get_mut() = true;
             }
-            let members = old.members.load_full();
-            if members.is_some() {
-                lock(&new.generations).push(Arc::downgrade(&members));
-            }
-            new.members.store(members);
-            (*lock(&new.seen_version)).clone_from(&seen);
-            for (to, from) in [
-                (&mut new.loaded, &old.loaded),
-                (&mut new.failing, &old.failing),
-                (&mut new.broken, &old.broken),
-                (&mut new.overdue, &old.overdue),
-                (&mut new.missing, &old.missing),
-            ] {
-                *to.get_mut() = from.load(Ordering::Acquire);
-            }
-            *new.taken.get_mut() = true;
-            *new.carried.get_mut() = true;
+            let mut sharers = lock(&held.set.sharers);
+            sharers
+                .retain(|s| s.strong_count() > 0 && !std::ptr::eq(s.as_ptr(), Arc::as_ptr(held)));
+            sharers.push(Arc::downgrade(held));
+            sharers.push(Arc::downgrade(snap));
         }
     }
 
@@ -1454,20 +1483,10 @@ impl Segments {
                 file: None,
                 definition: None,
                 carried: AtomicBool::new(false),
+                inherited: AtomicBool::new(false),
                 taken: AtomicBool::new(false),
-                first: Mutex::default(),
                 spec,
-                members: ArcSwap::from_pointee(None),
-                generations: Mutex::default(),
-                seen_version: Mutex::new(None),
-                format_changes: AtomicU64::new(0),
-                missing: AtomicBool::new(false),
-                loaded: AtomicBool::new(false),
-                unsupported: AtomicBool::new(false),
-                failing: AtomicBool::new(false),
-                broken: AtomicBool::new(false),
-                overdue: AtomicBool::new(false),
-                oversize: OversizeLog::default(),
+                set: Arc::default(),
             }),
         );
     }
