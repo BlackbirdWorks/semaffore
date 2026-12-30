@@ -84,6 +84,8 @@ multiple_crate_versions = "allow"
 # contradicts rustc `unreachable_pub`, which stays denied: an item that sibling modules of a crate share can satisfy only
 # one of the two
 redundant_pub_crate = "allow"
+# a function over `cognitive-complexity-threshold` (clippy.toml) is split; the lint is in no group above
+cognitive_complexity = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
