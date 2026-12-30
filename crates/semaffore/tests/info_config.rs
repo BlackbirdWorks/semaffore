@@ -388,6 +388,29 @@ macro_rules! fixture {
     };
 }
 
+/// A recording holds its times to milliseconds (`short_fractions` of the recorder): nine digits in a row read as an
+/// identity or account number to a push scanner.
+#[rstest]
+#[case::fresh(fixture!("fresh"))]
+#[case::changed(fixture!("changed"))]
+#[case::invalid(fixture!("invalid"))]
+#[case::invalid_set(fixture!("invalid_set"))]
+#[case::limit(fixture!("limit"))]
+#[case::removed_set(fixture!("removed_set"))]
+#[case::repaired(fixture!("repaired"))]
+#[case::sighup(fixture!("sighup"))]
+#[case::two(fixture!("two"))]
+fn a_recording_holds_no_long_digit_run(#[case] fixture: &str) {
+    // a word of digits alone, the zone letter of a time left out; a hex checksum holds letters
+    let longest = fixture
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|word| word.trim_end_matches('Z'))
+        .filter(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(str::len)
+        .max();
+    assert!(longest < Some(9), "{longest:?}");
+}
+
 /// A state: its name, the file that leads to it with its new text (none: removed), and the Go object.
 type Step<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>, &'a str);
 
