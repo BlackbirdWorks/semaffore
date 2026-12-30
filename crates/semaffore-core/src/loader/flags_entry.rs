@@ -10,11 +10,8 @@ pub(super) struct RefusedFlags {
     listed: Version,
     /// The stamp the refused content was read at.
     read: Version,
-    #[expect(
-        dead_code,
-        reason = "held so that a refused content is not parsed again for another object"
-    )]
-    refusal: Arc<Parse>,
+    // held, never read: a refused content is not parsed again for another object
+    _refusal: Arc<Parse>,
     reason: String,
 }
 
@@ -35,7 +32,7 @@ impl FlagsEntry {
         Self::Refused(RefusedFlags {
             listed,
             read,
-            refusal,
+            _refusal: refusal,
             reason,
         })
     }

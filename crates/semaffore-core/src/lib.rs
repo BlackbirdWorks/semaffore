@@ -256,11 +256,8 @@ struct CachedFlags {
     body: Arc<[u8]>,
     modified: Option<jiff::Timestamp>,
     digest: ContentDigest,
-    #[expect(
-        dead_code,
-        reason = "held so that the parse lives while this object refers to it"
-    )]
-    parse: Arc<Parse>,
+    // held, never read: the parse lives while this object refers to it
+    _parse: Arc<Parse>,
     unknown: Option<UnknownFields>,
 }
 
@@ -277,7 +274,7 @@ impl CachedFlags {
             body: read.body,
             modified: read.modified,
             digest: read.digest,
-            parse,
+            _parse: parse,
             unknown: read.unknown,
         }
     }
