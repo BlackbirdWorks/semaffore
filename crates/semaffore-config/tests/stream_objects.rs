@@ -65,7 +65,7 @@ fn the_object_form_is_taken(#[case] input: &str, #[case] want: Streams) {
 const WHILE_OFF: &str = "server.streams.sse.publicUrl: must not be set while server.streams.sse.enabled is not true, as the answers would point clients at a stream that is not served: set server.streams.sse.enabled: true, or remove publicUrl";
 const SSE_REFUSED: &str = "server.streams.sse: invalid YAML: expected a mapping, the true or false form is removed: write sse: {enabled: true} or {enabled: false}";
 const WEBSOCKET_REFUSED: &str = "server.streams.websocket: invalid YAML: expected a mapping, the true or false form is removed: write websocket: {enabled: true} or {enabled: false}";
-const REMOVED: &str = "server.ofrepEventStream: this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true";
+const REMOVED: &str = "server.ofrepEventStream: unknown key: \"ofrepEventStream\" is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with server.streams.sse.enabled: true";
 
 #[rstest]
 #[case::sse_true("  streams: {sse: true}", SSE_REFUSED)]

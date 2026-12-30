@@ -895,7 +895,7 @@ impl Server {
         if self.ofrep_event_stream {
             errs.push(invalid(
                 "server.ofrepEventStream",
-                "this key is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with \
+                "unknown key: \"ofrepEventStream\" is removed: write server.streams.sse.publicUrl (and inactivityDelaySec beside it), with \
                  server.streams.sse.enabled: true",
             ));
         }

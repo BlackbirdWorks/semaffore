@@ -5,7 +5,7 @@ Engineering and operational reference for [semaffore](../../README.md). For the 
 Status: phase 1. The YAML document model of the bootstrap file, flag set files, flag files and segments files is
 ported and tested against [semaphore](https://github.com/BlackbirdWorks/semaphore)'s own documents, and the relay serves OFREP from them.
 
-Parity baseline: semaphore v1.16.0. CI runs that release and this relay over the same stores and compares their
+Parity baseline: semaphore v1.17.0. CI runs that release and this relay over the same stores and compares their
 answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
 ## Workspace crates
@@ -102,7 +102,7 @@ flowchart TB
 - `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
   out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
   shared one counted once; members written in files are not counted (left out at zero).
-  `config.segmentBindings.lookups` (`connection`, `name`, `entries`, `breaker`), as on semaphore `main`: each lookup segment,
+  `config.segmentBindings.lookups` (`connection`, `name`, `entries`, `breaker`), as on semaphore: each lookup segment,
   its cached answers and breaker, a shared cache told once; an expired answer counts until it is asked for or evicted.
 
 ### Sizing the answer cache
@@ -547,8 +547,7 @@ lines to 1 s.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
 - A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to 30 s and at most
-  half of what is left of `startTimeout` (not under 1 s), each with jitter, as on semaphore `main`. semaphore v1.16.0 waits twice the polling interval or more, so with the
-  defaults one failed first read ends its process (semaphore issue 859). These tries do not lengthen the wait after the
+  half of what is left of `startTimeout` (not under 1 s), each with jitter, as on semaphore. These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
   read: the copy is served and the next pass comes at the usual wait. So does a `flags` block of which only refused
   files (denied, too large, invalid) are left out.
@@ -636,10 +635,7 @@ lines to 1 s.
   503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
   the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
 
-## Following semaphore `main`
-
-The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
-next release (semaphore 871, 873, 875, 877, 882 and 885). `KNOWN_DIFFERENCES` has no entry for them.
+## Behaviours taken from semaphore v1.17.0
 
 - A flag set that keeps its flags and one that follows the segments file share a snapshot set whose definition did not
   change: it is pulled once, and a version key that both declare the same way is read once a pass (semaphore 882). A set
@@ -653,8 +649,7 @@ next release (semaphore 871, 873, 875, 877, 882 and 885). `KNOWN_DIFFERENCES` ha
 - A failed first read is tried again after 1 s, doubling up to 30 s and at most half of what is left of
   `startTimeout`.
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
-- With `cacheDir`, restored flags whose read is cut at the start bound stay served. The differential test accepts the
-  other answer from the released image alone (semaphore#858).
+- With `cacheDir`, restored flags whose read is cut at the start bound stay served.
 - One read of a whole segment set has one minute, however many pages it takes.
 - Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
   pages starts the scan again. Only the `INFO` run id names a server process, so only with it is a set sure to be
@@ -670,13 +665,16 @@ next release (semaphore 871, 873, 875, 877, 882 and 885). `KNOWN_DIFFERENCES` ha
   bound ends it is dialled and logged in, told in one check line and counted.
   `startup: skip` written is the same as no setting: the check asks for the commands too.
 
-semaphore 879 and 881 are on `main` only too, and semaphore now does as this relay did already: each change stream is
-an object that is off unless enabled, the GOFF routes are served only with `server.inProcessEvaluation`, and the flat
-breaker keys, the boolean stream switches and `server.ofrepEventStream` are refused. The `default/` entries of
-`KNOWN_DIFFERENCES` are differences from the released image alone: they stay until the image pin moves to a release
-with both, and are removed then. The golden rows and the URL rows are recorded from `main`.
+Each change stream is an object that is off unless enabled, the GOFF routes are served only with
+`server.inProcessEvaluation`, and the flat breaker keys, the boolean stream switches and `server.ofrepEventStream` are
+refused.
 
-Deliberate differences from semaphore `main`:
+Not ported yet from v1.17.0 (a gap, not a choice): semaphore keeps in full the wait that an S3 store asks for with
+`Retry-After`. After a throttling answer (429, 503 or a throttle code) no source of that connection sends a request
+before the wait ends, the next pass is not earlier, a refresh says until when the source waits, and the start check
+gives the class `waiting`. This relay does not read `Retry-After` from S3 and keeps its usual backoff.
+
+Deliberate differences from semaphore:
 
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
   waits one `lookupTimeout`, as for a request, so there the first load can fail while the dial runs.
