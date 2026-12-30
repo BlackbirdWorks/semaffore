@@ -13,7 +13,7 @@ use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::sample::{select, subsequence};
 use proptest::strategy::{BoxedStrategy, Union};
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
-use semaffore_testhelpers::{GO_RELAY_IMAGE, free_port};
+use semaffore_testhelpers::{GO_RELAY_IMAGE, free_port, pulled};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -451,7 +451,7 @@ async fn start(
             &mount,
         ])
         .args([
-            GO_RELAY_IMAGE,
+            pulled(GO_RELAY_IMAGE).as_str(),
             "--config",
             "/cfg/go.yaml",
             "--listen",

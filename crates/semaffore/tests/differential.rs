@@ -19,7 +19,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{
-    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, wait_until,
+    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, pulled, wait_until,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -103,7 +103,7 @@ fn docker(args: &[&str]) -> String {
 
 fn image_present(image: &str) -> bool {
     Command::new("docker")
-        .args(["image", "inspect", image])
+        .args(["image", "inspect", pulled(image).as_str()])
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -1624,7 +1624,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         "-d",
         "-p",
         "127.0.0.1::8000",
-        GOPHERSTACK_IMAGE,
+        pulled(GOPHERSTACK_IMAGE).as_str(),
     ]);
     assert!(!s3_id.is_empty(), "no s3 emulator container");
     rig.containers.push(s3_id.clone());
@@ -1647,7 +1647,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         "-d",
         "--network",
         "host",
-        VALKEY_IMAGE,
+        pulled(VALKEY_IMAGE).as_str(),
         "valkey-server",
         "--bind",
         "127.0.0.1",
@@ -1764,7 +1764,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
                 "DIFF_SK",
                 "-v",
                 &mount,
-                GO_RELAY_IMAGE,
+                pulled(GO_RELAY_IMAGE).as_str(),
                 "--config",
                 "/cfg/bootstrap.yaml",
                 "--listen",
@@ -2293,7 +2293,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
             "-d",
             "-v",
             &format!("{}:/cfg:ro", dir.path().display()),
-            GO_RELAY_IMAGE,
+            pulled(GO_RELAY_IMAGE).as_str(),
             "--config",
             "/cfg/bootstrap.yaml",
         ]);
@@ -2454,7 +2454,7 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
         &format!("DIFF_SK={WORD_B64}"),
         "-v",
         &format!("{}:/cfg:ro", dir.path().display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);
@@ -2741,7 +2741,7 @@ impl Audience {
             "-d",
             "--network",
             "host",
-            VALKEY_IMAGE,
+            pulled(VALKEY_IMAGE).as_str(),
             "valkey-server",
             "--bind",
             "127.0.0.1",
@@ -2788,7 +2788,7 @@ async fn stream_pair(
         "host",
         "-v",
         &format!("{}:/cfg:ro", dir.display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);
@@ -3374,7 +3374,7 @@ impl Behind {
             "-d",
             "-p",
             "127.0.0.1::8000",
-            GOPHERSTACK_IMAGE,
+            pulled(GOPHERSTACK_IMAGE).as_str(),
         ]);
         assert!(!id.is_empty(), "no s3 emulator container");
         rig.containers.push(id.clone());
@@ -3450,7 +3450,7 @@ impl Behind {
                 &format!("DIFF_SK={WORD_B64}"),
                 "-v",
                 &format!("{}:/cfg", dir.display()),
-                GO_RELAY_IMAGE,
+                pulled(GO_RELAY_IMAGE).as_str(),
                 "--config",
                 "/cfg/go.yaml",
             ]);
@@ -4898,7 +4898,7 @@ async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
         "host",
         "-v",
         &format!("{}:/cfg:ro", root.display()),
-        GO_RELAY_IMAGE,
+        pulled(GO_RELAY_IMAGE).as_str(),
         "--config",
         "/cfg/go.yaml",
     ]);

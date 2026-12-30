@@ -77,7 +77,7 @@ impl Emulator {
             "127.0.0.1::8000",
             "--name",
             &name,
-            IMAGE,
+            semaffore_testhelpers::pulled(IMAGE).as_str(),
         ]);
         assert!(!id.is_empty(), "docker run gave no container id");
         let mapped = docker(&["port", &id, "8000/tcp"]);

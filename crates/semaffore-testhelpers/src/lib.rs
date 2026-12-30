@@ -734,6 +734,32 @@ pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2
 /// and the digest in the `differential` job of the workflow (a test compares the two).
 pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b";
 
+/// `image` as the tests pull it: [`behind_registry`] with the prefix of the environment variable `IMAGE_REGISTRY`,
+/// for a private mirror.
+///
+/// ```
+/// let image = semaffore_testhelpers::pulled(semaffore_testhelpers::GO_RELAY_IMAGE);
+/// assert!(image.ends_with(semaffore_testhelpers::GO_RELAY_IMAGE));
+/// ```
+#[must_use]
+pub fn pulled(image: &str) -> String {
+    behind_registry(&std::env::var("IMAGE_REGISTRY").unwrap_or_default(), image)
+}
+
+/// `image` with the registry `prefix` in front of its full name; as it is written when `prefix` is empty.
+///
+/// ```
+/// let image = semaffore_testhelpers::behind_registry("mirror.example", "ghcr.io/owner/name:1");
+/// assert_eq!(image, "mirror.example/ghcr.io/owner/name:1");
+/// ```
+#[must_use]
+pub fn behind_registry(prefix: &str, image: &str) -> String {
+    match prefix.trim_end_matches('/') {
+        "" => image.to_owned(),
+        prefix => format!("{prefix}/{image}"),
+    }
+}
+
 /// A full tick of the watcher of `connection` for what is `due`, with its lines written at once, as for a connection
 /// that is up. Returns how many segments could not be read.
 ///

@@ -91,5 +91,12 @@ NUGET_CONFIG=/path/to/nuget.config provider_tests/run.sh
 ```
 
 Cargo, which builds the relay, takes `CARGO_HTTP_PROXY` and `CARGO_HTTP_CAINFO`; a registry replacement belongs into
-your own cargo configuration. The container images of the emulator and differential tests are not covered by these
-variables: use the proxy and mirror settings of your Docker daemon.
+your own cargo configuration.
+
+The suites start no container. The emulator and differential tests (`task test-emulator`, `task coverage`) do:
+`IMAGE_REGISTRY` is put in front of the full name of each image (`mirror.example/proxy/ghcr.io/...`); unset, the names
+are as written.
+
+```sh
+IMAGE_REGISTRY=mirror.example/proxy task test-emulator
+```
