@@ -10,7 +10,7 @@ use semaffore_core::{
     Store, Trace, Tracer, run_meta_watch,
 };
 use semaffore_eval::Queries;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -86,6 +86,13 @@ fn set_up(store: &Arc<MemoryStore>) -> SegmentSetup {
 }
 
 async fn content(setup: &SegmentSetup, segments: &str) -> Segments {
+    let (built, failed) = loaded_content(setup, segments).await;
+    assert_eq!(failed, 0);
+    built
+}
+
+/// The segments of one content of the file, and how many of its sets did not load.
+async fn loaded_content(setup: &SegmentSetup, segments: &str) -> (Segments, usize) {
     let body = semaffore_testhelpers::segments_file(&format!("segments:\n{segments}"));
     let file = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
     let files = [(
@@ -94,8 +101,8 @@ async fn content(setup: &SegmentSetup, segments: &str) -> Segments {
     )];
     let built = setup.build(&file.segments).checked_by_object(setup, &files);
     built.follow_meta().await;
-    assert_eq!(built.refresh().await, 0);
-    built
+    let failed = built.refresh().await;
+    (built, failed)
 }
 
 async fn tick(segments: &Segments, tracer: &SharedTracer) {
@@ -223,23 +230,42 @@ async fn watch_until(
     ended: &Mutex<Vec<bool>>,
     spans: usize,
 ) {
-    while ended.lock().unwrap().len() < spans {
-        let next = waiter.waits().saturating_add(1);
-        waiter.tick();
-        while waiter.waits() < next {
-            tokio::task::yield_now().await;
+    within_test_timeout("the snapshot refresh spans", async {
+        while ended.lock().unwrap().len() < spans {
+            let next = waiter.waits().saturating_add(1);
+            waiter.tick();
+            while waiter.waits() < next {
+                tokio::task::yield_now().await;
+            }
+            passes.idle().await;
         }
-        passes.idle().await;
-    }
+    })
+    .await
+    .unwrap();
 }
 
-/// A content of the file that a reload made keeps the last class of a set that it takes (semaphore `takeHolder`).
+/// The set of [`FIXED`] under a changed definition.
+const REPLACED: &str = "  - {name: s, connection: a, mode: snapshot, version: {value: y}}\n";
+
+/// A content of the file that a reload made keeps the last class of a set that it takes, loaded or not (semaphore
+/// `takeHolder`); a set whose definition changed is a new one (`carryOf`).
+#[rstest]
+#[case::loaded_set(false, FIXED, [true, false])]
+#[case::set_that_never_loaded(true, FIXED, [true, false])]
+#[case::replaced_definition_of_a_set_that_never_loaded(true, REPLACED, [true, true])]
 #[tokio::test]
-async fn a_failure_told_before_a_reload_is_not_new_after_it() {
+async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
+    #[case] fails_from_the_start: bool,
+    #[case] reloaded: &str,
+    #[case] want: [bool; 2],
+) {
     let store = Arc::new(MemoryStore::new());
     let setup = set_up(&store);
     let registry = Arc::new(Registry::new());
-    let earlier = Arc::new(content(&setup, FIXED).await);
+    store.set_wrong_type(fails_from_the_start);
+    let (earlier, failed) = loaded_content(&setup, FIXED).await;
+    assert_eq!(failed, usize::from(fails_from_the_start));
+    let earlier = Arc::new(earlier);
     publish(&registry, &earlier);
     let statuses = Statuses::default();
     let ended = Arc::clone(&statuses.0);
@@ -258,14 +284,14 @@ async fn a_failure_told_before_a_reload_is_not_new_after_it() {
         async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
     });
     watch_until(&waiter, &passes, &ended, 1).await;
-    let later = content(
+    let (later, _) = loaded_content(
         &setup,
-        &[FIXED, "  - {name: other, members: [zed]}\n"].concat(),
+        &[reloaded, "  - {name: other, members: [zed]}\n"].concat(),
     )
     .await;
     publish(&registry, &Arc::new(later));
     watch_until(&waiter, &passes, &ended, 2).await;
     stop.send(true).unwrap();
     task.await.unwrap();
-    assert_eq!(*ended.lock().unwrap(), [true, false]);
+    assert_eq!(*ended.lock().unwrap(), want);
 }

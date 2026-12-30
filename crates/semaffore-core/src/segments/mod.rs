@@ -1474,9 +1474,10 @@ impl Segments {
             };
             new.set = Arc::clone(&held.set);
             *new.inherited.get_mut() = true;
+            // one that never loaded stands too: `forget` would erase the failure class that is kept below
+            *new.carried.get_mut() = true;
             if new.loaded.load(Ordering::Acquire) {
                 *new.taken.get_mut() = true;
-                *new.carried.get_mut() = true;
             }
             // semaphore `takeHolder`: the failure that the set was last told of stays told
             let connection = &new.spec.connection;
