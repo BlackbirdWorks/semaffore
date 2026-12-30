@@ -30,6 +30,10 @@ tasks:
     desc: Clippy with warnings denied (CI job clippy)
     cmds:
       - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+  lint-fuzz:
+    desc: Clippy of the fuzz targets with warnings denied (CI job fuzz, step Lint the fuzz targets)
+    cmds:
+      - cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
   doc:
     desc: API docs with warnings denied (CI job doc)
     env:

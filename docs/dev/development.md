@@ -8,6 +8,7 @@ Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the r
 task build
 task test
 task lint   # clippy with -D warnings
+task lint-fuzz # clippy of the fuzz targets
 task fmt-check
 ```
 
@@ -42,6 +43,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 |---|---|
 | `task fmt-check` | fmt |
 | `task lint` | clippy |
+| `task lint-fuzz` | fuzz (the step `Lint the fuzz targets`) |
 | `task test` | test (golden, corpus, replay) |
 | `task test-emulator` | emulator (needs Docker) |
 | `task deny` | deny (needs cargo-deny) |
