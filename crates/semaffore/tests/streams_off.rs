@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -32,39 +33,40 @@ use tower::Service;
 /// A test key, base64.
 const KEY_ONE: &str = "a2V5LW9uZQ==";
 
+/// `tasks` run, and each transport has its settings only when it is on.
+#[rstest]
+#[case::no_streams_block("{}", 0, false, false)]
+#[case::both_disabled(
+    "{sse: {enabled: false}, websocket: {enabled: false}}",
+    0,
+    false,
+    false
+)]
+#[case::sse_alone("{sse: {enabled: true}}", 3, true, false)]
+#[case::websocket_alone("{websocket: {enabled: true}}", 2, false, true)]
+#[case::both_enabled("{sse: {enabled: true}, websocket: {enabled: true}}", 4, true, true)]
 #[tokio::test]
-async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
-    for (streams, tasks) in [
-        ("{}", 0),
-        ("{sse: {enabled: false}, websocket: {enabled: false}}", 0),
-        ("{sse: {enabled: true}}", 3),
-        ("{websocket: {enabled: true}}", 2),
-        ("{sse: {enabled: true}, websocket: {enabled: true}}", 4),
-    ] {
-        let bootstrap = semaffore_testhelpers::bootstrap(&format!(
-            "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
-        ))
-        .expect("bootstrap");
-        let mut settings = Settings::default();
-        let clients = prepare(&bootstrap, &mut settings);
-        assert_eq!(clients.is_some(), tasks > 0, "{streams}");
-        assert_eq!(settings.streams.is_some(), tasks > 0, "{streams}");
-        assert_eq!(
-            settings.sse.is_some(),
-            streams.contains("sse: {enabled: true}"),
-            "{streams}"
-        );
-        assert_eq!(
-            settings.ws.is_some(),
-            streams.contains("websocket: {enabled: true}"),
-            "{streams}"
-        );
-        let (_stop, stopped) = watch::channel(false);
-        let registry = Arc::new(Registry::new());
-        let started = start(clients, Members::default(), &registry, None, &stopped);
-        assert_eq!(started.len(), tasks, "{streams}");
-        started.iter().for_each(JoinHandle::abort);
-    }
+async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
+    #[case] streams: &str,
+    #[case] tasks: usize,
+    #[case] sse: bool,
+    #[case] websocket: bool,
+) {
+    let bootstrap = semaffore_testhelpers::bootstrap(&format!(
+        "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
+    ))
+    .expect("bootstrap");
+    let mut settings = Settings::default();
+    let clients = prepare(&bootstrap, &mut settings);
+    assert_eq!(clients.is_some(), tasks > 0);
+    assert_eq!(settings.streams.is_some(), tasks > 0);
+    assert_eq!(settings.sse.is_some(), sse);
+    assert_eq!(settings.ws.is_some(), websocket);
+    let (_stop, stopped) = watch::channel(false);
+    let registry = Arc::new(Registry::new());
+    let started = start(clients, Members::default(), &registry, None, &stopped);
+    assert_eq!(started.len(), tasks);
+    started.iter().for_each(JoinHandle::abort);
 }
 
 /// What a relay answered and counted while its flags changed three times.
@@ -90,40 +92,25 @@ const ALL: [&str; 7] = [
 /// #226: with both transports and in-process evaluation off, nothing is compared, inlined or streamed while flags change
 /// and requests are served. The same changes and requests on a relay with them on show that every probe sees it.
 /// Inlining has no counter of its own: only the flag configuration route and the streams write members into rules.
+#[rstest]
+#[case::all_off(
+    "  streams: {sse: {enabled: false}, websocket: {enabled: false}}\n  inProcessEvaluation: false\n",
+    &[]
+)]
+#[case::all_on(
+    "  streams: {sse: {enabled: true}, websocket: {enabled: true}}\n  inProcessEvaluation: true\n",
+    &ALL
+)]
 #[tokio::test]
-async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_streamed() {
-    struct Case {
-        name: &'static str,
-        server: &'static str,
-        want: Seen,
-    }
-    let values = vec![(1, 1), (2, 2), (3, 3)];
-    let cases = [
-        Case {
-            name: "all off",
-            server: "  streams: {sse: {enabled: false}, websocket: {enabled: false}}\n  inProcessEvaluation: false\n",
-            want: Seen {
-                values: values.clone(),
-                of_both: Vec::new(),
-            },
-        },
-        Case {
-            name: "all on",
-            server: "  streams: {sse: {enabled: true}, websocket: {enabled: true}}\n  inProcessEvaluation: true\n",
-            want: Seen {
-                values,
-                of_both: ALL.to_vec(),
-            },
-        },
-    ];
-    for case in cases {
-        assert_eq!(
-            Box::pin(seen(case.server)).await,
-            case.want,
-            "{}",
-            case.name
-        );
-    }
+async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_streamed(
+    #[case] server: &str,
+    #[case] of_both: &[&'static str],
+) {
+    let want = Seen {
+        values: vec![(1, 1), (2, 2), (3, 3)],
+        of_both: of_both.to_vec(),
+    };
+    assert_eq!(Box::pin(seen(server)).await, want);
 }
 
 /// The API of the relay of a case, as the holder of the key of its flag set.
