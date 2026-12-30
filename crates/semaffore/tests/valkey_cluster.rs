@@ -179,9 +179,18 @@ impl Drop for Server {
 }
 
 async fn cluster() -> Vec<Server> {
+    cluster_with(&[]).await
+}
+
+/// A cluster of three nodes, each given `settings` after its start.
+async fn cluster_with(settings: &[[&str; 2]]) -> Vec<Server> {
     let mut nodes = Vec::new();
     for _ in 0..3 {
-        nodes.push(Server::start(true).await);
+        let node = Server::start(true).await;
+        for [name, value] in settings {
+            assert_eq!(node.cli(&["CONFIG", "SET", name, value]).await, "OK");
+        }
+        nodes.push(node);
     }
     let addresses: Vec<String> = nodes.iter().map(Server::address).collect();
     let mut create = vec!["--cluster", "create"];
@@ -571,7 +580,8 @@ fn member_key(name: &str) -> String {
 /// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
-    let nodes = cluster().await;
+    // the nodes call a stopped one failed after this; the default of 15 s is all wait
+    let nodes = cluster_with(&[["cluster-node-timeout", "2000"]]).await;
     let mut names = Vec::new();
     let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
     for (node, slots) in [("seed", 0..=SEED_SLOTS_END), ("dead", 10923..=16383)] {
