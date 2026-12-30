@@ -48,7 +48,7 @@ into() {
 
 # store <new file> <recorded file>
 store() {
-  if [[ $2 == *.b64 ]]; then
+  if [[ $2 == *.b64 && $1 != *.b64 ]]; then
     base64 -w 76 "$1" >"$2"
   else
     cp "$1" "$2"
@@ -58,9 +58,10 @@ store() {
 # compare <recorded file> <new file>
 compare() {
   echo "${1#"$root"/}" >>"$work/compared"
-  # a recording stored as base64 is compared as its rows, and written encoded
+  # a recording stored as base64 is compared as its rows, and written encoded; a tool that writes base64 itself (the
+  # cache objects) is compared as it wrote it
   local recorded=$1
-  if [[ $1 == *.b64 ]]; then
+  if [[ $1 == *.b64 && $2 != *.b64 ]]; then
     recorded="$work/decoded"
     base64 -d "$1" >"$recorded" || { fail "${1#"$root"/} is not base64"; return; }
   fi

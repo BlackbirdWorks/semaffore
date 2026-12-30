@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What run.sh hands to each tool, read from its plan (`task provider-tests-plan`, CI job provider-tests): a setting is
-# there when its variable is set, not there when it is not, and no value is ever printed. Needs no toolchain.
+# there when its variable is set, not there when it is not, and no value is ever printed. Which CA file a tool gets is
+# read from a run with a stub in place of the tool. Needs no toolchain.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -78,6 +79,30 @@ for name in EXTRA_CA_BUNDLE SSL_CERT_FILE; do
   row "$name" "/$mark/ca.pem" 'mvn' ' MAVEN_OPTS=<set>.* mvn '
   row "$name" "/$mark/ca.pem" 'dotnet' ' SSL_CERT_FILE=<set>.* dotnet restore'
 done
+
+# the plan holds no value: which bundle a tool gets is read from a real run, with a go that only tells it
+stubs=$(mktemp -d)
+trap 'rm -rf "$stubs"' EXIT
+for tool in bash dirname mktemp rm; do
+  ln -s "$(command -v "$tool")" "$stubs/$tool"
+done
+cat >"$stubs/go" <<'STUB'
+#!/usr/bin/env bash
+echo "go trusts ${SSL_CERT_FILE##*/}"
+STUB
+chmod +x "$stubs/go"
+: >"$stubs/extra.pem"
+: >"$stubs/own.pem"
+
+# trusted <file name> <what> [NAME=value]...
+trusted() {
+  local want=$1 what=$2 got
+  shift 2
+  got=$(env -i PATH="$stubs" RELAY_BIN=unused "$@" bash "$here/run.sh" 2>&1) || fail "$what: run.sh failed"
+  has "$got" "^go trusts $want\$" "$what"
+}
+trusted extra.pem 'EXTRA_CA_BUNDLE alone' "EXTRA_CA_BUNDLE=$stubs/extra.pem"
+trusted own.pem 'SSL_CERT_FILE of your own stays' "EXTRA_CA_BUNDLE=$stubs/extra.pem" "SSL_CERT_FILE=$stubs/own.pem"
 
 # DRY_RUN=1 is the other spelling
 got=$(env -i PATH="$PATH" DRY_RUN=1 bash "$here/run.sh")

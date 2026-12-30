@@ -644,9 +644,13 @@ fn random_flag_sets_answer_alike() {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
             std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+            "the Go relay image is not pulled in CI: {}",
+            pulled(GO_RELAY_IMAGE)
         );
-        eprintln!("\n*** RANDOM DIFFERENTIAL TEST SKIPPED: docker pull {GO_RELAY_IMAGE} ***\n");
+        eprintln!(
+            "\n*** RANDOM DIFFERENTIAL TEST SKIPPED: docker pull {} ***\n",
+            pulled(GO_RELAY_IMAGE)
+        );
         return;
     }
     let first = from_environment("SEMAFFORE_RANDOM_DIFF_SEED").unwrap_or(DEFAULT_SEED);

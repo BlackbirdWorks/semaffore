@@ -1,15 +1,16 @@
-//! The image names behind a registry prefix.
+//! `IMAGE_REGISTRY`: the prefix that a private mirror puts in front of the images the tests pull.
 
+use rstest::rstest;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, behind_registry};
 
-#[test]
-fn a_registry_prefix_goes_in_front_of_the_full_name() {
-    let mirrored = format!("mirror.example/proxy/{GO_RELAY_IMAGE}");
-    for (prefix, want) in [
-        ("", GO_RELAY_IMAGE),
-        ("mirror.example/proxy", mirrored.as_str()),
-        ("mirror.example/proxy/", mirrored.as_str()),
-    ] {
-        assert_eq!(behind_registry(prefix, GO_RELAY_IMAGE), want, "{prefix:?}");
-    }
+#[rstest]
+#[case::unset("", "")]
+#[case::host_and_path("mirror.example/proxy", "mirror.example/proxy/")]
+#[case::trailing_slash("mirror.example/proxy/", "mirror.example/proxy/")]
+fn behind_registry_puts_the_prefix_in_front_of_the_name(
+    #[case] prefix: &str,
+    #[case] in_front: &str,
+) {
+    let want = format!("{in_front}{GO_RELAY_IMAGE}");
+    assert_eq!(behind_registry(prefix, GO_RELAY_IMAGE), want);
 }

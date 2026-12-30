@@ -29,5 +29,8 @@ tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", 
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
+[dev-dependencies]
+rstest.workspace = true
+
 [lints]
 workspace = true

@@ -569,10 +569,12 @@ async fn both_relays_follow_the_go_sdk_and_it_reads_their_counts() {
     if !present {
         assert!(
             std::env::var_os("CI").is_none(),
-            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+            "the Go relay image is not pulled in CI: {}",
+            pulled(GO_RELAY_IMAGE)
         );
         eprintln!(
-            "\n*** SDK DATA TEST SKIPPED: the Go relay image is not in the local docker: docker pull {GO_RELAY_IMAGE} ***\n"
+            "\n*** SDK DATA TEST SKIPPED: the Go relay image is not in the local docker: docker pull {} ***\n",
+            pulled(GO_RELAY_IMAGE)
         );
         return;
     }
