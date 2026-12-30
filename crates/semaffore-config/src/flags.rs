@@ -2,7 +2,6 @@
 //! know are ignored, as semaphore reports them without failing.
 
 use std::collections::BTreeMap;
-use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
@@ -389,7 +388,8 @@ impl From<BTreeMap<String, Value>> for Variations {
     }
 }
 
-/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names.
+/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names. Held as one list, as
+/// [`Variations`] is.
 ///
 /// # Examples
 ///
@@ -404,25 +404,51 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Metadata(BTreeMap<String, Value>);
+pub struct Metadata(Box<[(String, Value)]>);
 
-impl Deref for Metadata {
-    type Target = BTreeMap<String, Value>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl Metadata {
+    /// Whether there is an entry of this name.
+    #[must_use]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.0
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+            .is_ok()
     }
-}
 
-impl DerefMut for Metadata {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+    /// The entries, in the order of the names.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(name, value)| (name, value))
+    }
+
+    /// The values, in the order of the names.
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
+    /// Set the entry `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Metadata, gojson};
+    ///
+    /// let mut metadata = Metadata::default();
+    /// metadata.insert("team".to_owned(), "core".into());
+    /// metadata.insert("owner".to_owned(), "growth".into());
+    /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"owner":"growth","team":"core"}"#);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn insert(&mut self, name: String, value: Value) {
+        let mut entries: BTreeMap<String, Value> =
+            std::mem::take(&mut self.0).into_iter().collect();
+        entries.insert(name, value);
+        *self = entries.into();
     }
 }
 
 impl From<BTreeMap<String, Value>> for Metadata {
     fn from(map: BTreeMap<String, Value>) -> Self {
-        Self(map)
+        Self(map.into_iter().collect())
     }
 }
 

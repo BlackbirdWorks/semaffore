@@ -85,7 +85,7 @@ impl PreparedFlag {
         let metadata: Map<String, Value> = flag
             .metadata
             .iter()
-            .flat_map(|held| held.iter())
+            .flat_map(semaffore_config::Metadata::iter)
             .filter_map(|(name, value)| Some((name.clone(), serde_json::to_value(value).ok()?)))
             .collect();
         let own_queries = if dates.is_empty() {
