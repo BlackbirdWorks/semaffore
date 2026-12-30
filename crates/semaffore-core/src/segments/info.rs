@@ -191,7 +191,7 @@ impl Bindings {
         let mut counted = HashSet::new();
         let mut members = 0_usize;
         for flag_set in segments {
-            let mut written: Vec<Arc<HashSet<String>>> =
+            let mut written: Vec<Arc<super::StaticMembers>> =
                 flag_set.statics.values().cloned().collect();
             for unit in &flag_set.units {
                 let shared = super::lock(&unit.shared_statics);

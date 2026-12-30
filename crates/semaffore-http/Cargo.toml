@@ -47,6 +47,10 @@ utoipa-swagger-ui = { version = "10", default-features = false, features = ["ven
 [lints]
 workspace = true
 
+[build-dependencies]
+# the behaviour marker of the bulk tag; already in the tree
+sha2.workspace = true
+
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 h2 = "0.4"

@@ -1,6 +1,7 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
+use crate::tag;
 use crate::{
     Admitted, CloseUnread, JSON, ReadError, bulk_response, json_body, matches_tag,
     request::BodyError,
@@ -27,7 +28,7 @@ use utoipa::ToSchema;
 use semaffore_config::gojson;
 
 use crate::{
-    EVALUATE_ONE, Key, OFREP_TAG, Refused, TagMemo,
+    EVALUATE_ONE, OFREP_TAG, Refused,
     auth::Refusal,
     configsync,
     request::EvaluationRequest,
@@ -354,6 +355,21 @@ fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
     list("semaphore")
         .or_else(|| list("gofeatureflag"))
         .unwrap_or_default()
+}
+
+/// The list of flags is a set: its order and its repeats are neither in the body nor in the tag, so the evaluation
+/// reads it sorted, each name once.
+fn order_flag_lists(context: &mut Map<String, Value>) {
+    for name in ["semaphore", "gofeatureflag"] {
+        if let Some(Value::Array(items)) = context
+            .get_mut(name)
+            .and_then(|reserved| reserved.get_mut("flagList"))
+            && items.iter().all(Value::is_string)
+        {
+            items.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
+            items.dedup();
+        }
+    }
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
@@ -788,6 +804,7 @@ pub async fn evaluate_bulk(
         Ok(set) => set,
         Err(response) => return response,
     };
+    order_flag_lists(&mut context);
     let wanted = flag_list(&context);
     let ctx = eval_context(context, &state.settings.context_enrichment);
     let legacy_only = state.settings.disable_semaphore_metadata;
@@ -800,23 +817,34 @@ pub async fn evaluate_bulk(
         .span_entries
         .record_request(&mut span, &headers);
     // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
-    let memo = &state.settings.tag_memo;
     // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
     let advertised = state.settings.event_stream.as_deref();
     let caller = advertised.and_then(|_| Admitted::header_key(&headers).map(|(key, _)| key));
-    // with no lookup to make, the memo is asked first: the 304 then has the spans of semaphore's
-    let inputs = || set.as_deref()?.tag_inputs_without_lookups(&wanted);
-    let known = memo.key(inputs, &ctx, &wanted, caller);
-    if let Some(response) = known.and_then(|key| memo.not_modified(key, &headers)) {
+    let streams = advertised.map(|stream| [stream.of(caller)]);
+    let stream = streams
+        .as_ref()
+        .and_then(|streams| gojson::to_vec(streams).ok());
+    // one flag set and one set of segment answers, from the tag to the last byte
+    let asked = tag::Asked {
+        set: set.as_deref(),
+        ctx: &ctx,
+        wanted: &wanted,
+        metadata_off: legacy_only,
+        stream: stream.as_deref(),
+    };
+    // with no lookup to make, the tag is compared first: the 304 then has the spans of semaphore's
+    let known = asked
+        .inputs_without_lookups()
+        .and_then(|inputs| asked.tag(&inputs));
+    if let Some(response) = not_modified(known.as_ref(), &headers) {
         return counted(&state, set.as_deref(), &wanted, response);
     }
     let bulk = prepared(set.as_deref(), &wanted, &ctx, &mut span).await;
-    let looked_up = match (&bulk, known) {
-        (Some(bulk), None) => memo.key(|| bulk.tag_inputs(), &ctx, &wanted, caller),
+    let looked_up = match (&bulk, &known) {
+        (Some(bulk), None) => bulk.tag_inputs().and_then(|inputs| asked.tag(&inputs)),
         _ => None,
     };
-    if let Some(response) = looked_up.and_then(|key| memo.not_modified(key, &headers)) {
-        // semaphore remembers no answer that needs a lookup: it evaluates, and counts the flags on the span
+    if let Some(response) = not_modified(looked_up.as_ref(), &headers) {
         note_count(
             &mut span,
             bulk.as_ref().map_or(0, BulkEvaluation::flag_count),
@@ -824,7 +852,7 @@ pub async fn evaluate_bulk(
         drop(span);
         return counted(&state, set.as_deref(), &wanted, response);
     }
-    let memo_key = known.or(looked_up);
+    let tag = known.or(looked_up);
     let outcomes = match bulk {
         Some(bulk) => bulk.evaluate(&*state.clock).await,
         None => Vec::new(),
@@ -832,40 +860,67 @@ pub async fn evaluate_bulk(
     note_count(&mut span, outcomes.len());
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
+    written(&headers, &outcomes, legacy_only, streams, tag)
+}
+
+/// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
+fn written(
+    headers: &HeaderMap,
+    outcomes: &[(&str, Outcome<'_>)],
+    legacy_only: bool,
+    event_streams: Option<[sse::EventStream<'_>; 1]>,
+    tag: Option<HeaderValue>,
+) -> Response {
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
-    let flags = Items {
-        outcomes: &outcomes,
-        legacy_only,
-    };
     let bulk = Bulk {
-        flags,
-        event_streams: advertised.map(|stream| [stream.of(caller)]),
+        flags: Items {
+            outcomes,
+            legacy_only,
+        },
+        event_streams,
     };
     let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
     bytes.push(b'\n');
-    tagged(&headers, memo, memo_key, bytes)
+    match tag {
+        // a failure that the inputs do not decide must not be confirmed by them: no tag, so the next poll evaluates
+        Some(tag) => answer(bytes, repeatable(outcomes).then_some(tag)),
+        None => tagged(headers, bytes),
+    }
 }
 
-/// Go `writeTagged`: the answer with the tag of its body, a 304 when the request holds it. The tag is kept for
-/// `memo_key`.
-fn tagged(headers: &HeaderMap, memo: &TagMemo, memo_key: Option<Key>, bytes: Vec<u8>) -> Response {
-    let tag = tag_of(&bytes);
-    let tag_value =
-        HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
-    if let Some(key) = memo_key {
-        memo.put(key, &tag_value);
-    }
-    if matches_tag(headers, tag.as_bytes()) {
-        let mut response = bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
-        response.headers_mut().insert(header::ETAG, tag_value);
-        return response;
-    }
+/// Whether every failure of the answer is one that the same inputs give again.
+fn repeatable(outcomes: &[(&str, Outcome<'_>)]) -> bool {
+    outcomes.iter().all(|(_, outcome)| {
+        outcome
+            .error_code
+            .is_none_or(ErrorCode::follows_from_inputs)
+    })
+}
+
+/// The 304 for a request that holds `tag`.
+fn not_modified(tag: Option<&HeaderValue>, headers: &HeaderMap) -> Option<Response> {
+    let tag = tag.filter(|tag| matches_tag(headers, tag.as_bytes()))?;
+    let mut response = bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
+    response.headers_mut().insert(header::ETAG, tag.clone());
+    Some(response)
+}
+
+/// The 200 with a bulk body.
+fn answer(bytes: Vec<u8>, tag: Option<HeaderValue>) -> Response {
     let mut response = bulk_response(StatusCode::OK, Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    if let Some(tag) = tag {
+        headers.insert(header::ETAG, tag);
+    }
     response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
-    response.headers_mut().insert(header::ETAG, tag_value);
-    response
+}
+
+/// Go `writeTagged`, for an answer that the date decides: the tag of its body, a 304 when the request holds it.
+fn tagged(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
+    let tag = tag_of(&bytes);
+    let tag = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+    not_modified(Some(&tag), headers).unwrap_or_else(|| answer(bytes, Some(tag)))
 }
 
 impl Refusal {

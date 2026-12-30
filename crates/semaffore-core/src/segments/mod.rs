@@ -6,6 +6,7 @@
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
 use crate::{Definition, HeldMembers, PassLine, ReadClass};
+use semaffore_config::Framed;
 mod breaker;
 mod build;
 mod call;
@@ -570,6 +571,35 @@ impl SnapshotSegment {
     }
 }
 
+/// The members of a segment written in a segments file, with their digest, made when they are read.
+struct StaticMembers {
+    members: HashSet<String>,
+    digest: [u8; 32],
+}
+
+impl StaticMembers {
+    fn new(members: HashSet<String>) -> Self {
+        // the order of a hash set differs from process to process
+        let mut sorted: Vec<&str> = members.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        let mut framed = Framed::new("semaffore static segment");
+        framed.count(sorted.len());
+        for id in sorted {
+            framed.text(id);
+        }
+        let digest = framed.finish();
+        Self { members, digest }
+    }
+}
+
+impl std::ops::Deref for StaticMembers {
+    type Target = HashSet<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.members
+    }
+}
+
 /// Every segment of the relay.
 //
 // Lock order: a lock is taken only while the locks to its left are held, never one to its right.
@@ -584,7 +614,7 @@ impl SnapshotSegment {
 pub struct Segments {
     /// What the segments files say of each segment, by name.
     definitions: NameMap<Definition>,
-    statics: NameMap<Arc<HashSet<String>>>,
+    statics: NameMap<Arc<StaticMembers>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
     lookups: NameMap<Arc<LookupSegment>>,
@@ -595,7 +625,7 @@ pub struct Segments {
     units: Vec<Arc<Self>>,
     /// In a binding, the members written in its file that a flag set holds, so that all flag sets hold one copy; a
     /// binding builds none itself, or a definition that no flag set keeps would be in memory.
-    shared_statics: Mutex<HashMap<String, Weak<HashSet<String>>>>,
+    shared_statics: Mutex<HashMap<String, Weak<StaticMembers>>>,
     /// These segments are such a binding: it holds every definition of its file, and works only on those that a flag
     /// set holds too ([`Segments::used_lookups`], [`Segments::used_snapshots`]).
     shared: bool,
@@ -965,8 +995,13 @@ impl Segments {
 
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
-        self.statics
-            .insert(name.to_owned(), Arc::new(members.into_iter().collect()));
+        let members = StaticMembers::new(members.into_iter().collect());
+        self.statics.insert(name.to_owned(), Arc::new(members));
+    }
+
+    /// The digest of the members of the static segment `name`; none when the segment is not static.
+    pub(crate) fn static_digest(&self, name: &str) -> Option<&[u8; 32]> {
+        self.statics.get(name).map(|members| &members.digest)
     }
 
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
