@@ -5,8 +5,8 @@
 #
 # test: every test of a build without the `emulator` feature (no doc test: `cargo llvm-cov` needs nightly for them).
 # differential: the two test files that compare with the Go relay and its SDK. emulator: every other file behind the
-# feature. provider-tests: the provider suites against an instrumented relay.
-# provider-tests needs `jq`.
+# feature. provider-tests: the provider client table (tests/providers.rs) against an instrumented relay. It needs `jq`,
+# Docker and the Go toolchain.
 set -euo pipefail
 
 differential='^(differential|sdk_data)$'
@@ -62,7 +62,8 @@ case $mode in
     cargo llvm-cov --no-report --locked --workspace
     report
     ;;
-  emulator) gated -v "$differential" ;;
+  # the provider table has its own job
+  emulator) gated -v "$differential|^providers\$" ;;
   differential) gated "$differential" ;;
   provider-tests)
     # the folder `cargo llvm-cov` itself builds in, so that the cache of the job `test` serves this build too
@@ -72,7 +73,7 @@ case $mode in
     env_of_build=$(cargo llvm-cov show-env --sh)
     eval "$env_of_build"
     cargo llvm-cov clean --workspace
-    provider_tests/run.sh
+    cargo test --locked --workspace --features semaffore/emulator --test providers
     report
     ;;
   *)
