@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Store, Trace, connection_counts};
 use semaffore_testhelpers::SwitchStore;
 
@@ -51,15 +52,15 @@ async fn calls(default: &str, admitted: u32) -> (usize, u64) {
     (store.calls.load(Ordering::SeqCst), refused)
 }
 
+#[rstest]
+#[case::no_setting("{}", (3, 0))]
+#[case::no_limit("{concurrency: {limit: 0}}", (3, 0))]
+#[case::a_limit_of_two("{concurrency: {limit: 2}}", (2, 1))]
 #[tokio::test]
-async fn the_concurrency_limit_of_the_bootstrap_file_reaches_the_lookups() {
-    let rows = [
-        ("{}", (3, 0)),
-        ("{concurrency: {limit: 0}}", (3, 0)),
-        ("{concurrency: {limit: 2}}", (2, 1)),
-    ];
-    for (default, want) in rows {
-        let admitted = u32::try_from(want.0).unwrap();
-        assert_eq!(calls(default, admitted).await, want, "{default}");
-    }
+async fn the_concurrency_limit_of_the_bootstrap_file_reaches_the_lookups(
+    #[case] default: &str,
+    #[case] want: (usize, u64),
+) {
+    let admitted = u32::try_from(want.0).unwrap();
+    assert_eq!(calls(default, admitted).await, want);
 }

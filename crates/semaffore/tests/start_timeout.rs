@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rstest::rstest;
 use semaffore::app::{Bounds, RunError, run_with, tell_bounds};
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
@@ -151,117 +152,86 @@ const MARKER_KEY: &str = "bWFya2VyLXZhbHVl";
 
 /// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line
 /// of the bound hold no other content of the bootstrap file and no value of the environment.
+#[rstest]
+#[case::a_source_that_never_answers(
+    false,
+    CONFIGURED,
+    ["s/a/", "timeout", "the read took longer than the start deadline allowed"]
+)]
+// one attempt, so the failure is told at once; the rest of the bound is room for a slow machine
+#[case::a_source_that_fails(true, "3s", ["causes", "s/a/", "unavailable"])]
 #[tokio::test]
-async fn the_line_of_the_bound_names_each_unread_source_and_its_cause() {
-    struct Case {
-        name: &'static str,
-        /// The endpoint refuses the connection; else it takes it and never answers.
-        refused: bool,
-        start_timeout: &'static str,
-        want: [&'static str; 3],
-    }
-    for case in [
-        Case {
-            name: "a source that never answers",
-            refused: false,
-            start_timeout: CONFIGURED,
-            want: [
-                "s/a/",
-                "timeout",
-                "the read took longer than the start deadline allowed",
-            ],
-        },
-        Case {
-            name: "a source that fails",
-            refused: true,
-            // room for the retries of the client, so that the failure is told before the bound
-            start_timeout: "20s",
-            want: ["causes", "s/a/", "unavailable"],
-        },
-    ] {
-        let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
-        let mut silent = Silent::new(&api, case.start_timeout);
-        // a source of `flagSets.sources`: the `flags` block is never one of the unread sources of the line
+async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
+    // the endpoint refuses the connection; else it takes it and never answers
+    #[case] refused: bool,
+    #[case] start_timeout: &str,
+    #[case] want: [&str; 3],
+) {
+    let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    // a source of `flagSets.sources`: the `flags` block is never one of the unread sources of the line
+    let mut silent = Silent::naming(
+        &api,
+        start_timeout,
+        "flagSets: {sources: [{connection: s, prefix: a/}]}",
+    );
+    if refused {
+        silent.endpoint = None;
         let config = std::fs::read_to_string(silent.config()).unwrap();
-        let config = config.replace(
-            "flags: {sources: [{connection: s, key: a.yaml}]}",
-            "flagSets: {sources: [{connection: s, prefix: a/}]}",
-        );
-        std::fs::write(silent.config(), config).unwrap();
-        if case.refused {
-            silent.endpoint = None;
-        }
-        let (code, text) = run_to_its_end(&silent, MARKER_KEY).await;
-        assert_eq!(code, Some(1), "{}: {text}", case.name);
-        let bound = line(&text, LINE);
-        for part in case.want {
-            assert!(bound.contains(part), "{}: {part}: {bound}", case.name);
-        }
-        assert_eq!(
-            text.matches("relay: starting").count(),
-            1,
-            "{}: {text}",
-            case.name
-        );
-        let start = line(&text, "relay: starting");
-        for part in [
-            r#""drainDelay":"0ns""#,
-            r#""shutdownTimeout":"15s""#,
-            r#""drainTimeout":"0ns""#,
-            r#""worstCaseStop":"23s""#,
-        ] {
-            assert!(start.contains(part), "{}: {part}: {start}", case.name);
-        }
-        let zero = line(&text, "the drain delay is 0");
-        for told in [bound, start, zero] {
-            for marker in ["marker", MARKER_KEY, SECRET_KEY, "127.0.0.1", "us-east-1"] {
-                assert!(!told.contains(marker), "{}: {marker}: {told}", case.name);
-            }
+        let once = config.replace("bucket: b,", "bucket: b, retry: {maxAttempts: 1},");
+        std::fs::write(silent.config(), once).unwrap();
+    }
+    let (code, text) = run_to_its_end(&silent, MARKER_KEY).await;
+    assert_eq!(code, Some(1), "{text}");
+    let bound = line(&text, LINE);
+    for part in want {
+        assert!(bound.contains(part), "{part}: {bound}");
+    }
+    assert_eq!(text.matches("relay: starting").count(), 1, "{text}");
+    let start = line(&text, "relay: starting");
+    for part in [
+        r#""drainDelay":"0ns""#,
+        r#""shutdownTimeout":"15s""#,
+        r#""drainTimeout":"0ns""#,
+        r#""worstCaseStop":"23s""#,
+    ] {
+        assert!(start.contains(part), "{part}: {start}");
+    }
+    let zero = line(&text, "the drain delay is 0");
+    for told in [bound, start, zero] {
+        for marker in ["marker", MARKER_KEY, SECRET_KEY, "127.0.0.1", "us-east-1"] {
+            assert!(!told.contains(marker), "{marker}: {told}");
         }
     }
 }
 
 /// The start line has the bounds and their sum; the warning is for a sum over 30 s, the note for no drain delay.
-#[test]
-fn the_start_lines_say_how_long_a_stop_can_take() {
-    struct Case {
-        name: &'static str,
-        /// Drain delay, shutdown timeout, exporter drain timeout, in seconds.
-        stages: [u64; 3],
-        worst: &'static str,
-        warned: usize,
-        noted: usize,
+/// `stages` are the drain delay, shutdown timeout and exporter drain timeout, in seconds.
+#[rstest]
+#[case::the_defaults([0, 15, 0], "23s", 0, 1)]
+#[case::thirty_seconds_is_inside_the_grace_period([2, 10, 10], "30s", 0, 0)]
+// the last wait of the runtime for blocked threads takes this one over
+#[case::two_fifteen_and_ten_seconds([2, 15, 10], "35s", 1, 0)]
+#[case::over_thirty_seconds([3, 10, 10], "31s", 1, 0)]
+fn the_start_lines_say_how_long_a_stop_can_take(
+    #[case] stages: [u64; 3],
+    #[case] worst: &str,
+    #[case] warned: usize,
+    #[case] noted: usize,
+) {
+    let logs = capture_logs();
+    let [delay, timeout, drain] = stages.map(Duration::from_secs);
+    tell_bounds(Bounds {
+        start_timeout: Duration::from_secs(60),
+        drain_delay: delay,
+        shutdown_timeout: timeout,
+        drain_timeout: drain,
+    });
+    for part in [semaffore_http::VERSION, "startTimeout", "60s", worst] {
+        assert!(logs.lines_with(part) >= 1, "{part}");
     }
-    let case = |name, stages, worst, warned, noted| Case {
-        name,
-        stages,
-        worst,
-        warned,
-        noted,
-    };
-    for case in [
-        case("the defaults", [0, 15, 0], "23s", 0, 1),
-        case("30 s is inside the grace period", [2, 10, 10], "30s", 0, 0),
-        // the last wait of the runtime for blocked threads takes this one over
-        case("2 s, 15 s and 10 s", [2, 15, 10], "35s", 1, 0),
-        case("over 30 s", [3, 10, 10], "31s", 1, 0),
-    ] {
-        let logs = capture_logs();
-        let [delay, timeout, drain] = case.stages.map(Duration::from_secs);
-        tell_bounds(Bounds {
-            start_timeout: Duration::from_secs(60),
-            drain_delay: delay,
-            shutdown_timeout: timeout,
-            drain_timeout: drain,
-        });
-        for part in [semaffore_http::VERSION, "startTimeout", "60s", case.worst] {
-            assert!(logs.lines_with(part) >= 1, "{}: {part}", case.name);
-        }
-        let grace = logs.lines_with("the default grace period of Kubernetes");
-        assert_eq!(grace, case.warned, "{}", case.name);
-        let zero = logs.lines_with("the drain delay is 0");
-        assert_eq!(zero, case.noted, "{}", case.name);
-    }
+    let grace = logs.lines_with("the default grace period of Kubernetes");
+    assert_eq!(grace, warned);
+    assert_eq!(logs.lines_with("the drain delay is 0"), noted);
 }
 
 /// A relay process that ends with the test, however the test ends.
@@ -346,19 +316,37 @@ impl Visit for BoundLines {
 }
 
 /// In process on the paused clock of tokio, where the time that passes is the time of the timers: the line of the bound
-/// is logged at the configured value, neither before it nor at the default, however slow the machine is.
+/// is logged at the configured value, neither before it nor at the default, however slow the machine is. As semaphore
+/// `Consumer.noteTimeout`, it names each flag set source that was never read, as its connection and place; as
+/// `maxWaiting`, it lists the causes of 10 sources and no more.
+#[rstest]
+#[case::one_source_is_named(1, 1, Some(r#"["s/sets/"]"#))]
+#[case::at_most_10_causes_of_12_sources(12, 10, None)]
 #[tokio::test(start_paused = true)]
-async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
+async fn the_start_bound_fires_at_the_configured_value_and_not_before(
+    #[case] sources: usize,
+    #[case] listed: usize,
+    #[case] want_sources: Option<&str>,
+) {
     // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
     install_logs();
     let lines = BoundLines::default();
     // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let prefixes: Vec<String> = if sources == 1 {
+        vec!["sets/".to_owned()]
+    } else {
+        (10..).take(sources).map(|i| format!("p{i}/")).collect()
+    };
+    let named: Vec<String> = prefixes
+        .iter()
+        .map(|prefix| format!("{{connection: s, prefix: {prefix}}}"))
+        .collect();
     let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
-        SET_SOURCE,
+        &format!("flagSets: {{sources: [{}]}}", named.join(", ")),
     );
     let started = tokio::time::Instant::now();
     let result = Box::pin(run_with(
@@ -373,91 +361,35 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
     ))
     .await;
     assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
-    let lines = lines.0.lock().unwrap().clone();
-    let [(at, value)] = lines.as_slice() else {
-        panic!("one line of the bound: {lines:?}");
+    let bounds = lines.0.lock().unwrap().clone();
+    let [(at, value)] = bounds.as_slice() else {
+        panic!("one line of the bound: {bounds:?}");
     };
     assert_eq!(value, "1.2s");
     let after = at.duration_since(started);
     // the timers of tokio have a step of one millisecond
     assert!(
-        (BOUND..=BOUND + Duration::from_millis(5)).contains(&after),
+        (BOUND..=BOUND.saturating_add(Duration::from_millis(5))).contains(&after),
         "{after:?}"
     );
-}
-
-/// semaphore `Consumer.noteTimeout`: the line of the bound names each flag set source that was never read, as its
-/// connection and place.
-#[tokio::test(start_paused = true)]
-async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
-    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
-    install_logs();
-    let lines = BoundLines::default();
-    let _capture =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    let silent = Silent::naming(
-        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
-        CONFIGURED,
-        SET_SOURCE,
-    );
-    let result = Box::pin(run_with(
-        &silent.config(),
-        &Overrides::default(),
-        &Variables::default(),
-        Arc::new(|name: &str| match name {
-            "AK" => Some(ACCESS_KEY.to_owned()),
-            "SK" => Some(SECRET_KEY.to_owned()),
-            _ => None,
-        }),
-    ))
-    .await;
-    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
-    assert_eq!(*lines.1.lock().unwrap(), [r#"["s/sets/"]"#]);
-    // a list of objects, as semaphore logs it
-    assert_eq!(
-        *lines.2.lock().unwrap(),
-        [
-            r#"[{"source":"s/sets/","reason":"timeout","detail":"the read took longer than the start deadline allowed"}]"#
-        ]
-    );
-}
-
-/// semaphore `maxWaiting`: the line of the bound lists the causes of 10 sources and no more.
-#[tokio::test(start_paused = true)]
-async fn the_line_of_the_start_bound_lists_at_most_10_causes() {
-    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
-    install_logs();
-    let lines = BoundLines::default();
-    let _capture =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    let sources: Vec<String> = (10..22)
-        .map(|i| format!("{{connection: s, prefix: p{i}/}}"))
-        .collect();
-    let silent = Silent::naming(
-        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
-        CONFIGURED,
-        &format!("flagSets: {{sources: [{}]}}", sources.join(", ")),
-    );
-    let result = Box::pin(run_with(
-        &silent.config(),
-        &Overrides::default(),
-        &Variables::default(),
-        Arc::new(|name: &str| match name {
-            "AK" => Some(ACCESS_KEY.to_owned()),
-            "SK" => Some(SECRET_KEY.to_owned()),
-            _ => None,
-        }),
-    ))
-    .await;
-    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
+    if let Some(want) = want_sources {
+        assert_eq!(*lines.1.lock().unwrap(), [want]);
+    }
     let causes = lines.2.lock().unwrap().clone();
     let [causes] = causes.as_slice() else {
         panic!("one line of the bound: {causes:?}");
     };
-    let causes: Vec<serde_json::Value> = serde_json::from_str(causes).unwrap();
-    let named: Vec<&str> = causes.iter().filter_map(|c| c["source"].as_str()).collect();
-    let want: Vec<String> = (10..20).map(|i| format!("s/p{i}/")).collect();
-    assert_eq!(named, want);
+    // a list of objects, as semaphore logs it
+    let want: Vec<String> = prefixes
+        .iter()
+        .take(listed)
+        .map(|prefix| {
+            format!(
+                r#"{{"source":"s/{prefix}","reason":"timeout","detail":"the read took longer than the start deadline allowed"}}"#
+            )
+        })
+        .collect();
+    assert_eq!(*causes, format!("[{}]", want.join(",")));
 }
 
 /// semaphore `Consumer.expire`: the `flags` block is in no never-read list, so a block whose read never answers does not
