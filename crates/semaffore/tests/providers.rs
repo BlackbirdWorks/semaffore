@@ -117,11 +117,16 @@ struct Row {
 impl Row {
     /// A row whose flag set holds `flags`, with no instance created yet.
     async fn start(kind: Kind, feature: &str, flags: &str) -> Self {
+        Self::with_segments(kind, feature, flags, None).await
+    }
+
+    /// The same, with segments in the flag set.
+    async fn with_segments(kind: Kind, feature: &str, flags: &str, segments: Option<&str>) -> Self {
         let stack = stack();
         let (image, name) = kind.driver();
         let id = format!("{image}-{name}-{feature}").to_lowercase();
         let driver = stack.driver(image).await;
-        let set = stack.flag_set(&id, flags).await;
+        let set = stack.flag_set(&id, flags, segments).await;
         Self {
             client: Client::new(&driver, &id),
             stack,
@@ -436,6 +441,67 @@ async fn context_change_of_a_web_sdk(#[values(Kind::JsWeb)] kind: Kind) {
         .set_context(&json!({"targetingKey": "user-2", "plan": "other"}))
         .await;
     assert_eq!(row.greeting(&context).await, "hello");
+    row.client.close().await;
+}
+
+/// The flags and the segments of the segment rows: `beta` is on for the members of `testers`, who are `alice`.
+const SEGMENT_FLAGS: &str = include_str!("../../../provider_tests/segments/flags.yaml");
+const SEGMENTS: &str = include_str!("../../../provider_tests/segments/segments.yaml");
+
+impl Row {
+    /// The value and the variant of `beta` for `targeting_key`.
+    async fn beta(&self, targeting_key: &str) -> (Value, String) {
+        let context = json!({"targetingKey": targeting_key});
+        let web = self.kind == Kind::JsWeb;
+        if web {
+            self.client.set_context(&context).await;
+        }
+        let got = self
+            .client
+            .evaluate(&Evaluate {
+                flag_key: "beta",
+                kind: Type::Boolean,
+                default: json!(false),
+                context: (!web).then_some(&context),
+            })
+            .await;
+        (got.value, got.variant)
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn segment_members_and_a_change_of_them(
+    #[values(
+        Kind::JsWeb,
+        Kind::JsServer,
+        Kind::JsGoff,
+        Kind::JsInProcess,
+        Kind::GoOfrep,
+        Kind::GoGoff,
+        Kind::GoInProcess,
+        Kind::PythonOfrep,
+        Kind::JavaOfrep,
+        Kind::JavaGoff,
+        Kind::JavaInProcess,
+        Kind::DotnetOfrep,
+        Kind::DotnetGoff,
+        Kind::DotnetInProcess,
+        Kind::DotnetContrib
+    )]
+    kind: Kind,
+) {
+    let row = Row::with_segments(kind, "segments", SEGMENT_FLAGS, Some(SEGMENTS)).await;
+    row.follow().await;
+    let on = (json!(true), "on".to_owned());
+    let off = (json!(false), "off".to_owned());
+    assert_eq!(row.beta("alice").await, on);
+    assert_eq!(row.beta("bob").await, off);
+    assert_eq!(SEGMENTS.matches("[alice]").count(), 1, "segments.yaml");
+    row.stack
+        .write_segments(&row.set.name, &SEGMENTS.replace("[alice]", "[alice, bob]"));
+    let seen = wait_until(TICK, async || row.beta("bob").await == on).await;
+    assert!(seen, "bob never became a member");
     row.client.close().await;
 }
 

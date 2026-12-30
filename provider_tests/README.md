@@ -18,7 +18,7 @@ The drivers reach the relay as `relay`, which the test maps to the host.
 | `bootstrap.yaml` | the settings of the relay under test |
 | `ofrep-scenarios/`, `ofrep-document/` | copies of semaphore's scenarios and of the OFREP document (see `copy.sh`) |
 | `flags.yaml`, `flags-scenarios.json` | the flags of the GO Feature Flag provider suites and what each SDK is asked |
-| `segments/` | fixture data of the segment rows that are still to be ported |
+| `segments/` | the flag and the static segment of the segment rows |
 | `ofrep-js-web/`, `js/` | the sequences and `eventStreams` test of the web provider, which start relays of their own; to be ported |
 
 ## Behind a mirror

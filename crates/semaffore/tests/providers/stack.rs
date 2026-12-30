@@ -186,17 +186,35 @@ impl Stack {
         publish(self.store.path(), &format!("flags/{name}.yaml"), flags);
     }
 
-    /// A new flag set with these flags, once the relay serves it.
-    pub(crate) async fn flag_set(&self, name: &str, flags: &str) -> FlagSet {
+    /// Write the segments of the set `name`.
+    pub(crate) fn write_segments(&self, name: &str, segments: &str) {
+        publish(
+            self.store.path(),
+            &format!("segments/{name}.yaml"),
+            segments,
+        );
+    }
+
+    /// A new flag set with these flags and segments, once the relay serves it.
+    pub(crate) async fn flag_set(
+        &self,
+        name: &str,
+        flags: &str,
+        segments: Option<&str>,
+    ) -> FlagSet {
         let set = FlagSet {
             name: name.to_owned(),
             api_key: format!("key-of-{name}-{}", std::process::id()),
         };
         self.write_flags(name, flags);
-        let file = format!(
+        let mut file = format!(
             "name: {name}\napiKeys: [{}]\nflags:\n  - {{key: flags/{name}.yaml}}\n",
             set.api_key
         );
+        if let Some(segments) = segments {
+            self.write_segments(name, segments);
+            file = format!("{file}segments:\n  - {{key: segments/{name}.yaml}}\n");
+        }
         publish(self.store.path(), &format!("flagsets/{name}.yaml"), &file);
         self.until_served(&set).await;
         set
