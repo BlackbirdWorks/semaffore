@@ -1581,11 +1581,13 @@ mod rows {
     }
 
     #[rstest]
-    #[case::tls13(&TLS13)]
-    #[case::tls12(&TLS12)]
+    #[case::tls13(&TLS13, NamedGroup::secp384r1)]
+    // a resumed TLS 1.2 handshake exchanges no key, so it names no group
+    #[case::tls12(&TLS12, NamedGroup::Unknown(0))]
     #[tokio::test]
     async fn a_client_that_comes_back_resumes_its_session(
         #[case] version: &'static SupportedProtocolVersion,
+        #[case] group_again: NamedGroup,
     ) {
         let pki = pki();
         let running = started(pki.files.source(), false).await;
@@ -1626,7 +1628,7 @@ mod rows {
                 HandshakeKind::Full,
                 NamedGroup::X25519,
                 HandshakeKind::Resumed,
-                NamedGroup::secp384r1
+                group_again
             )
         );
         running.stop().await;
