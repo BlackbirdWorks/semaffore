@@ -276,8 +276,7 @@ if [[ -x $work/relay ]]; then
   for file in flag_file_rows.jsonl variation_rows.jsonl flag_file_faults.jsonl; do
     compare "$fixtures/$file" "$new/flag_rows/$file"
   done
-  python3 -I -B "$tools/info_config/info_config.py" "$work/relay" "$work/info" "$relay/info_config" "$new/info" ||
-    { fail "tools/golden/info_config did not run"; rm -rf "$new/info"; }
+  live_tool info_config "$work/info" "$relay/info_config" "$new/info" || rm -rf "$new/info"
   for file in "$relay"/info_config/*.json "$relay"/info_otel_*.json; do
     compare "$file" "$new/info/$(basename "$file")"
   done

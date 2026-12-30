@@ -45,3 +45,18 @@ func escape(line []byte) []byte {
 
 	return out.Bytes()
 }
+
+// Indented is a document over several lines, two spaces a level, with its line break.
+func Indented(value jsontext.Value) ([]byte, error) {
+	out, err := Numbers(value)
+	if err != nil {
+		return nil, err
+	}
+
+	err = out.Indent(jsontext.WithIndent("  "))
+	if err != nil {
+		return nil, fmt.Errorf("lay out a document: %w", err)
+	}
+
+	return append(escape(out), '\n'), nil
+}

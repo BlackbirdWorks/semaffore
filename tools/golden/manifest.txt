@@ -47,8 +47,8 @@ recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl live/flag_r
 recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl live/flag_rows/main.go
 recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl live/flag_rows/main.go
 recorded crates/semaffore-config/tests/golden/after_document_rows.jsonl after_document/main.go
-recorded crates/semaffore/tests/fixtures/info_config/*.json info_config/info_config.py
-recorded crates/semaffore/tests/fixtures/info_otel_*.json info_config/info_config.py
+recorded crates/semaffore/tests/fixtures/info_config/*.json live/info_config/main.go
+recorded crates/semaffore/tests/fixtures/info_otel_*.json live/info_config/main.go
 recorded crates/semaffore/tests/fixtures/cache-go/** cache/cache.py
 recorded crates/semaffore/tests/fixtures/cache-go-sets/*/** cache/cache.py
 hand crates/semaffore-config/tests/fixtures/flag_file_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason

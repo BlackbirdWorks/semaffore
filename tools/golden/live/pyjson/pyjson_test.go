@@ -34,3 +34,12 @@ func TestMarshal(t *testing.T) {
 		})
 	}
 }
+
+func TestIndented(t *testing.T) {
+	t.Parallel()
+
+	got, err := pyjson.Indented(jsontext.Value(`{"a":[],"b":{},"c":["é",1]}`))
+
+	require.NoError(t, err)
+	assert.Equal(t, "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    \"\\u00e9\",\n    1\n  ]\n}\n", string(got))
+}
