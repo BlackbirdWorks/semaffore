@@ -584,8 +584,7 @@ fn cut_block(status: &Status) -> Option<Invalid> {
     })
 }
 
-/// The restored flag sets that no place has confirmed, those of a `flags` block that still waits included: at the
-/// start bound they are dropped.
+/// The restored flag sets that no place has confirmed, those of a `flags` block that still waits included.
 fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
     let block = status
         .start_places()

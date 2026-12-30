@@ -3740,7 +3740,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
 /// The case of a restored `flags` block whose read hangs: the one in which semaphore has two answers.
 const RESTORED_HUNG_BLOCK: &str = "restored, the read hangs";
 
-/// The semaphore image that is known to have semaphore#858: only its second answer is accepted.
+/// The semaphore image that is known to have semaphore#858: it may drop the restored copy.
 const IMAGE_WITH_858: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b";
 
 /// What a relay shows of a restored `flags` block whose read hangs: before the start bound, after the pass that the
@@ -3788,28 +3788,24 @@ fn restored_hung_block(kept: bool) -> Vec<Value> {
     ]
 }
 
-/// A restored `flags` block whose read hangs, semaphore#858. At the start bound semaphore `Consumer.Run` handles the
-/// timer of the bound or the end of the pass that the bound cut, whichever it finds first. A block alone is no expected
-/// source (`sourcesOf`), so with the timer first `decide` finds nothing incomplete and drops the restored copy: the
-/// usual order, and the answer of this relay. On a busy machine the pass can wait in the channel by the time the timer
-/// is seen; `settleBuffered` then takes it first and the copy stays (`onUnreadable`).
+/// A restored `flags` block whose read hangs, semaphore#858. semaphore `main` keeps the restored copy at the start
+/// bound (#873), as this relay does. The pinned image predates that: with the timer of the bound handled first its
+/// `decide` finds nothing incomplete and drops the copy, the usual order; with the cut pass handled first it keeps it.
 fn compare_restored_hung_block(go: &[Value], ours: &[Value]) {
-    let dropped = restored_hung_block(false);
-    assert_eq!(ours, dropped, "{RESTORED_HUNG_BLOCK}: this relay");
-    if go == dropped {
+    let kept = restored_hung_block(true);
+    assert_eq!(ours, kept, "{RESTORED_HUNG_BLOCK}: this relay");
+    if go == kept {
         return;
     }
     assert_eq!(
         go,
-        restored_hung_block(true),
+        restored_hung_block(false),
         "{RESTORED_HUNG_BLOCK}: semaphore gave neither of its two answers of semaphore#858"
     );
     assert_eq!(
         GO_RELAY_IMAGE, IMAGE_WITH_858,
-        "{RESTORED_HUNG_BLOCK}: this semaphore image keeps the restored copy. See semaphore#858: if it now keeps it \
-         always, this relay has to follow"
+        "{RESTORED_HUNG_BLOCK}: this semaphore image should keep the restored copy (semaphore#873)"
     );
-    eprintln!("semaphore#858: semaphore handled the cut pass before the timer of the start bound");
 }
 
 fn without_go_image() -> bool {
