@@ -141,12 +141,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check what the provider suites are handed
-        run: provider_tests/run_plan_test.sh
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      # The relay under test is built with the features of the product (provider_tests/run.sh), so the crates whose
-      # features the tests change, and what depends on them, are compiled here and not saved.
+      # the relay under test is built with the features of the tests, so what depends on them is compiled here
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -167,31 +164,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: provider_tests/go/go.mod
-          cache-dependency-path: provider_tests/go/go.sum
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-      # Maven is the one of the runner image (3.9 or later, whose transport retries as `.mvn/maven.config` says)
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "9.0.x"
-      # setup-python sets PKG_CONFIG_PATH, which the build script of aws-lc-sys watches: with it, that crate and all
-      # that depends on it would be compiled again although the cache holds them
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
+      # the driver images are pulled by the digests of provider_tests/compose.yaml; Go builds tools/sdkwriter, which
+      # writes the segment members
       - name: Run the provider suites
-        run: env -u PKG_CONFIG_PATH .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
+        run: .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `coverage`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

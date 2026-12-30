@@ -10,7 +10,7 @@ use serde_json::Value;
 /// The built program.
 pub struct SdkWriter {
     program: PathBuf,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 /// What a step gave.
@@ -48,7 +48,13 @@ impl SdkWriter {
             "go build: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        Self { program, _dir: dir }
+        Self { program, dir }
+    }
+
+    /// The directory of the program.
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        self.dir.path()
     }
 
     /// Does the steps, in order, on the server at `port`; one answer for each.

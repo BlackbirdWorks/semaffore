@@ -5,20 +5,22 @@
 #![cfg(test)]
 
 pub mod ofrep_document;
+#[path = "common/relay_process.rs"]
+mod relay_process;
 
 use ofrep_document::Violation;
+use relay_process::{Relay, bootstrap, http_client};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
 use rstest::rstest;
-use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
+use semaffore_testhelpers::wait_until;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -27,9 +29,6 @@ use sha2::{Digest, Sha256};
 /// The public test key of the scenario files, which hold [`PLACEHOLDER`] in its place.
 const SCENARIO_KEY_B64: &str = "YXV0aG9yaXplZF90b2tlbg==";
 const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
-/// What the relay logs when a listener cannot bind because the port is in use.
-const PORT_TAKEN: &str = "Address already in use";
-const START_ATTEMPTS: u32 = 3;
 const TICK: Duration = Duration::from_millis(50);
 
 const SCENARIOS: usize = 36;
@@ -78,14 +77,6 @@ fn by_inputs(mut file: SequenceFile) -> SequenceFile {
         step.expect.etag = Some(format!("differs:{held}"));
     }
     file
-}
-
-/// A client whose every request, the body read included, ends at the guard [`test_timeout`].
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(test_timeout())
-        .build()
-        .unwrap()
 }
 
 fn shared(path: &str) -> PathBuf {
@@ -154,133 +145,6 @@ fn copied_files_are_as_source_json_records_them() {
         }
         assert_eq!(&digest, want, "{path} was edited: copy it again");
         assert!(!text.contains(&key), "{path} holds the plain test key");
-    }
-}
-
-/// The relay process, with its store and output in a directory of its own.
-struct Relay {
-    child: Child,
-    api: String,
-    log: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Relay {
-    /// Start the relay with `provider_tests/bootstrap.yaml` over the file store `store`, and wait until it is ready.
-    /// The relay listens on every address and `free_port` looks at loopback only: a port that another address holds is
-    /// worth another start, with other ports.
-    async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Self {
-        let mut attempt = 1;
-        loop {
-            match Self::start_once(store, poll, admin_keys).await {
-                Ok(relay) => return relay,
-                Err(log) if attempt < START_ATTEMPTS && log.contains(PORT_TAKEN) => {
-                    attempt = attempt.saturating_add(1);
-                }
-                Err(log) => panic!("relay not ready:\n{log}"),
-            }
-        }
-    }
-
-    /// One start; the error is the log of a relay that did not get ready.
-    async fn start_once(store: &Path, poll: &str, admin_keys: &[String]) -> Result<Self, String> {
-        let dir = tempfile::tempdir().unwrap();
-        let (api, ops) = (format!(":{}", free_port()), format!(":{}", free_port()));
-        let mut config = read("bootstrap.yaml");
-        let replacements = [
-            (r#"address: ":1031""#, format!(r#"address: "{api}""#)),
-            (r#"address: ":2031""#, format!(r#"address: "{ops}""#)),
-            (
-                "path: ./openfeature/provider_tests/store",
-                format!("path: {}", store.display()),
-            ),
-            ("pollInterval: 1s", format!("pollInterval: {poll}")),
-        ];
-        for (from, to) in replacements {
-            assert_eq!(config.matches(from).count(), 1, "bootstrap.yaml: {from}");
-            config = config.replace(from, &to);
-        }
-        if !admin_keys.is_empty() {
-            writeln!(config, "auth:\n  adminKeys: [{}]", admin_keys.join(", ")).unwrap();
-        }
-        let path = dir.path().join("bootstrap.yaml");
-        std::fs::write(&path, config).unwrap();
-
-        let log = dir.path().join("relay.log");
-        let file = File::create(&log).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
-        for (name, _) in std::env::vars_os() {
-            if name
-                .to_str()
-                .is_some_and(|name| name.starts_with("SEMAPHORE_") || name.starts_with("OTEL_"))
-            {
-                command.env_remove(name);
-            }
-        }
-        let child = command
-            .env("SEMAPHORE_CONFIG", &path)
-            .stdout(Stdio::from(file.try_clone().unwrap()))
-            .stderr(Stdio::from(file))
-            .spawn()
-            .unwrap();
-        let mut relay = Self {
-            child,
-            api: format!("http://127.0.0.1{api}"),
-            log,
-            _dir: dir,
-        };
-
-        let client = http_client();
-        let ready = wait_until(TICK, async || {
-            if relay.child.try_wait().unwrap().is_some() {
-                return true;
-            }
-            // another process may hold a port this one failed to bind: its own log lines first
-            let logged = std::fs::read_to_string(&relay.log).unwrap();
-            [&api, &ops]
-                .iter()
-                .all(|address| logged.contains(&format!(r#""address":"{address}""#)))
-                && client
-                    .get(format!("http://127.0.0.1{ops}/readyz"))
-                    .send()
-                    .await
-                    .is_ok_and(|response| response.status() == StatusCode::OK)
-        })
-        .await;
-        if ready && relay.child.try_wait().unwrap().is_none() {
-            Ok(relay)
-        } else {
-            Err(std::fs::read_to_string(&relay.log).unwrap())
-        }
-    }
-
-    /// SIGTERM, and the relay must end by itself.
-    async fn stop(mut self) {
-        let target = signal_target(self.child.id()).unwrap();
-        let sent = Command::new("kill")
-            .args(["-TERM", &target.to_string()])
-            .status()
-            .unwrap();
-        assert!(sent.success(), "kill");
-        let ended = wait_until(TICK, async || self.child.try_wait().unwrap().is_some()).await;
-        assert!(
-            ended,
-            "the relay did not end on SIGTERM and was killed: {}",
-            self.log_of()
-        );
-    }
-
-    /// The output of the process so far, for the message of a failed check.
-    fn log_of(&self) -> String {
-        let log = std::fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
-        format!("log of the relay at {}:\n{log}", self.api)
-    }
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -386,6 +250,12 @@ fn items(body: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
         .filter_map(Value::as_object)
         .map(|item| (item["key"].as_str().unwrap().to_owned(), item.clone()))
         .collect()
+}
+
+/// The relay with `provider_tests/bootstrap.yaml` over the file store `store`, once it is ready.
+async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Relay {
+    let connection = format!("{{type: file, path: {}}}", store.display());
+    Relay::start_config(|ports| bootstrap(&connection, poll, admin_keys, ports)).await
 }
 
 #[derive(Deserialize)]
@@ -513,7 +383,7 @@ fn scenario_store() -> tempfile::TempDir {
 async fn every_scenario_single_and_bulk() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
-    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let mut relay = start(store.path(), "1h", &[]).await;
     let client = http_client();
     let key = scenario_key();
     let mut failures = Vec::new();
@@ -1064,7 +934,7 @@ const NO_FAULT: &str = "500 is for a fault of the relay, which no request provok
 async fn every_requirement_of_the_document_is_reached() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
-    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let mut relay = start(store.path(), "1h", &[]).await;
     let client = http_client();
     let key = scenario_key();
     let mut reached = BTreeSet::from(["param key".to_owned()]);
@@ -1208,7 +1078,7 @@ impl<'a> SequenceRun<'a> {
         let mut relays = BTreeMap::new();
         for (name, options) in options {
             let poll = options.poll.as_deref().unwrap_or("1s");
-            let relay = Relay::start(store.dir.path(), poll, &options.admin_keys).await;
+            let relay = start(store.dir.path(), poll, &options.admin_keys).await;
             relays.insert(name.clone(), relay);
         }
         Self {
@@ -1299,7 +1169,7 @@ impl<'a> SequenceRun<'a> {
             self.failures
                 .extend(self.relays.values().map(Relay::log_of));
         }
-        for relay in self.relays.into_values() {
+        for mut relay in self.relays.into_values() {
             relay.stop().await;
         }
         (self.ran, self.failures)
