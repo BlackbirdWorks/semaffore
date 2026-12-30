@@ -1040,7 +1040,8 @@ impl Segments {
 mod tests {
     //! The flights of a segment are private: a lookup that waits for the call of another is reached only from here.
 
-    use std::collections::{BTreeMap, HashSet};
+    use super::super::Members;
+    use std::collections::BTreeMap;
     use std::future::Future;
     use std::pin::pin;
     use std::sync::Arc;
@@ -1066,10 +1067,7 @@ mod tests {
             Box::pin(std::future::pending())
         }
 
-        fn members<'a>(
-            &'a self,
-            _: &'a str,
-        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
             Box::pin(async { Ok(None) })
         }
 

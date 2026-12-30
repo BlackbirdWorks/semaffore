@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, BreakerTuning, ConnState, FileId, MetaStatus, SegmentConflict, Segments,
+    BreakerState, BreakerTuning, ConnState, FileId, Members, MetaStatus, SegmentConflict, Segments,
     SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
@@ -191,8 +191,7 @@ impl Bindings {
         let mut counted = HashSet::new();
         let mut members = 0_usize;
         for flag_set in segments {
-            let mut written: Vec<Arc<HashSet<String>>> =
-                flag_set.statics.values().cloned().collect();
+            let mut written: Vec<Arc<Members>> = flag_set.statics.values().cloned().collect();
             for unit in &flag_set.units {
                 let shared = super::lock(&unit.shared_statics);
                 written.extend(shared.values().filter_map(Weak::upgrade));
@@ -245,7 +244,7 @@ impl SnapshotSegment {
             .load()
             .as_ref()
             .as_ref()
-            .map_or(0, HashSet::len);
+            .map_or(0, Members::len);
         into.members = into.members.saturating_add(members);
         let failing = self.failing.load(Ordering::Acquire);
         let state = if !failing && self.missing.load(Ordering::Acquire) {

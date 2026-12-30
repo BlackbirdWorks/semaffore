@@ -14,7 +14,7 @@ use semaffore_config::{
     S3Connection, Startup, ValkeyConnection, printable, valid_name,
 };
 use semaffore_core::{
-    BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
+    BoxFuture, Command, Finding, Loader, Members, Registry, Reply, Severity, Source, Status, Store,
     StoreError,
 };
 use semaffore_file::FileSource;
@@ -107,10 +107,7 @@ impl Store for Unasked {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 }

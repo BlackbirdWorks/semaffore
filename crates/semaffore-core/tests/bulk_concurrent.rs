@@ -1,7 +1,7 @@
 //! A bulk over several keyless flag sets with segments of their own waits for their stores at once, and the failure of
 //! one store is that set's alone.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,9 +9,9 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, BreakerTuning, CallBound, Child, Command, FileId, FlagSetState, Reply, SegmentSetup,
-    Segments, SegmentsHandle, Snapshot, Store, StoreError, Ticker, Waiter, default_key,
-    evaluate_many_in, evaluate_one_in,
+    BoxFuture, BreakerTuning, CallBound, Child, Command, FileId, FlagSetState, Members, Reply,
+    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Ticker, Waiter,
+    default_key, evaluate_many_in, evaluate_one_in,
 };
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, lookup_spec};
@@ -48,10 +48,7 @@ impl Store for Meet {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.members.members(key)
     }
 
@@ -187,10 +184,7 @@ impl Store for Gate {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.members.members(key)
     }
 
@@ -279,10 +273,7 @@ impl Store for Once {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.members.members(key)
     }
 

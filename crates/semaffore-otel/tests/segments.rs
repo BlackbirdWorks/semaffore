@@ -3,12 +3,11 @@
 
 pub mod common;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
-use semaffore_core::{BoxFuture, Command, Reply, Store, StoreError};
+use semaffore_core::{BoxFuture, Command, Members, Reply, Store, StoreError};
 use semaffore_otel::RuntimeMetrics;
 
 /// A store that has refused this many lookups.
@@ -26,10 +25,7 @@ impl Store for Refused {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
