@@ -11,8 +11,8 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, Loader, LoaderConfig, Normalize, Object, ObjectInfo,
-    PollSettings, Polling, Registry, SegmentSetup, SetSource, Source, SourceError, Spread, Status,
-    SystemTicker, Version, Waiter, run_refreshable,
+    PollSettings, Polling, Readiness, Registry, SegmentSetup, SetSource, Source, SourceError,
+    Spread, Status, SystemTicker, Version, Waiter, run_refreshable,
 };
 use tokio::sync::watch;
 
@@ -106,7 +106,8 @@ impl Source for Store {
 struct Waits {
     store: Arc<Store>,
     registry: Arc<Registry>,
-    seen: Mutex<(Vec<u64>, Option<(bool, bool)>)>,
+    status: Arc<Status>,
+    seen: Mutex<Seen>,
     stop: watch::Sender<bool>,
 }
 
@@ -123,8 +124,10 @@ impl Waiter for Waits {
             seen.1 = Some((
                 now.resolve("before").is_some(),
                 now.resolve("after").is_some(),
+                self.status.readiness(),
             ));
         }
+        drop(seen);
         Box::pin(async move {
             if at >= 4 {
                 self.stop.send_replace(true);
@@ -134,8 +137,10 @@ impl Waiter for Waits {
     }
 }
 
-/// The waits of the lane, and whether the removed key and the new one answer after one interval.
-async fn polled(of_s: &'static str, broken: Broken) -> (Vec<u64>, Option<(bool, bool)>) {
+/// The waits of the lane, and after one interval: whether the removed key and the new one answer, and the readiness.
+type Seen = (Vec<u64>, Option<(bool, bool, Readiness)>);
+
+async fn polled(of_s: &'static str, broken: Broken) -> Seen {
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -151,11 +156,12 @@ async fn polled(of_s: &'static str, broken: Broken) -> (Vec<u64>, Option<(bool, 
     });
     let source: Arc<dyn Source> = Arc::<Store>::clone(&store);
     let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
     let loader = Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), source)]),
         Arc::clone(&registry),
-        Arc::new(Status::new()),
+        Arc::clone(&status),
     )
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
@@ -171,6 +177,7 @@ async fn polled(of_s: &'static str, broken: Broken) -> (Vec<u64>, Option<(bool, 
     let waits = Arc::new(Waits {
         store,
         registry,
+        status,
         seen: Mutex::default(),
         stop,
     });
@@ -217,7 +224,10 @@ async fn the_other_flag_sets_follow_at_the_interval(
     let (waits, keys) = polled(of_s, broken).await;
     assert_eq!(
         (waits.as_slice(), keys),
-        (&AT_THE_INTERVAL[..], Some((false, true)))
+        (
+            &AT_THE_INTERVAL[..],
+            Some((false, true, Readiness::Ready("degraded")))
+        )
     );
 }
 

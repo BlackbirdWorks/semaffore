@@ -1,0 +1,177 @@
+//! The reconnect that a lookup starts on a cluster, against a scripted node: it owns half the slots and, until the
+//! failover is told, answers for the other half as a node does while their primary is gone.
+
+#![cfg(test)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use rstest::rstest;
+use semaffore_config::Connection;
+use semaffore_core::{Command, Store};
+use semaffore_testhelpers::{free_port, test_timeout, wait_until};
+use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+
+const LAST_LIVE_SLOT: u16 = 8191;
+const EVERY: Duration = Duration::from_millis(20);
+
+struct Node {
+    live: u16,
+    dead: u16,
+    /// What a lookup of the other half is answered with before the failover.
+    refusal: &'static str,
+    failed_over: AtomicBool,
+    /// The lookups of the other half that were refused.
+    refused: AtomicUsize,
+}
+
+impl Node {
+    /// `CLUSTER SLOTS`: the upper half at the node that is gone, until the failover.
+    fn slots(&self) -> String {
+        let range = |from: u16, to: u16, port: u16, id: &str| {
+            format!(
+                "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+                id.repeat(40)
+            )
+        };
+        let upper = if self.failed_over.load(Ordering::SeqCst) {
+            self.live
+        } else {
+            self.dead
+        };
+        format!(
+            "*2\r\n{}{}",
+            range(0, LAST_LIVE_SLOT, self.live, "0"),
+            range(LAST_LIVE_SLOT.saturating_add(1), 16383, upper, "1")
+        )
+    }
+
+    fn reply(&self, words: &[String]) -> String {
+        let command = words.first().map(String::as_str);
+        match (command, words.get(1).map(String::as_str)) {
+            (Some("HELLO"), _) => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$7\r\ncluster\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
+            (Some("CLUSTER"), Some("SLOTS")) => self.slots(),
+            (Some("PING"), _) => "+PONG\r\n".to_owned(),
+            (Some("SMISMEMBER"), Some(key))
+                if slot_of(key) > LAST_LIVE_SLOT && !self.failed_over.load(Ordering::SeqCst) =>
+            {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                if self.refusal == "MOVED" {
+                    format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(key), self.dead)
+                } else {
+                    "-CLUSTERDOWN The cluster is down\r\n".to_owned()
+                }
+            }
+            (Some("SMISMEMBER"), _) => "*1\r\n:1\r\n".to_owned(),
+            _ => "+OK\r\n".to_owned(),
+        }
+    }
+}
+
+/// Answers every command of a connection.
+async fn serve(mut socket: TcpStream, node: Arc<Node>) {
+    let mut chunk = [0_u8; 4096];
+    let mut pending = String::new();
+    while let Ok(read @ 1..) = socket.read(&mut chunk).await {
+        pending.push_str(&String::from_utf8_lossy(
+            chunk.get(..read).unwrap_or_default(),
+        ));
+        while let Some((words, used)) = parse(&pending) {
+            pending.drain(..used);
+            if socket
+                .write_all(node.reply(&words).as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// The words of the first command of `text` and its length, `None` while it is not whole.
+fn parse(text: &str) -> Option<(Vec<String>, usize)> {
+    let mut lines = text
+        .split_inclusive("\r\n")
+        .map(|line| (line.strip_suffix("\r\n"), line.len()));
+    let (header, mut used) = lines.next()?;
+    let count: usize = header?.strip_prefix('*')?.parse().ok()?;
+    let mut words = Vec::new();
+    for _ in 0..count {
+        let (size, size_len) = lines.next()?;
+        size?;
+        let (word, word_len) = lines.next()?;
+        words.push(word?.to_owned());
+        used = used.checked_add(size_len)?.checked_add(word_len)?;
+    }
+    Some((words, used))
+}
+
+async fn cluster_store(port: u16) -> Arc<ValkeyStore> {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+    );
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
+        .await
+        .unwrap();
+    assert!(
+        store.wait_up(test_timeout()).await,
+        "the node never answered"
+    );
+    Arc::new(store)
+}
+
+/// A lookup whose slot has no primary asks for a reconnect, and none is counted while the node still refuses the slot:
+/// the count is what lets the open breakers probe, so it comes when the failover has happened.
+#[rstest]
+#[case::moved_to_a_node_that_is_gone("MOVED")]
+#[case::cluster_down("CLUSTERDOWN")]
+#[tokio::test]
+async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'static str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(Node {
+        live: listener.local_addr().unwrap().port(),
+        dead: free_port(),
+        refusal,
+        failed_over: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+    });
+    let served = Arc::clone(&node);
+    let fake = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(serve(socket, Arc::clone(&served)));
+        }
+    });
+    let store = cluster_store(node.live).await;
+    let key = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|key| slot_of(key) > LAST_LIVE_SLOT)
+        .unwrap();
+    let lookup = [Command::Members {
+        key,
+        ids: vec!["alice".to_owned()],
+    }];
+    // lookups until the node has refused several sends: the reconnect is running by then
+    let refused = wait_until(EVERY, async || {
+        let answer = store.round_trip(&lookup).await;
+        assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+        node.refused.load(Ordering::SeqCst) >= 5
+    })
+    .await;
+    let early = store.reconnects();
+    node.failed_over.store(true, Ordering::SeqCst);
+    let counted = wait_until(EVERY, async || store.reconnects() > 0).await;
+    fake.abort();
+    assert_eq!((refused, early, counted), (true, 0, true));
+}

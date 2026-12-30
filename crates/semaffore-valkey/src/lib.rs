@@ -263,6 +263,9 @@ struct Revival {
     streak: AtomicU32,
     running: AtomicBool,
     succeeded: AtomicU64,
+    /// A lookup asked for a reconnect since the last round began: it failed as the ones that start one do, or was told
+    /// that its slot has no primary.
+    owed: AtomicBool,
 }
 
 /// The claim on the one reconnect that runs: given back when its task ends, however it ends.
