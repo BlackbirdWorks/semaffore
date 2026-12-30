@@ -6,8 +6,8 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    CallBound, ConnStates, FileId, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle,
-    Snapshot, Store, Trace, run_meta_watch,
+    CallBound, ConnStates, FileId, MetaRead, MetaWatch, Registry, SegmentSetup, Segments,
+    SegmentsHandle, Snapshot, Store, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
@@ -74,6 +74,13 @@ impl Rig {
 
     /// The segments that a flag set takes of one content of the file.
     async fn content(&self, segments: &str) -> Arc<Segments> {
+        let (built, failed) = self.built(segments).await;
+        assert_eq!(failed, 0);
+        built
+    }
+
+    /// [`Rig::content`], with the number of sets whose first load failed.
+    async fn built(&self, segments: &str) -> (Arc<Segments>, usize) {
         let body = semaffore_testhelpers::segments_file(&format!("segments:\n{segments}"));
         let file = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
         let files = [(
@@ -85,8 +92,8 @@ impl Rig {
             .build(&file.segments)
             .checked_by_object(&self.setup, &files);
         built.follow_meta().await;
-        assert_eq!(built.refresh().await, 0);
-        Arc::new(built)
+        let failed = built.refresh().await;
+        (Arc::new(built), failed)
     }
 
     /// Publish one flag set for each of the segments, in this order.
@@ -315,6 +322,24 @@ async fn a_failed_metadata_read_of_one_binding_keeps_the_set_fresh(#[case] answe
         assert_eq!(ask(segments, "bob").await, (Member, SegmentStatus::Healthy));
     }
     beside.run.end().await;
+}
+
+/// A new content that shares a set in a format that is not read keeps the mark, also when its own metadata read
+/// fails: the set is not pulled and both answer by `onError` (semaphore `carryOf`: the holder keeps its source).
+#[tokio::test]
+async fn a_new_content_keeps_the_unsupported_mark_of_a_shared_set() {
+    let rig = Rig::new();
+    rig.store
+        .put_meta(META, MetaRead::Unsupported(Some(2), false));
+    let (frozen, _) = rig.built(SNAPSHOT).await;
+    let want = ask(&frozen, "alice").await;
+    rig.store.fail_meta_watch_after(0);
+    let (live, failed) = rig.built(&format!("{SNAPSHOT}{OTHER}")).await;
+    assert_eq!(failed, 1);
+    assert_eq!(rig.store.set_reads(), 0);
+    for segments in [&frozen, &live] {
+        assert_eq!(ask(segments, "alice").await, want);
+    }
 }
 
 /// The flag set that follows the file stops listing the segments object: the frozen one keeps the set fresh.

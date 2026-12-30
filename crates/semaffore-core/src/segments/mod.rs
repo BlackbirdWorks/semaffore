@@ -1057,7 +1057,7 @@ impl Segments {
         let Some(connection) = connection else {
             return;
         };
-        if self.snapshots.contains_key(name) {
+        if self.snapshots.get(name).is_some_and(|snap| !snap.in_use()) {
             self.set_unsupported(name, false);
         }
         {

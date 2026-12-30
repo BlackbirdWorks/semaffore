@@ -3369,3 +3369,24 @@ impl Cursor<'_> {
         Some(format!("{sign}{hours:02}:{minutes:02}"))
     }
 }
+
+// here because the bound is a constant of 64 MiB: the public API reaches it only with a text that the interpreter of
+// the nightly run does not get through
+#[cfg(test)]
+mod tests {
+    use crate::{ConfigError, Entry};
+
+    /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
+    #[test]
+    fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
+        let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
+        let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
+        let [flags] = ConfigError::set_file_items_within::<Entry, 1>(&text, ["flags"], 4_000);
+        let kept = flags
+            .iter()
+            .filter(|(_, entry, _)| entry.key.as_ref().is_some_and(|key| key.len() > 1))
+            .count();
+        // the written entry and, of the 10 aliases, those that fit into the bound
+        assert!((2..=5).contains(&kept), "{kept}");
+    }
+}
