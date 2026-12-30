@@ -406,9 +406,18 @@ fn every(value: &str) -> String {
         .join(" ")
 }
 
+/// Which servers a connection names.
+#[derive(Clone, Copy)]
+enum Addresses {
+    OneSeed,
+    EveryNode,
+    Standalone,
+    /// Two addresses of one server that is no cluster.
+    StandaloneTwice,
+}
+
 struct Case {
-    name: &'static str,
-    addresses: Vec<String>,
+    addresses: Addresses,
     extra: &'static str,
     /// The bulk answer: every flag has this value.
     bulk: &'static str,
@@ -418,12 +427,26 @@ struct Case {
     transactions: u64,
 }
 
-#[tokio::test]
-async fn lookups_on_a_cluster_answer_as_semaphore_does() {
+fn case(
+    addresses: Addresses,
+    extra: &'static str,
+    bulk: &'static str,
+    seed_flag: &'static str,
+    transactions: u64,
+) -> Case {
+    Case {
+        addresses,
+        extra,
+        bulk,
+        seed_flag,
+        transactions,
+    }
+}
+
+/// A seeded cluster whose keys lie on the nodes that the rows take them to lie on.
+async fn seeded_cluster() -> Vec<Server> {
     let nodes = cluster().await;
-    let alone = Server::start(false).await;
     seed(nodes.first().unwrap(), &["-c"]).await;
-    seed(&alone, &[]).await;
     for name in ["bravo", "delta", "echo"] {
         assert!(slot_of(&format!("semaphore:segment:{{{name}}}")) > SEED_SLOTS_END);
     }
@@ -431,86 +454,91 @@ async fn lookups_on_a_cluster_answer_as_semaphore_does() {
         assert!(slot_of(&format!("semaphore:segment:{name}:alice")) > SEED_SLOTS_END);
     }
     assert!(slot_of("semaphore:segment:kcharlie:alice") <= SEED_SLOTS_END);
-    let seed_node = vec![nodes.first().unwrap().address()];
-    let all: Vec<String> = nodes.iter().map(Server::address).collect();
-    let standalone = vec![alone.address()];
-    let twice = vec![alone.address(), format!("localhost:{}", alone.port)];
-    let case = |name, addresses: &Vec<String>, extra, bulk, seed_flag, transactions| Case {
-        name,
-        addresses: addresses.clone(),
-        extra,
-        bulk,
-        seed_flag,
-        transactions,
-    };
-    let cases = [
-        case("cluster, one seed", &seed_node, "", "A", "A", 2),
-        case("cluster, every node", &all, "", "A", "A", 2),
-        case(
-            "cluster, no transaction",
-            &seed_node,
-            ", atomic: false",
-            "A",
-            "A",
-            0,
-        ),
-        // one client on a cluster: a key of another node answers MOVED, and the one batch of the bulk route fails
-        case(
-            "cluster, forced single client",
-            &seed_node,
-            ", forceSingleClient: true",
-            "B",
-            "A",
-            0,
-        ),
-        case(
-            "cluster, database number",
-            &seed_node,
-            ", db: 1",
-            "B",
-            "B",
-            0,
-        ),
-        case("standalone", &standalone, "", "A", "A", 0),
-        case(
-            "standalone, forced single client",
-            &standalone,
-            ", forceSingleClient: true",
-            "A",
-            "A",
-            0,
-        ),
-        // several addresses of a server that is no cluster are no connection
-        case("standalone, two addresses", &twice, "", "B", "B", 0),
-    ];
-    for c in cases {
-        let listed: Vec<String> = c.addresses.iter().map(|a| format!("\"{a}\"")).collect();
-        let connection = format!(
-            "{{type: valkey, addresses: [{}], lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}{}}}",
-            listed.join(", "),
-            c.extra
-        );
-        for node in &nodes {
-            node.cli(&["CONFIG", "RESETSTAT"]).await;
+    nodes
+}
+
+/// The seeded servers of a row, the nodes of its cluster (none without one) and the addresses of its connection.
+async fn servers(wanted: Addresses) -> (Vec<Server>, Option<Server>, Vec<String>) {
+    match wanted {
+        Addresses::OneSeed => {
+            let nodes = seeded_cluster().await;
+            let listed = vec![nodes.first().unwrap().address()];
+            (nodes, None, listed)
         }
-        let relay = Relay::start(&connection, "tenant", "").await;
-        assert_eq!(relay.values("").await, every(c.bulk), "{}", c.name);
-        let mut transactions = 0_u64;
-        for node in &nodes {
-            transactions = transactions.saturating_add(node.calls("multi").await);
+        Addresses::EveryNode => {
+            let nodes = seeded_cluster().await;
+            let listed = nodes.iter().map(Server::address).collect();
+            (nodes, None, listed)
         }
-        // a transaction that a redirect broke is not counted the same way, so only the answered rows are
-        if c.bulk == "A" {
-            assert_eq!(transactions, c.transactions, "{}", c.name);
+        Addresses::Standalone => {
+            let alone = seeded_alone().await;
+            let listed = vec![alone.address()];
+            (Vec::new(), Some(alone), listed)
         }
-        assert_eq!(
-            relay.values("/kcharlie").await,
-            format!("kcharlie={}", c.seed_flag),
-            "{}",
-            c.name
-        );
-        relay.stop().await;
+        Addresses::StandaloneTwice => {
+            let alone = seeded_alone().await;
+            let listed = vec![alone.address(), format!("localhost:{}", alone.port)];
+            (Vec::new(), Some(alone), listed)
+        }
     }
+}
+
+async fn seeded_alone() -> Server {
+    let alone = Server::start(false).await;
+    seed(&alone, &[]).await;
+    alone
+}
+
+#[rstest]
+#[case::cluster_one_seed(case(Addresses::OneSeed, "", "A", "A", 2))]
+#[case::cluster_every_node(case(Addresses::EveryNode, "", "A", "A", 2))]
+#[case::cluster_no_transaction(case(Addresses::OneSeed, ", atomic: false", "A", "A", 0))]
+// one client on a cluster: a key of another node answers MOVED, and the one batch of the bulk route fails
+#[case::cluster_forced_single_client(case(
+    Addresses::OneSeed,
+    ", forceSingleClient: true",
+    "B",
+    "A",
+    0
+))]
+#[case::cluster_database_number(case(Addresses::OneSeed, ", db: 1", "B", "B", 0))]
+#[case::standalone(case(Addresses::Standalone, "", "A", "A", 0))]
+#[case::standalone_forced_single_client(case(
+    Addresses::Standalone,
+    ", forceSingleClient: true",
+    "A",
+    "A",
+    0
+))]
+// several addresses of a server that is no cluster are no connection
+#[case::standalone_two_addresses(case(Addresses::StandaloneTwice, "", "B", "B", 0))]
+#[tokio::test]
+async fn lookups_on_a_cluster_answer_as_semaphore_does(#[case] c: Case) {
+    let (nodes, _alone, addresses) = servers(c.addresses).await;
+    let listed: Vec<String> = addresses.iter().map(|a| format!("\"{a}\"")).collect();
+    let connection = format!(
+        "{{type: valkey, addresses: [{}], lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}{}}}",
+        listed.join(", "),
+        c.extra
+    );
+    for node in &nodes {
+        node.cli(&["CONFIG", "RESETSTAT"]).await;
+    }
+    let relay = Relay::start(&connection, "tenant", "").await;
+    assert_eq!(relay.values("").await, every(c.bulk));
+    let mut transactions = 0_u64;
+    for node in &nodes {
+        transactions = transactions.saturating_add(node.calls("multi").await);
+    }
+    // a transaction that a redirect broke is not counted the same way, so only the answered rows are
+    if c.bulk == "A" {
+        assert_eq!(transactions, c.transactions);
+    }
+    assert_eq!(
+        relay.values("/kcharlie").await,
+        format!("kcharlie={}", c.seed_flag)
+    );
+    relay.stop().await;
 }
 
 #[tokio::test]
@@ -653,44 +681,50 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
 
 /// The client library asks for the primary with `INFO` at the connect; semaphore does not, so a user without it is
 /// still served. The wanted answers are semaphore's on the same users.
+#[rstest]
+#[case::standalone(false, "noinfo", false)]
+#[case::standalone_forced_single_client(false, "noinfo", true)]
+#[case::standalone_nor_cluster(false, "noboth", false)]
+#[case::standalone_nor_cluster_forced(false, "noboth", true)]
+#[case::cluster(true, "noinfo", false)]
 #[tokio::test]
-async fn a_user_without_info_is_connected_as_semaphore_does() {
-    let nodes = cluster().await;
-    let alone = Server::start(false).await;
-    seed(nodes.first().unwrap(), &["-c"]).await;
-    seed(&alone, &[]).await;
+async fn a_user_without_info_is_connected_as_semaphore_does(
+    #[case] on_cluster: bool,
+    #[case] user: &str,
+    #[case] force: bool,
+) {
+    let servers = if on_cluster {
+        let nodes = cluster().await;
+        seed(nodes.first().unwrap(), &["-c"]).await;
+        nodes
+    } else {
+        let alone = Server::start(false).await;
+        seed(&alone, &[]).await;
+        vec![alone]
+    };
     let password = decode(PASSWORD);
     let secret = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(secret.path(), &password).unwrap();
-    let users = [
-        ("noinfo", vec!["-info"]),
-        ("noboth", vec!["-info", "-cluster"]),
-    ];
-    for server in nodes.iter().chain([&alone]) {
-        for (user, denied) in &users {
-            let grant = format!(">{password}");
-            let mut args = vec!["ACL", "SETUSER", user, "on", &grant, "~*", "&*", "+@all"];
-            args.extend(denied);
-            assert_eq!(server.cli(&args).await, "OK");
-        }
+    let denied: &[&str] = if user == "noboth" {
+        &["-info", "-cluster"]
+    } else {
+        &["-info"]
+    };
+    for server in &servers {
+        let grant = format!(">{password}");
+        let mut args = vec!["ACL", "SETUSER", user, "on", &grant, "~*", "&*", "+@all"];
+        args.extend(denied);
+        assert_eq!(server.cli(&args).await, "OK");
     }
-    let cases = [
-        ("standalone", &alone, "noinfo", false),
-        ("standalone, forced single client", &alone, "noinfo", true),
-        ("standalone, nor CLUSTER", &alone, "noboth", false),
-        ("standalone, nor CLUSTER, forced", &alone, "noboth", true),
-        ("cluster", nodes.first().unwrap(), "noinfo", false),
-    ];
-    for (name, server, user, force) in cases {
-        let connection = format!(
-            "{{type: valkey, addresses: [\"{}\"], username: {user}, password: {{fromFile: {}}}, forceSingleClient: {force}, lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}}}",
-            server.address(),
-            secret.path().display()
-        );
-        let relay = Relay::start(&connection, "tenant", "").await;
-        assert_eq!(relay.values("/kcharlie").await, "kcharlie=A", "{name}");
-        relay.stop().await;
-    }
+    let server = servers.first().unwrap();
+    let connection = format!(
+        "{{type: valkey, addresses: [\"{}\"], username: {user}, password: {{fromFile: {}}}, forceSingleClient: {force}, lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}}}",
+        server.address(),
+        secret.path().display()
+    );
+    let relay = Relay::start(&connection, "tenant", "").await;
+    assert_eq!(relay.values("/kcharlie").await, "kcharlie=A");
+    relay.stop().await;
 }
 
 /// A node that hangs costs only its own segments, whichever of `lookupTimeout` and `callTimeout` is the smaller:
