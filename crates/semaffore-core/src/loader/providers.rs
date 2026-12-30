@@ -11,6 +11,7 @@ use crate::{
     segments::SegmentSetup,
 };
 
+use super::files::refuses_object;
 use crate::{
     source::MAX_OBJECT_BYTES, source::ObjectInfo, source::SourceError, state::SegmentsHandle,
 };
@@ -94,7 +95,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if matches!(err, SourceError::TooLarge | SourceError::Denied) {
+                if refuses_object(&err) {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
@@ -489,6 +490,7 @@ impl Loader {
             let kept = self.held_of(def).is_some();
             let prefix_of = entry.prefix.as_ref().map(|_| err);
             self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
+            self.note_refused_entry(err);
         }
         build.partial = true;
         if entry.prefix.is_some() {

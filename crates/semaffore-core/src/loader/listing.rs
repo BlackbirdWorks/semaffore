@@ -144,6 +144,15 @@ impl Loader {
         } else {
             let prefix_of = entry.prefix.as_ref().map(|_| err);
             self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
+            self.note_refused_entry(err);
+        }
+    }
+
+    /// A listing of an entry that the store refused is a problem of its flag set, not of the store (semaphore
+    /// `troubleOf`): it delays no pass.
+    pub(super) fn note_refused_entry(&mut self, err: &SourceError) {
+        if *err == SourceError::Denied {
+            self.pass.refused_listings = self.pass.refused_listings.saturating_add(1);
         }
     }
 

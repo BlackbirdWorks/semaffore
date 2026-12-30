@@ -1,0 +1,235 @@
+//! What one object or prefix that the store refuses, or that the relay cannot use, does to the schedule of its place:
+//! nothing. The next pass comes after the interval, so the other flag sets of the place follow their changes.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rstest::rstest;
+use semaffore_core::{
+    BoxFuture, CallBound, ConnStates, Loader, LoaderConfig, Normalize, Object, ObjectInfo,
+    PollSettings, Polling, Registry, SegmentSetup, SetSource, Source, SourceError, Spread, Status,
+    SystemTicker, Version, Waiter, run_refreshable,
+};
+use tokio::sync::watch;
+
+const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const BEFORE: &str = "name: a\napiKeys: [before]\nflags: [{key: good.yaml}]\n";
+const AFTER: &str = "name: a\napiKeys: [after]\nflags: [{key: good.yaml}]\n";
+const WITH_FILE: &str = "name: s\npublic: true\nflags: [{key: good.yaml}, {key: bad/f.yaml}]\n";
+const WITH_PREFIX: &str = "name: s\npublic: true\nflags: [{key: good.yaml}, {prefix: bad/}]\n";
+const WITH_SEGMENTS: &str =
+    "name: s\npublic: true\nflags: [{key: good.yaml}]\nsegments: [{key: segs/s.yaml}]\n";
+const WITH_SEGMENT_PREFIX: &str =
+    "name: s\npublic: true\nflags: [{key: good.yaml}]\nsegments: [{prefix: segs/}]\n";
+
+const AT_THE_INTERVAL: [u64; 4] = [60, 60, 60, 60];
+const BACKED_OFF: [u64; 4] = [120, 240, 300, 300];
+
+/// What is wrong with one place of the store.
+#[derive(Clone)]
+enum Broken {
+    Read(&'static str, SourceError),
+    Text(&'static str, &'static str),
+    Listing(&'static str, SourceError),
+}
+
+struct Store {
+    broken: Broken,
+    of_s: &'static str,
+    changed: AtomicBool,
+}
+
+impl Source for Store {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            if let Broken::Listing(at, error) = &self.broken
+                && *at == prefix
+            {
+                return Err(error.clone());
+            }
+            let keys = [
+                "sets/a.yaml",
+                "sets/s.yaml",
+                "good.yaml",
+                "bad/f.yaml",
+                "segs/s.yaml",
+            ];
+            let changed = self.changed.load(Ordering::SeqCst);
+            let listed = keys.into_iter().filter(|key| key.starts_with(prefix));
+            Ok(listed
+                .map(|key| ObjectInfo {
+                    key: key.to_owned(),
+                    version: Version::new(if changed && key == "sets/a.yaml" {
+                        "2"
+                    } else {
+                        "1"
+                    }),
+                    size: None,
+                    modified: None,
+                })
+                .collect())
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            let changed = self.changed.load(Ordering::SeqCst);
+            let body = match (&self.broken, key) {
+                (Broken::Read(at, error), _) if *at == key => return Err(error.clone()),
+                (Broken::Text(at, text), _) if *at == key => text,
+                (_, "sets/a.yaml") if changed => AFTER,
+                (_, "sets/a.yaml") => BEFORE,
+                (_, "sets/s.yaml") => self.of_s,
+                (_, "segs/s.yaml") => "segments:\n  - {name: beta, members: [alice]}\n",
+                _ => FLAG,
+            };
+            Ok(Object {
+                key: key.to_owned(),
+                version: Version::new(if changed && key == "sets/a.yaml" {
+                    "2"
+                } else {
+                    "1"
+                }),
+                body: body.as_bytes().to_vec(),
+                modified: None,
+            })
+        })
+    }
+}
+
+/// Keeps the waits the lane asks for. At the first one the key of the healthy flag set is replaced, at the second one
+/// it says what the relay answers, and at the fourth it stops the loop.
+struct Waits {
+    store: Arc<Store>,
+    registry: Arc<Registry>,
+    seen: Mutex<(Vec<u64>, Option<(bool, bool)>)>,
+    stop: watch::Sender<bool>,
+}
+
+impl Waiter for Waits {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.0.push(delay.as_secs());
+        let at = seen.0.len();
+        if at == 1 {
+            self.store.changed.store(true, Ordering::SeqCst);
+        }
+        if at == 2 {
+            let now = self.registry.load();
+            seen.1 = Some((
+                now.resolve("before").is_some(),
+                now.resolve("after").is_some(),
+            ));
+        }
+        Box::pin(async move {
+            if at >= 4 {
+                self.stop.send_replace(true);
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+}
+
+/// The waits of the lane, and whether the removed key and the new one answer after one interval.
+async fn polled(of_s: &'static str, broken: Broken) -> (Vec<u64>, Option<(bool, bool)>) {
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "sets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let store = Arc::new(Store {
+        broken,
+        of_s,
+        changed: AtomicBool::new(false),
+    });
+    let source: Arc<dyn Source> = Arc::<Store>::clone(&store);
+    let registry = Arc::new(Registry::new());
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), source)]),
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    )
+    .with_segments(SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    });
+    let (stop, stopped) = watch::channel(false);
+    let waits = Arc::new(Waits {
+        store,
+        registry,
+        seen: Mutex::default(),
+        stop,
+    });
+    let waiter: Arc<dyn Waiter> = Arc::<Waits>::clone(&waits);
+    let polling = Polling {
+        loader,
+        settings: PollSettings {
+            jitter: 0.0,
+            ..PollSettings::default()
+        },
+        waiter,
+        spread: Spread::new(1),
+        stop: stopped,
+    };
+    Box::pin(run_refreshable(polling, None)).await;
+    let seen = waits.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.clone()
+}
+
+#[rstest]
+#[case::refused_flag_file(WITH_FILE, Broken::Read("bad/f.yaml", SourceError::Denied))]
+#[case::oversized_flag_file(WITH_FILE, Broken::Read("bad/f.yaml", SourceError::TooLarge))]
+#[case::flag_file_key_not_allowed(WITH_FILE, Broken::Read("bad/f.yaml", SourceError::BadKey))]
+#[case::invalid_flag_file(WITH_FILE, Broken::Text("bad/f.yaml", "["))]
+#[case::refused_set_file(WITH_FILE, Broken::Read("sets/s.yaml", SourceError::Denied))]
+#[case::oversized_set_file(WITH_FILE, Broken::Read("sets/s.yaml", SourceError::TooLarge))]
+#[case::set_file_key_not_allowed(WITH_FILE, Broken::Read("sets/s.yaml", SourceError::BadKey))]
+#[case::invalid_set_file(WITH_FILE, Broken::Text("sets/s.yaml", "["))]
+#[case::refused_segments_file(WITH_SEGMENTS, Broken::Read("segs/s.yaml", SourceError::Denied))]
+#[case::oversized_segments_file(WITH_SEGMENTS, Broken::Read("segs/s.yaml", SourceError::TooLarge))]
+#[case::invalid_segments_file(WITH_SEGMENTS, Broken::Text("segs/s.yaml", "["))]
+#[case::refused_flag_prefix(WITH_PREFIX, Broken::Listing("bad/", SourceError::Denied))]
+#[case::refused_flag_key_listing(WITH_FILE, Broken::Listing("bad/f.yaml", SourceError::Denied))]
+#[case::refused_segments_prefix(WITH_SEGMENT_PREFIX, Broken::Listing("segs/", SourceError::Denied))]
+#[case::refused_segments_key_listing(
+    WITH_SEGMENTS,
+    Broken::Listing("segs/s.yaml", SourceError::Denied)
+)]
+#[tokio::test]
+async fn the_other_flag_sets_follow_at_the_interval(
+    #[case] of_s: &'static str,
+    #[case] broken: Broken,
+) {
+    let (waits, keys) = polled(of_s, broken).await;
+    assert_eq!(
+        (waits.as_slice(), keys),
+        (&AT_THE_INTERVAL[..], Some((false, true)))
+    );
+}
+
+#[rstest]
+#[case::failing_flag_file(WITH_FILE, Broken::Read("bad/f.yaml", SourceError::failed("service")))]
+#[case::failing_flag_prefix(WITH_PREFIX, Broken::Listing("bad/", SourceError::failed("service")))]
+#[case::refused_source_listing(WITH_FILE, Broken::Listing("sets/", SourceError::Denied))]
+#[tokio::test]
+async fn a_store_that_fails_is_polled_less_often(
+    #[case] of_s: &'static str,
+    #[case] broken: Broken,
+) {
+    let (waits, _) = polled(of_s, broken).await;
+    assert_eq!(waits.as_slice(), &BACKED_OFF[..]);
+}
