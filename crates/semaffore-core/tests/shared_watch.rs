@@ -41,10 +41,17 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::announcing(Some(1))
+    }
+
+    /// A store whose writer announces this version in the metadata of the set; with none there is no metadata item.
+    fn announcing(announces: Option<i64>) -> Self {
         let store = Arc::new(MemoryStore::new());
         store.put_set(SET, &["alice"]);
         store.put_version(VERSION, "1");
-        store.put_meta(META, announced(1));
+        if let Some(version) = announces {
+            store.put_meta(META, announced(version));
+        }
         let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
         let clock = Arc::new(ManualTicker::default());
         let setup = SegmentSetup {
@@ -122,7 +129,10 @@ struct Beside {
 
 impl Beside {
     async fn start(definition: &str, frozen_first: bool) -> Self {
-        let rig = Rig::new();
+        Self::over(Rig::new(), definition, frozen_first).await
+    }
+
+    async fn over(rig: Rig, definition: &str, frozen_first: bool) -> Self {
         let frozen = rig.content(definition).await;
         rig.publish(&[&frozen]);
         let run = Run::start(&rig).await;
@@ -277,11 +287,10 @@ async fn a_change_of_a_shared_snapshot_is_pulled_once(
 /// A pull that failed is not taken over: the other binding tries it too (semaphore `takeRefresh`).
 #[tokio::test]
 async fn a_failed_pull_of_a_set_with_no_version_is_tried_by_each_binding() {
-    let beside = Beside::start(FOLLOWS_META, true).await;
+    let beside = Beside::over(Rig::announcing(None), FOLLOWS_META, true).await;
     beside.run.advance(100).await;
     let from = beside.rig.store.set_reads();
     beside.rig.store.set_wrong_type(true);
-    beside.rig.store.put_meta(META, announced(2));
     beside.run.advance(50).await;
     assert_eq!(beside.rig.store.set_reads().saturating_sub(from), 2);
     for segments in [&beside.frozen, &beside.live] {
