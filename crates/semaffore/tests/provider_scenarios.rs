@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
+use rstest::rstest;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -268,6 +269,8 @@ impl Answer {
 
 /// One evaluation: the bulk route, or the route of the flag `single`.
 struct Call<'a> {
+    /// Names the step in a panic.
+    at: &'a str,
     base: &'a str,
     single: Option<&'a str>,
     key: &'a str,
@@ -296,22 +299,32 @@ impl Call<'_> {
         if let Some(tag) = &self.if_none_match {
             request = request.header("if-none-match", tag);
         }
-        Answer::read(request.send().await.unwrap(), self.single.is_some()).await
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", self.at));
+        Answer::read(response, self.single.is_some(), self.at).await
     }
 }
 
 impl Answer {
     /// The answer as sent, checked against the OFREP document.
-    async fn read(response: reqwest::Response, single: bool) -> Self {
+    async fn read(response: reqwest::Response, single: bool, at: &str) -> Self {
         let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .map(|value| value.to_str().unwrap().to_owned())
+            response.headers().get(name).map(|value| {
+                let text = value
+                    .to_str()
+                    .unwrap_or_else(|error| panic!("{at}: {name}: {error}"));
+                text.to_owned()
+            })
         };
         let (etag, content_type) = (header("etag"), header("content-type"));
         let status = response.status().as_u16();
-        let body = response.bytes().await.unwrap().to_vec();
+        let body = response
+            .bytes()
+            .await
+            .unwrap_or_else(|error| panic!("{at}: {error}"))
+            .to_vec();
         let answer = Self {
             status,
             etag,
@@ -319,7 +332,7 @@ impl Answer {
             body,
         };
         let checked = ofrep_document::check(&answer.to_check(single));
-        assert_eq!(checked, Ok(()), "against the OFREP document");
+        assert_eq!(checked, Ok(()), "{at}: against the OFREP document");
         answer
     }
 }
@@ -467,6 +480,7 @@ async fn every_scenario_single_and_bulk() {
     let mut ran = 0;
     for scenario in &file.scenarios {
         let mut call = Call {
+            at: &scenario.name,
             base: &relay.api,
             single: Some(&scenario.flag),
             key: &key,
@@ -983,11 +997,13 @@ async fn every_requirement_of_the_document_is_reached() {
 
     let mut calls = Vec::new();
     for scenario in &file.scenarios {
-        calls.push((Some(scenario.flag.as_str()), &scenario.context));
-        calls.push((None, &scenario.context));
+        let at = scenario.name.as_str();
+        calls.push((at, Some(scenario.flag.as_str()), &scenario.context));
+        calls.push((at, None, &scenario.context));
     }
-    for (single, context) in calls {
+    for (at, single, context) in calls {
         let answer = Call {
+            at,
             base: &relay.api,
             single,
             key: &key,
@@ -1007,6 +1023,7 @@ async fn every_requirement_of_the_document_is_reached() {
     let flag = Some(file.scenarios[0].flag.as_str());
     for single in [flag, None] {
         let mut call = Call {
+            at: "a context that is none, then no key",
             base: &relay.api,
             single,
             key: &key,
@@ -1023,6 +1040,7 @@ async fn every_requirement_of_the_document_is_reached() {
         }
     }
     let mut bulk = Call {
+        at: "the tag and the sync parameters",
         base: &relay.api,
         single: None,
         key: &key,
@@ -1047,7 +1065,7 @@ async fn every_requirement_of_the_document_is_reached() {
         .send()
         .await
         .unwrap();
-    let bearer = Answer::read(bearer, false).await;
+    let bearer = Answer::read(bearer, false, "a bearer token").await;
     assert_eq!(bearer.status, StatusCode::OK.as_u16(), "a bearer token");
     reached.insert("security BearerAuth".to_owned());
     relay.stop().await;
@@ -1067,7 +1085,7 @@ async fn every_requirement_of_the_document_is_reached() {
 }
 
 /// The steps of a run by kind: requests, publishes, stream steps.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq, Eq)]
 struct Ran {
     requests: usize,
     publishes: usize,
@@ -1097,7 +1115,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
     let mut stream_steps = 0_usize;
     for (index, step) in sequence.steps.iter().enumerate() {
         let at = format!("{} [step {index}]", sequence.name);
-        // shown only when the test fails: the sequences run side by side, so the last line of one names its step
+        // shown only when the test fails: the last such line names the step of a panic
         eprintln!("{at}: {:?}", step.r#do);
         match step.r#do {
             Do::Publish => {
@@ -1121,6 +1139,7 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
                     other => other,
                 };
                 let call = Call {
+                    at: &at,
                     base: &relays[step.relay.as_str()].api,
                     single: step.single.as_deref(),
                     key: &step.key,
@@ -1163,36 +1182,75 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
     (ran, failures)
 }
 
-#[tokio::test]
-async fn every_sequence_step() {
+/// One case of `every_sequence_step` for each sequence of the file, with its request, publish and stream steps. The
+/// cases are listed too, for the check that the file holds no other sequence.
+macro_rules! sequence_cases {
+    ($($case:ident: $name:literal => ($requests:literal, $publishes:literal, $stream:literal),)*) => {
+        const CASES: &[(&str, (usize, usize, usize))] =
+            &[$(($name, ($requests, $publishes, $stream))),*];
+
+        // each case has its own store and relays, and the cases run side by side: a publish is seen at the next poll,
+        // a second of real time, so one after another the sequences would add up those waits
+        #[rstest]
+        $(#[case::$case($name, Ran { requests: $requests, publishes: $publishes, stream: $stream })])*
+        #[tokio::test]
+        async fn every_sequence_step(#[case] name: &str, #[case] steps: Ran) {
+            let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+            let sequence = file
+                .sequences
+                .iter()
+                .find(|sequence| sequence.name == name)
+                .unwrap_or_else(|| panic!("no sequence: {name}"));
+            let (ran, failures) = run_sequence(sequence, &file).await;
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+            assert_eq!(ran, steps, "steps run");
+        }
+    };
+}
+
+sequence_cases! {
+    same_context_twice: "bulk ETag: the same context twice, and If-None-Match" => (3, 0, 0),
+    flag_value_changed: "bulk ETag: a flag value changed and published" => (5, 1, 0),
+    change_without_effect: "bulk ETag: a change that cannot affect the result of this context keeps the tag" => (5, 1, 0),
+    change_outside_flag_list: "bulk ETag: a change outside the requested flag list keeps the tag" => (3, 1, 0),
+    other_flag_set_and_reload: "bulk ETag: another flag set changing, and a reload with no change for this one" => (5, 1, 0),
+    tag_of_another_context: "bulk ETag: a tag of one context never validates another context whose result differs" => (4, 0, 0),
+    disabled_and_removed_flag: "bulk ETag: a disabled flag, and a removed flag" => (5, 2, 0),
+    flag_sets_isolated: "flag sets are isolated, single and bulk" => (17, 0, 0),
+    replica_behind: "a replica that is behind answers a change-triggered refetch from the new configuration" => (4, 1, 2),
+    replica_behind_date_only: "a replica that is behind, notified with the date only" => (2, 1, 2),
+    made_up_identity: "a made up configuration identity is answered with what the relay has" => (4, 0, 0),
+    event_stream_loop: "the event stream loop: connect, change, notification, refetch" => (3, 2, 3),
+    response_and_flag_metadata: "response level and flag metadata" => (1, 0, 0),
+    keyless_flag_set_loop: "a keyless flag set follows the same loop" => (2, 1, 2),
+}
+
+/// A sequence of the file cannot be left without a case, nor a case without a sequence.
+#[test]
+fn every_sequence_has_a_case() {
     let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+    let mut held: Vec<&str> = file
+        .sequences
+        .iter()
+        .map(|sequence| sequence.name.as_str())
+        .collect();
+    held.sort_unstable();
+    let mut listed: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, held, "sequence_cases! and sequences.json");
     for name in NOT_SERVED {
-        assert!(
-            file.sequences.iter().any(|sequence| sequence.name == name),
-            "NOT_SERVED names no sequence: {name}"
-        );
+        assert!(held.contains(&name), "NOT_SERVED names no sequence: {name}");
     }
-    // side by side, each with its own store and relays: a publish is seen at the next poll, a second of real time, so
-    // one after another the sequences add up those waits
-    let results = futures_util::future::join_all(
-        file.sequences
-            .iter()
-            .map(|sequence| run_sequence(sequence, &file)),
-    )
-    .await;
-    let mut ran = Ran::default();
-    let mut failures = Vec::new();
-    for (one, wrong) in results {
-        ran.requests = ran.requests.saturating_add(one.requests);
-        ran.publishes = ran.publishes.saturating_add(one.publishes);
-        ran.stream = ran.stream.saturating_add(one.stream);
-        failures.extend(wrong);
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(file.sequences.len(), SEQUENCES, "sequences");
-    assert_eq!(
-        (ran.requests, ran.publishes, ran.stream),
-        STEPS,
-        "steps run"
+    assert_eq!(listed.len(), SEQUENCES, "sequences");
+    let total = CASES.iter().fold(
+        (0_usize, 0_usize, 0_usize),
+        |sum, (_, (requests, publishes, stream))| {
+            (
+                sum.0.saturating_add(*requests),
+                sum.1.saturating_add(*publishes),
+                sum.2.saturating_add(*stream),
+            )
+        },
     );
+    assert_eq!(total, STEPS, "steps of all cases");
 }
