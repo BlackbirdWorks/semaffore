@@ -11,17 +11,17 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_config::ApiKey;
+use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
     Attr, BoxFuture, CallBound, ConnStates, FlagSetState, Loader, LoaderConfig, Object, ObjectInfo,
     Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot, Source,
-    SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version,
+    SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
 };
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_http::{DEFAULT_BULK_TAG_MEMO, TagMemo};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on};
 
 /// The test keys in base64: two of the first flag set and one of the second.
 const KEY_ONE: &str = "a2V5LTE=";
@@ -85,6 +85,13 @@ impl Clock for StepClock {
 }
 
 fn set(name: &str, keys: &[&str], yaml: &str, members: &str) -> FlagSetState {
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", Arc::new(MemoryStore::new()));
+    segments.add_static("beta", [members.to_owned()]);
+    over(name, keys, yaml, segments)
+}
+
+fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetState {
     let flags = semaffore_testhelpers::flags(yaml).map_or_default(|flags| flags.0);
     assert!(!flags.is_empty(), "the flag file of the test is read");
     let queries = Queries::for_flags(flags.values());
@@ -95,9 +102,6 @@ fn set(name: &str, keys: &[&str], yaml: &str, members: &str) -> FlagSetState {
             (!found.is_empty()).then(|| (key.clone(), found))
         })
         .collect();
-    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", Arc::new(MemoryStore::new()));
-    segments.add_static("beta", [members.to_owned()]);
     semaffore_testhelpers::flag_set(
         name.to_owned(),
         keys.iter().map(|&k| ApiKey::from(key(k))).collect(),
@@ -159,7 +163,11 @@ struct Ask<'a> {
 }
 
 const fn ask(body: &str) -> Ask<'_> {
-    Ask { body, key: KEY_ONE }
+    ask_with(body, KEY_ONE)
+}
+
+const fn ask_with<'a>(body: &'a str, key: &'a str) -> Ask<'a> {
+    Ask { body, key }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -227,6 +235,87 @@ const ANEW: (StatusCode, bool) = (StatusCode::OK, false);
 /// Evaluated, to the tag that the client holds.
 const EVALUATED: (StatusCode, bool) = (StatusCode::NOT_MODIFIED, false);
 
+/// A tag issued to the first flag set for [`VIP`], sent by another caller: its own answer, whole.
+#[rstest]
+#[case::another_flag_set(ask_with(VIP, KEY_THREE), "\"z\"")]
+#[case::another_context(ask(SIZE), "\"a\"")]
+#[tokio::test]
+async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
+    #[case] asked: Ask<'_>,
+    #[case] holds: &str,
+) {
+    let relay = relay();
+    let content = vec![
+        set("tenant", &[KEY_ONE, KEY_TWO], FLAGS, "user-9"),
+        set("other", &[KEY_THREE], SECOND, "user-9"),
+    ];
+    relay.state.registry.store(Snapshot::new(content));
+    let issued = relay.send(ask(VIP), None).await;
+    // the second time from the memo, when the first asked for it
+    for _ in 0..2 {
+        let own = relay.send(asked, Some(&issued.tag)).await;
+        assert_eq!((own.status, own.remembered), ANEW);
+        assert!(own.body.contains(holds) && own.body != issued.body && own.tag != issued.tag);
+    }
+}
+
+/// A flag over a segment that is asked of the store by every request, and one over nothing.
+const AUDIENCE: &str = "\
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'targetingKey in segment(\"audience\")', variation: on}
+  defaultRule: {variation: off}
+b:
+  variations: {on: true}
+  defaultRule: {variation: on}
+";
+
+/// What happens to the store between the two requests of a client.
+#[derive(Debug, Clone, Copy)]
+enum Then {
+    Holds(&'static [&'static str]),
+    Down,
+}
+
+/// The first answer is for the member `user-1`.
+#[rstest]
+#[case::nothing_changed(Then::Holds(&["user-1"]), VIP, HIT)]
+#[case::another_member_came(Then::Holds(&["user-1", "user-2"]), VIP, HIT)]
+#[case::the_member_left(Then::Holds(&["user-2"]), VIP, ANEW)]
+#[case::the_store_is_down(Then::Down, VIP, ANEW)]
+#[case::the_store_is_down_for_a_flag_that_asks_nothing(Then::Down, LIST_B, HIT)]
+#[tokio::test]
+async fn the_answers_of_the_segment_store_are_part_of_the_key(
+    #[case] then: Then,
+    #[case] body: &str,
+    #[case] want: (StatusCode, bool),
+) {
+    let store = Arc::new(MemoryStore::new());
+    let name = default_key("", "audience", Layout::Set);
+    store.put_set(&name, &["user-1"]);
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: audience, connection: v, mode: lookup, lru: {enabled: false}}\n",
+        &store,
+    );
+    let relay = relay();
+    let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+    relay.state.registry.store(Snapshot::new(vec![held]));
+    let first = relay.send(ask(body), None).await;
+    match then {
+        Then::Holds(members) => store.put_set(&name, members),
+        Then::Down => store.set_down(true),
+    }
+    let second = relay.send(ask(body), Some(&first.tag)).await;
+    assert_eq!((second.status, second.remembered), want);
+    // what a relay without the memo says of the same request
+    let whole = relay.send(ask(body), None).await;
+    assert_eq!(
+        (second.tag, whole.body == first.body),
+        (whole.tag, want == HIT)
+    );
+}
+
 /// `form`: what of the tag issued goes into `If-None-Match`, `TAG` for the tag; empty, no header.
 #[rstest]
 #[case::strong_tag("TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
@@ -270,6 +359,7 @@ async fn the_tag_and_the_body_are_the_same_without_the_memo(#[case] body: &str) 
     assert_eq!(with, without);
 }
 
+const LIST_B: &str = r#"{"context":{"targetingKey":"user-1","semaphore":{"flagList":["b"]}}}"#;
 const LIST_A: &str = r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a"]}}}"#;
 
 /// The cases with `hit` false differ in something the evaluation tells apart, the others in nothing.

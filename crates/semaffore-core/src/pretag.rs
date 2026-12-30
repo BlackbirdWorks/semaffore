@@ -35,27 +35,18 @@ const fn progressive(rule: &Rule) -> bool {
 }
 
 impl FlagSetState {
-    /// The answer of a flag can change without a new flag set, or cannot be known before the evaluation: a scheduled
-    /// rollout or an experimentation (the date decides), a progressive rollout in any rule (the date too), or a segment
-    /// that is not a static one of a file (its members live in a store, or nothing defines it).
-    fn never_pre_taggable(&self, key: &str, flag: &Flag) -> bool {
-        if flag.scheduled_rollout.is_some() || flag.experimentation.is_some() {
-            return true;
-        }
-        if flag.default_rule.as_ref().is_some_and(progressive)
+    /// Whether the date decides the answer of a flag: a scheduled rollout, an experimentation, or a progressive rollout in
+    /// any rule.
+    fn is_dated(flag: &Flag) -> bool {
+        flag.scheduled_rollout.is_some()
+            || flag.experimentation.is_some()
+            || flag.default_rule.as_ref().is_some_and(progressive)
             || flag.targeting.iter().flatten().any(progressive)
-        {
-            return true;
-        }
-        self.terms.get(key).is_some_and(|terms| {
-            self.segments_of(key)
-                .is_none_or(|segments| terms.iter().any(|term| !segments.is_static(&term.name)))
-        })
     }
 
     /// The generation of this flag set, when every flag that a bulk evaluation of `wanted` evaluates (every flag when
-    /// it is empty) has an answer that nothing but the flag set and the request decides; else none. A name that the
-    /// flag set does not hold is not evaluated, so it does not count.
+    /// it is empty) has an answer that nothing but the flag set, the request and the memberships of its segments decides;
+    /// else none. A name that the flag set does not hold is not evaluated, so it does not count.
     ///
     /// # Examples
     ///
@@ -82,7 +73,7 @@ impl FlagSetState {
             never: self
                 .flags
                 .iter()
-                .filter(|(key, flag)| self.never_pre_taggable(key, flag))
+                .filter(|(_, flag)| Self::is_dated(flag))
                 .map(|(key, _)| key.clone())
                 .collect(),
         });

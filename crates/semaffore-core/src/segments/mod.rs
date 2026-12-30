@@ -947,12 +947,6 @@ impl Segments {
         self.waiter = waiter;
     }
 
-    /// Is `name` a static segment, one whose members are written in a segments file?
-    #[must_use]
-    pub(crate) fn is_static(&self, name: &str) -> bool {
-        self.statics.contains_key(name)
-    }
-
     /// What the segments files say of `name`; none when nothing there defines it.
     pub(crate) fn definition(&self, name: &str) -> Option<Definition> {
         self.definitions.get(name).copied()

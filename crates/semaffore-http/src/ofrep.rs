@@ -35,7 +35,7 @@ use crate::{
     sse,
 };
 use semaffore_core::{
-    Attr, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in, evaluate_many_in,
+    Attr, BulkEvaluation, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in,
 };
 
 const CACHEABLE: &str = "semaphore_cacheable";
@@ -664,6 +664,16 @@ fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::
     configsync::Target::from_query(uri.query()?)
 }
 
+/// The bulk evaluation of a request that has a flag set.
+async fn prepared<'a, 'c>(
+    set: Option<&'a FlagSetState>,
+    wanted: &'c BTreeSet<String>,
+    ctx: &'c Context,
+    span: &mut Child,
+) -> Option<BulkEvaluation<'a, 'c>> {
+    Some(BulkEvaluation::prepare(set?, wanted, ctx, span).await)
+}
+
 /// One flag of a bulk answer.
 fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
@@ -771,20 +781,22 @@ pub async fn evaluate_bulk(
         .settings
         .span_entries
         .record_request(&mut span, &headers);
-    // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
+    // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs the lookup of the
+    // memberships and no evaluation
     let memo = &state.settings.tag_memo;
     // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
     let advertised = state.settings.event_stream.as_deref();
     let caller = advertised.and_then(|_| Admitted::header_key(&headers).map(|(key, _)| key));
-    let memo_key = memo.key(set.as_deref(), &ctx, &wanted, caller);
-    if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
-        && let Some(response) = memo.not_modified(key, &headers)
-    {
-        count_usage(&state, Some(set), &wanted);
+    let bulk = prepared(set.as_deref(), &wanted, &ctx, &mut span).await;
+    let memo_key = bulk
+        .as_ref()
+        .and_then(|bulk| memo.key(bulk, &ctx, &wanted, caller));
+    if let Some(response) = memo_key.and_then(|key| memo.not_modified(key, &headers)) {
+        count_usage(&state, set.as_deref(), &wanted);
         return response;
     }
-    let outcomes = match &set {
-        Some(set) => evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await,
+    let outcomes = match bulk {
+        Some(bulk) => bulk.evaluate(&*state.clock).await,
         None => Vec::new(),
     };
     span.set(
