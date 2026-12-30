@@ -592,7 +592,8 @@ impl UsageSink for Silent {
 #[rstest]
 #[case::the_store_does_not_answer(Arc::new(Silent), 2)]
 #[case::the_store_confirms(Arc::new(MemoryUsageSink::new()), 0)]
-#[tokio::test]
+// the clock is paused: the drain window ends only when nothing can run, however loaded the machine is
+#[tokio::test(start_paused = true)]
 async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed(
     #[case] input: Arc<dyn UsageSink>,
     #[case] want: i64,

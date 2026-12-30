@@ -547,13 +547,14 @@ impl<'a> Answered<'a> {
     }
 }
 
-/// What the last good read said of the segments that failed now stands; a newly malformed one is told.
+/// What the last good read said of the segments that failed now stands; a newly malformed one is told. Returns
+/// whether there was one.
 fn keep_last_read(
     table: &MetaTable,
     answered: &Answered<'_>,
     seen: &mut HashMap<String, SdkMeta>,
     bad: &mut HashSet<String>,
-) {
+) -> bool {
     let connection = answered.connection;
     for (name, _) in answered.segs {
         if answered.failed.contains(name) {
@@ -565,11 +566,14 @@ fn keep_last_read(
             }
         }
     }
+    let mut newly = false;
     for name in &*bad {
         if !table.bad.contains(name) {
+            newly = true;
             tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
         }
     }
+    newly
 }
 
 /// What these segments want read at one tick of the watcher: the declared version keys and the metadata keys.
@@ -981,7 +985,8 @@ impl Segments {
     /// A connection whose metadata read is denied is not read for it until its try is due. Failures are told as
     /// semaphore tells them: a lookup version at every tick, the metadata once for each text, a snapshot once for each
     /// class. Returns how many segments could not be read. `segments snapshot refresh` and `segments version check`
-    /// root spans are started when `tracer` is set.
+    /// root spans are started when `tracer` is set; the first of them is an error for a new failure only, the ones
+    /// that are told.
     /// The lines are added to `lines`, for the caller to write once it has read every flag set.
     ///
     /// ```
@@ -1137,6 +1142,11 @@ impl Segments {
         class: Option<ReadClass>,
     ) {
         self.refreshed(connection, name, snap, class.is_none());
+        self.note_class(connection, name, class);
+    }
+
+    /// `lastClass` of a snapshot segment that is not told of.
+    fn note_class(&self, connection: &str, name: &str, class: Option<ReadClass>) {
         let mut watches = lock(&self.watch);
         let classes = &mut watches.entry(connection.to_owned()).or_default().classes;
         match class {
@@ -1144,6 +1154,13 @@ impl Segments {
             None => classes.remove(name),
         };
         drop(watches);
+    }
+
+    /// [`Self::note_class`] for a set that was read outside a pass: a connection with no watch yet was told nothing.
+    pub(super) fn forget_class(&self, connection: &str, name: &str) {
+        if let Some(watch) = lock(&self.watch).get_mut(connection) {
+            watch.classes.remove(name);
+        }
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -1290,6 +1307,7 @@ impl Segments {
             .watch_store(connection, &version_keys, &meta_keys)
             .await;
         let mut lookups_unread = 0_usize;
+        let mut meta_newly_bad = false;
         let meta = if meta_keys.is_empty() {
             MetaOutcome::Skipped
         } else {
@@ -1297,7 +1315,7 @@ impl Segments {
                 Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
                 Ok(None) | Err(_) => None,
             };
-            let (meta_unread, any_failed) = self.apply_metas(MetaApply {
+            let (meta_unread, any_failed, newly_bad) = self.apply_metas(MetaApply {
                 wanted: &meta_wanted,
                 reads,
                 state: &state,
@@ -1306,6 +1324,7 @@ impl Segments {
                 settle: due.lookups,
             });
             lookups_unread = lookups_unread.saturating_add(meta_unread);
+            meta_newly_bad = newly_bad;
             if let Err(err) = &watched {
                 MetaOutcome::Failed(err.to_string())
             } else if any_failed {
@@ -1330,10 +1349,7 @@ impl Segments {
         } else {
             0
         };
-        if let Some(span) = snapshot_span {
-            span.finish(snapshot_failed > 0);
-        }
-        self.tell(
+        let told_new = self.tell(
             TickReport {
                 connection,
                 version_failure: version_text.map(|text| (version_failed, text)),
@@ -1342,6 +1358,10 @@ impl Segments {
             },
             lines,
         );
+        // semaphore `refreshHolders` and `refreshMeta` give the span only the failures that are new
+        if let Some(span) = snapshot_span {
+            span.finish(told_new || meta_newly_bad);
+        }
         Some(lookup_failed.saturating_add(snapshot_failed))
     }
 
@@ -1369,6 +1389,9 @@ impl Segments {
                 // not pulled: the last good set answers as stale, and the change of format was told when it was read
                 snap.failing.store(true, Ordering::Release);
                 self.refreshed(connection, name, snap, false);
+                // semaphore `refreshHolders` notes the failed version read of such a set as the last class, so the
+                // same class after the format is read again is not a new one
+                self.note_class(connection, name, Some(ReadClass::Version));
                 continue;
             }
             if let Some(Taken(class)) = self.taken_over(name, snap, share) {
@@ -1509,8 +1532,9 @@ impl Segments {
         }
     }
 
-    /// The lines of the failures of a tick, each told once as often as semaphore does.
-    fn tell(&self, report: TickReport<'_>, lines: &mut Vec<PassLine>) {
+    /// The lines of the failures of a tick, each told once as often as semaphore does. Returns whether a failure of
+    /// the metadata or of a snapshot segment is a new one.
+    fn tell(&self, report: TickReport<'_>, lines: &mut Vec<PassLine>) -> bool {
         let TickReport {
             connection,
             version_failure,
@@ -1521,6 +1545,7 @@ impl Segments {
             // `RefreshVersions` has no filter: each tick that fails says so
             lines.push(PassLine::Versions { failed, error });
         }
+        let mut new = false;
         let mut watches = lock(&self.watch);
         let watch = watches.entry(connection.to_owned()).or_default();
         match meta {
@@ -1529,6 +1554,7 @@ impl Segments {
             // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
             MetaOutcome::Failed(text) => {
                 if watch.meta_text.as_deref() != Some(text.as_str()) {
+                    new = true;
                     lines.push(PassLine::Metadata(text.clone()));
                     watch.meta_text = Some(text);
                 }
@@ -1538,6 +1564,7 @@ impl Segments {
             match class {
                 Some(class) => {
                     if watch.classes.insert(name.clone(), *class) != Some(*class) {
+                        new = true;
                         lines.push(PassLine::Snapshot {
                             segment: name.clone(),
                             class: *class,
@@ -1550,11 +1577,12 @@ impl Segments {
             }
         }
         drop(watches);
+        new
     }
 
-    /// Apply the metadata that one call read. Returns how many lookup segments could not be read, and whether a key
-    /// failed.
-    fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, bool) {
+    /// Apply the metadata that one call read. Returns how many lookup segments could not be read, whether a key
+    /// failed, and whether a segment's metadata is newly malformed.
+    fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, bool, bool) {
         let MetaApply {
             wanted,
             reads,
@@ -1589,19 +1617,19 @@ impl Segments {
         }
         let any_failed = !pass.failed.is_empty();
         let verdict = state.observe(connection, pass.denied, pass.answered, now);
-        self.apply_meta(connection, wanted, pass, verdict);
+        let newly_bad = self.apply_meta(connection, wanted, pass, verdict);
         let unread = if settle {
             self.settle(wanted, state)
         } else {
             0
         };
-        (unread, any_failed)
+        (unread, any_failed, newly_bad)
     }
 
     /// Put what one connection's read found into the table. A failed read of a segment keeps what was read before for
     /// it (the last good fields and the malformed mark, semaphore `keepMeta`). The table is read and written under one
     /// lock, with no wait inside, so a reader never sees it empty.
-    fn apply_meta(&self, connection: &str, segs: &Keys, pass: MetaPass, verdict: Verdict) {
+    fn apply_meta(&self, connection: &str, segs: &Keys, pass: MetaPass, verdict: Verdict) -> bool {
         let MetaPass {
             mut seen,
             failed,
@@ -1611,10 +1639,10 @@ impl Segments {
         } = pass;
         let mut table = lock(&self.meta);
         match verdict {
-            Verdict::StillOff => return,
+            Verdict::StillOff => return false,
             Verdict::Denied => {
                 self.forget_denied(&mut table, segs);
-                return;
+                return false;
             }
             Verdict::Read => {}
         }
@@ -1623,7 +1651,7 @@ impl Segments {
             segs,
             failed: &failed,
         };
-        keep_last_read(&table, &answered, &mut seen, &mut bad);
+        let newly_bad = keep_last_read(&table, &answered, &mut seen, &mut bad);
         self.note_formats(&mut table, &answered, &unsupported);
         self.note_mismatches(&mut table, &answered, &seen);
         for (name, _) in segs {
@@ -1638,6 +1666,7 @@ impl Segments {
         table.seen.extend(seen);
         table.failed.extend(failed);
         table.bad.extend(bad);
+        newly_bad
     }
 
     /// Drop what was read of the metadata of a connection that refuses to give it.
