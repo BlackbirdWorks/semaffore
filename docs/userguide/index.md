@@ -2,8 +2,8 @@
 layout: home
 
 hero:
-  name: Semaffore
-  text: Fast Rust feature flag relay
+  name: 'Sema<abbr class="brand-ff" title="Feature Flag">FF</abbr>ore'
+  text: 'Fast Rust <span class="text-ff">F</span>eature <span class="text-ff">F</span>lag relay'
   tagline: Keep YAML flag files in S3 or a local directory. Resolve segments from YAML or Valkey. Serve any OpenFeature SDK over OFREP.
   actions:
     - theme: brand
