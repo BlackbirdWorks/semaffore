@@ -1,5 +1,6 @@
 //! The headers of every 401 (and of the 200 next to it), for each flag set state.
 
+use rstest::rstest;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -90,33 +91,23 @@ async fn refused_head(rig: &Rig, path: &str, rest: &str) -> String {
 
 /// A 401 closes the connection of a request that announces a body, sent or not, and keeps it otherwise, as measured on
 /// the Go relay.
+#[rstest]
+#[case::no_length("\r\n", false)]
+#[case::length_zero("Content-Length: 0\r\n\r\n", false)]
+#[case::body_sent("Content-Length: 2\r\n\r\n{}", true)]
+#[case::body_not_sent("Content-Length: 5\r\n\r\n", true)]
+#[case::chunked("Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n", true)]
+#[case::chunked_and_empty("Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", true)]
 #[tokio::test]
-async fn a_refusal_closes_the_connection_of_a_request_with_a_body() {
-    let cases = [
-        ("no length", "\r\n", false),
-        ("length zero", "Content-Length: 0\r\n\r\n", false),
-        ("body sent", "Content-Length: 2\r\n\r\n{}", true),
-        ("body not sent", "Content-Length: 5\r\n\r\n", true),
-        (
-            "chunked",
-            "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-            true,
-        ),
-        (
-            "chunked and empty",
-            "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-            true,
-        ),
-    ];
+async fn a_refusal_closes_the_connection_of_a_request_with_a_body(
+    #[case] rest: &str,
+    #[case] closes: bool,
+    #[values(BULK, SINGLE)] path: &str,
+) {
     let (served, _) = conditional();
     let rig = Rig::start(&files(&served.flags, "keyed"), "").await;
-    for (name, rest, closes) in cases {
-        for path in [BULK, SINGLE] {
-            let head = refused_head(&rig, path, rest).await;
-            assert!(head.starts_with("http/1.1 401 "), "{name} {path}: {head}");
-            let got = head.contains("\r\nconnection: close\r\n");
-            assert_eq!(got, closes, "{name} {path}");
-        }
-    }
+    let head = refused_head(&rig, path, rest).await;
+    assert!(head.starts_with("http/1.1 401 "), "{head}");
+    assert_eq!(head.contains("\r\nconnection: close\r\n"), closes);
     rig.stop().await;
 }

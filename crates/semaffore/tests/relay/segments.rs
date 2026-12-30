@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{SegmentSetup, Store, default_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::{Value, json};
@@ -77,95 +78,39 @@ async fn single(rig: &Rig, flag: &str, context: Value) -> Value {
         .unwrap()
 }
 
+#[rstest]
+#[case::member("gated", "alice", false, "a", None)]
+#[case::non_member("gated", "bob", false, "b", None)]
+#[case::static_member("staff-only", "carol", false, "a", None)]
+#[case::static_non_member("staff-only", "dave", false, "b", None)]
+#[case::store_down_is_not_a_member("gated", "alice", true, "b", Some("STORE_ERROR"))]
 #[tokio::test]
-async fn single_rows_member_non_member_static_and_store_error() {
-    struct Row {
-        name: &'static str,
-        flag: &'static str,
-        user: &'static str,
-        down: bool,
-        want_variant: &'static str,
-        want_status: Option<&'static str>,
-        want_cacheable: bool,
-    }
-    let rows = [
-        Row {
-            name: "member",
-            flag: "gated",
-            user: "alice",
-            down: false,
-            want_variant: "a",
-            want_status: None,
-            want_cacheable: false,
-        },
-        Row {
-            name: "non member",
-            flag: "gated",
-            user: "bob",
-            down: false,
-            want_variant: "b",
-            want_status: None,
-            want_cacheable: false,
-        },
-        Row {
-            name: "static member",
-            flag: "staff-only",
-            user: "carol",
-            down: false,
-            want_variant: "a",
-            want_status: None,
-            want_cacheable: false,
-        },
-        Row {
-            name: "static non member",
-            flag: "staff-only",
-            user: "dave",
-            down: false,
-            want_variant: "b",
-            want_status: None,
-            want_cacheable: false,
-        },
-        Row {
-            name: "store down is not a member",
-            flag: "gated",
-            user: "alice",
-            down: true,
-            want_variant: "b",
-            want_status: Some("STORE_ERROR"),
-            want_cacheable: false,
-        },
-    ];
-    for row in rows {
-        let store = Arc::new(MemoryStore::new());
-        store.put_set(
-            &default_key("", "beta", semaffore_config::Layout::Set),
-            &["alice"],
-        );
-        store.set_down(row.down);
-        let rig = Box::pin(rig(&store)).await;
-        let got = single(
-            &rig,
-            row.flag,
-            json!({"targetingKey": "t", "userId": row.user}),
-        )
-        .await;
-        assert_eq!(got["variant"], row.want_variant, "{}", row.name);
-        assert_eq!(
-            got["metadata"]
-                .get("semaphore_segmentStatus")
-                .and_then(Value::as_str),
-            row.want_status,
-            "{}",
-            row.name
-        );
-        assert_eq!(
-            got["metadata"].get("semaphore_cacheable").is_some(),
-            row.want_cacheable,
-            "{}",
-            row.name
-        );
-        rig.stop().await;
-    }
+async fn evaluate_flag_with_a_segment(
+    #[case] flag: &str,
+    #[case] user: &str,
+    #[case] down: bool,
+    #[case] variant: &str,
+    #[case] status: Option<&str>,
+) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "beta", semaffore_config::Layout::Set),
+        &["alice"],
+    );
+    store.set_down(down);
+    let rig = Box::pin(rig(&store)).await;
+    let got = single(&rig, flag, json!({"targetingKey": "t", "userId": user})).await;
+    assert_eq!(got["variant"], variant);
+    let metadata = &got["metadata"];
+    assert_eq!(
+        metadata
+            .get("semaphore_segmentStatus")
+            .and_then(Value::as_str),
+        status
+    );
+    // never cacheable, whatever the row
+    assert_eq!(metadata.get("semaphore_cacheable"), None);
+    rig.stop().await;
 }
 
 #[tokio::test]
@@ -176,20 +121,8 @@ async fn bulk_prefetches_once_for_every_flag() {
         &["alice", "acme"],
     );
     let rig = Box::pin(rig(&store)).await;
-    let got: Value = rig
-        .client
-        .post(rig.url("/ofrep/v1/evaluate/flags"))
-        .header("Content-Type", "application/json")
-        .body(
-            json!({"context": {"targetingKey": "t", "userId": "alice", "org": "acme"}}).to_string(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .map(|text| serde_json::from_str(&text).unwrap())
-        .unwrap();
+    let context = json!({"targetingKey": "t", "userId": "alice", "org": "acme"});
+    let got = bulk(&rig, &context).await;
     let variants: HashMap<&str, &str> = got["flags"]
         .as_array()
         .unwrap()
@@ -319,33 +252,8 @@ static-not-reached:
   metadata: {semaphore_cacheable: mine}
 ";
 
-/// A flag that uses a segment whose members live in a store is never told to be cacheable, whether or not the
-/// evaluation reaches the segment, and the two keys that the flag wrote itself are dropped. A static segment follows
-/// the evaluation.
-#[tokio::test]
-async fn a_flag_with_a_dynamic_segment_is_never_cacheable() {
-    let store = Arc::new(MemoryStore::new());
-    let rig = Box::pin(rig_with(&store, HOLD_FLAGS)).await;
-    let context = json!({"targetingKey": "u1", "plan": "free"});
-    let cases = [
-        (
-            "short-and",
-            json!({"owner": "growth", "semaphore_defaultRule": true}),
-        ),
-        ("matched-or", Value::Null),
-        ("earlier-rule", Value::Null),
-        ("switched-off", Value::Null),
-        (
-            "static-not-reached",
-            json!({
-                "gofeatureflag_cacheable": true,
-                "semaphore_cacheable": true,
-                "semaphore_defaultRule": true,
-            }),
-        ),
-    ];
-    let bulk: Value = rig
-        .client
+async fn bulk(rig: &Rig, context: &Value) -> Value {
+    rig.client
         .post(rig.url("/ofrep/v1/evaluate/flags"))
         .header("Content-Type", "application/json")
         .body(json!({ "context": context }).to_string())
@@ -355,31 +263,58 @@ async fn a_flag_with_a_dynamic_segment_is_never_cacheable() {
         .text()
         .await
         .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap()
+}
+
+/// A flag that uses a segment whose members live in a store is never told to be cacheable, whether or not the
+/// evaluation reaches the segment, and the two keys that the flag wrote itself are dropped. A static segment follows
+/// the evaluation. `in_bulk`: the bulk route tells the same metadata.
+#[rstest]
+#[case::short_and("short-and", json!({"owner": "growth", "semaphore_defaultRule": true}), true)]
+#[case::matched_or("matched-or", Value::Null, false)]
+#[case::earlier_rule("earlier-rule", Value::Null, false)]
+#[case::switched_off("switched-off", Value::Null, false)]
+#[case::static_not_reached(
+    "static-not-reached",
+    json!({
+        "gofeatureflag_cacheable": true,
+        "semaphore_cacheable": true,
+        "semaphore_defaultRule": true,
+    }),
+    false
+)]
+#[tokio::test]
+async fn a_flag_with_a_dynamic_segment_is_never_cacheable(
+    #[case] flag: &str,
+    #[case] want: Value,
+    #[case] in_bulk: bool,
+) {
+    let store = Arc::new(MemoryStore::new());
+    let rig = Box::pin(rig_with(&store, HOLD_FLAGS)).await;
+    let context = json!({"targetingKey": "u1", "plan": "free"});
+    let bulk = bulk(&rig, &context).await;
+    let got = single(&rig, flag, context).await;
+    assert_eq!(got["metadata"], want, "{got}");
+    let item = bulk["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["key"] == flag)
         .unwrap();
-    for (flag, want) in cases {
-        let got = single(&rig, flag, context.clone()).await;
-        assert_eq!(got["metadata"], want, "{flag}: {got}");
-        let item = bulk["flags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|item| item["key"] == flag)
-            .unwrap();
-        assert_eq!(
-            item["metadata"].get("gofeatureflag_cacheable"),
-            None,
-            "{flag}"
-        );
-        if flag == "short-and" {
-            assert_eq!(item["metadata"], want, "{flag}: {item}");
-        }
+    assert_eq!(item["metadata"].get("gofeatureflag_cacheable"), None);
+    if in_bulk {
+        assert_eq!(item["metadata"], want, "{item}");
     }
 }
 
 /// `company.id` behind a plain `company` is a missing subject for a static, a lookup and a snapshot segment: the rest
 /// of the rule decides (semaphore `rules/parser/compiled.go`).
+#[rstest]
 #[tokio::test]
-async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
+async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member(
+    #[values("staff", "beta", "snap")] segment: &str,
+    #[values("or", "not")] form: &str,
+) {
     let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, members: [carol]}\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: snap, connection: mem}\n";
     let flags = ["staff", "beta", "snap"]
         .into_iter()
@@ -406,15 +341,8 @@ async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
         &["acme"],
     );
     let rig = Box::pin(rig_of(&store, &flags, segments)).await;
-    for name in ["staff", "beta", "snap"] {
-        for flag in [format!("{name}-or"), format!("{name}-not")] {
-            let got = single(
-                &rig,
-                &flag,
-                json!({"targetingKey": "u", "plan": "pro", "company": "acme"}),
-            )
-            .await;
-            assert_eq!(got["variant"], "a", "{flag}: {got}");
-        }
-    }
+    let flag = format!("{segment}-{form}");
+    let context = json!({"targetingKey": "u", "plan": "pro", "company": "acme"});
+    let got = single(&rig, &flag, context).await;
+    assert_eq!(got["variant"], "a", "{got}");
 }
