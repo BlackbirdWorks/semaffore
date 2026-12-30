@@ -5,40 +5,32 @@
 use crate::common_serve::serve;
 use crate::from_bootstrap::from_bootstrap;
 use reqwest::Method;
+use rstest::rstest;
 use semaffore_http::ops_router;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use super::{Rig, standard};
 
-struct CorsRow {
-    name: String,
-    method: Method,
-    path: &'static str,
-    headers: &'static [(&'static str, &'static str)],
-    want_status: u16,
-    want: &'static [(&'static str, &'static str)],
-    want_absent: &'static [&'static str],
-}
+type Headers = &'static [(&'static str, &'static str)];
 
 const ORIGIN: (&str, &str) = ("origin", "https://example.com");
 
-fn preflight_rows() -> Vec<CorsRow> {
-    vec![
-        CorsRow {
-            name: "preflight, allowed".to_owned(),
-            method: Method::OPTIONS,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[
+const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
+
+/// The preflights and simple requests of the policy, and `Vary` on the answers outside the probes. `want`: the headers
+/// the answer holds; `absent`: those it lacks.
+#[rstest]
+#[case::preflight_allowed((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
                 ORIGIN,
                 ("access-control-request-method", "POST"),
                 (
                     "access-control-request-headers",
                     "content-type,authorization",
                 ),
-            ],
-            want_status: 204,
-            want: &[
+            ], 204, &[
                 ("access-control-allow-origin", "*"),
                 (
                     "access-control-allow-methods",
@@ -50,213 +42,148 @@ fn preflight_rows() -> Vec<CorsRow> {
                     "Authorization, X-API-Key, Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
                 ),
                 ("x-content-type-options", "nosniff"),
-            ],
-            want_absent: &["access-control-max-age", "access-control-allow-credentials"],
-        },
-        CorsRow {
-            name: "preflight without request headers, unknown path".to_owned(),
-            method: Method::OPTIONS,
-            path: "/nope",
-            headers: &[ORIGIN, ("access-control-request-method", "GET")],
-            want_status: 204,
-            want: &[("access-control-allow-origin", "*")],
-            want_absent: &["access-control-allow-headers"],
-        },
-        CorsRow {
-            name: "preflight, method not in the list".to_owned(),
-            method: Method::OPTIONS,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[ORIGIN, ("access-control-request-method", "TRACE")],
-            want_status: 403,
-            want: &[],
-            want_absent: &[
+            ], &["access-control-max-age", "access-control-allow-credentials"])]
+#[case::preflight_without_request_headers_unknown_path(
+    (Method::OPTIONS, "/nope"),
+    &[ORIGIN, ("access-control-request-method", "GET")],
+    204,
+    &[("access-control-allow-origin", "*")],
+    &["access-control-allow-headers"]
+)]
+#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 403, &[], &[
                 "access-control-allow-origin",
                 "access-control-allow-methods",
-            ],
-        },
-        CorsRow {
-            name: "preflight, header name is not a token".to_owned(),
-            method: Method::OPTIONS,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[
+            ])]
+#[case::preflight_header_name_is_not_a_token((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
                 ORIGIN,
                 ("access-control-request-method", "POST"),
                 ("access-control-request-headers", "bad header"),
-            ],
-            want_status: 403,
-            want: &[],
-            want_absent: &["access-control-allow-origin"],
-        },
-        CorsRow {
-            name: "options without origin is no preflight".to_owned(),
-            method: Method::OPTIONS,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[],
-            want_status: 404,
-            want: &[],
-            want_absent: &["access-control-allow-origin"],
-        },
-    ]
-}
-
-fn simple_rows() -> Vec<CorsRow> {
-    vec![
-        CorsRow {
-            name: "simple request with origin".to_owned(),
-            method: Method::GET,
-            path: "/nope",
-            headers: &[ORIGIN],
-            want_status: 404,
-            want: &[
+            ], 403, &[], &["access-control-allow-origin"])]
+#[case::options_without_origin_is_no_preflight(
+    (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
+    &[],
+    404,
+    &[],
+    &["access-control-allow-origin"]
+)]
+#[case::simple_request_with_origin((Method::GET, "/nope"), &[ORIGIN], 404, &[
                 ("access-control-allow-origin", "*"),
                 ("access-control-expose-headers", "ETag, Retry-After"),
                 ("vary", "Authorization, X-API-Key, Origin"),
-            ],
-            want_absent: &["access-control-allow-credentials"],
-        },
-        CorsRow {
-            name: "health with origin".to_owned(),
-            method: Method::GET,
-            path: "/health",
-            headers: &[ORIGIN],
-            want_status: 200,
-            want: &[("access-control-allow-origin", "*"), ("vary", "Origin")],
-            want_absent: &[],
-        },
-        CorsRow {
-            name: "no origin, no grant".to_owned(),
-            method: Method::GET,
-            path: "/health",
-            headers: &[],
-            want_status: 200,
-            want: &[],
-            want_absent: &[
+            ], &["access-control-allow-credentials"])]
+#[case::health_with_origin(
+    (Method::GET, "/health"),
+    &[ORIGIN],
+    200,
+    &[("access-control-allow-origin", "*"), ("vary", "Origin")],
+    &[]
+)]
+#[case::no_origin_no_grant((Method::GET, "/health"), &[], 200, &[], &[
                 "access-control-allow-origin",
                 "access-control-expose-headers",
-            ],
-        },
-    ]
+            ])]
+#[case::ofrep_a_401_without_an_origin(
+    (Method::POST, "/ofrep/v1/evaluate/flags"),
+    &[],
+    401,
+    &[("vary", FULL_VARY)],
+    &["access-control-allow-origin"]
+)]
+#[case::a_404_without_an_origin(
+    (Method::GET, "/nope"),
+    &[],
+    404,
+    &[("vary", FULL_VARY)],
+    &["access-control-allow-origin"]
+)]
+#[case::empty_origin_is_no_origin((Method::GET, "/nope"), &[("origin", "")], 404, &[("vary", FULL_VARY)], &[
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ])]
+#[case::empty_request_method_is_a_plain_options_with_the_grant(
+    (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
+    &[ORIGIN, ("access-control-request-method", "")],
+    404,
+    &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
+    &["access-control-allow-methods"]
+)]
+#[tokio::test]
+async fn browser_policy(
+    #[case] request: (Method, &str),
+    #[case] headers: Headers,
+    #[case] status: u16,
+    #[case] want: Headers,
+    #[case] absent: &[&str],
+) {
+    let (method, path) = request;
+    let rig = Box::pin(standard()).await;
+    let mut request = rig.client.request(method, rig.url(path));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    for (name, want) in want {
+        let got: Vec<_> = response
+            .headers()
+            .get_all(*name)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(got.join(", "), *want, "{name}");
+    }
+    for name in absent {
+        assert!(response.headers().get(*name).is_none(), "{name}");
+    }
+    rig.stop().await;
 }
-
-const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
 
 /// `Vary: Origin` is on every answer the policy covers, with no `Origin`, an empty one or two of them (a cache must not
 /// serve an answer made without the grant to a page that sent an origin): per route and per class of answer.
-fn vary_rows() -> Vec<CorsRow> {
-    let mut rows = Vec::new();
-    for path in ["/health", "/livez", "/readyz", "/startupz"] {
-        for (name, headers) in [
-            ("no origin", &[][..]),
-            ("empty origin", &[("origin", "")][..]),
-            (
-                "two origins",
-                &[ORIGIN, ("origin", "https://other.example")][..],
-            ),
-        ] {
-            rows.push(CorsRow {
-                name: format!("{path}, {name}"),
-                method: Method::GET,
-                path,
-                headers,
-                want_status: 200,
-                want: &[("vary", "Origin")],
-                want_absent: &["access-control-allow-origin"],
-            });
-        }
-        rows.push(CorsRow {
-            name: format!("{path}, wrong method"),
-            method: Method::DELETE,
-            path,
-            headers: &[],
-            want_status: 404,
-            want: &[("vary", "Origin")],
-            want_absent: &["access-control-allow-origin"],
-        });
-        rows.push(CorsRow {
-            name: format!("{path}, refused preflight"),
-            method: Method::OPTIONS,
-            path,
-            headers: &[ORIGIN, ("access-control-request-method", "TRACE")],
-            want_status: 403,
-            want: &[(
-                "vary",
-                "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
-            )],
-            want_absent: &["access-control-allow-origin"],
-        });
+#[rstest]
+#[case::no_origin(Method::GET, &[], 200, "Origin")]
+#[case::empty_origin(Method::GET, &[("origin", "")], 200, "Origin")]
+#[case::two_origins(Method::GET, &[ORIGIN, ("origin", "https://other.example")], 200, "Origin")]
+#[case::wrong_method(Method::DELETE, &[], 404, "Origin")]
+#[case::refused_preflight(
+    Method::OPTIONS,
+    &[ORIGIN, ("access-control-request-method", "TRACE")],
+    403,
+    "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+)]
+#[tokio::test]
+async fn browser_policy_on_a_probe(
+    #[values("/health", "/livez", "/readyz", "/startupz")] path: &str,
+    #[case] method: Method,
+    #[case] headers: Headers,
+    #[case] status: u16,
+    #[case] vary: &'static str,
+) {
+    let absent = ["access-control-allow-origin"];
+    let rig = Box::pin(standard()).await;
+    let mut request = rig.client.request(method, rig.url(path));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
     }
-    rows.extend([
-        CorsRow {
-            name: "ofrep, 401 without an origin".to_owned(),
-            method: Method::POST,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[],
-            want_status: 401,
-            want: &[("vary", FULL_VARY)],
-            want_absent: &["access-control-allow-origin"],
-        },
-        CorsRow {
-            name: "404 without an origin".to_owned(),
-            method: Method::GET,
-            path: "/nope",
-            headers: &[],
-            want_status: 404,
-            want: &[("vary", FULL_VARY)],
-            want_absent: &["access-control-allow-origin"],
-        },
-        CorsRow {
-            name: "empty origin is no origin".to_owned(),
-            method: Method::GET,
-            path: "/nope",
-            headers: &[("origin", "")],
-            want_status: 404,
-            want: &[("vary", FULL_VARY)],
-            want_absent: &[
-                "access-control-allow-origin",
-                "access-control-expose-headers",
-            ],
-        },
-        CorsRow {
-            name: "empty request method is a plain OPTIONS with the grant".to_owned(),
-            method: Method::OPTIONS,
-            path: "/ofrep/v1/evaluate/flags",
-            headers: &[ORIGIN, ("access-control-request-method", "")],
-            want_status: 404,
-            want: &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
-            want_absent: &["access-control-allow-methods"],
-        },
-    ]);
-    rows
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let got: Vec<_> = response
+        .headers()
+        .get_all("vary")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(got.join(", "), vary);
+    for name in absent {
+        assert!(response.headers().get(name).is_none(), "{name}");
+    }
+    rig.stop().await;
 }
 
+/// 200 and 304 of a bulk evaluation, without an origin.
 #[tokio::test]
-async fn vary_origin_is_on_every_answer_of_the_policy() {
+async fn a_bulk_answer_varies_without_an_origin() {
     let rig = Box::pin(standard()).await;
-    for row in vary_rows() {
-        let mut request = rig.client.request(row.method, rig.url(row.path));
-        for (name, value) in row.headers {
-            request = request.header(*name, *value);
-        }
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status().as_u16(), row.want_status, "{}", row.name);
-        for (name, want) in row.want {
-            let got: Vec<_> = response
-                .headers()
-                .get_all(*name)
-                .iter()
-                .map(|v| v.to_str().unwrap())
-                .collect();
-            assert_eq!(got.join(", "), *want, "{}: {name}", row.name);
-        }
-        for name in row.want_absent {
-            assert!(
-                response.headers().get(*name).is_none(),
-                "{}: {name}",
-                row.name
-            );
-        }
-    }
-    // 200 and 304 of a bulk evaluation, without an origin
     let key = super::decode(super::TENANT);
     let first = rig
         .client
@@ -285,92 +212,91 @@ async fn vary_origin_is_on_every_answer_of_the_policy() {
     rig.stop().await;
 }
 
+#[rstest]
+#[case::of_a_route("/ofrep/v1/evaluate/flags")]
+#[case::of_an_unknown_path("/nope")]
 #[tokio::test]
-async fn a_head_404_has_no_content_type_and_no_body_length() {
+async fn a_head_404_has_no_content_type_and_no_body_length(#[case] path: &str) {
     let rig = Box::pin(standard()).await;
-    for path in ["/ofrep/v1/evaluate/flags", "/nope"] {
-        let response = rig.client.head(rig.url(path)).send().await.unwrap();
-        assert_eq!(response.status().as_u16(), 404, "{path}");
-        assert!(response.headers().get("content-type").is_none(), "{path}");
-        assert_ne!(
-            response
-                .headers()
-                .get("content-length")
-                .map(reqwest::header::HeaderValue::as_bytes),
-            Some(b"24".as_slice()),
-            "{path}"
-        );
-    }
+    let response = rig.client.head(rig.url(path)).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 404);
+    assert!(response.headers().get("content-type").is_none());
+    assert_ne!(
+        response
+            .headers()
+            .get("content-length")
+            .map(reqwest::header::HeaderValue::as_bytes),
+        Some(b"24".as_slice())
+    );
     rig.stop().await;
 }
 
+#[rstest]
+#[case::get_on_the_bulk_route(Method::GET, "/ofrep/v1/evaluate/flags")]
+#[case::get_on_the_flag_route(Method::GET, "/ofrep/v1/evaluate/flags/some-flag")]
+#[case::delete_on_health(Method::DELETE, "/health")]
+#[case::put_on_readyz(Method::PUT, "/readyz")]
+#[case::post_on_an_unknown_path(Method::POST, "/nope")]
 #[tokio::test]
-async fn cors_follows_the_go_policy() {
-    let rows = preflight_rows().into_iter().chain(simple_rows());
+async fn a_wrong_method_is_a_404_without_allow(#[case] method: Method, #[case] path: &str) {
     let rig = Box::pin(standard()).await;
-    for row in rows {
-        let mut request = rig.client.request(row.method, rig.url(row.path));
-        for (name, value) in row.headers {
-            request = request.header(*name, *value);
-        }
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status().as_u16(), row.want_status, "{}", row.name);
-        for (name, want) in row.want {
-            let got: Vec<_> = response
-                .headers()
-                .get_all(*name)
-                .iter()
-                .map(|v| v.to_str().unwrap())
-                .collect();
-            assert_eq!(got.join(", "), *want, "{}: {name}", row.name);
-        }
-        for name in row.want_absent {
-            assert!(
-                response.headers().get(*name).is_none(),
-                "{}: {name}",
-                row.name
-            );
-        }
-    }
+    let response = rig
+        .client
+        .request(method, rig.url(path))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 404);
+    assert!(response.headers().get("allow").is_none());
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        response.text().await.unwrap(),
+        "{\"message\":\"Not Found\"}\n"
+    );
     rig.stop().await;
 }
 
+/// The ops router of `state`, served; what stops it and what ends then.
+async fn serve_ops(
+    state: semaffore_http::AppState,
+) -> (String, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(serve(listener, ops_router(state), async move {
+        let _ = stopped.await;
+    }));
+    (base, stop, task)
+}
+
+#[rstest]
+#[case::health("/health", 200, "{\"initialized\":true}\n")]
+#[case::livez("/livez", 200, "{\"live\":true}")]
+#[case::unknown_path("/nope", 404, "{\"message\":\"Not Found\"}\n")]
+#[case::no_evaluation("/ofrep/v1/evaluate/flags", 404, "{\"message\":\"Not Found\"}\n")]
 #[tokio::test]
-async fn a_wrong_method_is_a_404_without_allow() {
-    let rows = [
-        (Method::GET, "/ofrep/v1/evaluate/flags"),
-        (Method::GET, "/ofrep/v1/evaluate/flags/some-flag"),
-        (Method::DELETE, "/health"),
-        (Method::PUT, "/readyz"),
-        (Method::POST, "/nope"),
-    ];
-    let rig = Box::pin(standard()).await;
-    for (method, path) in rows {
-        let response = rig
-            .client
-            .request(method.clone(), rig.url(path))
-            .send()
-            .await
-            .unwrap();
-        let name = format!("{method} {path}");
-        assert_eq!(response.status().as_u16(), 404, "{name}");
-        assert!(response.headers().get("allow").is_none(), "{name}");
-        assert_eq!(
-            response.headers().get("content-type").unwrap(),
-            "application/json",
-            "{name}"
-        );
-        assert_eq!(
-            response.text().await.unwrap(),
-            "{\"message\":\"Not Found\"}\n",
-            "{name}"
-        );
-    }
-    rig.stop().await;
+async fn ops_router_answers(#[case] path: &str, #[case] status: u16, #[case] body: &str) {
+    let mut prepared = Rig::prepare(&super::standard_files(), "").await;
+    prepared.loader.pass().await;
+    let (ops, stop, task) = serve_ops(prepared.state).await;
+    let response = reqwest::get(format!("{ops}{path}")).await.unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+    assert_eq!(response.text().await.unwrap(), body);
+    let _ = stop.send(());
+    let _ = task.await;
 }
 
 #[tokio::test]
-async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
+async fn the_ops_port_serves_info_and_the_main_port_does_not() {
     let prepared = Rig::prepare(&super::standard_files(), "").await;
     let state = prepared.state.clone();
     // semaphore reports the file system's time to the nanosecond, trailing zeros cut (`time.RFC3339Nano`)
@@ -386,33 +312,8 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     let mut rig = prepared;
     rig.loader.pass().await;
     let main = rig.serve().await;
-    let ops_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ops = format!("http://{}", ops_listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(serve(ops_listener, ops_router(state), async move {
-        let _ = stopped.await;
-    }));
+    let (ops, stop, task) = serve_ops(state).await;
     let client = reqwest::Client::new();
-    for (path, want_status, want_body) in [
-        ("/health", 200, "{\"initialized\":true}\n"),
-        ("/livez", 200, "{\"live\":true}"),
-        ("/nope", 404, "{\"message\":\"Not Found\"}\n"),
-        (
-            "/ofrep/v1/evaluate/flags",
-            404,
-            "{\"message\":\"Not Found\"}\n",
-        ),
-    ] {
-        let response = client.get(format!("{ops}{path}")).send().await.unwrap();
-        assert_eq!(response.status().as_u16(), want_status, "ops {path}");
-        assert!(
-            response
-                .headers()
-                .get("access-control-allow-origin")
-                .is_none()
-        );
-        assert_eq!(response.text().await.unwrap(), want_body, "ops {path}");
-    }
     // `/info`: the flag set names with the time they last changed, the lean shape of semaphore, no `Cache-Control`
     let info = client.get(format!("{ops}/info")).send().await.unwrap();
     assert_eq!(info.status().as_u16(), 200);
@@ -450,67 +351,58 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     main.stop().await;
 }
 
-#[tokio::test]
-async fn listeners_and_keys_are_refused_with_a_clear_message() {
-    let api_port = semaffore_testhelpers::free_port();
-    let ops_port = semaffore_testhelpers::free_port();
-    let base =
-        format!("version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n");
-    let rows = [
-        (
-            "unix socket",
-            "version: 2\nserver:\n  unixSocketPath: /run/s\n".to_owned(),
-            "server.unixSocketPath",
-        ),
-        (
-            "two api listeners",
-            format!(
-                "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:{ops_port}\"}}\n"
-            ),
-            "the relay serves one api listener, server.listeners[0] is one",
-        ),
-        (
-            "two ops listeners",
-            format!(
-                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:{ops_port}\"}}\n"
-            ),
-            "the relay serves one ops listener, server.listeners[0] is one",
-        ),
-        (
-            "ops without address",
-            format!("{base}    - {{name: a, role: ops}}\n"),
-            "server.listeners[0].address: invalid value: expected host:port",
-        ),
-    ];
-    for (name, yaml, want) in rows {
-        let outcome = match semaffore_testhelpers::bootstrap(&yaml) {
-            Err(error) => error.to_string(),
-            Ok(bootstrap) => from_bootstrap(&bootstrap, &|_| None)
-                .await
-                .err()
-                .unwrap()
-                .to_string(),
-        };
-        assert!(outcome.contains(want), "{name}: {outcome}");
-    }
-    let ok = format!(
-        "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:{ops_port}\"}}\n"
-    );
-    let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&ok).unwrap(), &|_| None)
-        .await
-        .unwrap();
-    assert_eq!(
-        parts.ops_address.as_deref(),
-        Some(format!("127.0.0.1:{ops_port}").as_str())
-    );
-    let none = from_bootstrap(
-        &semaffore_testhelpers::bootstrap(&format!(
-            "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}"
-        ))
-        .unwrap(),
-        &|_| None,
+const ONE_API: &str = "    - {name: a, address: \"127.0.0.1:8001\"}\n";
+const API_AND_OPS: &str = "    - {name: a, address: \"127.0.0.1:8001\"}\n    - {name: o, role: ops, address: \"127.0.0.1:8002\"}\n";
+
+/// The bootstrap of a relay with these listeners.
+fn listening(listeners: &str) -> String {
+    format!(
+        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n{listeners}"
     )
-    .await
-    .unwrap();
-    assert_eq!(none.ops_address, None);
+}
+
+/// `want`: the address of the ops port, or what the refusal says.
+#[rstest]
+#[case::unix_socket(
+    "version: 2\nserver:\n  unixSocketPath: /run/s\n".to_owned(),
+    Err("server.unixSocketPath")
+)]
+#[case::two_api_listeners(
+    listening(
+        "    - {name: a, address: \"127.0.0.1:8001\"}\n    - {name: b, role: api, address: \"127.0.0.2:8002\"}\n"
+    ),
+    Err("the relay serves one api listener, server.listeners[0] is one")
+)]
+#[case::two_ops_listeners(
+    listening(
+        "    - {name: a, role: ops, address: \"127.0.0.1:8001\"}\n    - {name: b, role: ops, address: \"127.0.0.2:8002\"}\n"
+    ),
+    Err("the relay serves one ops listener, server.listeners[0] is one")
+)]
+#[case::ops_without_address(
+    listening("    - {name: a, role: ops}\n"),
+    Err("server.listeners[0].address: invalid value: expected host:port")
+)]
+#[case::an_api_and_an_ops_listener(listening(API_AND_OPS), Ok(Some("127.0.0.1:8002")))]
+#[case::only_an_api_listener(listening(ONE_API), Ok(None))]
+#[case::no_server_block(
+    format!("version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}"),
+    Ok(None)
+)]
+#[tokio::test]
+async fn from_bootstrap_listeners(#[case] yaml: String, #[case] want: Result<Option<&str>, &str>) {
+    let got = match semaffore_testhelpers::bootstrap(&yaml) {
+        Err(error) => Err(error.to_string()),
+        Ok(bootstrap) => from_bootstrap(&bootstrap, &|_| None)
+            .await
+            .map(|parts| parts.ops_address)
+            .map_err(|error| error.to_string()),
+    };
+    match want {
+        Ok(want) => assert_eq!(got, Ok(want.map(str::to_owned))),
+        Err(want) => {
+            let error = got.unwrap_err();
+            assert!(error.contains(want), "{error}");
+        }
+    }
 }
