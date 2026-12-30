@@ -67,12 +67,14 @@ use offload::Offload;
 use parsing::read_flags;
 use parsing::repeated_keys;
 use parsing::set_file_rules;
+use passes::LeftOut;
 use passes::PassState;
 use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
 use problems::Told;
+use problems::named_flags;
 use problems::told_as;
 use publish::Publishing;
 use restore::Unlisted;
@@ -100,6 +102,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 const NO_SOURCE: &str = "needs at least one source";
+
+/// Why a flag set whose folders hold JSON or TOML files and no flag file that is read is not served.
+const NO_YAML: &str =
+    "no YAML flag file: only YAML is read, and the folder holds JSON or TOML files";
 
 /// Why a flag set cannot use a connection of a type with no adapter.
 fn unusable_reason(connection: &str, kind: &str) -> String {
@@ -805,6 +811,8 @@ pub struct Loader {
     named_places: BTreeSet<(String, String)>,
     // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
     namers: Namers,
+    // shared by the lanes, so that a folder that several of them read is told once
+    left_out_told: Arc<Mutex<LeftOut>>,
     // the flag files, segments files and refusals of the objects
     objects: ObjectCache,
     // what each set source listed last time it could be listed
@@ -921,6 +929,19 @@ fn is_listed(key: &str) -> bool {
     !key.ends_with('/') && !hidden && require_yaml(key).is_ok()
 }
 
+/// A key of a format that semaphore reads and this relay does not; hidden files are skipped by both.
+fn is_other_format(key: &str) -> bool {
+    let path = Path::new(key);
+    let hidden = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|base| base.starts_with('.'));
+    let format = path.extension().and_then(std::ffi::OsStr::to_str);
+    !key.ends_with('/')
+        && !hidden
+        && format.is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("toml"))
+}
+
 fn stem(key: &str) -> String {
     Path::new(key)
         .file_stem()
@@ -954,6 +975,7 @@ impl Loader {
             set_files: SetFiles::default(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
+            left_out_told: Arc::default(),
             objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -1073,6 +1095,7 @@ impl Loader {
         lane.start_timeout = self.start_timeout;
         lane.check_waiter = Arc::clone(&self.check_waiter);
         lane.namers = Arc::clone(&self.namers);
+        lane.left_out_told = Arc::clone(&self.left_out_told);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.connections_declared = Arc::clone(&self.connections_declared);

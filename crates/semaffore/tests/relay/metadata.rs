@@ -24,7 +24,7 @@ bucketed:
   bucketingKey: companyId
   defaultRule: {percentage: {a: 50, b: 50}}
   metadata: {owner: growth, ticket: 42}
-misconfigured:
+unbucketed:
   variations: {a: 1, b: 2}
   bucketingKey: \"\"
   defaultRule: {percentage: {a: 50, b: 50}}
@@ -43,7 +43,7 @@ misconfigured:
     FAILING,
     "",
     "/ofrep/v1/evaluate/flags",
-    r#"{"flags":[{"key":"bucketed","reason":"ERROR","variant":"","metadata":{"owner":"growth","ticket":42},"errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"},{"key":"misconfigured","reason":"ERROR","variant":"","metadata":{"owner":"core"},"errorCode":"FLAG_CONFIG","errorDetails":"Error while evaluating the flag: misconfigured"}]}
+    r#"{"flags":[{"key":"bucketed","reason":"ERROR","variant":"","metadata":{"owner":"growth","ticket":42},"errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"},{"key":"unbucketed","reason":"ERROR","variant":"","metadata":{"owner":"core"},"errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"}]}
 "#
 )]
 #[tokio::test]

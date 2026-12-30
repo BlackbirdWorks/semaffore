@@ -3,7 +3,8 @@
 use super::history::ReadEnd;
 use super::set_file::CachedSetFile;
 use super::{
-    Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
+    Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, is_other_format, label, modified_of,
+    stem, unseen,
 };
 use crate::report::UnreadFiles;
 use crate::{
@@ -538,10 +539,23 @@ impl Loader {
         {
             self.reads.forget_unlisted(connection, prefix, &found);
         }
-        if key.is_none() {
+        if let (None, Some(prefix)) = (key, prefix) {
+            self.note_left_out(connection, prefix, &found);
             found.retain(|o| is_listed(&o.key));
         }
         Ok((found, keys))
+    }
+
+    fn note_left_out(&mut self, connection: &str, prefix: &str, found: &[ObjectInfo]) {
+        let keys: BTreeSet<String> = found
+            .iter()
+            .filter(|o| is_other_format(&o.key))
+            .map(|o| o.key.clone())
+            .collect();
+        if !keys.is_empty() {
+            let place = (connection.to_owned(), prefix.to_owned());
+            self.pass.left_out.insert(place, keys);
+        }
     }
 
     /// The version and date of a flag set file: those of its listing, else (a listing that gives no version) those of

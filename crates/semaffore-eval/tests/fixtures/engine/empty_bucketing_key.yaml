@@ -9,6 +9,10 @@ min3:
   variations: {a: a, b: b}
   bucketingKey: ""
   defaultRule: {percentage: {a: 50, b: 50}}
+custom:
+  variations: {a: a, b: b}
+  bucketingKey: org.id
+  defaultRule: {percentage: {a: 50, b: 50}}
 unset:
   variations: {a: a, b: b}
   defaultRule: {percentage: {a: 50, b: 50}}
