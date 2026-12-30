@@ -335,7 +335,7 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
                     Turn::ReloadBeside(_) => publish(&registry, &[&earlier, &later]),
                     Turn::ReloadAhead(_) => publish(&registry, &[&later, &earlier]),
                     Turn::Reload(_) | Turn::Wrong(_) | Turn::Spans(_) => {
-                        publish(&registry, &[&later])
+                        publish(&registry, &[&later]);
                     }
                 }
             }
