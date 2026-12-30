@@ -394,36 +394,6 @@ impl OtelTracer {
         self.export_timeout
     }
 
-    /// The sorted, deduplicated header field names of the configured propagator.
-    ///
-    /// ```
-    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
-    /// use semaffore_otel::{OtelTracer, Settings, Variables};
-    ///
-    /// let settings = Settings {
-    ///     endpoint: None,
-    ///     service_name: None,
-    ///     sampler: None,
-    ///     skip_paths: Vec::new(),
-    ///     trusted_caller: false,
-    ///     version: "test".to_owned(),
-    ///     ca_pem: None,
-    ///     variables: Variables::default(),
-    /// };
-    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
-    /// assert_eq!(
-    ///     tracer.propagator_fields(),
-    ///     vec!["baggage", "traceparent", "tracestate"]
-    /// );
-    /// ```
-    #[must_use]
-    pub fn propagator_fields(&self) -> Vec<String> {
-        let mut fields: Vec<String> = self.propagator.fields().map(str::to_owned).collect();
-        fields.sort();
-        fields.dedup();
-        fields
-    }
-
     /// Flush the spans that are queued and stop the exporter, within `bound`. Blocking: call it off the runtime, on a
     /// fresh bound, after the listeners drained.
     ///
