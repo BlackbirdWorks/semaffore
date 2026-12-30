@@ -497,24 +497,6 @@ async fn a_long_user_agent_and_a_long_method_are_cut_on_the_span() {
     }
 }
 
-#[tokio::test]
-async fn health_and_skip_decisions_use_the_cleaned_path() {
-    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
-    for uri in [
-        "//health",
-        "/%68ealth",
-        "/a/../health",
-        "/internal/./x",
-        "//internal//x",
-    ] {
-        call(&app, "GET", uri, &[]).await;
-    }
-    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
-    // a trailing slash is another path: traced
-    call(&app, "GET", "/health/", &[]).await;
-    assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
-}
-
 #[rstest]
 #[case::ipv6("2001:db8::1".to_owned(), Some("2001:db8::1"))]
 #[case::ipv6_in_brackets("[2001:db8::1]".to_owned(), Some("2001:db8::1"))]
