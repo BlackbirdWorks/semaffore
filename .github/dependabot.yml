@@ -25,12 +25,6 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: npm
-    directory: "/provider_tests/ofrep-js-web"
-    patterns: ["*"]
-    multi-ecosystem-group: all-dependencies
-    cooldown:
-      default-days: 7
-  - package-ecosystem: npm
     directory: "/docs"
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies

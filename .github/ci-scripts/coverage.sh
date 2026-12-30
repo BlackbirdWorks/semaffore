@@ -5,8 +5,8 @@
 #
 # test: every test of a build without the `emulator` feature (no doc test: `cargo llvm-cov` needs nightly for them).
 # differential: the two test files that compare with the Go relay and its SDK. emulator: every other file behind the
-# feature. provider-tests: the provider client table (tests/providers.rs) and the web provider sequences, against an
-# instrumented relay. provider-tests needs `jq`, Docker, Node.js and npm.
+# feature. provider-tests: the provider client table (tests/providers.rs) against an instrumented relay. It needs `jq`,
+# Docker and the Go toolchain.
 set -euo pipefail
 
 differential='^(differential|sdk_data)$'
@@ -74,13 +74,6 @@ case $mode in
     eval "$env_of_build"
     cargo llvm-cov clean --workspace
     cargo test --locked --workspace --features semaffore/emulator --test providers
-    # the sequences of the web provider, not yet rows of the table: they start and publish to relays of their own
-    cargo build --locked -p semaffore --bin semaffore
-    (
-      cd provider_tests/ofrep-js-web
-      npm ci --no-audit --no-fund
-      RELAY_BIN=$CARGO_TARGET_DIR/debug/semaffore npm test
-    )
     report
     ;;
   *)

@@ -14,7 +14,8 @@ pub(crate) struct Create {
     pub(crate) kind: &'static str,
     /// The relay as the container reaches it.
     pub(crate) relay_url: String,
-    /// The key of a flag set.
+    /// The key of a flag set; a client of a public flag set has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) api_key: String,
     /// The static context of a web SDK.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,6 +34,9 @@ pub(crate) struct Options {
     /// The cache mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cache: Option<&'static str>,
+    /// The SDK follows the change stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream: Option<bool>,
     /// No usage events are sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) disable_data_collection: Option<bool>,

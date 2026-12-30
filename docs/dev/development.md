@@ -25,7 +25,7 @@ exception is `unsafe_code` in `crates/semaffore-yaml`.
 ## Provider tests
 
 `task provider-tests` runs every provider client against the built relay, in the driver images of
-[ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker). See
+[ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker and the Go toolchain). See
 [provider_tests/README.md](../../provider_tests/README.md).
 
 ## Test timeouts

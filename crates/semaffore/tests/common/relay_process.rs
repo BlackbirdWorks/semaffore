@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use semaffore_testhelpers::{free_port, test_timeout, wait_until};
+use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 
 /// What the relay logs when a listener cannot bind because the port is in use.
 const PORT_TAKEN: &str = "Address already in use";
@@ -20,8 +20,10 @@ pub(crate) struct Relay {
     pub(crate) child: Child,
     /// The base URL of the client listener, on loopback. It listens on every address.
     pub(crate) api: String,
-    log: PathBuf,
-    _dir: tempfile::TempDir,
+    /// The ports of the client and the ops listener.
+    pub(crate) ports: (u16, u16),
+    /// Holds the bootstrap file and the output.
+    pub(crate) dir: tempfile::TempDir,
 }
 
 /// A client with a bound on every request.
@@ -37,16 +39,26 @@ pub(crate) fn http_client() -> reqwest::Client {
         .unwrap()
 }
 
-/// `provider_tests/bootstrap.yaml` over the file store `store`, polled every `poll`, with these listeners.
-fn bootstrap(store: &Path, poll: &str, admin_keys: &[String], ports: (u16, u16)) -> String {
+/// The connection of the flag sets in `provider_tests/bootstrap.yaml`.
+const FILE_CONNECTION: &str = "{type: file, path: ./openfeature/provider_tests/store}";
+
+/// `provider_tests/bootstrap.yaml` with the flag sets of `connection`, polled every `poll`, with these listeners.
+///
+/// # Panics
+///
+/// When the file no longer holds what is replaced.
+#[must_use]
+pub(crate) fn bootstrap(
+    connection: &str,
+    poll: &str,
+    admin_keys: &[String],
+    ports: (u16, u16),
+) -> String {
     let mut config = BOOTSTRAP.to_owned();
     let replacements = [
         (r#"address: ":1031""#, format!(r#"address: ":{}""#, ports.0)),
         (r#"address: ":2031""#, format!(r#"address: ":{}""#, ports.1)),
-        (
-            "path: ./openfeature/provider_tests/store",
-            format!("path: {}", store.display()),
-        ),
+        (FILE_CONNECTION, connection.to_owned()),
         ("pollInterval: 1s", format!("pollInterval: {poll}")),
     ];
     for (from, to) in replacements {
@@ -61,35 +73,45 @@ fn bootstrap(store: &Path, poll: &str, admin_keys: &[String], ports: (u16, u16))
 }
 
 impl Relay {
-    /// Start the relay with `provider_tests/bootstrap.yaml` over the file store `store`, and wait until it is ready.
+    /// Start the relay with the bootstrap file that `config` writes for the two ports, and wait until it is ready.
     /// The relay listens on every address and `free_port` looks at loopback only: a port that another address holds is
     /// worth another start, with other ports.
     ///
     /// # Panics
     ///
     /// When the relay does not get ready.
-    pub(crate) async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Self {
+    pub(crate) async fn start_config(config: impl Fn((u16, u16)) -> String) -> Self {
         let mut attempt = 1;
         loop {
-            match Self::start_once(store, poll, admin_keys).await {
-                Ok(relay) => return relay,
-                Err(log) if attempt < START_ATTEMPTS && log.contains(PORT_TAKEN) => {
-                    attempt = attempt.saturating_add(1);
-                }
-                Err(log) => panic!("relay not ready:\n{log}"),
+            let dir = tempfile::tempdir().unwrap();
+            let ports = (free_port(), free_port());
+            std::fs::write(dir.path().join("bootstrap.yaml"), config(ports)).unwrap();
+            let mut relay = Self {
+                child: Self::spawn(dir.path()),
+                api: format!("http://127.0.0.1:{}", ports.0),
+                ports,
+                dir,
+            };
+            if relay.ready().await {
+                return relay;
             }
+            let log = std::fs::read_to_string(relay.log()).unwrap();
+            assert!(
+                attempt < START_ATTEMPTS && log.contains(PORT_TAKEN),
+                "relay not ready:\n{log}"
+            );
+            attempt = attempt.saturating_add(1);
         }
     }
 
-    /// One start; the error is the log of a relay that did not get ready.
-    async fn start_once(store: &Path, poll: &str, admin_keys: &[String]) -> Result<Self, String> {
-        let dir = tempfile::tempdir().unwrap();
-        let ports = (free_port(), free_port());
-        let path = dir.path().join("bootstrap.yaml");
-        std::fs::write(&path, bootstrap(store, poll, admin_keys, ports)).unwrap();
+    /// The file of the output.
+    fn log(&self) -> PathBuf {
+        self.dir.path().join("relay.log")
+    }
 
-        let log = dir.path().join("relay.log");
-        let file = File::create(&log).unwrap();
+    /// The process of the relay with the bootstrap file of `dir`, its output in the log file there.
+    pub(crate) fn spawn(dir: &Path) -> Child {
+        let file = File::create(dir.join("relay.log")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
         for (name, _) in std::env::vars_os() {
             if name
@@ -99,34 +121,44 @@ impl Relay {
                 command.env_remove(name);
             }
         }
-        let child = command
-            .env("SEMAPHORE_CONFIG", &path)
+        command
+            .env("SEMAPHORE_CONFIG", dir.join("bootstrap.yaml"))
             .stdout(Stdio::from(file.try_clone().unwrap()))
             .stderr(Stdio::from(file))
             .spawn()
+            .unwrap()
+    }
+
+    /// SIGTERM, and the relay must end by itself.
+    ///
+    /// # Panics
+    ///
+    /// When it does not end.
+    pub(crate) async fn stop(&mut self) {
+        let target = signal_target(self.child.id()).unwrap();
+        let sent = Command::new("kill")
+            .args(["-TERM", &target.to_string()])
+            .status()
             .unwrap();
-        let mut relay = Self {
-            child,
-            api: format!("http://127.0.0.1:{}", ports.0),
-            log,
-            _dir: dir,
-        };
-        if relay.ready(ports).await {
-            Ok(relay)
-        } else {
-            Err(std::fs::read_to_string(&relay.log).unwrap())
-        }
+        assert!(sent.success(), "kill");
+        let ended = wait_until(TICK, async || self.child.try_wait().unwrap().is_some()).await;
+        assert!(
+            ended,
+            "the relay did not end on SIGTERM and was killed: {}",
+            self.log_of()
+        );
     }
 
     /// Wait until the process listens on both ports and says it is ready, or ends.
-    async fn ready(&mut self, (api, ops): (u16, u16)) -> bool {
+    pub(crate) async fn ready(&mut self) -> bool {
+        let (api, ops) = self.ports;
         let client = http_client();
         let ready = wait_until(TICK, async || {
             if self.child.try_wait().unwrap().is_some() {
                 return true;
             }
             // another process may hold a port this one failed to bind: its own log lines first
-            let logged = std::fs::read_to_string(&self.log).unwrap();
+            let logged = std::fs::read_to_string(self.log()).unwrap();
             [api, ops]
                 .iter()
                 .all(|port| logged.contains(&format!(r#""address":":{port}""#)))
@@ -143,14 +175,26 @@ impl Relay {
     /// The output of the process so far, for the message of a failed check.
     #[must_use]
     pub(crate) fn log_of(&self) -> String {
-        let log = std::fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
+        let log = std::fs::read_to_string(self.log()).unwrap_or_else(|error| error.to_string());
         format!("log of the relay at {}:\n{log}", self.api)
     }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // SIGTERM, so the relay ends by itself and an instrumented build writes its coverage; no panic in a drop that may
+        // run during a panic
+        let running = matches!(self.child.try_wait(), Ok(None));
+        let asked = running
+            && signal_target(self.child.id()).is_some_and(|target| {
+                Command::new("kill")
+                    .args(["-TERM", &target.to_string()])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            });
+        if !asked {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }

@@ -161,13 +161,13 @@ jobs:
           manifest: .github/tools.yaml
           tools: cargo-llvm-cov
           dest: /home/runner/.cargo/bin
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          node-version: "24"
-          package-manager-cache: false
-      # the driver images are pulled by the digests of provider_tests/compose.yaml; Node.js is for the web provider
-      # sequences that are not yet rows of the table
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
+      # the driver images are pulled by the digests of provider_tests/compose.yaml; Go builds tools/sdkwriter, which
+      # writes the segment members
       - name: Run the provider suites
         run: .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `coverage`

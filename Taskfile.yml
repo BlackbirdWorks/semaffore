@@ -67,7 +67,7 @@ tasks:
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
       - cargo test --locked -p semaffore --features emulator --test valkey_cluster -j 3
   provider-tests:
-    desc: Every provider client driver against the built relay (CI job provider-tests; needs Docker)
+    desc: Every provider client driver against the built relay (CI job provider-tests; needs Docker and Go)
     cmds:
       - cargo test --locked -p semaffore --features emulator --test providers
   fuzz-smoke:

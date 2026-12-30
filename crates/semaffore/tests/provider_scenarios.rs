@@ -9,19 +9,18 @@ pub mod ofrep_document;
 mod relay_process;
 
 use ofrep_document::Violation;
-use relay_process::{Relay, http_client};
+use relay_process::{Relay, bootstrap, http_client};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
 use rstest::rstest;
-use semaffore_testhelpers::{signal_target, wait_until};
+use semaffore_testhelpers::wait_until;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -220,20 +219,10 @@ fn items(body: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
         .collect()
 }
 
-/// SIGTERM, and the relay must end by itself.
-async fn stop(mut relay: Relay) {
-    let target = signal_target(relay.child.id()).unwrap();
-    let sent = Command::new("kill")
-        .args(["-TERM", &target.to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success(), "kill");
-    let ended = wait_until(TICK, async || relay.child.try_wait().unwrap().is_some()).await;
-    assert!(
-        ended,
-        "the relay did not end on SIGTERM and was killed: {}",
-        relay.log_of()
-    );
+/// The relay with `provider_tests/bootstrap.yaml` over the file store `store`, once it is ready.
+async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Relay {
+    let connection = format!("{{type: file, path: {}}}", store.display());
+    Relay::start_config(|ports| bootstrap(&connection, poll, admin_keys, ports)).await
 }
 
 #[derive(Deserialize)]
@@ -361,7 +350,7 @@ fn scenario_store() -> tempfile::TempDir {
 async fn every_scenario_single_and_bulk() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
-    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let mut relay = start(store.path(), "1h", &[]).await;
     let client = http_client();
     let key = scenario_key();
     let mut failures = Vec::new();
@@ -411,7 +400,7 @@ async fn every_scenario_single_and_bulk() {
     if !failures.is_empty() {
         failures.push(relay.log_of());
     }
-    stop(relay).await;
+    relay.stop().await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(ran, SCENARIOS, "scenarios run");
 }
@@ -912,7 +901,7 @@ const NO_FAULT: &str = "500 is for a fault of the relay, which no request provok
 async fn every_requirement_of_the_document_is_reached() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
-    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let mut relay = start(store.path(), "1h", &[]).await;
     let client = http_client();
     let key = scenario_key();
     let mut reached = BTreeSet::from(["param key".to_owned()]);
@@ -990,7 +979,7 @@ async fn every_requirement_of_the_document_is_reached() {
     let bearer = Answer::read(bearer, false, "a bearer token").await;
     assert_eq!(bearer.status, StatusCode::OK.as_u16(), "a bearer token");
     reached.insert("security BearerAuth".to_owned());
-    stop(relay).await;
+    relay.stop().await;
 
     let exempt: BTreeSet<String> = EXEMPT.iter().map(|(id, _)| (*id).to_owned()).collect();
     let defined = ofrep_document::requirements();
@@ -1056,7 +1045,7 @@ impl<'a> SequenceRun<'a> {
         let mut relays = BTreeMap::new();
         for (name, options) in options {
             let poll = options.poll.as_deref().unwrap_or("1s");
-            let relay = Relay::start(store.dir.path(), poll, &options.admin_keys).await;
+            let relay = start(store.dir.path(), poll, &options.admin_keys).await;
             relays.insert(name.clone(), relay);
         }
         Self {
@@ -1147,8 +1136,8 @@ impl<'a> SequenceRun<'a> {
             self.failures
                 .extend(self.relays.values().map(Relay::log_of));
         }
-        for relay in self.relays.into_values() {
-            stop(relay).await;
+        for mut relay in self.relays.into_values() {
+            relay.stop().await;
         }
         (self.ran, self.failures)
     }

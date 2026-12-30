@@ -7,7 +7,6 @@
 /fuzz/target
 /fuzz/artifacts
 /fuzz/kept
-/provider_tests/*/node_modules
 /docs/node_modules
 /docs/.vitepress/cache
 /docs/.vitepress/dist
