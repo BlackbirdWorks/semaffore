@@ -15,8 +15,8 @@ use semaffore_eval::{FindingKind, every_flag_fault};
 use super::{
     EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
     Problem, ProblemKind, REJECTED_DEFINITIONS, SetFault, UNDEFINED_SEGMENT, entry_rules, fetch,
-    is_listed, label, read_flags, repeated_keys, set_file_rules, told_as, unusable_reason,
-    without_files_reason,
+    is_listed, label, named_flags, read_flags, repeated_keys, set_file_rules, told_as,
+    unusable_reason, without_files_reason,
 };
 use crate::{
     DEFINED_TWICE, ObjectId, Refusal, Segments,
@@ -26,6 +26,9 @@ use crate::{
         MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
     },
 };
+
+const LEFT_OUT_WARNING: &str =
+    "JSON and TOML files are not read (only YAML is read), rewrite them as YAML";
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -238,6 +241,7 @@ impl Loader {
             }
         }
         told_once(&mut found);
+        found.extend(Self::left_out_findings(&lanes));
         found.extend(self.no_set_file(&lanes));
         found.into_iter().collect()
     }
@@ -255,6 +259,20 @@ impl Loader {
                 "no flag set file was found under flagSets.sources",
             )
         })
+    }
+
+    /// A warning for each folder that leaves out JSON or TOML files: the pass tells it to the log alone. A complete
+    /// pass keeps them with what was told, another one with what it listed.
+    fn left_out_findings(lanes: &[Self]) -> BTreeSet<Finding> {
+        let left = |lane| {
+            let lane: &Self = lane;
+            let places = lane.told.left_out().iter().chain(&lane.pass.left_out);
+            places.map(move |(place, keys)| {
+                let files = named_flags(keys.iter().map(String::as_str));
+                Finding::warning(&lane.file_of(place), format!("{LEFT_OUT_WARNING}: {files}"))
+            })
+        };
+        lanes.iter().flat_map(left).collect()
     }
 
     /// The flags and segments files whose faults the pass of this lane told.

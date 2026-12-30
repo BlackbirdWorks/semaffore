@@ -216,8 +216,13 @@ impl<'a> NamedFiles<'a> {
     }
 }
 
+/// Files by the folder that holds them: a connection and a prefix.
+pub(super) type LeftOut = BTreeMap<(String, String), BTreeSet<String>>;
+
 /// What lives for one pass: made anew by `Loader::begin_pass`, read by `/info` and the lane until the next one.
 pub(super) struct PassState {
+    /// The JSON and TOML files that the folders of the pass left out, by connection and prefix.
+    pub(super) left_out: LeftOut,
     /// The problems of the pass by the name of the file.
     pub(super) problems: BTreeMap<String, Problem>,
     /// The ones about an entry that cannot be listed: told also by a partial pass.
@@ -263,6 +268,7 @@ pub(super) struct PassState {
 impl Default for PassState {
     fn default() -> Self {
         Self {
+            left_out: LeftOut::new(),
             problems: BTreeMap::new(),
             unlisted_problems: BTreeSet::new(),
             listing_failures: Vec::new(),

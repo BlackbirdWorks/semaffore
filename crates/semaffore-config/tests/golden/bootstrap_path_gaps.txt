@@ -11,9 +11,6 @@ go-test-2507
 go-test-2632
 go-test-2647
 go-test-2698
-go-test-2700
-go-test-2701
-go-test-2702
 go-test-2703
 go-test-2706
 go-test-3267
