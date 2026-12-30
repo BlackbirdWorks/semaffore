@@ -634,8 +634,13 @@ lines to 1 s.
 ## Following semaphore `main`
 
 The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
-next release (semaphore 871, 873, 875 and 877). `KNOWN_DIFFERENCES` has no entry for them.
+next release (semaphore 871, 873, 875, 877, 882 and 885). `KNOWN_DIFFERENCES` has no entry for them.
 
+- A flag set that keeps its flags and one that follows the segments file share a snapshot set whose definition did not
+  change: it is pulled once, and a version key that both declare the same way is read once a pass (semaphore 882). A set
+  that follows the writer's metadata is refreshed by each after its own metadata read; a refresh that worked is taken over
+  when there is no version or when the reader's metadata read failed, so that one failed read marks neither stale
+  (semaphore 885).
 - `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that no later read has answered, with content or with an error (as by semaphore).
   Absent when zero.
 - The wait after the first pass of a place that worked is shortened by a random part of up to 5 s (no more than the
