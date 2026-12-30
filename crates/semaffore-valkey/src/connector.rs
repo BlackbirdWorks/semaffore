@@ -23,10 +23,6 @@ use crate::{
 
 /// Where the first dial of the connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) enum Phase {
     /// The first dial has not ended.
     Dialing,
@@ -37,10 +33,6 @@ pub(super) enum Phase {
 }
 
 /// The phase of the connection, shared by the task that dials and the requests that wait for it.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) struct Phases {
     tx: watch::Sender<Phase>,
     /// Set once something uses the connection, or it writes `startup: wait`: no dial is made before.
@@ -233,10 +225,6 @@ impl Phases {
 }
 
 /// What the task dials with.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) struct Dial {
     pub(super) name: String,
     pub(super) link: Link,
@@ -255,19 +243,11 @@ pub(super) struct Dial {
 
 /// Starts the task. It ends when the connection is made, or when the store closes it (`ValkeyStore::close`) or is
 /// dropped (which aborts it).
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn spawn(dial: Dial) -> tokio::task::JoinHandle<()> {
     tokio::spawn(dial.run())
 }
 
 /// The span of one try to dial `address`.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn dial_span(
     tracer: Option<&crate::DialTracer>,
     address: Option<&(String, u16)>,
@@ -282,10 +262,6 @@ pub(super) fn dial_span(
 }
 
 /// Ends the span of a try; a failed one carries the class of the failure, never the text of the client.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn end_span(span: Option<Box<dyn Span>>, class: Option<Class>) {
     let Some(mut span) = span else {
         return;

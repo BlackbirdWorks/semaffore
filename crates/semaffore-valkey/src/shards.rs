@@ -249,10 +249,6 @@ impl Shard<GlideNode> {
 
 /// The primary of the slot in the replies of `CLUSTER SLOTS`, whole (host, port, node id), also when it has no host to
 /// make a client for. `None` when they do not say it.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) fn primary_in(replies: Vec<ValkeyValue>, slot: u16) -> Option<ValkeyValue> {
     let ValkeyValue::Array(ranges) = replies.into_iter().next()? else {
         return None;
@@ -470,10 +466,6 @@ fn one_node(link: &Link, node: &Address) -> Link {
 }
 
 /// The connected client of one node, `None` when it is not made within `bound`.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) async fn connect_now(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
     tokio::time::timeout(bound, Box::pin(one_node(link, node).standalone(false)))
         .await

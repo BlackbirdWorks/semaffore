@@ -41,10 +41,6 @@ const SPAN: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_secs(10);
 
 /// The unanswered calls of one client. Atomics, as a request reaches this.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 #[derive(Debug, Default)]
 pub(super) struct Stall {
     count: AtomicU32,
@@ -153,10 +149,6 @@ impl Drop for Running {
 }
 
 /// What makes a client again. The store owns the task; it is ended with the store.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 #[derive(Clone)]
 pub(super) struct Remaker {
     pub(super) endpoint: Arc<Endpoint>,

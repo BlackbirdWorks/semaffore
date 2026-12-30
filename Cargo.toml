@@ -81,6 +81,9 @@ cargo = { level = "deny", priority = -1 }
 # The official AWS SDK and its TLS stack, GLIDE (valkey-glide) and other dependencies pull second versions of about 30
 # crates that we can not unify.
 multiple_crate_versions = "allow"
+# contradicts rustc `unreachable_pub`, which stays denied: an item that sibling modules of a crate share can satisfy only
+# one of the two
+redundant_pub_crate = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

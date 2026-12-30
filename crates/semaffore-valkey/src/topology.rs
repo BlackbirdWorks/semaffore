@@ -9,10 +9,6 @@ use crate::{Client, GlideError, GlideOptions, Link, ValkeyValue, is_no_primary, 
 
 /// The client a connection is made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) enum Topology {
     /// The standalone client, no question asked.
     Single,
@@ -95,10 +91,6 @@ async fn is_cluster(link: &Link, replicas_given: bool) -> Result<bool, GlideErro
 ///
 /// # Errors
 /// The client error; a database number on a cluster, which GLIDE cannot select.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) async fn connect(
     link: &Link,
     topology: Topology,

@@ -196,10 +196,6 @@ fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions
 /// every client that is made (semaphore `ResolveCredentials`, which reads it for every connection). Only the path is
 /// held. A password from the environment cannot change in a running process.
 #[derive(Clone)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) enum Login {
     /// No password.
     Without,
@@ -220,10 +216,6 @@ fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials
 }
 
 /// Why a client was not made: the setting, and nothing of the value.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
-)]
 pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or is empty";
 
 impl Login {
