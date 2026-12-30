@@ -3702,7 +3702,6 @@ dependencies = [
  "hyper-util",
  "jiff",
  "jsonschema",
- "lru 0.19.2",
  "percent-encoding",
  "proptest",
  "rcgen",

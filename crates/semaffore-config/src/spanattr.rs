@@ -4,11 +4,9 @@
 use thiserror::Error;
 
 /// Headers whose value is a credential: they never go on a span.
-const CREDENTIAL_HEADERS: [&str; 17] = [
+const CREDENTIAL_HEADERS: [&str; 16] = [
     "authorization",
     "cookie",
-    // the tag of a bulk answer can be derived from the API key
-    "if-none-match",
     "proxy-authorization",
     "set-cookie",
     "x-access-token",

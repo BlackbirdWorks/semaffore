@@ -2954,7 +2954,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
- "lru 0.19.2",
  "percent-encoding",
  "rcgen",
  "rustls",
