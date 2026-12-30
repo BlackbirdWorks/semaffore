@@ -1061,17 +1061,17 @@ pub async fn run_meta_watch(
                     if resting.holds(set) {
                         continue;
                     }
-                    let asked = crate::guard::guarded_call("segment watcher", || {
-                        let due = set.watch_due(&connection, now, &mut jitter);
-                        (due, set.watch_probe(&connection, now))
+                    let due = crate::guard::guarded_call("segment watcher", || {
+                        set.watch_due(&connection, now, &mut jitter)
                     });
-                    let Some((due, checks)) = asked else {
+                    let Some(due) = due else {
                         resting.add(set);
                         continue;
                     };
-                    asked_sets.push((Arc::clone(set), due, checks));
+                    asked_sets.push((Arc::clone(set), due));
                 }
-                let work = joined(&connection, asked_sets);
+                let due_sets = joined(&connection, asked_sets);
+                let work = checked(&connection, now, due_sets, &mut resting);
                 if !work.is_empty() {
                     on_pass(true);
                     let (name, done, pass_tracer) =
@@ -1100,21 +1100,46 @@ pub async fn run_meta_watch(
     }
 }
 
-/// The bindings that this tick has work for: the due ones, and those that read with a due one what it reads.
-fn joined(connection: &str, mut asked: Vec<Work>) -> Vec<Work> {
+/// What each binding reads at this tick: its own due groups, and those that a due one reads too.
+fn joined(connection: &str, mut asked: Vec<DueSet>) -> Vec<DueSet> {
     for at in 0..asked.len() {
-        let Some((set, due, _)) = asked.get(at) else {
+        let Some((set, due)) = asked.get(at) else {
             continue;
         };
-        let leads = asked.iter().map(|(set, due, _)| (set.as_ref(), *due));
+        let leads = asked.iter().map(|(set, due)| (set.as_ref(), *due));
         let due = set.join_shared(connection, *due, leads);
         if let Some(entry) = asked.get_mut(at) {
             entry.1 = due;
         }
     }
-    asked.retain(|(_, due, checks)| due.snapshots || due.lookups || !checks.is_empty());
     asked
 }
+
+/// The bindings that this tick has work for, with the checks of their stores. Asked after [`joined`]: a join ends
+/// the wait for the first poll, so the check comes before the reads in that same pass.
+fn checked(
+    connection: &str,
+    now: Duration,
+    asked: Vec<DueSet>,
+    resting: &mut Resting,
+) -> Vec<Work> {
+    let mut work = Vec::new();
+    for (set, due) in asked {
+        let checks =
+            crate::guard::guarded_call("segment watcher", || set.watch_probe(connection, now));
+        let Some(checks) = checks else {
+            resting.add(&set);
+            continue;
+        };
+        if due.snapshots || due.lookups || !checks.is_empty() {
+            work.push((set, due, checks));
+        }
+    }
+    work
+}
+
+/// One binding and what is due of it.
+type DueSet = (Arc<Segments>, crate::segments::Due);
 
 /// What one binding of a pass reads: its segments, what is due and the checks of its store.
 type Work = (Arc<Segments>, crate::segments::Due, Vec<StoreCheck>);

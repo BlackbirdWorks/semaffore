@@ -1,7 +1,7 @@
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
-github.com/blackbirdworks/semaphore v1.15.1-0.20261223202542-2ec9cb5020fe h1:9dYjqqIgRKjkYJFCdzVoPJbnh3RLLbow9kiJThZwBoM=
-github.com/blackbirdworks/semaphore v1.15.1-0.20261223202542-2ec9cb5020fe/go.mod h1:kRPSk0ZLpHQGw7WK6fLWCvljxcdXxqDtLKFiZ1fyUWs=
+github.com/blackbirdworks/semaphore v1.17.0 h1:TLToSlXzPkDeSWVJEgwTXxSHI85l4yzrnoCMpujX6/A=
+github.com/blackbirdworks/semaphore v1.17.0/go.mod h1:fCZHzH/Y9Bi/VsDYZz0xbebpKJsTsmkWs9X6klCMpv8=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
