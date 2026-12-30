@@ -2,8 +2,9 @@
 //!
 //! The tag of a bulk answer is the length and the SHA-1 of its body. The answer is a function of the flag set, the
 //! evaluation context (enrichment included), the list of flags and what the segments answered. When the date decides
-//! none of its flags ([`BulkEvaluation::tag_inputs`]), these inputs decide the body: their hash decides its tag. The
-//! memberships are looked up first, as for an evaluation: semaphore remembers no answer that asks a dynamic segment. The
+//! none of its flags, these inputs decide the body: their hash decides its tag. The segments files answer the same for
+//! a whole generation of a flag set, so such a request is looked for in the memo before anything else. Any other has its
+//! memberships looked up first, as for an evaluation: semaphore remembers no answer that asks a dynamic segment. The
 //! relay keeps the tag of each answer by that hash, and a request that holds it is answered 304 with no flag
 //! evaluated. Tags and bodies are the ones clients always got.
 //!
@@ -23,7 +24,6 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use lru::LruCache;
-use semaffore_core::BulkEvaluation;
 use semaffore_eval::Context;
 
 /// The number of answers whose tag is remembered (semaphore `DefaultBulkTagMemo`).
@@ -103,11 +103,11 @@ impl TagMemo {
 
     /// The key of a bulk request: the hash of the JSON text of the generation of the flag set, what its segments
     /// answered, the context as the evaluation reads it (whole numbers as integers, the keys of an object in order) and the
-    /// list of flags. None when the date decides a flag of the request or the memo holds nothing.
+    /// list of flags. None when `inputs` gives none (the date decides a flag of the request) or the memo holds nothing.
     #[must_use]
     pub(crate) fn key(
         &self,
-        bulk: &BulkEvaluation<'_, '_>,
+        inputs: impl FnOnce() -> Option<(u64, String)>,
         ctx: &Context,
         wanted: &BTreeSet<String>,
         caller: Option<&[u8]>,
@@ -118,7 +118,7 @@ impl TagMemo {
         // the JSON text and not the `Hash` of the values: a JSON number hashes its raw bytes alone, so a float, a
         // negative integer and a large unsigned one of the same bytes would be one input
         let inputs = (
-            bulk.tag_inputs()?,
+            inputs()?,
             &ctx.key,
             ctx.anonymous,
             ctx.merged_attributes(),

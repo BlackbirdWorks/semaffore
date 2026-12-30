@@ -393,6 +393,16 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         all.into_iter().flatten().chain(self.listed.iter().copied())
     }
 
+    /// The number of flags that [`BulkEvaluation::evaluate`] evaluates.
+    #[must_use]
+    pub fn flag_count(&self) -> usize {
+        if self.wanted.is_empty() {
+            self.set.flags.len()
+        } else {
+            self.listed.len()
+        }
+    }
+
     /// What decides the answer beside the context and the list of flags: the generation of the flag set, and what each
     /// segment term of the flags was answered, in the order of the flags; no memberships when the segments files answer
     /// every term ([`FlagSetState::tag_inputs_without_lookups`]). `None` when the date decides too
@@ -422,11 +432,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     /// the probes are answered meanwhile; the steps limit nothing.
     pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
         let set = self.set;
-        let mut out = Vec::with_capacity(if self.wanted.is_empty() {
-            set.flags.len()
-        } else {
-            self.listed.len()
-        });
+        let mut out = Vec::with_capacity(self.flag_count());
         let mut spent = 0_usize;
         // one for the request: the flags that compare one attribute fold it once
         let mut folds = Folds::default();

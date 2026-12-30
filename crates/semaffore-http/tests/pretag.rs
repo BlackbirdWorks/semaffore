@@ -889,27 +889,64 @@ impl Span for Recorded {
     fn ok(&mut self) {}
 }
 
+/// The flag set of a span row.
+#[derive(Debug, Clone, Copy)]
+enum Asks {
+    Nothing,
+    StaticMembers,
+    MembersOfAStore,
+}
+
+fn relay_that(asks: Asks) -> Relay {
+    match asks {
+        Asks::Nothing => relay_with(EDITED, DEFAULT_BULK_TAG_MEMO),
+        Asks::StaticMembers => relay(),
+        Asks::MembersOfAStore => {
+            let store = Arc::new(MemoryStore::new());
+            let (segments, _clock) = segments_on(
+                "segments:\n  - {name: audience, connection: v, mode: lookup, lru: {enabled: false}}\n",
+                &store,
+            );
+            let relay = relay();
+            let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+            relay.state.registry.store(Snapshot::new(vec![held]));
+            relay
+        }
+    }
+}
+
+const BULK: &str = "AllFlagsState";
+const COUNT: &str = "AllFlagsState.numberEvaluation";
+
+/// Go `noteNotModified` sets no count; semaphore remembers no answer that asks a store, so there it is evaluated.
 #[rstest]
-#[case::evaluated(false, &["AllFlagsState.numberEvaluation"])]
-#[case::remembered(true, &[])]
+#[case::plain_set_evaluated(Asks::Nothing, false, &[BULK], true)]
+#[case::plain_set_remembered(Asks::Nothing, true, &[BULK], false)]
+#[case::static_segments_remembered(Asks::StaticMembers, true, &[BULK], false)]
+#[case::dynamic_segments_remembered(Asks::MembersOfAStore, true, &[BULK, "segmentLookups", "MULTI SMISMEMBER EXEC"], true)]
 #[tokio::test]
-async fn a_304_from_the_memo_has_the_bulk_span_without_a_count_of_evaluations(
+async fn the_spans_of_a_bulk_304(
+    #[case] asks: Asks,
     #[case] held: bool,
-    #[case] want: &[&'static str],
+    #[case] names: &[&str],
+    #[case] counted: bool,
 ) {
-    // no segment, so no span of segment lookups below the evaluated request
-    let relay = relay_with(EDITED, DEFAULT_BULK_TAG_MEMO);
+    let relay = relay_that(asks);
     let issued = relay.send(ask(VIP), None).await;
     let tag = held.then_some(issued.tag.as_str());
     let spans = Spans::default();
     let trace = Trace::on(Arc::new(spans.clone()));
-    relay.send_traced(ask(VIP), tag, trace).await;
+    let got = relay.send_traced(ask(VIP), tag, trace).await;
+    assert_eq!(got.remembered, held);
     let got = spans
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    assert_eq!(got, vec![("AllFlagsState".to_owned(), want.to_vec())]);
+    let started: Vec<&str> = got.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(started, names);
+    let bulk = got.first().map(|(_, keys)| keys.contains(&COUNT));
+    assert_eq!(bulk, Some(counted));
 }
 
 #[tokio::test]
