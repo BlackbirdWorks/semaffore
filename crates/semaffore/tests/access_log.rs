@@ -13,11 +13,11 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
-use axum::http::request::Builder;
+use axum::response::Response;
 use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use rstest::rstest;
+use rstest::{fixture, rstest};
 use semaffore::logs;
 use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
@@ -217,72 +217,65 @@ fn access_lines(log: &str) -> Vec<Value> {
         .collect()
 }
 
+#[rstest]
+#[case::debug_writes_every_request(
+    "{level: debug}",
+    vec![
+        line_of_one("DEBUG", "Success", 200, None),
+        line_of_one("WARN", "Client error", 400, Some("Bad Request")),
+        line_of_one("WARN", "Client error", 404, Some("Not Found")),
+        line_of_one("DEBUG", "Client error", 401, None),
+        json!(["DEBUG", "Client error", "GET", "/", 404, "Not Found"]),
+    ],
+    true
+)]
+#[case::info_leaves_out_success_a_refused_key_and_an_unmatched_path(
+    "{level: info, format: json}",
+    vec![
+        line_of_one("WARN", "Client error", 400, Some("Bad Request")),
+        line_of_one("WARN", "Client error", 404, Some("Not Found")),
+    ],
+    false
+)]
 #[tokio::test]
-async fn access_log_lines() {
-    struct Case {
-        name: &'static str,
-        logging: &'static str,
-        want: Vec<Value>,
+async fn access_log_lines(
+    #[case] logging: &str,
+    #[case] want: Vec<Value>,
+    #[case] probes_logged: bool,
+) {
+    let mut relay = Relay::start(logging).await;
+    assert_eq!(traffic(&relay).await, [200, 400, 404, 401]);
+    let lost = format!("{}/{}", relay.base, decode(MARKER_B64));
+    assert_eq!(reqwest::get(lost).await.unwrap().status(), 404);
+    let log = relay.stopped_log();
+    assert_eq!(access_lines(&log), want, "{log}");
+    assert!(
+        log.contains("\"message\":\"The ops listener is not configured: ")
+            && log.contains("\"notServed\":\"/info\""),
+        "{log}"
+    );
+    for secret in [decode(MARKER_B64), decode(KEY_B64)] {
+        assert!(!log.contains(&secret), "{log}");
     }
-    let one = "/ofrep/v1/evaluate/flags/{flagKey}";
-    let ok = json!(["DEBUG", "Success", "POST", one, 200, null]);
-    let bad = json!(["WARN", "Client error", "POST", one, 400, "Bad Request"]);
-    let unknown = json!(["WARN", "Client error", "POST", one, 404, "Not Found"]);
-    let refused = json!(["DEBUG", "Client error", "POST", one, 401, null]);
-    let lost = json!(["DEBUG", "Client error", "GET", "/", 404, "Not Found"]);
-    let cases = [
-        Case {
-            name: "debug writes every request",
-            logging: "{level: debug}",
-            want: vec![ok, bad.clone(), unknown.clone(), refused, lost],
-        },
-        Case {
-            name: "info leaves out success, a refused key and an unmatched path",
-            logging: "{level: info, format: json}",
-            want: vec![bad, unknown],
-        },
-    ];
-    for case in cases {
-        let mut relay = Relay::start(case.logging).await;
-        assert_eq!(traffic(&relay).await, [200, 400, 404, 401], "{}", case.name);
-        let lost = format!("{}/{}", relay.base, decode(MARKER_B64));
-        assert_eq!(
-            reqwest::get(lost).await.unwrap().status(),
-            404,
-            "{}",
-            case.name
-        );
-        let log = relay.stopped_log();
-        assert_eq!(access_lines(&log), case.want, "{}: {log}", case.name);
-        assert!(
-            log.contains("\"message\":\"The ops listener is not configured: ")
-                && log.contains("\"notServed\":\"/info\""),
-            "{}: {log}",
-            case.name
-        );
-        for secret in [decode(MARKER_B64), decode(KEY_B64)] {
-            assert!(!log.contains(&secret), "{}: {log}", case.name);
-        }
-        assert_eq!(
-            log.contains("\"route\":\"/readyz\""),
-            case.logging.contains("debug"),
-            "{}: a probe is logged at debug only",
-            case.name
-        );
-    }
+    assert_eq!(
+        log.contains("\"route\":\"/readyz\""),
+        probes_logged,
+        "a probe is logged at debug only: {log}"
+    );
 }
 
-/// `text` is the text formatter of the library: the time, the level, the target, the message, then the fields.
-#[tokio::test]
-async fn text_format_is_the_library_one() {
-    let mut relay = Relay::start("{level: info, format: text}").await;
-    traffic(&relay).await;
-    let log = relay.stopped_log();
-    let line = log
-        .lines()
-        .find(|line| line.contains("status=404"))
-        .unwrap();
-    let missing: Vec<&str> = [
+fn line_of_one(level: &str, message: &str, status: u16, error: Option<&str>) -> Value {
+    let route = "/ofrep/v1/evaluate/flags/{flagKey}";
+    json!([level, message, "POST", route, status, error])
+}
+
+/// The text format is the formatter of the library: the time, the level, the target, the message, then the fields.
+#[rstest]
+#[case::text_format_is_the_library_one(
+    "{level: info, format: text}",
+    &[],
+    "status=404",
+    &[
         "  WARN semaffore_http::access: Client error ",
         " method=\"POST\" ",
         " route=\"/ofrep/v1/evaluate/flags/{flagKey}\" ",
@@ -291,9 +284,32 @@ async fn text_format_is_the_library_one() {
         " size=",
         " error=\"Not Found\"",
     ]
-    .into_iter()
-    .filter(|part| !line.contains(part))
-    .collect();
+)]
+#[case::the_environment_wins_over_the_file_for_level_and_format(
+    "{level: error, format: json}",
+    &[("SEMAPHORE_LOG_LEVEL", "debug"), ("SEMAPHORE_LOG_FORMAT", "text")],
+    " DEBUG semaffore_http::access: Success ",
+    &[]
+)]
+#[tokio::test]
+async fn a_text_log_line(
+    #[case] logging: &str,
+    #[case] env: &[(&str, &str)],
+    #[case] chosen: &str,
+    #[case] parts: &[&str],
+) {
+    let mut relay = Relay::start_with(logging, env).await;
+    traffic(&relay).await;
+    let log = relay.stopped_log();
+    let line = log
+        .lines()
+        .find(|line| line.contains(chosen))
+        .unwrap_or_else(|| panic!("{log}"));
+    let missing: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| !line.contains(part))
+        .collect();
     assert_eq!(missing, Vec::<&str>::new(), "{line}");
     assert!(line.split_once('Z').is_some(), "{line}");
 }
@@ -307,27 +323,9 @@ async fn a_server_error_in_a_traced_request() {
     let sink = LogBuffer::default();
     let subscriber = lines_of(&sink, tracing::Level::INFO);
     let _default = tracing::subscriber::set_default(subscriber);
-    let state = AppState {
-        registry: Arc::new(Registry::new()),
-        status: Arc::new(Status::new()),
-        clock: Arc::new(FixedClock::epoch()),
-        settings: Arc::new(Settings::default()),
-    };
-    let tracer = semaffore_otel::OtelTracer::with_simple_exporter(
-        &semaffore_otel::Settings {
-            endpoint: None,
-            service_name: None,
-            sampler: None,
-            skip_paths: Vec::new(),
-            trusted_caller: false,
-            version: "test".to_owned(),
-            ca_pem: None,
-            variables: semaffore_otel::Variables::default(),
-        },
-        InMemorySpanExporter::default(),
-    );
+    let tracer = tracer(false);
     let routes = Router::new().route("/broken", get(broken));
-    let service = Traced::new(MainService::keyed(routes, &state), Arc::new(tracer));
+    let service = Traced::new(MainService::keyed(routes, &state()), Arc::new(tracer));
     let request = Request::get("/broken").body(Body::empty()).unwrap();
     assert_eq!(service.oneshot(request).await.unwrap().status(), 500);
     let log = sink.text();
@@ -390,22 +388,25 @@ fn traced(routes: Router) -> Traced<MainService<Router>> {
     traced_service(MainService::keyed(routes, &state()))
 }
 
-fn traced_service(service: MainService<Router>) -> Traced<MainService<Router>> {
-    let tracer = semaffore_otel::OtelTracer::with_simple_exporter(
+/// `trusted_caller` takes the trace ID of a request from its `traceparent`.
+fn tracer(trusted_caller: bool) -> semaffore_otel::OtelTracer {
+    semaffore_otel::OtelTracer::with_simple_exporter(
         &semaffore_otel::Settings {
             endpoint: None,
             service_name: None,
             sampler: None,
             skip_paths: Vec::new(),
-            // the trace ID of a request is the one of its `traceparent`
-            trusted_caller: true,
+            trusted_caller,
             version: "test".to_owned(),
             ca_pem: None,
             variables: semaffore_otel::Variables::default(),
         },
         InMemorySpanExporter::default(),
-    );
-    Traced::new(service, Arc::new(tracer))
+    )
+}
+
+fn traced_service(service: MainService<Router>) -> Traced<MainService<Router>> {
+    Traced::new(service, Arc::new(tracer(true)))
 }
 
 /// The requests of the interleave row.
@@ -517,85 +518,145 @@ async fn the_line_of_an_abandoned_request_has_its_ids() {
     assert_eq!(got, [json!([499, 32, 16])]);
 }
 
-/// `/info` is a path of monitoring: its line is written at debug only.
-#[tokio::test]
-async fn info_is_logged_at_debug_only() {
-    struct Case {
-        name: &'static str,
-        level: tracing::Level,
-        want: Vec<Value>,
-    }
-    let cases = [
-        Case {
-            name: "info",
-            level: tracing::Level::INFO,
-            want: Vec::new(),
-        },
-        Case {
-            name: "debug",
-            level: tracing::Level::DEBUG,
-            want: vec![json!(["DEBUG", "/info", 200])],
-        },
-    ];
-    for case in cases {
-        let sink = LogBuffer::default();
-        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
-        let asked = Request::get("/info").body(Body::empty()).unwrap();
-        let answer = ops_router(state()).oneshot(asked).await.unwrap();
-        assert_eq!(answer.status(), 200, "{}", case.name);
-        let got: Vec<Value> = parsed(&sink)
-            .iter()
-            .filter(|line| line.get("route").is_some())
-            .map(|line| json!([line["level"], line["route"], line["status"]]))
-            .collect();
-        assert_eq!(got, case.want, "{}", case.name);
+/// The listener, and its settings, that a request of the route table goes to.
+enum Listener {
+    Main,
+    Ops,
+    /// The ops listener with the `OpenAPI` document on or off.
+    Documents(bool),
+    /// The main listener with these `server.streams`.
+    Streams(&'static str),
+}
+
+impl Listener {
+    async fn answer(&self, request: Request) -> Response {
+        match *self {
+            Self::Main => router(state()).oneshot(request).await.unwrap(),
+            Self::Streams(streams) => router(with_streams(streams))
+                .oneshot(request)
+                .await
+                .unwrap(),
+            Self::Ops => ops_router(state()).oneshot(request).await.unwrap(),
+            Self::Documents(enabled) => ops_router(with_documents(enabled))
+                .oneshot(request)
+                .await
+                .unwrap(),
+        }
     }
 }
 
-/// The routes of the `OpenAPI` document and its page have names of their own, one for every file of the page.
-#[rstest]
-#[case::document(true, "GET", "/swagger/openapi.json", "/swagger/openapi.json", 200)]
-#[case::without_slash(true, "GET", "/swagger", "/swagger", 307)]
-#[case::with_slash(true, "GET", "/swagger/", "/swagger/", 302)]
-#[case::page(true, "GET", "/swagger/index.html", "/swagger/{name}", 200)]
-#[case::asset(true, "HEAD", "/swagger/swagger-ui.css", "/swagger/{name}", 200)]
-#[case::no_such_asset(true, "GET", "/swagger/nothing.js", "/swagger/{name}", 404)]
-#[case::no_route(true, "GET", "/swagger/a/b", "/", 404)]
-#[case::other_method(true, "POST", "/swagger/openapi.json", "/", 404)]
-#[case::documents_off(false, "GET", "/swagger/openapi.json", "/", 404)]
-#[tokio::test]
-async fn the_line_of_a_documentation_request_names_its_route(
-    #[case] enabled: bool,
-    #[case] method: &str,
-    #[case] path: &str,
-    #[case] route: &str,
-    #[case] status: u16,
-) {
-    let sink = LogBuffer::default();
-    let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
-    let app = ops_router(AppState {
+fn with_documents(enabled: bool) -> AppState {
+    AppState {
         settings: Arc::new(Settings {
             api_docs: enabled.then(ApiDocs::default),
             ..Settings::default()
         }),
         ..state()
-    });
-    let asked = Request::builder()
-        .method(method)
-        .uri(path)
+    }
+}
+
+fn with_streams(streams: &str) -> AppState {
+    let bootstrap = semaffore_testhelpers::bootstrap(&format!(
+        "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
+    ))
+    .unwrap();
+    let mut settings = Settings::default();
+    let _clients = prepare(&bootstrap, &mut settings);
+    AppState {
+        settings: Arc::new(settings),
+        ..state()
+    }
+}
+
+const SSE: &str = "/stream/v1/sse/flag/change";
+const WS: &str = "/stream/v1/ws/flag/change";
+const DEBUG: tracing::Level = tracing::Level::DEBUG;
+const INFO: tracing::Level = tracing::Level::INFO;
+const PREFLIGHT: &[(&str, &str)] = &[
+    ("Origin", "https://page.example"),
+    ("Access-Control-Request-Method", "TRACE"),
+];
+/// A level, the method and path of a request, and its headers.
+type Ask = (tracing::Level, &'static str, &'static str);
+/// The level and route of the one line, or none; the status is that of the answer.
+type Written = Option<(&'static str, &'static str)>;
+
+/// The route and the level of a line are those of the listener that answered, on the path that it served. A file of the
+/// document page that is not there, and a stream that is off, are at debug as any path with no route: a caller without a
+/// key picks the path and cannot fill the log with warnings.
+#[rstest]
+#[case::in_process_off_has_no_route(Listener::Main, (DEBUG, "POST", "/v1/flag/configuration"), 404, Some(("DEBUG", "/")))]
+#[case::main_port_path_on_the_ops_port(Listener::Ops, (DEBUG, "POST", "/ofrep/v1/evaluate/flags"), 404, Some(("DEBUG", "/")))]
+#[case::probe_by_its_cleaned_path(Listener::Ops, (DEBUG, "GET", "/x/../info"), 200, Some(("DEBUG", "/info")))]
+#[case::unready_probe_quiet_by_its_cleaned_path(Listener::Ops, (INFO, "GET", "//readyz"), 503, None)]
+#[case::info_path_at_info(Listener::Ops, (INFO, "GET", "/info"), 200, None)]
+#[case::info_path_at_debug(Listener::Ops, (DEBUG, "GET", "/info"), 200, Some(("DEBUG", "/info")))]
+#[case::refused_preflight_warns(Listener::Main, (INFO, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, Some(("WARN", "/")))]
+#[case::document(Listener::Documents(true), (DEBUG, "GET", "/swagger/openapi.json"), 200, Some(("DEBUG", "/swagger/openapi.json")))]
+#[case::document_without_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger"), 307, Some(("DEBUG", "/swagger")))]
+#[case::document_with_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger/"), 302, Some(("DEBUG", "/swagger/")))]
+#[case::document_page(Listener::Documents(true), (DEBUG, "GET", "/swagger/index.html"), 200, Some(("DEBUG", "/swagger/{name}")))]
+#[case::document_asset(Listener::Documents(true), (DEBUG, "HEAD", "/swagger/swagger-ui.css"), 200, Some(("DEBUG", "/swagger/{name}")))]
+#[case::document_no_such_asset(Listener::Documents(true), (DEBUG, "GET", "/swagger/nothing.js"), 404, Some(("DEBUG", "/swagger/{name}")))]
+#[case::document_no_route(Listener::Documents(true), (DEBUG, "GET", "/swagger/a/b"), 404, Some(("DEBUG", "/")))]
+#[case::document_other_method(Listener::Documents(true), (DEBUG, "POST", "/swagger/openapi.json"), 404, Some(("DEBUG", "/")))]
+#[case::documents_off(Listener::Documents(false), (DEBUG, "GET", "/swagger/openapi.json"), 404, Some(("DEBUG", "/")))]
+#[case::sse_on(Listener::Streams("{sse: {enabled: true}}"), (DEBUG, "GET", SSE), 401, Some(("DEBUG", SSE)))]
+#[case::sse_off(Listener::Streams("{websocket: {enabled: true}}"), (DEBUG, "GET", SSE), 404, Some(("DEBUG", "/")))]
+#[case::websocket_on(Listener::Streams("{websocket: {enabled: true}}"), (DEBUG, "GET", WS), 401, Some(("DEBUG", WS)))]
+#[case::websocket_off(Listener::Streams("{sse: {enabled: true}}"), (DEBUG, "GET", WS), 404, Some(("DEBUG", "/")))]
+#[case::both_streams_off(Listener::Streams("{}"), (DEBUG, "GET", SSE), 404, Some(("DEBUG", "/")))]
+#[tokio::test]
+async fn the_line_of_a_request(
+    #[case] listener: Listener,
+    #[case] (level, method, path): Ask,
+    #[case] status: u16,
+    #[case] written: Written,
+) {
+    let sink = LogBuffer::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, level));
+    let headers = if method == "OPTIONS" { PREFLIGHT } else { &[] };
+    let asked = headers
+        .iter()
+        .fold(
+            Request::builder().method(method).uri(path),
+            |asked, (name, value)| asked.header(*name, *value),
+        )
         .body(Body::empty())
         .unwrap();
 
-    let answer = app.oneshot(asked).await.unwrap();
+    let answer = listener.answer(asked).await;
 
-    assert_eq!(answer.status(), status);
+    assert_eq!(answer.status().as_u16(), status);
     let got: Vec<Value> = parsed(&sink)
         .iter()
         .filter(|line| line.get("route").is_some())
         .map(|line| json!([line["level"], line["route"], line["status"]]))
         .collect();
-    // a file that is not there is at debug, as a path with no route: a caller without a key picks it
-    assert_eq!(got, [json!(["DEBUG", route, status])]);
+    let want: Vec<Value> = written
+        .map(|(level, route)| json!([level, route, status]))
+        .into_iter()
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// A registry with one flag set, of the key of the tests.
+#[fixture]
+fn registry() -> Arc<Registry> {
+    let flags =
+        semaffore_testhelpers::flags("f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n")
+            .unwrap()
+            .0;
+    let queries = semaffore_eval::Queries::for_flags(flags.values());
+    let registry = Registry::new();
+    registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+        "keyed".to_owned(),
+        vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
+        (flags, queries),
+        String::new(),
+        Arc::default(),
+    )]));
+    Arc::new(registry)
 }
 
 /// A clock of the access log that counts its reads.
@@ -611,93 +672,52 @@ impl Elapsed for Reads {
 
 /// With the debug level off, a refused key does no work of the access log beyond the check of the level: the line is
 /// not begun, so its clock is not read and nothing of the request is kept. Go writes one debug line for it.
+#[rstest]
+#[case::info(tracing::Level::INFO, 0, Vec::new())]
+#[case::debug(tracing::Level::DEBUG, 2, vec![json!(["DEBUG", "Client error", 401, null])])]
 #[tokio::test]
-async fn a_refused_key_builds_no_line_below_debug() {
-    struct Case {
-        name: &'static str,
-        level: tracing::Level,
-        reads: usize,
-        want: Vec<Value>,
-    }
-    let cases = [
-        Case {
-            name: "info",
-            level: tracing::Level::INFO,
-            reads: 0,
-            want: Vec::new(),
-        },
-        Case {
-            name: "debug",
-            level: tracing::Level::DEBUG,
-            reads: 2,
-            want: vec![json!(["DEBUG", "Client error", 401, null])],
-        },
-    ];
-    for case in cases {
-        let sink = LogBuffer::default();
-        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
-        let flags = semaffore_testhelpers::flags(
-            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-        )
-        .unwrap()
-        .0;
-        let queries = semaffore_eval::Queries::for_flags(flags.values());
-        let registry = Registry::new();
-        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
-            "keyed".to_owned(),
-            vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
-            (flags, queries),
-            String::new(),
-            Arc::default(),
-        )]));
-        let reads = Arc::new(Reads::default());
-        let app = router(AppState {
-            registry: Arc::new(registry),
-            settings: Arc::new(Settings {
-                access_clock: AccessClock(Arc::<Reads>::clone(&reads)),
-                ..Settings::default()
-            }),
-            ..state()
-        });
-        let asked = Request::post("/ofrep/v1/evaluate/flags/f")
-            .header("X-API-Key", decode(MARKER_B64))
-            .body(Body::empty())
-            .unwrap();
-        let answer = app.oneshot(asked).await.unwrap();
-        assert_eq!(answer.status(), 401, "{}", case.name);
-        assert_eq!(reads.0.load(Ordering::Relaxed), case.reads, "{}", case.name);
-        let got: Vec<Value> = parsed(&sink)
-            .iter()
-            .map(|line| {
-                json!([
-                    line["level"],
-                    line["message"],
-                    line["status"],
-                    line["error"]
-                ])
-            })
-            .collect();
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+async fn a_refused_key_builds_no_line_below_debug(
+    registry: Arc<Registry>,
+    #[case] level: tracing::Level,
+    #[case] reads_wanted: usize,
+    #[case] want: Vec<Value>,
+) {
+    let sink = LogBuffer::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, level));
+    let reads = Arc::new(Reads::default());
+    let app = router(AppState {
+        registry,
+        settings: Arc::new(Settings {
+            access_clock: AccessClock(Arc::<Reads>::clone(&reads)),
+            ..Settings::default()
+        }),
+        ..state()
+    });
+    let asked = Request::post("/ofrep/v1/evaluate/flags/f")
+        .header("X-API-Key", decode(MARKER_B64))
+        .body(Body::empty())
+        .unwrap();
+    let answer = app.oneshot(asked).await.unwrap();
+    assert_eq!(answer.status(), 401);
+    assert_eq!(reads.0.load(Ordering::Relaxed), reads_wanted);
+    let got: Vec<Value> = parsed(&sink)
+        .iter()
+        .map(|line| {
+            json!([
+                line["level"],
+                line["message"],
+                line["status"],
+                line["error"]
+            ])
+        })
+        .collect();
+    assert_eq!(got, want);
 }
 
-#[tokio::test]
-async fn the_environment_wins_over_the_file_for_level_and_format() {
-    let env = [
-        ("SEMAPHORE_LOG_LEVEL", "debug"),
-        ("SEMAPHORE_LOG_FORMAT", "text"),
-    ];
-    let mut relay = Relay::start_with("{level: error, format: json}", &env).await;
-    traffic(&relay).await;
-    let log = relay.stopped_log();
-    assert!(
-        log.contains(" DEBUG semaffore_http::access: Success "),
-        "{log}"
-    );
-}
-
-#[test]
-fn an_unknown_log_variable_refuses_the_start_by_name() {
+#[rstest]
+#[case::log_level("SEMAPHORE_LOG_LEVEL", "trace")]
+#[case::log_format("SEMAPHORE_LOG_FORMAT", "logfmt")]
+fn an_unknown_log_variable_refuses_the_start_by_name(#[case] variable: &str, #[case] value: &str) {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
@@ -705,138 +725,46 @@ fn an_unknown_log_variable_refuses_the_start_by_name() {
         "version: 2\nconnections:\n  c: {type: file, path: .}\nflagSets:\n  sources: [{connection: c}]\n",
     )
     .unwrap();
-    for (variable, value) in [
-        ("SEMAPHORE_LOG_LEVEL", "trace"),
-        ("SEMAPHORE_LOG_FORMAT", "logfmt"),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env_remove("SEMAPHORE_LOG_LEVEL")
-            .env_remove("SEMAPHORE_LOG_FORMAT")
-            .env("SEMAPHORE_CONFIG", &config)
-            .env(variable, value)
-            .output()
-            .unwrap();
-        let told = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(!output.status.success(), "{variable}: {told}");
-        assert!(told.contains(variable), "{variable}: {told}");
-    }
-}
-
-fn asked(method: &str, path: &str) -> Builder {
-    Request::builder().method(method).uri(path)
-}
-
-/// The route and the level of a line are those of the listener that answered, on the path that it served.
-#[tokio::test]
-async fn a_line_is_of_the_routes_of_its_listener() {
-    struct Case {
-        name: &'static str,
-        ops: bool,
-        level: tracing::Level,
-        request: Builder,
-        want: Vec<Value>,
-    }
-    let case = |name, ops, level, request, want| Case {
-        name,
-        ops,
-        level,
-        request,
-        want,
-    };
-    let (debug, info) = (tracing::Level::DEBUG, tracing::Level::INFO);
-    let preflight = asked("OPTIONS", "/ofrep/v1/evaluate/flags")
-        .header("Origin", "https://page.example")
-        .header("Access-Control-Request-Method", "TRACE");
-    let cases = [
-        case(
-            "in-process evaluation off: its path has no route",
-            false,
-            debug,
-            asked("POST", "/v1/flag/configuration"),
-            vec![json!(["DEBUG", "/", 404])],
-        ),
-        case(
-            "a path of the main port has no route on the ops port",
-            true,
-            debug,
-            asked("POST", "/ofrep/v1/evaluate/flags"),
-            vec![json!(["DEBUG", "/", 404])],
-        ),
-        case(
-            "a probe is known by its cleaned path",
-            true,
-            debug,
-            asked("GET", "/x/../info"),
-            vec![json!(["DEBUG", "/info", 200])],
-        ),
-        case(
-            "a probe that is not ready stays quiet by its cleaned path",
-            true,
-            info,
-            asked("GET", "//readyz"),
-            Vec::new(),
-        ),
-        case(
-            "a refused preflight warns",
-            false,
-            info,
-            preflight,
-            vec![json!(["WARN", "/", 403])],
-        ),
-    ];
-    let (mut got, mut want) = (Vec::new(), Vec::new());
-    for case in cases {
-        let sink = LogBuffer::default();
-        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
-        let request = case.request.body(Body::empty()).unwrap();
-        if case.ops {
-            ops_router(state()).oneshot(request).await.unwrap();
-        } else {
-            router(state()).oneshot(request).await.unwrap();
-        }
-        let lines: Vec<Value> = parsed(&sink)
-            .iter()
-            .filter(|line| line.get("route").is_some())
-            .map(|line| json!([line["level"], line["route"], line["status"]]))
-            .collect();
-        got.push((case.name, lines));
-        want.push((case.name, case.want));
-    }
-    assert_eq!(got, want);
+    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env_remove("SEMAPHORE_LOG_LEVEL")
+        .env_remove("SEMAPHORE_LOG_FORMAT")
+        .env("SEMAPHORE_CONFIG", &config)
+        .env(variable, value)
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{told}");
+    assert!(told.contains(variable), "{told}");
 }
 
 /// The ops port writes the line of a panic and of an abandoned request as the main port does.
+#[rstest]
+#[case::abandoned_request("/never", json!([499, null]))]
+#[case::panic("/broken", json!([500, "panic recovered"]))]
 #[tokio::test]
-async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
-    let mut got = Vec::new();
-    for path in ["/never", "/broken"] {
-        let sink = LogBuffer::default();
-        let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
-        let routes = Router::new()
-            .route("/broken", get(broken))
-            .route("/never", get(std::future::pending::<()>));
-        let request = Request::get(path).body(Body::empty()).unwrap();
-        let mut answer = Box::pin(ops_service(routes, state()).oneshot(request));
-        tokio::select! {
-            biased;
-            _ = &mut answer => {}
-            () = std::future::ready(()) => {}
-        }
-        drop(answer);
-        got.extend(
-            parsed(&sink)
-                .iter()
-                .filter(|line| line.get("status").is_some())
-                .map(|line| json!([path, line["status"], line["error"]])),
-        );
+async fn the_ops_port_tells_a_panic_and_an_abandoned_request(
+    #[case] path: &str,
+    #[case] want: Value,
+) {
+    let sink = LogBuffer::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+    let routes = Router::new()
+        .route("/broken", get(broken))
+        .route("/never", get(std::future::pending::<()>));
+    let request = Request::get(path).body(Body::empty()).unwrap();
+    let mut answer = Box::pin(ops_service(routes, state()).oneshot(request));
+    tokio::select! {
+        biased;
+        _ = &mut answer => {}
+        () = std::future::ready(()) => {}
     }
-    assert_eq!(
-        got,
-        [
-            json!(["/never", 499, null]),
-            json!(["/broken", 500, "panic recovered"])
-        ]
-    );
+    drop(answer);
+    let got: Vec<Value> = parsed(&sink)
+        .iter()
+        .filter(|line| line.get("status").is_some())
+        .map(|line| json!([line["status"], line["error"]]))
+        .collect();
+    assert_eq!(got, [want]);
 }
 
 /// A monitoring path that its listener has no route for is a path with no route: its 404 is `debug`.
@@ -844,7 +772,7 @@ async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
 fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
-    let request = asked("GET", "/metrics").body(Body::empty()).unwrap();
+    let request = Request::get("/metrics").body(Body::empty()).unwrap();
     Line::of(&request, Duration::ZERO, Port::Ops { docs: false }).write(
         Duration::ZERO,
         404,
@@ -854,79 +782,6 @@ fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let lines = parsed(&sink);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["level"], "DEBUG", "{lines:?}");
-}
-
-/// A stream that is off is a path with no route: a caller without a key, who picks the path, cannot fill the log with
-/// warnings by asking for it.
-#[tokio::test]
-async fn a_stream_that_is_off_is_logged_as_a_path_with_no_route() {
-    const SSE: &str = "/stream/v1/sse/flag/change";
-    const WS: &str = "/stream/v1/ws/flag/change";
-    struct Case {
-        name: &'static str,
-        streams: &'static str,
-        path: &'static str,
-        want: Value,
-    }
-    let case = |name, streams, path, want| Case {
-        name,
-        streams,
-        path,
-        want,
-    };
-    let cases = [
-        case(
-            "SSE on",
-            "{sse: {enabled: true}}",
-            SSE,
-            json!(["DEBUG", SSE, 401]),
-        ),
-        case(
-            "SSE off",
-            "{websocket: {enabled: true}}",
-            SSE,
-            json!(["DEBUG", "/", 404]),
-        ),
-        case(
-            "WebSocket on",
-            "{websocket: {enabled: true}}",
-            WS,
-            json!(["DEBUG", WS, 401]),
-        ),
-        case(
-            "WebSocket off",
-            "{sse: {enabled: true}}",
-            WS,
-            json!(["DEBUG", "/", 404]),
-        ),
-        case("both off", "{}", SSE, json!(["DEBUG", "/", 404])),
-    ];
-    let (mut got, mut want) = (Vec::new(), Vec::new());
-    for case in cases {
-        let bootstrap = semaffore_testhelpers::bootstrap(&format!(
-            "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {}\n",
-            case.streams
-        ))
-        .unwrap();
-        let mut settings = Settings::default();
-        let _clients = prepare(&bootstrap, &mut settings);
-        let state = AppState {
-            settings: Arc::new(settings),
-            ..state()
-        };
-        let sink = LogBuffer::default();
-        let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
-        let request = asked("GET", case.path).body(Body::empty()).unwrap();
-        router(state).oneshot(request).await.unwrap();
-        let lines: Vec<Value> = parsed(&sink)
-            .iter()
-            .filter(|line| line.get("route").is_some())
-            .map(|line| json!([line["level"], line["route"], line["status"]]))
-            .collect();
-        got.push((case.name, lines));
-        want.push((case.name, vec![case.want]));
-    }
-    assert_eq!(got, want);
 }
 
 /// A reader of standard error that stops reading fills the pipe. Requests that write a line are still answered, and so
@@ -981,47 +836,40 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for IdSpans {
     }
 }
 
+#[rstest]
+#[case::refused_key("no such key", 401, 0)]
+#[case::accepted_key(KEY_B64, 400, 1)]
 #[tokio::test]
-async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line() {
-    let cases = [
-        ("refused key", "no such key".to_owned(), 401, 0),
-        ("accepted key", decode(KEY_B64), 400, 1),
-    ];
-    for (name, key, status, spans) in cases {
-        let sink = LogBuffer::default();
-        let made = IdSpans::default();
-        let subscriber = lines_of(&sink, tracing::Level::INFO).with(made.clone());
-        let flags = semaffore_testhelpers::flags(
-            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-        )
-        .unwrap()
-        .0;
-        let queries = semaffore_eval::Queries::for_flags(flags.values());
-        let registry = Registry::new();
-        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
-            "keyed".to_owned(),
-            vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
-            (flags, queries),
-            String::new(),
-            Arc::default(),
-        )]));
-        let app = traced_service(router(AppState {
-            registry: Arc::new(registry),
-            ..state()
-        }));
-        let request = Request::post("/ofrep/v1/evaluate/flags/f")
-            .header("X-API-Key", key)
-            .body(Body::from("no json"))
-            .unwrap();
-        let answer = app
-            .oneshot(request)
-            .with_subscriber(subscriber)
-            .await
-            .unwrap();
-        assert_eq!(answer.status().as_u16(), status, "{name}");
-        assert_eq!(made.0.load(Ordering::SeqCst), spans, "{name}");
-        assert_eq!(parsed(&sink).len(), spans, "{name}");
-    }
+async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line(
+    registry: Arc<Registry>,
+    #[case] key: &str,
+    #[case] status: u16,
+    #[case] spans: usize,
+) {
+    let key = if key == KEY_B64 {
+        decode(key)
+    } else {
+        key.to_owned()
+    };
+    let sink = LogBuffer::default();
+    let made = IdSpans::default();
+    let subscriber = lines_of(&sink, tracing::Level::INFO).with(made.clone());
+    let app = traced_service(router(AppState {
+        registry,
+        ..state()
+    }));
+    let request = Request::post("/ofrep/v1/evaluate/flags/f")
+        .header("X-API-Key", key)
+        .body(Body::from("no json"))
+        .unwrap();
+    let answer = app
+        .oneshot(request)
+        .with_subscriber(subscriber)
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), status);
+    assert_eq!(made.0.load(Ordering::SeqCst), spans);
+    assert_eq!(parsed(&sink).len(), spans);
 }
 
 /// A writer that takes no byte until the test lets it: its thread stays in the first write.
