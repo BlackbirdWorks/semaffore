@@ -7297,26 +7297,10 @@ async fn late_outcome(rig: &Rig, a: &Double, first: Read, beside: bool) {
 
 /// Drive one history and give what was seen at its five moments.
 async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> {
-    let (a, cache) = if restored {
-        let (a, cache) = restored_block().await;
-        let cache: Box<dyn SnapshotCache> = Box::new(cache);
-        (a, Some(cache))
-    } else {
-        let a = Double::new(SET, ONE);
-        a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
-        (a, None)
-    };
+    let (a, cache) = block_of_history(restored).await;
     let none = Double::new(SET, ONE);
     none.files().clear();
-    match first {
-        Read::Answers => {}
-        Read::Fails => a.fail.store(true, Ordering::SeqCst),
-        Read::Panics => a.panics.store(true, Ordering::SeqCst),
-        Read::Abandoned => a.hang.store(true, Ordering::SeqCst),
-        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
-            a.gated.store(true, Ordering::SeqCst);
-        }
-    }
+    arm(&a, first);
     let looks = a.lists().saturating_add(1);
     let which: &[usize] = if beside { &[1] } else { &[] };
     let rig = Rig::start_from(
@@ -7330,6 +7314,52 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
 
     a.listed(looks).await;
     let others = u64::from(beside);
+    first_passes(&rig, first, others).await;
+    seen.push(seen_272(&rig));
+
+    cut_at_the_start_bound(&rig, first, others).await;
+    seen.push(seen_272(&rig));
+
+    late_outcome(&rig, &a, first, beside).await;
+    seen.push(seen_272(&rig));
+
+    read_that_works(&rig, &a, first, beside).await;
+    seen.push(seen_272(&rig));
+
+    remove_the_block(&rig, which).await;
+    seen.push(seen_272(&rig));
+    rig.stopped().await;
+    seen
+}
+
+/// The source of the block of a history, with its cache when a copy of it is restored.
+async fn block_of_history(restored: bool) -> (Arc<Double>, Option<Box<dyn SnapshotCache>>) {
+    if restored {
+        let (a, cache) = restored_block().await;
+        let cache: Box<dyn SnapshotCache> = Box::new(cache);
+        (a, Some(cache))
+    } else {
+        let a = Double::new(SET, ONE);
+        a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+        (a, None)
+    }
+}
+
+/// Make the first read of `a` go as `first` says.
+fn arm(a: &Double, first: Read) {
+    match first {
+        Read::Answers => {}
+        Read::Fails => a.fail.store(true, Ordering::SeqCst),
+        Read::Panics => a.panics.store(true, Ordering::SeqCst),
+        Read::Abandoned => a.hang.store(true, Ordering::SeqCst),
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
+            a.gated.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The passes that end before the start bound, `others` being the sources beside the block.
+async fn first_passes(rig: &Rig, first: Read, others: u64) {
     match first {
         Read::Answers | Read::Fails | Read::Panics => rig.passes(others.saturating_add(1)).await,
         Read::Abandoned => {
@@ -7340,8 +7370,9 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
         }
         Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => rig.passes(others).await,
     }
-    seen.push(seen_272(&rig));
+}
 
+async fn cut_at_the_start_bound(rig: &Rig, first: Read, others: u64) {
     start_bound_falls(&rig.status);
     if matches!(
         first,
@@ -7350,18 +7381,17 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
         // the cut pass ends
         rig.passes(others.saturating_add(1)).await;
     }
-    seen.push(seen_272(&rig));
+}
 
-    late_outcome(&rig, &a, first, beside).await;
-    seen.push(seen_272(&rig));
-
+/// Clear the faults of `a` and wait for a read of the block that works.
+async fn read_that_works(rig: &Rig, a: &Double, first: Read, beside: bool) {
     for fault in [&a.fail, &a.panics, &a.hang, &a.gated] {
         fault.store(false, Ordering::SeqCst);
     }
     if matches!(first, Read::Abandoned | Read::Hangs) {
-        abandon_the_hung_read(&rig, &a, beside).await;
+        abandon_the_hung_read(rig, a, beside).await;
     }
-    read_again(&rig, &a).await;
+    read_again(rig, a).await;
     // one read that works restores `serving`, and the row looks right after it. The exception is the row that abandons
     // beside another source: a tick of the bound that the pass of that source gave back late may fail this read
     if beside && matches!(first, Read::Hangs) {
@@ -7371,8 +7401,10 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
         })
         .await;
     }
-    seen.push(seen_272(&rig));
+}
 
+/// Reload with the places of `which` only, so without the block, and wait for the relay to be empty.
+async fn remove_the_block(rig: &Rig, which: &[usize]) {
     let mut passes = rig.status.subscribe();
     rig.sources.0.send_replace(ReloadedPlaces {
         set_sources: which
@@ -7393,9 +7425,6 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
         passes.wait_for(|_| status.readiness() == Readiness::Ready("empty")),
     )
     .await;
-    seen.push(seen_272(&rig));
-    rig.stopped().await;
-    seen
 }
 
 /// The state table of the `flags` block (issue #272): {no restored copy, a restored one} x {how the first read goes} x

@@ -230,7 +230,17 @@ impl Relay {
             .unwrap();
         assert!(sent.success(), "kill");
         let ended = wait_until(TICK, async || self.child.try_wait().unwrap().is_some()).await;
-        assert!(ended, "the relay did not end on SIGTERM and was killed");
+        assert!(
+            ended,
+            "the relay did not end on SIGTERM and was killed: {}",
+            self.log_of()
+        );
+    }
+
+    /// The output of the process so far, for the message of a failed check.
+    fn log_of(&self) -> String {
+        let log = std::fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
+        format!("log of the relay at {}:\n{log}", self.api)
     }
 }
 
@@ -238,9 +248,6 @@ impl Drop for Relay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // the test harness shows this only when the test fails, whichever way it fails
-        let log = std::fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
-        eprintln!("log of the relay at {}:\n{log}", self.api);
     }
 }
 
@@ -520,6 +527,9 @@ async fn every_scenario_single_and_bulk() {
         failures.extend(wrong.into_iter().map(|what| format!("{name}: {what}")));
         ran += 1;
     }
+    if !failures.is_empty() {
+        failures.push(relay.log_of());
+    }
     relay.stop().await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(ran, SCENARIOS, "scenarios run");
@@ -769,6 +779,15 @@ fn step_failures(
         || items(&body),
         |flag| BTreeMap::from([(flag.clone(), body.clone())]),
     );
+    failures.extend(flag_failures(&found, want));
+    failures.extend(response_failures(&body, want));
+    failures.extend(stream_failure(&body, streams));
+    failures
+}
+
+/// What `want` expects of the flags in `found`, by name, and they do not have.
+fn flag_failures(found: &BTreeMap<String, Map<String, Value>>, want: &Expect) -> Vec<String> {
+    let mut failures = Vec::new();
     let field = |flag: &str, name: &str| found.get(flag).and_then(|item| item.get(name));
     for (flag, value) in &want.values {
         if field(flag, "value") != Some(value) {
@@ -790,14 +809,6 @@ fn step_failures(
             failures.push(format!("{flag}: want the reason {reason}"));
         }
     }
-    if let Some(code) = &want.error_code
-        && body.get("errorCode").and_then(Value::as_str) != Some(code)
-    {
-        failures.push(format!("errorCode, want {code}"));
-    }
-    if matches!(want.metadata, Some(Metadata::Absent)) && body.contains_key("metadata") {
-        failures.push("the response has metadata".to_owned());
-    }
     for (flag, entries) in &want.flag_metadata {
         for (name, value) in entries {
             let got = field(flag, "metadata").and_then(|metadata| metadata.get(name));
@@ -806,16 +817,31 @@ fn step_failures(
             }
         }
     }
-    match streams {
-        None => {}
-        Some(Streams::Absent) => {
-            if body.contains_key("eventStreams") {
-                failures.push("the response advertises a stream".to_owned());
-            }
-        }
-        Some(Streams::Url) => failures.push("eventStreams is not served".to_owned()),
+    failures
+}
+
+/// What `want` expects of the response level and `body` does not have.
+fn response_failures(body: &Map<String, Value>, want: &Expect) -> Vec<String> {
+    let mut failures = Vec::new();
+    if let Some(code) = &want.error_code
+        && body.get("errorCode").and_then(Value::as_str) != Some(code)
+    {
+        failures.push(format!("errorCode, want {code}"));
+    }
+    if matches!(want.metadata, Some(Metadata::Absent)) && body.contains_key("metadata") {
+        failures.push("the response has metadata".to_owned());
     }
     failures
+}
+
+fn stream_failure(body: &Map<String, Value>, streams: Option<Streams>) -> Option<String> {
+    match streams {
+        None => None,
+        Some(Streams::Absent) => body
+            .contains_key("eventStreams")
+            .then(|| "the response advertises a stream".to_owned()),
+        Some(Streams::Url) => Some("eventStreams is not served".to_owned()),
+    }
 }
 
 #[rstest]
@@ -1059,93 +1085,140 @@ struct Ran {
 }
 
 async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<String>) {
-    let mut ran = Ran::default();
-    let not_served = NOT_SERVED.contains(&sequence.name.as_str());
-    let client = http_client();
-    let mut store = LiveStore::new();
-    store.publish(&sequence.store, &file.documents);
-    let default = BTreeMap::from([("a".to_owned(), RelayOptions::default())]);
-    let options = if sequence.relays.is_empty() {
-        &default
-    } else {
-        &sequence.relays
-    };
-    let mut relays = BTreeMap::new();
-    for (name, options) in options {
-        let poll = options.poll.as_deref().unwrap_or("1s");
-        let relay = Relay::start(store.dir.path(), poll, &options.admin_keys).await;
-        relays.insert(name.as_str(), relay);
-    }
-    let mut vars = Saved::new();
-    let mut failures = Vec::new();
-    let mut stream_steps = 0_usize;
+    let mut run = SequenceRun::start(sequence, file).await;
     for (index, step) in sequence.steps.iter().enumerate() {
         let at = format!("{} [step {index}]", sequence.name);
-        // shown only when the test fails: the last such line names the step of a panic
-        eprintln!("{at}: {:?}", step.r#do);
         match step.r#do {
-            Do::Publish => {
-                store.publish(&step.store, &file.documents);
-                ran.publishes = ran.publishes.saturating_add(1);
-            }
-            Do::Connect | Do::Event => {
-                assert!(not_served, "{at}: {:?} is not in NOT_SERVED", step.r#do);
-                if let (Do::Event, Some(name)) = (&step.r#do, &step.save) {
-                    let event = BTreeMap::from([
-                        ("etag", "never-published".to_owned()),
-                        ("lastModified", store.published.to_string()),
-                    ]);
-                    vars.insert(name.clone(), event);
-                }
-                stream_steps = stream_steps.saturating_add(1);
-            }
-            Do::Request => {
-                let streams = match step.expect.event_streams {
-                    Some(Streams::Url) if not_served => Some(Streams::Absent),
-                    other => other,
-                };
-                let call = Call {
-                    at: &at,
-                    base: &relays[step.relay.as_str()].api,
-                    single: step.single.as_deref(),
-                    key: &step.key,
-                    context: &file.contexts[&step.context],
-                    if_none_match: step.if_none_match.as_ref().map(|tag| resolve(&vars, tag)),
-                    query: step
-                        .query
-                        .iter()
-                        .map(|(name, value)| (name.clone(), resolve(&vars, value)))
-                        .collect(),
-                };
-                if step.eventually {
-                    // what it still lacks at the bound is reported by the request below
-                    let _ = wait_until(TICK, async || {
-                        let answer = call.send(&client).await;
-                        step_failures(&answer, step, streams, &vars).is_empty()
-                    })
-                    .await;
-                }
-                let answer = call.send(&client).await;
-                let wrong = step_failures(&answer, step, streams, &vars);
-                failures.extend(wrong.into_iter().map(|what| format!("{at}: {what}")));
-                if let Some(name) = &step.save {
-                    let tag = answer.etag.unwrap_or_default();
-                    vars.insert(name.clone(), BTreeMap::from([("etag", tag)]));
-                }
-                ran.requests = ran.requests.saturating_add(1);
-            }
+            Do::Publish => run.publish(step),
+            Do::Connect | Do::Event => run.stream_step(&at, step),
+            Do::Request => run.request(&at, step).await,
         }
     }
-    assert!(
-        !not_served || stream_steps > 0,
-        "{} needs no stream: take it out of NOT_SERVED",
-        sequence.name
-    );
-    ran.stream = ran.stream.saturating_add(stream_steps);
-    for relay in relays.into_values() {
-        relay.stop().await;
+    run.finish().await
+}
+
+/// One sequence in progress: its store, its relays and what its steps saved and found.
+struct SequenceRun<'a> {
+    name: &'a str,
+    not_served: bool,
+    file: &'a SequenceFile,
+    client: reqwest::Client,
+    store: LiveStore,
+    relays: BTreeMap<String, Relay>,
+    vars: Saved,
+    ran: Ran,
+    failures: Vec<String>,
+}
+
+impl<'a> SequenceRun<'a> {
+    /// Publish the first generation of the store and start the relays of the sequence.
+    async fn start(sequence: &'a Sequence, file: &'a SequenceFile) -> Self {
+        let not_served = NOT_SERVED.contains(&sequence.name.as_str());
+        let client = http_client();
+        let mut store = LiveStore::new();
+        store.publish(&sequence.store, &file.documents);
+        let default = BTreeMap::from([("a".to_owned(), RelayOptions::default())]);
+        let options = if sequence.relays.is_empty() {
+            &default
+        } else {
+            &sequence.relays
+        };
+        let mut relays = BTreeMap::new();
+        for (name, options) in options {
+            let poll = options.poll.as_deref().unwrap_or("1s");
+            let relay = Relay::start(store.dir.path(), poll, &options.admin_keys).await;
+            relays.insert(name.clone(), relay);
+        }
+        Self {
+            name: &sequence.name,
+            not_served,
+            file,
+            client,
+            store,
+            relays,
+            vars: Saved::new(),
+            ran: Ran::default(),
+            failures: Vec::new(),
+        }
     }
-    (ran, failures)
+
+    fn publish(&mut self, step: &Step) {
+        self.store.publish(&step.store, &self.file.documents);
+        self.ran.publishes = self.ran.publishes.saturating_add(1);
+    }
+
+    /// A step of a change stream, which is not served: an event still saves what it would have told.
+    fn stream_step(&mut self, at: &str, step: &Step) {
+        assert!(
+            self.not_served,
+            "{at}: {:?} is not in NOT_SERVED",
+            step.r#do
+        );
+        if let (Do::Event, Some(name)) = (&step.r#do, &step.save) {
+            let event = BTreeMap::from([
+                ("etag", "never-published".to_owned()),
+                ("lastModified", self.store.published.to_string()),
+            ]);
+            self.vars.insert(name.clone(), event);
+        }
+        self.ran.stream = self.ran.stream.saturating_add(1);
+    }
+
+    async fn request(&mut self, at: &str, step: &Step) {
+        let streams = match step.expect.event_streams {
+            Some(Streams::Url) if self.not_served => Some(Streams::Absent),
+            other => other,
+        };
+        let vars = &self.vars;
+        let call = Call {
+            at,
+            base: &self.relays[step.relay.as_str()].api,
+            single: step.single.as_deref(),
+            key: &step.key,
+            context: &self.file.contexts[&step.context],
+            if_none_match: step.if_none_match.as_ref().map(|tag| resolve(vars, tag)),
+            query: step
+                .query
+                .iter()
+                .map(|(name, value)| (name.clone(), resolve(vars, value)))
+                .collect(),
+        };
+        let client = &self.client;
+        if step.eventually {
+            // what it still lacks at the bound is reported by the request below
+            let _ = wait_until(TICK, async || {
+                let answer = call.send(client).await;
+                step_failures(&answer, step, streams, vars).is_empty()
+            })
+            .await;
+        }
+        let answer = call.send(client).await;
+        let wrong = step_failures(&answer, step, streams, vars);
+        self.failures
+            .extend(wrong.into_iter().map(|what| format!("{at}: {what}")));
+        if let Some(name) = &step.save {
+            let tag = answer.etag.unwrap_or_default();
+            self.vars
+                .insert(name.clone(), BTreeMap::from([("etag", tag)]));
+        }
+        self.ran.requests = self.ran.requests.saturating_add(1);
+    }
+
+    async fn finish(mut self) -> (Ran, Vec<String>) {
+        assert!(
+            !self.not_served || self.ran.stream > 0,
+            "{} needs no stream: take it out of NOT_SERVED",
+            self.name
+        );
+        if !self.failures.is_empty() {
+            self.failures
+                .extend(self.relays.values().map(Relay::log_of));
+        }
+        for relay in self.relays.into_values() {
+            relay.stop().await;
+        }
+        (self.ran, self.failures)
+    }
 }
 
 /// One case of `every_sequence_step` for each sequence of the file, with its request, publish and stream steps. The

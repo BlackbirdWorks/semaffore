@@ -2,8 +2,13 @@
 
 use semaffore_testhelpers::within_test_timeout;
 
-use super::*;
+use super::{
+    Arc, Break, Bucket, Cache, ManualWaiter, PollSettings, Registry, Schedule, SegmentConflict,
+    SegmentState, SegmentsHandle, SourceError, Spread, Status, Trace, Waiter, capture_logs, loader,
+    lock, look, put, run, run_lanes, seen, source, watch,
+};
 use rstest::rstest;
+use semaffore_rules::SegmentLookup as _;
 
 fn denied_segments(files: &Bucket) {
     lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);

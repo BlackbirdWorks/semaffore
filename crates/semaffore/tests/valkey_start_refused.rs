@@ -136,8 +136,21 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     acl.extend_from_slice(case.rules);
     assert_eq!(server.cli(&acl).await, "OK", "{}", case.name);
     let dir = tempfile::tempdir().unwrap();
-    write_flag_set(dir.path());
-    let secret = dir.path().join("password");
+    let file = relay_files(dir.path(), case, password, server.port);
+    let seen = log.text().len();
+    let new = || log.text().split_off(seen);
+    run_until_told(case, &file, &server, &new).await;
+    let text = new();
+    assert_check_outcome(case, &text, password);
+    if let Some(want) = case.want {
+        assert_one_warning(case, &text, want);
+    }
+}
+
+/// The flag set, the password file and the bootstrap file of `case` in `dir`; the path of the latter.
+fn relay_files(dir: &Path, case: &Refused, password: &str, port: u16) -> std::path::PathBuf {
+    write_flag_set(dir);
+    let secret = dir.join("password");
     std::fs::write(&secret, password).unwrap();
     let settings = format!(
         "{}, atomic: {}, username: reader, password: {{fromFile: {}}}",
@@ -145,26 +158,38 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         case.atomic,
         secret.display()
     );
-    let file = dir.path().join("relay.yaml");
-    std::fs::write(&file, bootstrap(dir.path(), server.port, &settings)).unwrap();
-    let seen = log.text().len();
-    let new = || log.text().split_off(seen);
-    let told = async {
-        if case.want.is_none() {
-            return started(&server, &new).await;
-        }
-        let told = wait_until(Duration::from_millis(20), async || {
-            new().contains("a segment could not be refreshed")
-        })
-        .await;
-        // the check is asked again each second: three more refused sends tell nothing more
-        told && asked_again(&server).await
-    };
-    tokio::select! {
-        ended = Box::pin(run_relay(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
-        told = told => assert!(told, "{}: {}", case.name, new()),
+    let file = dir.join("relay.yaml");
+    std::fs::write(&file, bootstrap(dir, port, &settings)).unwrap();
+    file
+}
+
+/// What the run of the relay is waited for: its start, or the warning of the check.
+async fn told(case: &Refused, server: &Server, new: &(impl Fn() -> String + Sync)) -> bool {
+    if case.want.is_none() {
+        return started(server, new).await;
     }
-    let text = new();
+    let told = wait_until(Duration::from_millis(20), async || {
+        new().contains("a segment could not be refreshed")
+    })
+    .await;
+    // the check is asked again each second: three more refused sends tell nothing more
+    told && asked_again(server).await
+}
+
+/// Run the relay until it has told what `case` waits for; it must not end before that.
+async fn run_until_told(
+    case: &Refused,
+    file: &Path,
+    server: &Server,
+    new: &(impl Fn() -> String + Sync),
+) {
+    tokio::select! {
+        ended = Box::pin(run_relay(file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
+        told = told(case, server, new) => assert!(told, "{}: {}", case.name, new()),
+    }
+}
+
+fn assert_check_outcome(case: &Refused, text: &str, password: &str) {
     // `startup: wait` ends its check with the dial; a written `skip` is the same as no setting, so its check asks for
     // the commands too and reports the refusal
     let (told, not_told) = if case.startup.ends_with("skip") {
@@ -175,9 +200,9 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     assert!(text.contains(told), "{}: {text}", case.name);
     assert!(!text.contains(not_told), "{}: {text}", case.name);
     assert!(!text.contains(password), "{}", case.name);
-    let Some(want) = case.want else {
-        return;
-    };
+}
+
+fn assert_one_warning(case: &Refused, text: &str, want: &str) {
     let lines: Vec<&str> = text
         .lines()
         .filter(|line| line.contains("a segment could not be refreshed"))
