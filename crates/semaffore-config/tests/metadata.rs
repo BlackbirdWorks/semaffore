@@ -4,6 +4,7 @@
 
 use rstest::rstest;
 use semaffore_config::{Metadata, gojson};
+use yaml_serde::Value;
 
 /// The metadata of a flag, and that of its scheduled step, both written as `block`.
 fn read(block: &str) -> [Metadata; 2] {
@@ -48,5 +49,50 @@ fn metadata_in_the_order_of_the_names(
         assert_eq!(told, names);
         assert!(held.values().eq(held.iter().map(|(_, value)| value)));
         assert_eq!(held.iter().next().is_none(), names.is_empty());
+        for (name, value) in held.iter() {
+            assert_eq!(held.get(name), Some(value));
+        }
+        assert_eq!(held.get("missing"), None);
+    }
+}
+
+/// The entries held, and the room for them, of an object and of the list and the object inside it.
+fn room(value: &Value) -> Vec<(usize, usize)> {
+    match value {
+        Value::Mapping(entries) => std::iter::once((entries.len(), entries.capacity()))
+            .chain(entries.values().flat_map(room))
+            .collect(),
+        Value::Sequence(items) => std::iter::once((items.len(), items.capacity()))
+            .chain(items.iter().flat_map(room))
+            .collect(),
+        Value::Tagged(tagged) => room(&tagged.value),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+    }
+}
+
+/// An object or a list of a variation or of metadata is held as long as its flag: with no room for more entries.
+#[rstest]
+#[case::an_object("{a: 1, b: 2, c: 3, d: 4}")]
+#[case::a_list("[1, 2, 3, 4, 5]")]
+#[case::nested("{a: [{b: 1, c: [2, 3, 4, 5, 6]}], d: {e: 1}}")]
+#[case::a_tagged_value("{a: !t [1, 2, 3, 4, 5]}")]
+fn held_values_keep_no_spare_room(#[case] value: &str) {
+    let text = format!(
+        "f:\n  variations: {{a: {value}}}\n  defaultRule: {{variation: a}}\n  metadata: {{m: {value}}}\n"
+    );
+    let flag = semaffore_testhelpers::flags(&text)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap();
+    let variations = flag.variations().unwrap();
+    let metadata = flag.metadata.as_ref().unwrap();
+
+    for held in [variations.get("a").unwrap(), metadata.get("m").unwrap()] {
+        let room = room(held);
+        assert_ne!(room, []);
+        for (entries, capacity) in room {
+            assert_eq!(capacity, entries);
+        }
     }
 }
