@@ -3,12 +3,12 @@
 
 #![cfg(test)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, BreakerTuning, CallBound, Command, ConnStates, FileId, Normalize, Reply,
+    BoxFuture, BreakerTuning, CallBound, Command, ConnStates, FileId, Members, Normalize, Reply,
     SegmentSetup, Segments, Store, StoreError, Trace,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -163,10 +163,7 @@ impl Store for TimesOut {
         Box::pin(async { Err(StoreError::Timeout) })
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 

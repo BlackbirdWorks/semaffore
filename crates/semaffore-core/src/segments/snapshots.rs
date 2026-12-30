@@ -1,6 +1,7 @@
 //! The refresh of the members held: snapshot sets, held sets and the metadata that announces a change.
 
 use super::LookupSegment;
+use super::Members;
 use super::MetaStatus;
 use super::Normalize;
 use super::SdkMeta;
@@ -14,7 +15,6 @@ use super::lock;
 use crate::Waiter;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -245,7 +245,7 @@ impl Segments {
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
         let held = match (set, snap.spec.missing) {
             (Some(set), _) => Some(set),
-            (None, MissingKey::NotMember) => Some(HashSet::new()),
+            (None, MissingKey::NotMember) => Some(Members::default()),
             (None, MissingKey::Unknown) => None,
         };
         // compared before the lock, off this thread: the sets may be large
@@ -293,32 +293,34 @@ impl Segments {
     pub(super) async fn read_whole(
         &self,
         seg: &LookupSegment,
-    ) -> Result<Option<HashSet<String>>, StoreError> {
+    ) -> Result<Option<Members>, StoreError> {
         whole_read(self.waiter.as_ref(), self.count_and_read(seg)).await
     }
 
     /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
-    async fn count_and_read(
-        &self,
-        seg: &LookupSegment,
-    ) -> Result<Option<HashSet<String>>, StoreError> {
+    async fn count_and_read(&self, seg: &LookupSegment) -> Result<Option<Members>, StoreError> {
         let Some(store) = self.stores.get(&seg.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
         let Some(size) = store.size(&seg.spec.key).await? else {
             return Ok(None);
         };
-        let empty = || (seg.spec.missing == MissingKey::NotMember).then(HashSet::new);
+        let empty = || (seg.spec.missing == MissingKey::NotMember).then(Members::default);
         if size > seg.spec.max_entries {
             return Ok(None);
         }
         if size == 0 {
             return Ok(empty());
         }
-        let Some(mut set) = store.members(&seg.spec.key).await? else {
+        let Some(set) = store.members(&seg.spec.key).await? else {
             return Ok(empty());
         };
-        set.retain(|id| id.len() <= self.max_id);
+        let set = if set.iter().all(|id| id.len() <= self.max_id) {
+            set
+        } else {
+            set.iter().filter(|id| id.len() <= self.max_id).collect()
+        };
+        let set = set.fitted();
         Ok((set.len() <= seg.spec.max_entries).then_some(set))
     }
 
@@ -335,10 +337,16 @@ impl Segments {
 /// copy just read when it brings nothing new: both are done on a blocking thread, away from the requests. A set that is
 /// replaced is dropped by its last holder, on whichever thread that is.
 async fn kept_or_new(
-    held: Arc<Option<HashSet<String>>>,
-    read: Option<HashSet<String>>,
-) -> Result<Arc<Option<HashSet<String>>>, StoreError> {
-    let compare = move || if *held == read { held } else { Arc::new(read) };
+    held: Arc<Option<Members>>,
+    read: Option<Members>,
+) -> Result<Arc<Option<Members>>, StoreError> {
+    let compare = move || {
+        if *held == read {
+            held
+        } else {
+            Arc::new(read.map(Members::fitted))
+        }
+    };
     match tokio::task::spawn_blocking(compare).await {
         Ok(kept) => Ok(kept),
         // cancelled: the runtime shuts down

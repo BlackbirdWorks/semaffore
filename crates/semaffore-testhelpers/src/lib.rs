@@ -44,7 +44,7 @@ pub use timeout::{NoAnswer, test_timeout, test_timeout_from, wait_until, within_
 /// ```
 /// use std::sync::Arc;
 /// use std::time::Duration;
-/// use semaffore_core::{TimerWaiter, Waiter};
+/// use semaffore_core::{Members, TimerWaiter, Waiter};
 /// use semaffore_core::{Elapsed, Monotonic};
 /// use semaffore_core::Places;
 ///
@@ -66,6 +66,7 @@ pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
 
+use semaffore_core::Members;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -382,10 +383,7 @@ impl Store for MemoryStore {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async move {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
             // as a store across a network does, this is not answered at the first poll
@@ -404,7 +402,7 @@ impl Store for MemoryStore {
             } else if self.wrong_type.load(Ordering::SeqCst) {
                 Err(StoreError::WrongType)
             } else {
-                Ok(lock(&self.sets).get(key).cloned())
+                Ok(lock(&self.sets).get(key).map(|ids| ids.iter().collect()))
             };
             self.set_answers.fetch_add(1, Ordering::SeqCst);
             answer

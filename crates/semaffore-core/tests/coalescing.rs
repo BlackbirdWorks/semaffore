@@ -1,7 +1,7 @@
 //! Concurrent lookups of one id make one call to the store (semaphore `TestCoalescingAndWaitingCallers`,
 //! `TestDifferentLookupsAreNotCoalesced`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, Class, Command, Prefetched, Reply, SegmentSetup, Segments, Store,
-    StoreError, TimerWaiter, Trace,
+    BoxFuture, CallBound, Class, Command, Members, Prefetched, Reply, SegmentSetup, Segments,
+    Store, StoreError, TimerWaiter, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -121,10 +121,7 @@ impl Store for HalfAnswering {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
