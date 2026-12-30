@@ -4,7 +4,7 @@ Hexagonal core owning all ports (small consumer traits) and runtime application 
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `lru`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tokio-util` (`rt`).
+- **Depends on**: `semaffore-breaker`, `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `lru`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tokio-util` (`rt`).
 - **Depended on by**: `semaffore-file`, `semaffore-s3`, `semaffore-valkey`, `semaffore-stream`, `semaffore-http`, `semaffore-otel`, `semaffore`.
 - **Excludes**: HTTP/axum servers, AWS SDK, Valkey/GLIDE client, OpenTelemetry exporters, and direct environment/clock globals.
 
@@ -85,7 +85,7 @@ flowchart TB
 | `src/loader.rs`, `src/loader/` | Listing, prefetch, ahead-buffer, slow-read tracking (`slow.rs`, `history.rs`), parsing, publishing, `cacheDir` restore |
 | `src/lanes.rs`, `src/lanes/`, `src/poll.rs`, `src/supervisor.rs`, `src/guard.rs` | Source lanes, claim tracking, polling loops, supervision, panic catching |
 | `src/state.rs`, `src/state/` | `Registry`, `Snapshot`, `FlagSetState`, readiness status, `withdrawn` list |
-| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `breaker`, `gate`, `meta`, `snapshots`, `probe`, `store` (`Store` port), `info`, `spans` |
+| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `probe`, `store` (`Store` port), `info`, `spans` |
 | `src/inprocess/` | Bounded snapshot/static segment inlining (`inline.rs`, `held.rs`) |
 | `src/refresh.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
 
