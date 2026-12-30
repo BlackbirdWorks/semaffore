@@ -8,6 +8,7 @@
 //! token). The non-ASCII rows were produced the same way, with the keys sent as raw bytes.
 
 use reqwest::header::HeaderValue;
+use rstest::rstest;
 use serde_json::Value;
 
 use crate::{Rig, decode};
@@ -260,104 +261,91 @@ async fn every_state_answers_what_the_go_relay_answers() {
 
 /// A key that is sent is never answered 200 unless a served flag set has it; the 401 bodies are the fixed texts and
 /// quote nothing of the request.
+#[rstest]
+#[case::a_wrong_key(decode(WRONG))]
+#[case::the_start_of_a_key("k".to_owned())]
+#[case::a_key_with_more_after(format!("{}x", decode(K1)))]
+#[case::a_key_in_capitals(decode(K1).to_uppercase())]
+#[case::a_key_with_more_before(format!("x{}", decode(K1)))]
+#[case::the_word_default("default".to_owned())]
+#[case::a_star("*".to_owned())]
 #[tokio::test]
-async fn a_key_no_flag_set_has_never_gets_200_and_is_not_quoted() {
-    let sent = [
-        decode(WRONG),
-        "k".to_owned(),
-        format!("{}x", decode(K1)),
-        decode(K1).to_uppercase(),
-        format!("x{}", decode(K1)),
-        "default".to_owned(),
-        "*".to_owned(),
-    ];
-    for state in ["two-sets", "two-sets-public", "refused-k1+served-k2"] {
-        let rig = Rig::start(&files(state), "").await;
-        for key in &sent {
-            for route in ["single", "singleg", "bulk"] {
-                let name = format!("{state} / {key} / {route} (x-api-key)");
-                let got = ask(&rig, route, Some(("X-Api-Key", key.clone()))).await;
-                assert_eq!(got.status, 401, "{name}");
-                assert_eq!(got.body.trim(), UNAUTHORIZED, "{name}");
-                let name = format!("{state} / {key} / {route} (bearer)");
-                let got = ask(
-                    &rig,
-                    route,
-                    Some(("Authorization", format!("Bearer {key}"))),
-                )
-                .await;
-                assert_eq!(got.status, 401, "{name}");
-                assert_eq!(
-                    got.body.trim(),
-                    r#"{"message":"authenticating the API key: code=401, message=invalid key"}"#,
-                    "{name}"
-                );
-            }
-        }
-        rig.stop().await;
-    }
+async fn a_key_no_flag_set_has_never_gets_200_and_is_not_quoted(
+    #[case] key: String,
+    #[values("two-sets", "two-sets-public", "refused-k1+served-k2")] state: &str,
+    #[values("single", "singleg", "bulk")] route: &str,
+    #[values(false, true)] as_bearer: bool,
+) {
+    let (header, want) = if as_bearer {
+        (
+            ("Authorization", format!("Bearer {key}")),
+            r#"{"message":"authenticating the API key: code=401, message=invalid key"}"#,
+        )
+    } else {
+        (("X-Api-Key", key), UNAUTHORIZED)
+    };
+    let rig = Rig::start(&files(state), "").await;
+    let got = ask(&rig, route, Some(header)).await;
+    assert_eq!((got.status, got.body.trim()), (401, want));
+    rig.stop().await;
 }
 
-/// The key of one flag set reads that set and no other.
+/// The key of one flag set reads that set and no other. `want`: what a 200 answer holds.
+#[rstest]
+#[case::k1_reads_f(K1, "single", 200, Some("key:f"))]
+#[case::k1_does_not_read_g(K1, "singleg", 404, None)]
+#[case::k1_bulk_lists_f_only(K1, "bulk", 200, Some("flags:f"))]
+#[case::k2_does_not_read_f(K2, "single", 404, None)]
+#[case::k2_reads_g(K2, "singleg", 200, Some("key:g"))]
+#[case::k2_bulk_lists_g_only(K2, "bulk", 200, Some("flags:g"))]
 #[tokio::test]
-async fn the_key_of_one_set_never_reads_another() {
+async fn the_key_of_one_set_never_reads_another(
+    #[case] key: &str,
+    #[case] route: &str,
+    #[case] status: u16,
+    #[case] want: Option<&str>,
+) {
     let rig = Rig::start(&files("two-sets"), "").await;
-    let k1 = Some(("X-Api-Key", decode(K1)));
-    let k2 = Some(("X-Api-Key", decode(K2)));
-    let cases = [
-        ("k1 reads f", "single", k1.clone(), 200, "key:f"),
-        ("k1 does not read g", "singleg", k1.clone(), 404, ""),
-        ("k1 bulk lists f only", "bulk", k1, 200, "flags:f"),
-        ("k2 does not read f", "single", k2.clone(), 404, ""),
-        ("k2 reads g", "singleg", k2.clone(), 200, "key:g"),
-        ("k2 bulk lists g only", "bulk", k2, 200, "flags:g"),
-    ];
-    for (name, route, header, status, want) in cases {
-        let got = ask(&rig, route, header).await;
-        assert_eq!(got.status, status, "{name}: {}", got.body);
-        if status == 200 {
-            assert_eq!(got.want, want, "{name}");
-        }
-    }
+    let got = ask(&rig, route, Some(("X-Api-Key", decode(key)))).await;
+    assert_eq!(got.status, status, "{}", got.body);
+    assert_eq!((got.status == 200).then_some(got.want.as_str()), want);
     rig.stop().await;
 }
 
 /// An empty or whitespace key matches no flag set; a public set serves a request without a key, and only that.
+#[rstest]
+#[case::an_empty_key_in_the_set("empty-key", false)]
+#[case::a_doubled_key("dup-key", false)]
+#[case::an_empty_list_of_keys("emptykeys", true)]
+#[case::two_keyed_sets("two-sets", false)]
+#[case::a_keyed_and_a_public_set("two-sets-public", true)]
+#[case::no_set("none", false)]
 #[tokio::test]
-async fn an_empty_key_matches_nothing_and_only_a_public_set_serves_no_key() {
-    for (state, public) in [
-        ("empty-key", false),
-        ("dup-key", false),
-        ("emptykeys", true),
-        ("two-sets", false),
-        ("two-sets-public", true),
-        ("none", false),
-    ] {
-        let rig = Rig::start(&files(state), "").await;
-        for (name, header) in [
-            ("blank", Some(("X-Api-Key", "   ".to_owned()))),
-            (
-                "blank bearer",
-                Some(("Authorization", "Bearer    ".to_owned())),
-            ),
-            ("none", None),
-        ] {
-            let got = ask(&rig, "bulk", header).await;
-            let name = format!("{state} / {name}");
-            if public && !name.contains("bearer") {
-                assert_eq!(got.status, 200, "{name}: {}", got.body);
-            } else {
-                assert_eq!(got.status, 401, "{name}: {}", got.body);
-                assert!(
-                    got.body.trim() == MISSING
-                        || got.body.contains("invalid value in request header"),
-                    "{name}: {}",
-                    got.body
-                );
-            }
-        }
-        rig.stop().await;
+async fn only_a_public_set_serves_no_key(
+    #[case] state: &str,
+    #[case] public: bool,
+    #[values(
+        Some(("X-Api-Key", "   ")),
+        Some(("Authorization", "Bearer    ")),
+        None
+    )]
+    header: Option<(&str, &str)>,
+) {
+    let rig = Rig::start(&files(state), "").await;
+    let bearer = header.is_some_and(|(name, _)| name == "Authorization");
+    let sent = header.map(|(name, value)| (name, value.to_owned()));
+    let got = ask(&rig, "bulk", sent).await;
+    if public && !bearer {
+        assert_eq!(got.status, 200, "{}", got.body);
+    } else {
+        assert_eq!(got.status, 401, "{}", got.body);
+        assert!(
+            got.body.trim() == MISSING || got.body.contains("invalid value in request header"),
+            "{}",
+            got.body
+        );
     }
+    rig.stop().await;
 }
 
 /// Nothing a request sends, and no key of the files, reaches a log line.

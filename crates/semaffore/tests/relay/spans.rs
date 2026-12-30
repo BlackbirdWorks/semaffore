@@ -10,6 +10,7 @@ use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
     StoreError, default_key,
@@ -166,85 +167,86 @@ fn assert_private(tree: &Tree) {
     }
 }
 
+#[rstest]
+#[case::with_an_lru_miss(false, 1)]
+#[case::with_an_lru_hit(true, 0)]
 #[tokio::test]
-async fn single_evaluation_tree_with_lru_miss_and_hit() {
+async fn single_evaluation_tree(#[case] warm: bool, #[case] calls: u8) {
     let path = "/ofrep/v1/evaluate/flags/gated";
-    for (warm, calls) in [(false, 1), (true, 0)] {
-        let (tree, store) = Box::pin(run(path, &context(), warm, true)).await;
-        let names: Vec<_> = tree.spans.iter().map(|s| s.name.to_string()).collect();
-        let server = tree
-            .named("POST /ofrep/v1/evaluate/flags/{flagKey}")
-            .unwrap_or_else(|| panic!("{names:?}"));
-        assert_eq!(server.span_kind, SpanKind::Server);
-        let evaluation = tree.named("flagEvaluation").unwrap();
-        assert_eq!(evaluation.span_kind, SpanKind::Internal);
-        assert_eq!(tree.parent_of(evaluation).unwrap().name, server.name);
+    let (tree, store) = Box::pin(run(path, &context(), warm, true)).await;
+    let names: Vec<_> = tree.spans.iter().map(|s| s.name.to_string()).collect();
+    let server = tree
+        .named("POST /ofrep/v1/evaluate/flags/{flagKey}")
+        .unwrap_or_else(|| panic!("{names:?}"));
+    assert_eq!(server.span_kind, SpanKind::Server);
+    let evaluation = tree.named("flagEvaluation").unwrap();
+    assert_eq!(evaluation.span_kind, SpanKind::Internal);
+    assert_eq!(tree.parent_of(evaluation).unwrap().name, server.name);
+    assert_eq!(
+        attr(evaluation, "flagEvaluation.flagName").as_deref(),
+        Some("gated")
+    );
+    assert_eq!(
+        attr(evaluation, "flagEvaluation.variant").as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        attr(evaluation, "flagEvaluation.reason").as_deref(),
+        Some("TARGETING_MATCH")
+    );
+    let lookups = tree.named("segmentLookups").unwrap();
+    assert_eq!(tree.parent_of(lookups).unwrap().name, "flagEvaluation");
+    assert_eq!(
+        attr(lookups, "semaphore.segment.result").as_deref(),
+        Some("answered")
+    );
+    assert_eq!(
+        attr(lookups, "semaphore.segment.connections").as_deref(),
+        Some("[\"mem\"]")
+    );
+    let (hits, misses) = if warm { ("1", "0") } else { ("0", "1") };
+    assert_eq!(
+        attr(evaluation, "semaphore.segment.cache_hits").as_deref(),
+        Some(hits)
+    );
+    assert_eq!(
+        attr(evaluation, "semaphore.segment.store_lookups").as_deref(),
+        Some(misses)
+    );
+    assert_eq!(
+        attr(evaluation, "semaphore.segment.store_calls"),
+        Some(calls.to_string())
+    );
+    let client = tree
+        .spans
+        .iter()
+        .find(|span| span.span_kind == SpanKind::Client);
+    if warm {
+        assert!(client.is_none(), "an LRU hit calls no store");
+        assert_eq!(tree.spans.len(), 3);
+    } else {
+        let client = client.unwrap();
+        assert_eq!(client.span_kind, SpanKind::Client);
+        assert_eq!(tree.parent_of(client).unwrap().name, "segmentLookups");
+        assert_eq!(attr(client, "db.system").as_deref(), Some("valkey"));
         assert_eq!(
-            attr(evaluation, "flagEvaluation.flagName").as_deref(),
-            Some("gated")
+            attr(client, "db.operation").as_deref(),
+            Some(client.name.as_ref())
         );
-        assert_eq!(
-            attr(evaluation, "flagEvaluation.variant").as_deref(),
-            Some("a")
+        // the call was sent in MULTI and EXEC, as the Go relay's client library names it
+        assert!(
+            client.name.starts_with("MULTI SMISMEMBER"),
+            "{}",
+            client.name
         );
-        assert_eq!(
-            attr(evaluation, "flagEvaluation.reason").as_deref(),
-            Some("TARGETING_MATCH")
-        );
-        let lookups = tree.named("segmentLookups").unwrap();
-        assert_eq!(tree.parent_of(lookups).unwrap().name, "flagEvaluation");
-        assert_eq!(
-            attr(lookups, "semaphore.segment.result").as_deref(),
-            Some("answered")
-        );
-        assert_eq!(
-            attr(lookups, "semaphore.segment.connections").as_deref(),
-            Some("[\"mem\"]")
-        );
-        let (hits, misses) = if warm { ("1", "0") } else { ("0", "1") };
-        assert_eq!(
-            attr(evaluation, "semaphore.segment.cache_hits").as_deref(),
-            Some(hits)
-        );
-        assert_eq!(
-            attr(evaluation, "semaphore.segment.store_lookups").as_deref(),
-            Some(misses)
-        );
-        assert_eq!(
-            attr(evaluation, "semaphore.segment.store_calls"),
-            Some(calls.to_string())
-        );
-        let client = tree
-            .spans
-            .iter()
-            .find(|span| span.span_kind == SpanKind::Client);
-        if warm {
-            assert!(client.is_none(), "an LRU hit calls no store");
-            assert_eq!(tree.spans.len(), 3);
-        } else {
-            let client = client.unwrap();
-            assert_eq!(client.span_kind, SpanKind::Client);
-            assert_eq!(tree.parent_of(client).unwrap().name, "segmentLookups");
-            assert_eq!(attr(client, "db.system").as_deref(), Some("valkey"));
-            assert_eq!(
-                attr(client, "db.operation").as_deref(),
-                Some(client.name.as_ref())
-            );
-            // the call was sent in MULTI and EXEC, as the Go relay's client library names it
-            assert!(
-                client.name.starts_with("MULTI SMISMEMBER"),
-                "{}",
-                client.name
-            );
-            assert!(client.name.ends_with(" EXEC"), "{}", client.name);
-            let size: i64 = attr(client, "db.stmt_size").unwrap().parse().unwrap();
-            assert!(size > i64::try_from("MULTI SMISMEMBEREXEC".len()).unwrap());
-            assert_eq!(tree.spans.len(), 4);
-        }
-        // the warm-up request of the hit row made the one call
-        assert_eq!(store.calls(), 1);
-        assert_private(&tree);
+        assert!(client.name.ends_with(" EXEC"), "{}", client.name);
+        let size: i64 = attr(client, "db.stmt_size").unwrap().parse().unwrap();
+        assert!(size > i64::try_from("MULTI SMISMEMBEREXEC".len()).unwrap());
+        assert_eq!(tree.spans.len(), 4);
     }
+    // the warm-up request of the hit row made the one call
+    assert_eq!(store.calls(), 1);
+    assert_private(&tree);
 }
 
 #[tokio::test]
@@ -305,100 +307,88 @@ fn chosen(span: &SpanData) -> Vec<(String, String)> {
     found
 }
 
+/// The headers the bootstrap names, sent with the request, and the metadata of the flag.
+#[rstest]
+#[case::of_one_flag_from_the_bootstrap_and_the_flag_each_once(
+    "/ofrep/v1/evaluate/flags/tagged",
+    "flagEvaluation",
+    &[
+        ("flagEvaluation.metadata.live", "true"),
+        ("flagEvaluation.metadata.ratio", "0.5"),
+        ("flagEvaluation.metadata.team", "core"),
+        ("flagEvaluation.metadata.weight", "2"),
+        ("http.request.header.x-own", "[\"mine\"]"),
+        ("http.request.header.x-tenant", "[\"acme\",\"other\"]"),
+    ]
+)]
+#[case::of_a_flag_that_is_not_there_from_the_bootstrap(
+    "/ofrep/v1/evaluate/flags/none",
+    "flagEvaluation",
+    &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")]
+)]
+#[case::of_all_flags_from_the_bootstrap(
+    "/ofrep/v1/evaluate/flags",
+    "AllFlagsState",
+    &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")]
+)]
 #[tokio::test]
-async fn span_attributes_of_the_bootstrap_and_the_flag() {
-    struct Case {
-        name: &'static str,
-        path: &'static str,
-        span: &'static str,
-        want: &'static [(&'static str, &'static str)],
-    }
-    let cases = [
-        Case {
-            name: "one flag: bootstrap and flag, each once, refused names left out",
-            path: "/ofrep/v1/evaluate/flags/tagged",
-            span: "flagEvaluation",
-            want: &[
-                ("flagEvaluation.metadata.live", "true"),
-                ("flagEvaluation.metadata.ratio", "0.5"),
-                ("flagEvaluation.metadata.team", "core"),
-                ("flagEvaluation.metadata.weight", "2"),
-                ("http.request.header.x-own", "[\"mine\"]"),
-                ("http.request.header.x-tenant", "[\"acme\",\"other\"]"),
-            ],
-        },
-        Case {
-            name: "a flag that is not there: the headers of the bootstrap",
-            path: "/ofrep/v1/evaluate/flags/none",
-            span: "flagEvaluation",
-            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
-        },
-        Case {
-            name: "all flags: the headers of the bootstrap",
-            path: "/ofrep/v1/evaluate/flags",
-            span: "AllFlagsState",
-            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
-        },
+async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &[(&str, &str)]) {
+    let files = [
+        (
+            "flagsets/s.yaml",
+            "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n"
+                .replace("KEY", &decode(TENANT)),
+        ),
+        ("flags.yaml", TAGGED.to_owned()),
     ];
-    for case in cases {
-        let files = [
-            (
-                "flagsets/s.yaml",
-                "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n"
-                    .replace("KEY", &decode(TENANT)),
-            ),
-            ("flags.yaml", TAGGED.to_owned()),
-        ];
-        let mut prepared = Rig::prepare(&files, "").await;
-        prepared.loader.pass().await;
-        prepared.state.settings = Arc::new(ServerSettings {
-            span_entries: Arc::new(SpanEntries {
-                request_headers: vec!["X-Tenant".to_owned(), "cookie".to_owned()],
-                flag_metadata: vec!["team".to_owned()],
-                refused_headers: vec!["x-internal".to_owned()],
-            }),
-            ..ServerSettings::default()
-        });
-        let exporter = InMemorySpanExporter::default();
-        let otel = Arc::new(OtelTracer::with_simple_exporter(
-            &Settings {
-                endpoint: None,
-                service_name: None,
-                sampler: None,
-                skip_paths: Vec::new(),
-                trusted_caller: false,
-                version: "test".to_owned(),
-                ca_pem: None,
-                variables: semaffore_otel::Variables::default(),
-            },
-            exporter.clone(),
-        ));
-        let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
-        let app = Traced::new(router(prepared.state.clone()), shared);
-        let request = Request::builder()
-            .method("POST")
-            .uri(case.path)
-            .header("host", "relay.local")
-            .header("content-type", "application/json")
-            .header("x-api-key", decode(TENANT))
-            .header("x-tenant", "acme")
-            .header("x-tenant", "other")
-            .header("x-own", "mine")
-            .header("x-internal", "hidden")
-            .header("cookie", "hidden")
-            .body(Body::from(context().to_string()))
-            .unwrap();
-        app.oneshot(request).await.unwrap();
-        let spans = exporter.get_finished_spans().unwrap();
-        drop(otel);
-        let span = spans.iter().find(|span| span.name == case.span).unwrap();
-        let want: Vec<(String, String)> = case
-            .want
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect();
-        assert_eq!(chosen(span), want, "{}", case.name);
-    }
+    let mut prepared = Rig::prepare(&files, "").await;
+    prepared.loader.pass().await;
+    prepared.state.settings = Arc::new(ServerSettings {
+        span_entries: Arc::new(SpanEntries {
+            request_headers: vec!["X-Tenant".to_owned(), "cookie".to_owned()],
+            flag_metadata: vec!["team".to_owned()],
+            refused_headers: vec!["x-internal".to_owned()],
+        }),
+        ..ServerSettings::default()
+    });
+    let exporter = InMemorySpanExporter::default();
+    let otel = Arc::new(OtelTracer::with_simple_exporter(
+        &Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            trusted_caller: false,
+            version: "test".to_owned(),
+            ca_pem: None,
+            variables: semaffore_otel::Variables::default(),
+        },
+        exporter.clone(),
+    ));
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
+    let app = Traced::new(router(prepared.state.clone()), shared);
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", "relay.local")
+        .header("content-type", "application/json")
+        .header("x-api-key", decode(TENANT))
+        .header("x-tenant", "acme")
+        .header("x-tenant", "other")
+        .header("x-own", "mine")
+        .header("x-internal", "hidden")
+        .header("cookie", "hidden")
+        .body(Body::from(context().to_string()))
+        .unwrap();
+    app.oneshot(request).await.unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    drop(otel);
+    let found = spans.iter().find(|found| found.name == span).unwrap();
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    assert_eq!(chosen(found), want);
 }
 
 /// A store whose first dial has no outcome while `dialing` is set.
@@ -462,132 +452,121 @@ async fn readyz(state: &AppState) -> (u16, String) {
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
-#[tokio::test]
-async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
-    struct Case {
-        name: &'static str,
-        wait: fn(Arc<ManualTicker>) -> StoreWait,
-        /// Time that passes on the injected clock after the wait began.
-        passed: Duration,
-        want: u16,
-    }
-    let cases = [
-        Case {
-            name: "waited for",
-            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
-            passed: Duration::from_secs(3599),
-            want: 503,
-        },
-        Case {
-            name: "waitForStores: false",
-            wait: |_| StoreWait::off(),
-            passed: Duration::ZERO,
-            want: 200,
-        },
-        Case {
-            name: "the start bound has passed",
-            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
-            passed: Duration::from_secs(3600),
-            want: 200,
-        },
-    ];
-    for case in cases {
-        let store = Arc::new(Undialled {
-            inner: MemoryStore::new(),
-            dialing: AtomicBool::new(true),
-            after: DialState::Connected,
-        });
-        let files = [
-            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
-            ("flags.yaml", FLAGS.to_owned()),
-            ("segs.yaml", SEGMENTS.to_owned()),
-        ];
-        let mut prepared = Rig::prepare(&files, "").await;
-        let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
-        stores.insert("mem".to_owned(), Arc::<Undialled>::clone(&store));
-        prepared.loader = prepared.loader.with(|loader| {
-            loader.with_segments(SegmentSetup {
-                call: semaffore_core::CallBound::default(),
-                stores,
-                prefixes: BTreeMap::default(),
-                clock: Arc::new(ManualTicker::default()),
-                lru: None,
-                states: semaffore_core::ConnStates::default(),
-                max_id: 0,
-                normalize: semaffore_core::Normalize::None,
-            })
-        });
-        prepared.loader.pass().await;
-        let clock = Arc::new(ManualTicker::default());
-        prepared.state.settings = Arc::new(ServerSettings {
-            store_wait: Arc::new((case.wait)(Arc::<ManualTicker>::clone(&clock))),
-            ..ServerSettings::default()
-        });
-        clock.advance(case.passed);
-        let (status, body) = readyz(&prepared.state).await;
-        assert_eq!(status, case.want, "{}: {body}", case.name);
-        assert_eq!(
-            body.contains("waiting-for-segment-stores"),
-            case.want == 503,
-            "{}: {body}",
-            case.name
-        );
-        store.dialing.store(false, Ordering::SeqCst);
-        assert_eq!(
-            readyz(&prepared.state).await.0,
-            200,
-            "{}: dialled",
-            case.name
-        );
-        store.dialing.store(true, Ordering::SeqCst);
-        assert_eq!(readyz(&prepared.state).await.0, 200, "{}: stays", case.name);
+/// One `GET /readyz`: whether the first dial is still out, the status and the wait the body names.
+type Probe = (bool, u16, Option<&'static str>);
+
+const STORES: Option<&str> = Some("waiting-for-segment-stores");
+const SNAPSHOTS: Option<&str> = Some("waiting-for-snapshot-segments");
+
+fn waiting_for_stores(clock: Arc<ManualTicker>) -> ServerSettings {
+    ServerSettings {
+        store_wait: Arc::new(StoreWait::new(Duration::from_secs(3600), clock)),
+        ..ServerSettings::default()
     }
 }
 
-/// A snapshot segment is waited for until its store has failed to connect: the flag is refused then, and the relay
-/// serves the rest.
+fn not_waiting_for_stores(_: Arc<ManualTicker>) -> ServerSettings {
+    ServerSettings {
+        store_wait: Arc::new(StoreWait::off()),
+        ..ServerSettings::default()
+    }
+}
+
+fn waiting_for_snapshots(clock: Arc<ManualTicker>) -> ServerSettings {
+    ServerSettings {
+        in_process: Some(Arc::new(InProcess::default())),
+        snapshot_wait: Arc::new(StoreWait::new(Duration::from_secs(3600), clock)),
+        ..ServerSettings::default()
+    }
+}
+
+/// How the store of a row is, how its segment is read and what the relay waits for.
+struct Waits {
+    after: DialState,
+    mode: &'static str,
+    down: bool,
+    settings: fn(Arc<ManualTicker>) -> ServerSettings,
+    /// Time that passes on the injected clock after the wait began.
+    passed: Duration,
+}
+
+const LOOKUP: Waits = Waits {
+    after: DialState::Connected,
+    mode: "lookup",
+    down: false,
+    settings: waiting_for_stores,
+    passed: Duration::ZERO,
+};
+
+const SNAPSHOT: Waits = Waits {
+    mode: "snapshot",
+    down: true,
+    settings: waiting_for_snapshots,
+    ..LOOKUP
+};
+
+/// The first dial of the segment stores in use is waited for, up to the start bound. A snapshot segment is waited for
+/// until its store has failed to connect: the flag is refused then, and the relay serves the rest.
+#[rstest]
+#[case::the_first_dial_is_waited_for(
+    Waits { passed: Duration::from_secs(3599), ..LOOKUP },
+    &[(true, 503, STORES), (false, 200, None), (true, 200, None)]
+)]
+#[case::wait_for_stores_false(
+    Waits { settings: not_waiting_for_stores, ..LOOKUP },
+    &[(true, 200, None), (false, 200, None), (true, 200, None)]
+)]
+#[case::the_start_bound_has_passed(
+    Waits { passed: Duration::from_secs(3600), ..LOOKUP },
+    &[(true, 200, None), (false, 200, None), (true, 200, None)]
+)]
+#[case::a_snapshot_of_a_connected_store_is_waited_for(
+    SNAPSHOT,
+    &[(true, 503, SNAPSHOTS), (false, 503, SNAPSHOTS)]
+)]
+#[case::no_snapshot_of_a_store_that_does_not_connect(
+    Waits { after: DialState::Failed, ..SNAPSHOT },
+    &[(true, 503, SNAPSHOTS), (false, 200, None)]
+)]
 #[tokio::test]
-async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
-    for (after, want) in [(DialState::Connected, 503), (DialState::Failed, 200)] {
-        let store = Arc::new(Undialled {
-            inner: MemoryStore::new(),
-            dialing: AtomicBool::new(true),
-            after,
-        });
-        store.inner.set_down(true);
-        let files = [
-            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
-            ("flags.yaml", FLAGS.to_owned()),
-            ("segs.yaml", SEGMENTS.replace("lookup", "snapshot")),
-        ];
-        let mut prepared = Rig::prepare(&files, "").await;
-        let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
-        prepared.loader = prepared.loader.with(|loader| {
-            loader.with_segments(SegmentSetup {
-                call: semaffore_core::CallBound::default(),
-                stores: [("mem".to_owned(), shared)].into(),
-                prefixes: BTreeMap::default(),
-                clock: Arc::new(ManualTicker::default()),
-                lru: None,
-                states: semaffore_core::ConnStates::default(),
-                max_id: 0,
-                normalize: semaffore_core::Normalize::None,
-            })
-        });
-        prepared.loader.pass().await;
-        prepared.state.settings = Arc::new(ServerSettings {
-            in_process: Some(Arc::new(InProcess::default())),
-            snapshot_wait: Arc::new(StoreWait::new(
-                Duration::from_secs(3600),
-                Arc::new(ManualTicker::default()),
-            )),
-            ..ServerSettings::default()
-        });
-        let (status, body) = readyz(&prepared.state).await;
-        assert_eq!(status, 503, "{after:?}, dialling: {body}");
-        assert!(body.contains("waiting-for-snapshot-segments"), "{body}");
-        store.dialing.store(false, Ordering::SeqCst);
-        assert_eq!(readyz(&prepared.state).await.0, want, "{after:?}");
+async fn readyz_waits(#[case] row: Waits, #[case] probes: &[Probe]) {
+    let store = Arc::new(Undialled {
+        inner: MemoryStore::new(),
+        dialing: AtomicBool::new(true),
+        after: row.after,
+    });
+    store.inner.set_down(row.down);
+    let files = [
+        ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+        ("flags.yaml", FLAGS.to_owned()),
+        ("segs.yaml", SEGMENTS.replace("lookup", row.mode)),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
+    prepared.loader = prepared.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::CallBound::default(),
+            stores: [("mem".to_owned(), shared)].into(),
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            states: semaffore_core::ConnStates::default(),
+            max_id: 0,
+            normalize: semaffore_core::Normalize::None,
+        })
+    });
+    prepared.loader.pass().await;
+    let clock = Arc::new(ManualTicker::default());
+    prepared.state.settings = Arc::new((row.settings)(Arc::<ManualTicker>::clone(&clock)));
+    clock.advance(row.passed);
+    for (number, &(dialing, status, reason)) in probes.iter().enumerate() {
+        store.dialing.store(dialing, Ordering::SeqCst);
+        let (got, body) = readyz(&prepared.state).await;
+        assert_eq!(got, status, "probe {number}: {body}");
+        match reason {
+            Some(reason) => assert!(body.contains(reason), "probe {number}: {body}"),
+            None => assert!(!body.contains("waiting-for"), "probe {number}: {body}"),
+        }
     }
 }
 
@@ -771,57 +750,60 @@ fn some(values: [&str; 8]) -> Vec<Option<String>> {
         .collect()
 }
 
+#[rstest]
+#[case::after_timeouts("timeout", Fault::Hangs)]
+#[case::after_store_errors("store", Fault::Errors)]
 #[tokio::test]
-async fn a_lookup_refused_by_an_open_breaker_is_an_error_that_says_why() {
-    let cases = [("timeout", Fault::Hangs), ("store", Fault::Errors)];
-    for (cause, fault) in cases {
-        let rig = BreakerRig::new().await;
-        rig.store.set(fault);
-        for _ in 0..2 {
-            let tree = rig.spans().await;
-            let client = tree
-                .spans
-                .iter()
-                .find(|span| span.span_kind == SpanKind::Client)
-                .unwrap();
-            assert!(
-                matches!(client.status, Status::Error { .. }),
-                "{cause}: {:?}",
-                client.status
-            );
-            assert_eq!(attr(client, "error.type").as_deref(), Some(cause));
-            let lookups = tree.named("segmentLookups").unwrap();
-            assert_eq!(
-                breaker_attrs(lookups),
-                some(["", "", "", "", "", "", "", ""]),
-                "{cause}: the call was made"
-            );
-        }
-        rig.clock.advance(Duration::from_secs(3));
+async fn a_lookup_refused_by_an_open_breaker_is_an_error_that_says_why(
+    #[case] cause: &str,
+    #[case] fault: Fault,
+) {
+    let rig = BreakerRig::new().await;
+    rig.store.set(fault);
+    for _ in 0..2 {
         let tree = rig.spans().await;
+        let client = tree
+            .spans
+            .iter()
+            .find(|span| span.span_kind == SpanKind::Client)
+            .unwrap();
+        assert!(
+            matches!(client.status, Status::Error { .. }),
+            "{cause}: {:?}",
+            client.status
+        );
+        assert_eq!(attr(client, "error.type").as_deref(), Some(cause));
         let lookups = tree.named("segmentLookups").unwrap();
-        assert_eq!(lookups.status, Status::error("segment breaker open"));
         assert_eq!(
             breaker_attrs(lookups),
-            some([
-                "beta",
-                "mem",
-                "open",
-                cause,
-                "2",
-                "3000",
-                "7000",
-                "[\"beta\"]"
-            ]),
-            "{cause}"
+            some(["", "", "", "", "", "", "", ""]),
+            "{cause}: the call was made"
         );
-        assert!(lookups.events.is_empty(), "{cause}");
-        assert!(
-            tree.spans.iter().all(|s| s.span_kind != SpanKind::Client),
-            "{cause}: no store call"
-        );
-        assert_private(&tree);
     }
+    rig.clock.advance(Duration::from_secs(3));
+    let tree = rig.spans().await;
+    let lookups = tree.named("segmentLookups").unwrap();
+    assert_eq!(lookups.status, Status::error("segment breaker open"));
+    assert_eq!(
+        breaker_attrs(lookups),
+        some([
+            "beta",
+            "mem",
+            "open",
+            cause,
+            "2",
+            "3000",
+            "7000",
+            "[\"beta\"]"
+        ]),
+        "{cause}"
+    );
+    assert!(lookups.events.is_empty(), "{cause}");
+    assert!(
+        tree.spans.iter().all(|s| s.span_kind != SpanKind::Client),
+        "{cause}: no store call"
+    );
+    assert_private(&tree);
 }
 
 #[tokio::test]
