@@ -261,3 +261,13 @@ what semaphore says of a connection with that `client` block (`bootstrap.Parse`,
 tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/golden/valkey_client.jsonl
+
+## Shared scenario files
+
+`live/scenario_copy` copies semaphore's scenario files and the OFREP document into `provider_tests/`, with the public
+test API key replaced by a placeholder, and writes `SOURCE.json` (the commit and the SHA-256 of each file). Usage, from
+`tools/golden/live`, with a clean checkout of semaphore at the commit to copy from:
+
+    GOWORK=off go run ./scenario_copy <semaphore> ../../..
+
+`cargo test -p semaffore --test provider_scenarios` checks the hashes: never edit a copy by hand.
