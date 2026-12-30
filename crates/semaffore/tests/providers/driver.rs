@@ -39,7 +39,7 @@ pub(crate) struct Options {
 }
 
 /// The type an SDK is asked to evaluate.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Type {
     /// A boolean.

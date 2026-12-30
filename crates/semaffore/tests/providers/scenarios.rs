@@ -12,6 +12,10 @@ pub(crate) const FLAGS: &str =
     include_str!("../../../../provider_tests/ofrep-scenarios/store/flags/integration.yaml");
 const SCENARIOS: &str = include_str!("../../../../provider_tests/ofrep-scenarios/scenarios.json");
 
+/// The flags of the GO Feature Flag provider suites, and what they are asked.
+const GOFF_FLAGS: &str = include_str!("../../../../provider_tests/flags.yaml");
+const GOFF_SCENARIOS: &str = include_str!("../../../../provider_tests/flags-scenarios.json");
+
 /// The fields of a scenario that an SDK can show.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +24,9 @@ pub(crate) struct Scenario {
     pub(crate) name: String,
     /// The flag it asks for.
     pub(crate) flag: String,
+    /// The type it is asked as, when the answer does not tell.
+    #[serde(rename = "type")]
+    pub(crate) evaluate_as: Option<Type>,
     /// The evaluation context.
     pub(crate) context: Value,
     /// What the relay answers.
@@ -38,8 +45,12 @@ struct File {
 }
 
 /// Every scenario of the file.
-pub(crate) static ALL: LazyLock<Vec<Scenario>> =
-    LazyLock::new(|| serde_json::from_str::<File>(SCENARIOS).unwrap().scenarios);
+pub(crate) static ALL: LazyLock<Vec<Scenario>> = LazyLock::new(|| {
+    [SCENARIOS, GOFF_SCENARIOS]
+        .into_iter()
+        .flat_map(|text| serde_json::from_str::<File>(text).unwrap().scenarios)
+        .collect()
+});
 
 /// The feature that a group of scenarios is about, told by the start of their names.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +73,12 @@ pub(crate) enum Feature {
     Metadata,
     /// A flag that is not there.
     FlagNotFound,
+    /// A targeting match of each type.
+    GoffTypes,
+    /// A disabled flag of each type.
+    GoffDisabled,
+    /// A version rule and a rule on the context the relay adds.
+    GoffRules,
 }
 
 impl Feature {
@@ -80,6 +97,25 @@ impl Feature {
             Self::Disabled => &["disabled "],
             Self::Metadata => &["flag metadata"],
             Self::FlagNotFound => &["flag not found"],
+            Self::GoffTypes => &["goff types "],
+            Self::GoffDisabled => &["goff disabled "],
+            Self::GoffRules => &["goff rules "],
+        }
+    }
+
+    /// The flag file the scenarios of the feature are written for.
+    pub(crate) const fn flags(self) -> &'static str {
+        match self {
+            Self::GoffTypes | Self::GoffDisabled | Self::GoffRules => GOFF_FLAGS,
+            Self::Static
+            | Self::Targeting
+            | Self::Rollout
+            | Self::TargetingKeyMissing
+            | Self::TargetingKeyNumber
+            | Self::Scheduled
+            | Self::Disabled
+            | Self::Metadata
+            | Self::FlagNotFound => FLAGS,
         }
     }
 
@@ -94,7 +130,7 @@ impl Feature {
 }
 
 /// Every feature, to check that no scenario is left out of the table.
-const FEATURES: [Feature; 9] = [
+const FEATURES: [Feature; 12] = [
     Feature::Static,
     Feature::Targeting,
     Feature::Rollout,
@@ -104,6 +140,9 @@ const FEATURES: [Feature; 9] = [
     Feature::Disabled,
     Feature::Metadata,
     Feature::FlagNotFound,
+    Feature::GoffTypes,
+    Feature::GoffDisabled,
+    Feature::GoffRules,
 ];
 
 /// The scenarios that no feature or more than one takes.
@@ -122,6 +161,9 @@ pub(crate) fn unsorted() -> Vec<&'static str> {
 impl Scenario {
     /// The type the scenario is evaluated as: that of its value, or the one its flag key names.
     pub(crate) fn kind(&self) -> Type {
+        if let Some(kind) = self.evaluate_as {
+            return kind;
+        }
         match self.body.get("value") {
             Some(Value::Bool(_)) => Type::Boolean,
             Some(Value::String(_)) => Type::String,

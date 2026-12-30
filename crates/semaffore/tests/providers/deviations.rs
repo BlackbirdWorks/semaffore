@@ -35,7 +35,13 @@ static ANSWERS: LazyLock<File> = LazyLock::new(|| serde_json::from_str(PROVIDER_
 
 /// The Java OFREP provider, which the remote GO Feature Flag provider for Java resolves with.
 fn java(scenario: &Scenario, want: &mut Details) {
-    if let Some(answer) = ANSWERS.providers["java"].answers.get(&scenario.name) {
+    // the file names the one disabled scenario of semaphore; every disabled flag answers as it does
+    let name = if want.reason == "DISABLED" {
+        "disabled flag"
+    } else {
+        scenario.name.as_str()
+    };
+    if let Some(answer) = ANSWERS.providers["java"].answers.get(name) {
         want.error_code.clone_from(&answer.error_code);
         want.reason.clone_from(&answer.reason);
         "".clone_into(&mut want.variant);
@@ -60,15 +66,15 @@ fn in_process(scenario: &Scenario, want: &mut Details) {
 /// The .NET contrib provider refuses a context without a targeting key itself, and drops the variant of a disabled
 /// flag.
 fn dotnet_contrib(scenario: &Scenario, want: &mut Details) {
+    if want.reason == "DISABLED" {
+        want.variant.clear();
+        return;
+    }
     let code = match scenario.name.as_str() {
         "rollout with an empty targeting key" => "GENERAL",
         "static flag with an empty context"
         | "rollout without a targeting key"
         | "rollout with a targeting key that is a number" => "INVALID_CONTEXT",
-        "disabled flag" => {
-            want.variant.clear();
-            return;
-        }
         _ => return,
     };
     want.value = scenario.default_value();
@@ -81,6 +87,11 @@ fn dotnet_contrib(scenario: &Scenario, want: &mut Details) {
 /// has the flag file. The Java one shows an object or a list as text and drops a null.
 pub(crate) fn keeps(kind: Kind, key: &str) -> bool {
     kind.in_process() && !(kind == Kind::JavaInProcess && key == "none")
+}
+
+/// Whether the SDK shows the metadata of this answer: the .NET contrib provider has none for a disabled flag.
+pub(crate) fn shows_metadata(kind: Kind, scenario: &Scenario) -> bool {
+    !(kind == Kind::DotnetContrib && scenario.want().reason == "DISABLED")
 }
 
 /// What the SDK of `kind` shows of the scenario.

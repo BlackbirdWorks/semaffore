@@ -1,0 +1,404 @@
+{
+ "scenarios": [
+  {
+   "name": "goff types boolean",
+   "flag": "bool_targeting_match",
+   "type": "boolean",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": true,
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff types float",
+   "flag": "double_key",
+   "type": "float",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": 100.25,
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff types integer",
+   "flag": "integer_key",
+   "type": "integer",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": 100,
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff types string",
+   "flag": "string_key",
+   "type": "string",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": "CC0000",
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff types object",
+   "flag": "object_key",
+   "type": "object",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": {
+     "test": "test1",
+     "test2": false,
+     "test3": 123.3,
+     "test4": 1
+    },
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff disabled boolean",
+   "flag": "disabled_bool",
+   "type": "boolean",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "variant": "SdkDefault",
+    "reason": "DISABLED"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff disabled float",
+   "flag": "disabled_float",
+   "type": "float",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "variant": "SdkDefault",
+    "reason": "DISABLED"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff disabled integer",
+   "flag": "disabled_int",
+   "type": "integer",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "variant": "SdkDefault",
+    "reason": "DISABLED"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff disabled string",
+   "flag": "disabled_string",
+   "type": "string",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "variant": "SdkDefault",
+    "reason": "DISABLED"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff disabled object",
+   "flag": "disabled_interface",
+   "type": "object",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "variant": "SdkDefault",
+    "reason": "DISABLED"
+   },
+   "metadata": {
+    "description": "this is a test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/916"
+   }
+  },
+  {
+   "name": "goff rules semver",
+   "flag": "boolean_semver_targeting_match",
+   "type": "boolean",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": true,
+    "variant": "True",
+    "reason": "TARGETING_MATCH"
+   }
+  },
+  {
+   "name": "goff rules context enrichment",
+   "flag": "flag-use-evaluation-context-enrichment",
+   "type": "string",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "11.0.0"
+   },
+   "body": {
+    "value": "A",
+    "variant": "A",
+    "reason": "TARGETING_MATCH"
+   }
+  }
+ ]
+}

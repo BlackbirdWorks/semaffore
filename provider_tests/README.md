@@ -17,7 +17,8 @@ The drivers reach the relay as `relay`, which the test maps to the host.
 | `compose.yaml` | the driver images, pinned by tag and by the digest of the multi-platform index; Dependabot moves the pins |
 | `bootstrap.yaml` | the settings of the relay under test |
 | `ofrep-scenarios/`, `ofrep-document/` | copies of semaphore's scenarios and of the OFREP document (see `copy.sh`) |
-| `flags.yaml`, `segments/` | fixture flags of the GO Feature Flag and segment rows that are still to be ported |
+| `flags.yaml`, `flags-scenarios.json` | the flags of the GO Feature Flag provider suites and what each SDK is asked |
+| `segments/` | fixture data of the segment rows that are still to be ported |
 | `ofrep-js-web/`, `js/` | the sequences and `eventStreams` test of the web provider, which start relays of their own; to be ported |
 
 ## Behind a mirror

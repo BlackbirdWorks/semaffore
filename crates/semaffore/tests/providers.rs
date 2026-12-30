@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use driver::{Client, Create, Details, Evaluate, Options, Type};
 use rstest::rstest;
-use scenarios::{FLAGS, Feature, Scenario};
+use scenarios::{Feature, Scenario};
 use semaffore_testhelpers::{test_timeout, wait_until};
 use serde_json::{Value, json};
 use stack::{FlagSet, Stack, stack};
@@ -169,10 +169,11 @@ fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> 
             details.error_code.clone(),
         )
     };
+    let shown = deviations::shows_metadata(kind, scenario);
     let metadata_held = scenario
         .metadata
         .iter()
-        .all(|(key, value)| got.flag_metadata.get(key) == Some(value));
+        .all(|(key, value)| got.flag_metadata.get(key) == shown.then_some(value));
     let metadata_absent = scenario.metadata.is_empty()
         || scenario
             .absent_metadata
@@ -191,6 +192,9 @@ fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> 
 #[case::disabled(Feature::Disabled)]
 #[case::metadata(Feature::Metadata)]
 #[case::flag_not_found(Feature::FlagNotFound)]
+#[case::goff_types(Feature::GoffTypes)]
+#[case::goff_disabled(Feature::GoffDisabled)]
+#[case::goff_rules(Feature::GoffRules)]
 #[tokio::test]
 async fn evaluation(
     #[case] feature: Feature,
@@ -241,7 +245,7 @@ async fn targeting_key_that_is_a_number(
 
 /// Every scenario of the feature, asked of one instance.
 async fn scenario_row(kind: Kind, feature: Feature) {
-    let row = Row::start(kind, &format!("{feature:?}"), FLAGS).await;
+    let row = Row::start(kind, &format!("{feature:?}"), feature.flags()).await;
     let first = feature.scenarios().next().unwrap();
     row.client
         .create(&row.instance(&first.context))
