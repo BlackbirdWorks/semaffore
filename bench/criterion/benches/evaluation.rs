@@ -2,10 +2,10 @@
 //! flags through the core service. No sockets. The numbers are a report; the real comparison is `bench/compare`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
+use std::error::Error;
 use std::sync::Arc;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use semaffore_config::Layout;
 use semaffore_core::{
     Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key, evaluate_many_in,
@@ -42,16 +42,7 @@ in-segment:
   defaultRule: {variation: off}
 ";
 
-/// Setup helper: a bench that cannot be set up has nothing to measure, so it stops with the reason.
-#[expect(
-    clippy::expect_used,
-    reason = "benchmark setup: a failure ends the run with its reason"
-)]
-fn must<T, E: Debug>(result: Result<T, E>) -> T {
-    result.expect("benchmark setup")
-}
-
-fn flag_set(flags_yaml: &str) -> FlagSetState {
+fn flag_set(flags_yaml: &str) -> Result<FlagSetState, Box<dyn Error>> {
     let memory = MemoryStore::new();
     let members: Vec<String> = (0..1000).map(|n| format!("user-{n}")).collect();
     let members: Vec<&str> = members.iter().map(String::as_str).collect();
@@ -67,10 +58,10 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
     };
-    let document = must(semaffore_testhelpers::segments_document(&segments_file(
+    let document = semaffore_testhelpers::segments_document(&segments_file(
         "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-    )));
-    let flags = must(semaffore_testhelpers::flags(flags_yaml)).0;
+    ))?;
+    let flags = semaffore_testhelpers::flags(flags_yaml)?.0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -80,26 +71,24 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         })
         .collect();
     let segments = Some(SegmentsHandle(Arc::new(setup.build(&document.segments))));
-    semaffore_testhelpers::flag_set(
+    Ok(semaffore_testhelpers::flag_set(
         "bench".to_owned(),
         Vec::new(),
         (flags, queries),
         "bench".to_owned(),
         Arc::default(),
     )
-    .with_segments(terms, segments)
+    .with_segments(terms, segments))
 }
 
-fn context() -> Context {
-    let attributes = must(serde_json::from_str(
-        r#"{"plan":"pro","country":"se","uid":"user-7"}"#,
-    ));
-    Context {
+fn context() -> serde_json::Result<Context> {
+    let attributes = serde_json::from_str(r#"{"plan":"pro","country":"se","uid":"user-7"}"#)?;
+    Ok(Context {
         key: "user-7".to_owned(),
         anonymous: false,
         attributes,
         ..Context::default()
-    }
+    })
 }
 
 /// Twenty flags: the three shapes repeated, so the bulk mixes plain, targeting and segment flags.
@@ -121,11 +110,11 @@ fn bulk_yaml() -> String {
     parts.concat()
 }
 
-fn benches(c: &mut Criterion) {
-    let runtime = must(Runtime::new());
+fn benches(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
     let clock = FixedClock::epoch();
-    let ctx = context();
-    let set = flag_set(FLAGS);
+    let ctx = context()?;
+    let set = flag_set(FLAGS)?;
     for (label, name) in [
         ("single_plain", "plain"),
         ("single_targeting", "targeted"),
@@ -139,7 +128,7 @@ fn benches(c: &mut Criterion) {
             });
         });
     }
-    let bulk_set = flag_set(&bulk_yaml());
+    let bulk_set = flag_set(&bulk_yaml())?;
     let all = BTreeSet::new();
     c.bench_function("bulk_20", |b| {
         b.to_async(&runtime).iter(|| async {
@@ -147,7 +136,13 @@ fn benches(c: &mut Criterion) {
             evaluate_many_in(&bulk_set, &all, &ctx, &clock, &mut span).await
         });
     });
+    Ok(())
 }
 
-criterion_group!(group, benches);
-criterion_main!(group);
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut criterion = Criterion::default().configure_from_args();
+    benches(&mut criterion)?;
+    criterion.final_summary();
+    drop(criterion);
+    Ok(())
+}

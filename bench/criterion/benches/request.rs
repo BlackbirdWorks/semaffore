@@ -3,13 +3,14 @@
 //! in-memory segment store. The numbers are a report.
 
 use std::collections::BTreeMap;
-use std::fmt::{Debug, Write as _};
+use std::error::Error;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
-use criterion::{Criterion, criterion_group, criterion_main};
+use axum::http::{self, Request, StatusCode, header};
+use criterion::Criterion;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
     CallBound, ConnStates, Registry, SegmentSetup, SegmentsHandle, Snapshot, Status, Store,
@@ -24,17 +25,8 @@ use tower::ServiceExt;
 const FLAG_COUNT: usize = 200;
 const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se","email":"seven@example.com","age":31,"beta":true,"company":{"name":"acme","seats":40}}}"#;
 
-/// Setup helper: a bench that cannot be set up has nothing to measure, so it stops with the reason.
-#[expect(
-    clippy::expect_used,
-    reason = "benchmark setup: a failure ends the run with its reason"
-)]
-fn must<T, E: Debug>(result: Result<T, E>) -> T {
-    result.expect("benchmark setup")
-}
-
 /// Flag `n` is of kind `n % 5`: plain, targeting, JSON Logic, percentage rollout, segment.
-fn flags_yaml() -> String {
+fn flags_yaml() -> Result<String, fmt::Error> {
     let mut out = String::new();
     for n in 0..FLAG_COUNT {
         let rule = match n % 5 {
@@ -50,12 +42,12 @@ fn flags_yaml() -> String {
                 "  targeting:\n    - name: beta\n      query: 'targetingKey in segment(\"beta\")'\n      variation: on\n  defaultRule: {variation: off}\n"
             }
         };
-        must(write!(
+        write!(
             out,
             "flag-{n:03}:\n  variations: {{on: true, off: false}}\n  version: \"1\"\n  metadata: {{team: core}}\n{rule}"
-        ));
+        )?;
     }
-    out
+    Ok(out)
 }
 
 /// Where the flags of kind 4 find the members of `beta`: in a store behind the LRU, or in the segments file.
@@ -65,7 +57,7 @@ enum Beta {
     Static,
 }
 
-fn app(beta: Beta) -> MainService<Router> {
+fn app(beta: Beta) -> Result<MainService<Router>, Box<dyn Error>> {
     let memory = MemoryStore::new();
     let members: Vec<String> = (0..1000).map(|n| format!("user-{n}")).collect();
     let members: Vec<&str> = members.iter().map(String::as_str).collect();
@@ -81,13 +73,11 @@ fn app(beta: Beta) -> MainService<Router> {
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
     };
-    let document = must(semaffore_testhelpers::segments_document(&segments_file(
-        match beta {
-            Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-            Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
-        },
-    )));
-    let flags = must(semaffore_testhelpers::flags(&flags_yaml())).0;
+    let document = semaffore_testhelpers::segments_document(&segments_file(match beta {
+        Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+        Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
+    }))?;
+    let flags = semaffore_testhelpers::flags(&flags_yaml()?)?.0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -107,38 +97,38 @@ fn app(beta: Beta) -> MainService<Router> {
     .with_segments(terms, segments);
     let registry = Arc::new(Registry::new());
     registry.store(Snapshot::new(vec![set]));
-    router(AppState {
+    Ok(router(AppState {
         registry,
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings::default()),
-    })
+    }))
 }
 
 async fn send(
     app: MainService<Router>,
     path: &'static str,
     tag: Option<&str>,
-) -> (StatusCode, Option<String>) {
+) -> http::Result<(StatusCode, Option<String>)> {
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-api-key", "k".repeat(24));
     if let Some(tag) = tag {
         request = request.header(header::IF_NONE_MATCH, tag);
     }
-    let request = must(request.body(Body::from(CONTEXT)));
-    let response = must(app.oneshot(request).await);
+    let request = request.body(Body::from(CONTEXT))?;
+    let Ok(response) = app.oneshot(request).await;
     let tag = response
         .headers()
         .get(header::ETAG)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    (response.status(), tag)
+    Ok((response.status(), tag))
 }
 
-fn requests(c: &mut Criterion) {
-    let runtime = must(Runtime::new());
-    let app = app(Beta::Lookup);
+fn requests(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    let app = app(Beta::Lookup)?;
     let bulk = "/ofrep/v1/evaluate/flags";
     for (label, path) in [
         ("request_single_plain", "/ofrep/v1/evaluate/flags/flag-000"),
@@ -160,34 +150,45 @@ fn requests(c: &mut Criterion) {
         ),
         ("request_bulk_200", bulk),
     ] {
-        let (status, _) = runtime.block_on(send(app.clone(), path, None));
+        let (status, _) = runtime.block_on(send(app.clone(), path, None))?;
         assert_eq!(status, StatusCode::OK, "{label}");
         c.bench_function(label, |b| {
             b.to_async(&runtime).iter(|| send(app.clone(), path, None));
         });
     }
-    bulk_304(c, &runtime, &app, "request_bulk_200_304");
+    bulk_304(c, &runtime, &app, "request_bulk_200_304")?;
     // a set whose every answer can be tagged before the evaluation: the second request on is answered from the memo
-    let app = self::app(Beta::Static);
-    let (status, _) = runtime.block_on(send(app.clone(), bulk, None));
+    let app = self::app(Beta::Static)?;
+    let (status, _) = runtime.block_on(send(app.clone(), bulk, None))?;
     assert_eq!(status, StatusCode::OK, "request_bulk_static_200");
     c.bench_function("request_bulk_static_200", |b| {
         b.to_async(&runtime).iter(|| send(app.clone(), bulk, None));
     });
-    bulk_304(c, &runtime, &app, "request_bulk_static_200_304");
+    bulk_304(c, &runtime, &app, "request_bulk_static_200_304")
 }
 
 /// The bulk request of a client that holds the tag of the answer.
-fn bulk_304(c: &mut Criterion, runtime: &Runtime, app: &MainService<Router>, label: &'static str) {
+fn bulk_304(
+    c: &mut Criterion,
+    runtime: &Runtime,
+    app: &MainService<Router>,
+    label: &'static str,
+) -> Result<(), Box<dyn Error>> {
     let bulk = "/ofrep/v1/evaluate/flags";
-    let (_, tag) = runtime.block_on(send(app.clone(), bulk, None));
-    let (status, _) = runtime.block_on(send(app.clone(), bulk, tag.as_deref()));
+    let (_, tag) = runtime.block_on(send(app.clone(), bulk, None))?;
+    let (status, _) = runtime.block_on(send(app.clone(), bulk, tag.as_deref()))?;
     assert_eq!(status, StatusCode::NOT_MODIFIED, "{label}");
     c.bench_function(label, |b| {
         b.to_async(runtime)
             .iter(|| send(app.clone(), bulk, tag.as_deref()));
     });
+    Ok(())
 }
 
-criterion_group!(benches, requests);
-criterion_main!(benches);
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut criterion = Criterion::default().configure_from_args();
+    requests(&mut criterion)?;
+    criterion.final_summary();
+    drop(criterion);
+    Ok(())
+}
