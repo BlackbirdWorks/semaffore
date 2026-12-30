@@ -3457,8 +3457,7 @@ struct LoserServesCase {
 
 const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
-const LOSERSERVESCASE_PUBLIC: &str =
-    "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
 /// A lost name or public flag key is a lost claim like a lost API key, also between two flag sets of one place: once the
 /// winner is gone and the flag file cannot be used, the loser serves what it served before the loss, whatever its
@@ -3487,7 +3486,7 @@ const LOSERSERVESCASE_PUBLIC: &str =
     want: Some(2),
 })]
 #[case::a_public_flag_key_to_another_place(LoserServesCase {
-    loser: LOSERSERVESCASE_PUBLIC,
+    loser: PUBLIC_LOSER_SET,
     winner: "name: w\npublic: true\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: false,
@@ -3697,12 +3696,12 @@ struct CutPassCase {
 #[rstest]
 #[case::a_set_that_was_served(CutPassCase { served: true, set_file: None, want: Some(2) })]
 #[case::a_set_that_was_never_served(CutPassCase { served: false, set_file: None, want: Some(2) })]
-#[case::served_the_set_file_read_sourceerror_throttled(CutPassCase {
+#[case::served_and_the_set_file_read_is_throttled(CutPassCase {
     served: true,
     set_file: Some(|| SourceError::Throttled),
     want: Some(2),
 })]
-#[case::never_served_the_set_file_read_sourceerror_throttled(CutPassCase {
+#[case::never_served_and_the_set_file_read_is_throttled(CutPassCase {
     served: false,
     set_file: Some(|| SourceError::Throttled),
     want: Some(2),

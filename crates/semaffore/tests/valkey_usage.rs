@@ -762,8 +762,6 @@ async fn a_lost_answer_is_settled_by_the_marker_and_never_counted_twice(#[case] 
     relay.stop().await;
 }
 
-/// A command refused inside an applied `EXEC`: the other commands are applied and only the refused counts are told
-/// as dropped (Go `judgeCommitted`, `lostUses`).
 /// What one broken key leaves of the counts of a flush.
 struct Broken {
     key: &'static str,
@@ -774,6 +772,8 @@ struct Broken {
     dropped: i64,
 }
 
+/// A command refused inside an applied `EXEC`: the other commands are applied and only the refused counts are told
+/// as dropped (Go `judgeCommitted`, `lostUses`).
 #[rstest]
 // the last-use set is a string: ZADD is refused, every count is in
 #[case::last_use_set_is_a_string(Broken { key: LAST_KEY, hour: "4", day: "4", last: false, written: 6, dropped: 0 })]
