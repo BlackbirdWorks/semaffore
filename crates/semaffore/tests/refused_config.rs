@@ -193,17 +193,40 @@ fn an_unreadable_credentials_secret_fails_the_start_with_its_key_path(
     assert!(!stderr.contains("not-base64-marker"), "{stderr}");
 }
 
-// a mode added to the list does not compile until it has its value below
-const _: () = assert!(refused_s3::BAD_RETRY_MODES.len() == 4);
+/// Writes the retry mode test and `RETRY_MODE_CASES` from one list, so the two hold the same modes.
+macro_rules! retry_mode_cases {
+    ($($name:ident => $mode:literal),+ $(,)?) => {
+        const RETRY_MODE_CASES: &[&str] = &[$($mode),+];
 
-/// `clientsection.go`: a retry mode other than standard or adaptive fails the start, where the client is built.
+        /// `clientsection.go`: a retry mode other than standard or adaptive fails the start, where the client is
+        /// built.
+        #[rstest]
+        $(#[case::$name($mode)])+
+        fn a_bad_retry_mode_fails_the_start_with_its_key_path(#[case] mode: &str) {
+            let yaml = refused_s3::s3_source(&format!("client: {{retryMode: {mode}}}"));
+            let (ok, stderr) = run(&yaml);
+            assert!(!ok, "{mode}: started");
+            assert!(stderr.contains("client.retryMode"), "{mode}: {stderr}");
+        }
+    };
+}
+
+retry_mode_cases!(
+    bogus => "bogus",
+    standard_with_a_capital => "Standard",
+    a_number => "3",
+    legacy => "legacy",
+);
+
+/// The modes of the cases above are `BAD_RETRY_MODES` exactly, in its order: a mode added, removed or renamed
+/// there fails here until the cases match.
 #[rstest]
-fn a_bad_retry_mode_fails_the_start_with_its_key_path(#[values(0, 1, 2, 3)] mode: usize) {
-    let mode = refused_s3::BAD_RETRY_MODES[mode];
-    let yaml = refused_s3::s3_source(&format!("client: {{retryMode: {mode}}}"));
-    let (ok, stderr) = run(&yaml);
-    assert!(!ok, "{mode}: started");
-    assert!(stderr.contains("client.retryMode"), "{mode}: {stderr}");
+fn the_retry_mode_cases_are_the_shared_list() {
+    assert_eq!(
+        RETRY_MODE_CASES,
+        refused_s3::BAD_RETRY_MODES,
+        "the retry_mode_cases! list differs from BAD_RETRY_MODES in common/refused_s3.rs"
+    );
 }
 
 /// Semaphore `excludes=@`: an address that carries credentials is refused by the start and by `check`, and neither
