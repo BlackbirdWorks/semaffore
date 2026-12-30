@@ -595,7 +595,7 @@ impl Parser<'_> {
         match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
             (false, true, true) => Ok(Literal::Ints(ints)),
             (true, false, true) => Ok(Literal::Floats(floats)),
-            (true, true, false) => Ok(Literal::Strs(strs)),
+            (true, true, false) => Ok(Literal::Strs(strs.into())),
             _ => Err(self.syntax("a list holds one kind of element")),
         }
     }

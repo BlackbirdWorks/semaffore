@@ -1,4 +1,5 @@
-//! Which bulk answers can be tagged before the evaluation (semaphore `flagruntime/pretag_test.go`).
+//! Which bulk answers can be tagged before the evaluation (semaphore `flagruntime/pretag_test.go`; there a flag that asks
+//! a dynamic segment is not one, here the answers of its segments are part of the tag inputs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -108,9 +109,9 @@ fn set(yaml: &str, with_segments: bool) -> FlagSetState {
 #[case::experimentation(FLAGS, true, &["experiment-flag"], false)]
 #[case::progressive_rollout_of_the_default_rule(FLAGS, true, &["ramp-default-flag"], false)]
 #[case::progressive_rollout_of_a_rule(FLAGS, true, &["ramp-rule-flag"], false)]
-#[case::dynamic_segment(FLAGS, true, &["dynamic-flag"], false)]
-#[case::static_and_dynamic_segment(FLAGS, true, &["mixed-flag"], false)]
-#[case::segment_that_the_flag_set_cannot_resolve(FLAGS, false, &["static-flag"], false)]
+#[case::dynamic_segment(FLAGS, true, &["dynamic-flag"], true)]
+#[case::static_and_dynamic_segment(FLAGS, true, &["mixed-flag"], true)]
+#[case::segment_that_the_flag_set_cannot_resolve(FLAGS, false, &["static-flag"], true)]
 #[case::one_flag_of_the_list_is_not(FLAGS, true, &["plain-flag", "scheduled-flag"], false)]
 #[case::every_flag_of_the_list_is(FLAGS, true, &["plain-flag", "static-flag"], true)]
 #[case::name_that_the_flag_set_does_not_hold(FLAGS, true, &["plain-flag", "no-such-flag"], true)]
@@ -127,6 +128,31 @@ fn flag_set_pre_taggable(
     let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
     let got = set(yaml, segments).pre_tag(&wanted);
     assert_eq!(got.is_some(), want);
+}
+
+#[rstest]
+#[case::plain_flag(FLAGS, true, &["plain-flag"], true)]
+#[case::static_segment(FLAGS, true, &["static-flag"], true)]
+#[case::dynamic_segment(FLAGS, true, &["dynamic-flag"], false)]
+#[case::static_and_dynamic_segment(FLAGS, true, &["mixed-flag"], false)]
+#[case::segment_that_the_flag_set_cannot_resolve(FLAGS, false, &["static-flag"], false)]
+#[case::list_without_the_flag_that_asks_a_store(FLAGS, true, &["plain-flag", "static-flag"], true)]
+#[case::list_with_a_time_flag(FLAGS, true, &["plain-flag", "scheduled-flag"], false)]
+#[case::every_flag_of_a_flag_set_that_has_no_segment(CLEAN, true, &[], true)]
+fn tag_inputs_known_without_a_lookup(
+    #[case] yaml: &str,
+    #[case] segments: bool,
+    #[case] keys: &[&str],
+    #[case] want: bool,
+) {
+    let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
+    let set = set(yaml, segments);
+    let got = set.tag_inputs_without_lookups(&wanted);
+    let want = want.then(|| (set.pre_tag(&wanted), String::new()));
+    assert_eq!(
+        got.map(|(generation, asked)| (Some(generation), asked)),
+        want
+    );
 }
 
 #[test]

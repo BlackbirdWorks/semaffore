@@ -79,7 +79,7 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         .metadata
         .iter()
         .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .map(|(k, v)| (k.to_owned(), v.clone()))
         .collect();
     if let Some(name) = got.evaluated_rule_name() {
         metadata.insert("evaluatedRuleName".into(), json!(name));
