@@ -1,6 +1,7 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
+use rstest::rstest;
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -272,35 +273,31 @@ impl Rig {
     }
 }
 
-#[tokio::test]
-async fn a_round_of_r_requests_ends_in_r_over_limit_passes() {
-    struct Case {
-        name: &'static str,
-        limit: u32,
-        want: (u32, u64),
-    }
-    // R = 63: the listing of the prefix, the listing of f.yaml, f.yaml and 60 flag set files
-    let cases = [
-        Case {
-            name: "one a second",
+struct ARoundOfRRequestsEndsCase {
+    limit: u32,
+    want: (u32, u64),
+}
+
+#[rstest]
+#[case::one_a_second(ARoundOfRRequestsEndsCase {
             limit: 1,
             want: (63, 1),
-        },
-        Case {
-            name: "semaphore measures 13",
+        })]
+#[case::semaphore_measures_13(ARoundOfRRequestsEndsCase {
             limit: 5,
             want: (13, 5),
-        },
-        Case {
-            name: "one pass",
+        })]
+#[case::one_pass(ARoundOfRRequestsEndsCase {
             limit: 100,
             want: (1, 63),
-        },
-    ];
-    for case in cases {
-        let got = rig(case.limit).until_served().await;
-        assert_eq!(got, case.want, "{}", case.name);
-    }
+        })]
+#[tokio::test]
+async fn a_round_of_r_requests_ends_in_r_over_limit_passes(
+    #[case] case: ARoundOfRRequestsEndsCase,
+) {
+    // R = 63: the listing of the prefix, the listing of f.yaml, f.yaml and 60 flag set files
+    let got = rig(case.limit).until_served().await;
+    assert_eq!(got, case.want);
 }
 
 #[tokio::test]
@@ -369,91 +366,83 @@ async fn a_set_of_several_files_is_served_only_whole() {
     assert_eq!(served, [0, 0, 0, 0, 0, 1]);
 }
 
-#[tokio::test]
-async fn a_file_with_no_content_is_asked_once_in_a_round() {
-    struct Case {
-        name: &'static str,
-        // what the two files listed before the good one hold, none for a file that is deleted after the listing
-        before: Option<&'static str>,
-    }
-    let cases = [
-        Case {
-            name: "empty files",
-            before: Some(""),
-        },
-        Case {
-            name: "files deleted after the listing",
-            before: None,
-        },
-    ];
-    for case in cases {
-        let mut rig = rig_of(2, 1);
-        rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
-        rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
-        rig.files.put("d/c.yaml", FLAGS);
-        rig.files.put(
-            "flagsets/s00.yaml",
-            "name: s00\npublic: true\nflags:\n  - prefix: d/\n",
-        );
-        // the listing of the sets and the set file, then the listing of the folder
-        rig.pass().await;
-        rig.pass().await;
-        if case.before.is_none() {
-            let mut objects = rig.files.objects.lock().unwrap();
-            objects.remove("d/a.yaml");
-            objects.remove("d/b.yaml");
-        }
-        let mut served = 0;
-        let mut requests = 0;
-        for _ in 0..4 {
-            let (sets, made) = rig.pass().await;
-            requests = u64::saturating_add(requests, made);
-            served = sets;
-            if sets == 1 {
-                break;
-            }
-        }
-        // a.yaml was asked before the cut: then b.yaml once and c.yaml once
-        assert_eq!((served, requests), (1, 2), "{}", case.name);
-    }
+struct AFileWithNoContentIsCase {
+    // what the two files listed before the good one hold, none for a file that is deleted after the listing
+    before: Option<&'static str>,
 }
 
+#[rstest]
+#[case::empty_files(AFileWithNoContentIsCase {
+            before: Some(""),
+        })]
+#[case::files_deleted_after_the_listing(AFileWithNoContentIsCase {
+            before: None,
+        })]
 #[tokio::test]
-async fn a_set_with_keys_that_are_not_valid_serves_nothing_from_a_cut_pass() {
-    struct Case {
-        name: &'static str,
-        limit: u32,
+async fn a_file_with_no_content_is_asked_once_in_a_round(#[case] case: AFileWithNoContentIsCase) {
+    let mut rig = rig_of(2, 1);
+    rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
+    rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
+    rig.files.put("d/c.yaml", FLAGS);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\npublic: true\nflags:\n  - prefix: d/\n",
+    );
+    // the listing of the sets and the set file, then the listing of the folder
+    rig.pass().await;
+    rig.pass().await;
+    if case.before.is_none() {
+        let mut objects = rig.files.objects.lock().unwrap();
+        objects.remove("d/a.yaml");
+        objects.remove("d/b.yaml");
     }
-    let cases = [
-        Case {
-            name: "the pass is cut",
+    let mut served = 0;
+    let mut requests = 0;
+    for _ in 0..4 {
+        let (sets, made) = rig.pass().await;
+        requests = u64::saturating_add(requests, made);
+        served = sets;
+        if sets == 1 {
+            break;
+        }
+    }
+    // a.yaml was asked before the cut: then b.yaml once and c.yaml once
+    assert_eq!((served, requests), (1, 2));
+}
+
+struct ASetWithKeysThatAreCase {
+    limit: u32,
+}
+
+#[rstest]
+#[case::the_pass_is_cut(ASetWithKeysThatAreCase {
             limit: 2,
-        },
-        Case {
-            name: "the pass is not cut",
+        })]
+#[case::the_pass_is_not_cut(ASetWithKeysThatAreCase {
             limit: 100,
-        },
-    ];
+        })]
+#[tokio::test]
+async fn a_set_with_keys_that_are_not_valid_serves_nothing_from_a_cut_pass(
+    #[case] case: ASetWithKeysThatAreCase,
+) {
     // two keys, decoded so that no secret text is in the source
     let old = decode_base64("b2xkLWtleQ==").unwrap();
     let new = decode_base64("bmV3LWtleQ==").unwrap();
-    for case in cases {
-        let mut rig = rig_of(case.limit, 1);
-        rig.files.put(
-            "flagsets/s00.yaml",
-            &format!("name: s00\napiKeys: [{old}]\nflags:\n  - key: f.yaml\n"),
-        );
-        while rig.pass().await.0 != 1 {}
-        rig.clock.fetch_add(100, Ordering::SeqCst);
-        rig.files.put(
-            "flagsets/s00.yaml",
-            &format!("name: s00\napiKeys: [{new}, {new}]\nflags:\n  - key: f.yaml\n"),
-        );
-        rig.pass().await;
-        let snapshot = rig.registry.load();
-        assert!(snapshot.resolve(&new).is_none(), "{}", case.name);
-        assert!(snapshot.resolve(&old).is_none(), "{}", case.name);
-    }
+    let mut rig = rig_of(case.limit, 1);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        &format!("name: s00\napiKeys: [{old}]\nflags:\n  - key: f.yaml\n"),
+    );
+    while rig.pass().await.0 != 1 {}
+    rig.clock.fetch_add(100, Ordering::SeqCst);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        &format!("name: s00\napiKeys: [{new}, {new}]\nflags:\n  - key: f.yaml\n"),
+    );
+    rig.pass().await;
+    let snapshot = rig.registry.load();
+    assert!(snapshot.resolve(&new).is_none());
+    assert!(snapshot.resolve(&old).is_none());
 }
 
 #[cfg(test)]
@@ -464,44 +453,40 @@ fn long_rounds(log: &LogCapture) -> usize {
         .count()
 }
 
-#[tokio::test]
-async fn a_round_is_warned_of_after_its_third_cut_pass_that_has_more_to_do() {
-    struct Case {
-        name: &'static str,
-        limit: u32,
-        // requests are the sets plus three: two listings and the flag file
-        sets: usize,
-        want: (u32, usize),
-    }
-    let cases = [
-        Case {
-            name: "16 requests at 5: three cut passes, the fourth ends the round (semaphore `carry`)",
+struct ARoundIsWarnedOfAfterCase {
+    limit: u32,
+    // requests are the sets plus three: two listings and the flag file
+    sets: usize,
+    want: (u32, usize),
+}
+
+#[rstest]
+#[case::n_16_requests_at_5_three_cut_passes_the_fourth_ends_the_round_semaphore_carry(ARoundIsWarnedOfAfterCase {
             limit: 5,
             sets: 13,
             want: (4, 0),
-        },
-        Case {
-            name: "21 requests at 5: four cut passes",
+        })]
+#[case::n_21_requests_at_5_four_cut_passes(ARoundIsWarnedOfAfterCase {
             limit: 5,
             sets: 18,
             want: (5, 1),
-        },
-        Case {
-            name: "16 requests at 16: one pass",
+        })]
+#[case::n_16_requests_at_16_one_pass(ARoundIsWarnedOfAfterCase {
             limit: 16,
             sets: 13,
             want: (1, 0),
-        },
-    ];
-    for case in cases {
-        let log = capture_logs();
-        let mut rig = rig_of(case.limit, case.sets);
-        let mut passes = 1;
-        while rig.pass().await.0 != case.sets {
-            passes = u32::saturating_add(passes, 1);
-        }
-        assert_eq!((passes, long_rounds(&log)), case.want, "{}", case.name);
+        })]
+#[tokio::test]
+async fn a_round_is_warned_of_after_its_third_cut_pass_that_has_more_to_do(
+    #[case] case: ARoundIsWarnedOfAfterCase,
+) {
+    let log = capture_logs();
+    let mut rig = rig_of(case.limit, case.sets);
+    let mut passes = 1;
+    while rig.pass().await.0 != case.sets {
+        passes = u32::saturating_add(passes, 1);
     }
+    assert_eq!((passes, long_rounds(&log)), case.want);
 }
 
 /// A listing of several pages, one of which the limit allows in each call.
@@ -542,50 +527,45 @@ impl Source for Paged {
     }
 }
 
-#[tokio::test]
-async fn the_pages_of_a_listing_count_as_paid_passes() {
-    struct Case {
-        name: &'static str,
-        pages: u32,
-        want: usize,
-    }
-    let cases = [
-        Case {
-            name: "three cut passes",
+struct ThePagesOfAListingCountCase {
+    pages: u32,
+    want: usize,
+}
+
+#[rstest]
+#[case::three_cut_passes(ThePagesOfAListingCountCase {
             pages: 4,
             want: 0,
-        },
-        Case {
-            name: "four cut passes",
+        })]
+#[case::four_cut_passes(ThePagesOfAListingCountCase {
             pages: 5,
             want: 1,
-        },
-    ];
-    for case in cases {
-        let log = capture_logs();
-        let source: Arc<dyn Source> = Arc::new(Paged {
-            pages: case.pages,
-            answered: AtomicU64::new(0),
-        });
-        let config = LoaderConfig {
-            unusable: BTreeMap::default(),
-            set_sources: vec![SetSource {
-                connection: "flags".to_owned(),
-                prefix: "flagsets/".to_owned(),
-            }],
-            default_set: None,
-        };
-        let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
-            config,
-            BTreeMap::from([("flags".to_owned(), source)]),
-            Arc::new(Registry::new()),
-            Arc::new(Status::new()),
-        ));
-        for _ in 0..case.pages {
-            loader.pass().await;
-        }
-        assert_eq!(long_rounds(&log), case.want, "{}", case.name);
+        })]
+#[tokio::test]
+async fn the_pages_of_a_listing_count_as_paid_passes(#[case] case: ThePagesOfAListingCountCase) {
+    let log = capture_logs();
+    let source: Arc<dyn Source> = Arc::new(Paged {
+        pages: case.pages,
+        answered: AtomicU64::new(0),
+    });
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    for _ in 0..case.pages {
+        loader.pass().await;
     }
+    assert_eq!(long_rounds(&log), case.want);
 }
 
 /// The readiness after each pass, as `/readyz` says it, without the repeats.
@@ -603,65 +583,61 @@ async fn readiness_until_served(rig: &mut Rig, sets: usize, seen: &mut Vec<Readi
     }
 }
 
+const UNREAD: Readiness = Readiness::NotReady("flag-source-unread");
+const DEGRADED: Readiness = Readiness::Ready("degraded");
+const SERVING: Readiness = Readiness::Ready("serving");
+
+struct ARoundUnderTheRequestLimitCase {
+    limit: u32,
+    // the first round, then a round that reads every flag set file again
+    want: (Vec<Readiness>, Vec<Readiness>),
+}
+
 /// semaphore v1.15.0 `Readiness.state`: a read that the request limit holds back is a problem of its flag set file
 /// (`polling/load.go` `unreadable`) until a later pass makes it, so `degraded` meanwhile.
-#[tokio::test]
-async fn a_round_under_the_request_limit_is_degraded_until_it_is_read() {
-    struct Case {
-        name: &'static str,
-        limit: u32,
-        // the first round, then a round that reads every flag set file again
-        want: (Vec<Readiness>, Vec<Readiness>),
-    }
-    let unread = Readiness::NotReady("flag-source-unread");
-    let degraded = Readiness::Ready("degraded");
-    let serving = Readiness::Ready("serving");
-    let cases = [
-        Case {
-            name: "the limit is spent by the listing: no flag set file is read yet",
+#[rstest]
+#[case::the_limit_is_spent_by_the_listing_no_flag_set_file_is_read_yet(ARoundUnderTheRequestLimitCase {
             limit: 1,
-            want: (vec![unread, degraded, serving], vec![degraded, serving]),
-        },
-        Case {
-            name: "one flag set file is read by the first pass",
+            want: (vec![UNREAD, DEGRADED, SERVING], vec![DEGRADED, SERVING]),
+        })]
+#[case::one_flag_set_file_is_read_by_the_first_pass(ARoundUnderTheRequestLimitCase {
             limit: 2,
-            want: (vec![degraded, serving], vec![degraded, serving]),
-        },
-        Case {
-            name: "four flag set files are read by the first pass, not yet their flag file",
+            want: (vec![DEGRADED, SERVING], vec![DEGRADED, SERVING]),
+        })]
+#[case::four_flag_set_files_are_read_by_the_first_pass_not_yet_their_flag_file(ARoundUnderTheRequestLimitCase {
             limit: 5,
-            want: (vec![degraded, serving], vec![degraded, serving]),
-        },
-        Case {
-            name: "one pass reads everything",
+            want: (vec![DEGRADED, SERVING], vec![DEGRADED, SERVING]),
+        })]
+#[case::one_pass_reads_everything(ARoundUnderTheRequestLimitCase {
             limit: 100,
-            want: (vec![serving], vec![serving]),
-        },
-    ];
-    for case in cases {
-        let mut rig = rig_of(case.limit, 8);
-        let mut first = Vec::new();
-        readiness_until_served(&mut rig, 8, &mut first).await;
-        for i in 0..8 {
-            rig.files.put(
-                &format!("flagsets/s{i:02}.yaml"),
-                &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n# v2\n"),
-            );
-        }
-        let mut later = Vec::new();
-        for _ in 0..30 {
-            rig.pass().await;
-            let now = rig.status.readiness();
-            if later.last() != Some(&now) {
-                later.push(now);
-            }
-        }
-        // a limit below what one pass asks holds a read back again in a later one: the first recovery is what counts
-        if case.limit < 100 {
-            later.truncate(case.want.1.len());
-        }
-        assert_eq!((first, later), case.want, "{}", case.name);
+            want: (vec![SERVING], vec![SERVING]),
+        })]
+#[tokio::test]
+async fn a_round_under_the_request_limit_is_degraded_until_it_is_read(
+    #[case] case: ARoundUnderTheRequestLimitCase,
+) {
+    let mut rig = rig_of(case.limit, 8);
+    let mut first = Vec::new();
+    readiness_until_served(&mut rig, 8, &mut first).await;
+    for i in 0..8 {
+        rig.files.put(
+            &format!("flagsets/s{i:02}.yaml"),
+            &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n# v2\n"),
+        );
     }
+    let mut later = Vec::new();
+    for _ in 0..30 {
+        rig.pass().await;
+        let now = rig.status.readiness();
+        if later.last() != Some(&now) {
+            later.push(now);
+        }
+    }
+    // a limit below what one pass asks holds a read back again in a later one: the first recovery is what counts
+    if case.limit < 100 {
+        later.truncate(case.want.1.len());
+    }
+    assert_eq!((first, later), case.want);
 }
 
 /// A refused flag set file stays `degraded` while the request limit holds back the read of its next version.
@@ -708,106 +684,93 @@ async fn the_warning_of_a_long_round_says_the_place_the_limit_and_what_is_left()
     assert!(!lines[0].contains("set-"), "{text}");
 }
 
+struct AnOverBudgetPlaceIsToldCase {
+    sets: usize,
+    others: usize,
+    want: &'static str,
+}
+
 /// A place is refused for too many flag set files or for too many keys (semaphore `discover`): the warning names the
 /// limit that was passed.
-#[tokio::test]
-async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
-    struct Case {
-        name: &'static str,
-        sets: usize,
-        others: usize,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "too many flag set files",
+#[rstest]
+#[case::too_many_flag_set_files(AnOverBudgetPlaceIsToldCase {
             sets: 11,
             others: 0,
             want: "11 flag set files, the limit is 10",
-        },
-        Case {
-            name: "too many keys",
+        })]
+#[case::too_many_keys(AnOverBudgetPlaceIsToldCase {
             sets: 3,
             others: 25,
             want: "more than 20 keys under the prefix",
-        },
-        // the listing stops at the key bound, so the keys are what is told (semaphore `ErrTooManyKeys`)
-        Case {
-            name: "too many of both",
+        })]
+// the listing stops at the key bound, so the keys are what is told (semaphore `ErrTooManyKeys`)
+#[case::too_many_of_both(AnOverBudgetPlaceIsToldCase {
             sets: 11,
             others: 25,
             want: "more than 20 keys under the prefix",
-        },
-    ];
-    for case in cases {
-        let log = capture_logs();
-        let files = Arc::new(Files::default());
-        for i in 0..case.sets {
-            files.put(
-                &format!("flagsets/s{i:02}.yaml"),
-                "public: true\nflags: []\n",
-            );
-        }
-        for i in 0..case.others {
-            files.put(&format!("flagsets/other{i:02}.txt"), "x");
-        }
-        let config = LoaderConfig {
-            unusable: BTreeMap::default(),
-            set_sources: vec![SetSource {
-                connection: "flags".to_owned(),
-                prefix: "flagsets/".to_owned(),
-            }],
-            default_set: None,
-        };
-        let source: Arc<dyn Source> = Arc::new(Shared(Arc::<Files>::clone(&files)));
-        let mut loader = semaffore_testhelpers::Steps::new(
-            Loader::new(
-                config,
-                BTreeMap::from([("flags".to_owned(), source)]),
-                Arc::new(Registry::new()),
-                Arc::new(Status::new()),
-            )
-            .with_max_objects(Some(10)),
-        );
-        loader.pass().await;
-        assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
-        // the listing's line and the line of the failed pass
-        assert_eq!(
-            log.lines_with(case.want),
-            2,
-            "{}: {}",
-            case.name,
-            log.text()
+        })]
+#[tokio::test]
+async fn an_over_budget_place_is_told_with_the_limit_it_passed(
+    #[case] case: AnOverBudgetPlaceIsToldCase,
+) {
+    let log = capture_logs();
+    let files = Arc::new(Files::default());
+    for i in 0..case.sets {
+        files.put(
+            &format!("flagsets/s{i:02}.yaml"),
+            "public: true\nflags: []\n",
         );
     }
+    for i in 0..case.others {
+        files.put(&format!("flagsets/other{i:02}.txt"), "x");
+    }
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::new(Shared(Arc::<Files>::clone(&files)));
+    let mut loader = semaffore_testhelpers::Steps::new(
+        Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::new(Registry::new()),
+            Arc::new(Status::new()),
+        )
+        .with_max_objects(Some(10)),
+    );
+    loader.pass().await;
+    assert_eq!(*files.bounds.lock().unwrap(), [20]);
+    // the listing's line and the line of the failed pass
+    assert_eq!(log.lines_with(case.want), 2, "{}", log.text());
+}
+
+struct OnlyAFailedStoreEndsTheCase {
+    error: SourceError,
+    want: bool,
 }
 
 /// Go (`lane.note`): an object the store refuses is an answer about that object, so it does not end the round; a store
 /// that failed does.
-#[test]
-fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not() {
-    struct Case {
-        name: &'static str,
-        error: SourceError,
-        want: bool,
-    }
-    let cases = [
-        Case {
-            name: "the store refuses it",
+#[rstest]
+#[case::the_store_refuses_it(OnlyAFailedStoreEndsTheCase {
             error: SourceError::Denied,
             want: false,
-        },
-        Case {
-            name: "the store failed",
+        })]
+#[case::the_store_failed(OnlyAFailedStoreEndsTheCase {
             error: SourceError::failed("down"),
             want: true,
-        },
-    ];
-    for case in cases {
-        let mut round = Round::default();
-        round.note::<()>("c", "dir/", &Err(case.error));
-        assert_eq!(round.hard(), case.want, "{}", case.name);
-    }
+        })]
+#[test]
+fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not(
+    #[case] case: OnlyAFailedStoreEndsTheCase,
+) {
+    let mut round = Round::default();
+    round.note::<()>("c", "dir/", &Err(case.error));
+    assert_eq!(round.hard(), case.want);
 }
 
 /// Files whose `denied/` prefix the store refuses to list.
@@ -902,76 +865,72 @@ impl Rig {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Refused {
+    Files,
+    Folders,
+}
+
+struct ARoundWithMoreRefusedRequestsCase {
+    what: Refused,
+    refused: usize,
+    /// Passes of the first round at one request each, the pass that lists again included: the listing, a set file
+    /// of each flag set, one request for each refused entry, two for each good one.
+    want: u32,
+}
+
+#[rstest]
+#[case::two_refused_flag_files(ARoundWithMoreRefusedRequestsCase {
+            what: Refused::Files,
+            refused: 2,
+            want: 12,
+        })]
+#[case::five_refused_flag_files(ARoundWithMoreRefusedRequestsCase {
+            what: Refused::Files,
+            refused: 5,
+            want: 18,
+        })]
+#[case::two_refused_folder_listings(ARoundWithMoreRefusedRequestsCase {
+            what: Refused::Folders,
+            refused: 2,
+            want: 12,
+        })]
+#[case::five_refused_folder_listings(ARoundWithMoreRefusedRequestsCase {
+            what: Refused::Folders,
+            refused: 5,
+            want: 18,
+        })]
 #[tokio::test]
-async fn a_round_with_more_refused_requests_than_the_limit_ends() {
-    #[derive(Clone, Copy)]
-    enum Refused {
-        Files,
-        Folders,
+async fn a_round_with_more_refused_requests_than_the_limit_ends(
+    #[case] case: ARoundWithMoreRefusedRequestsCase,
+) {
+    let mut rig = rig_of(1, 0);
+    for i in 0..case.refused {
+        let (entry, denied) = match case.what {
+            Refused::Files => (format!("key: d{i}.yaml"), format!("d{i}.yaml")),
+            Refused::Folders => (format!("prefix: d{i}/"), format!("d{i}/")),
+        };
+        rig.files.put(
+            &format!("flagsets/a{i}.yaml"),
+            &format!("name: a{i}\napiKeys: [bad-{i}]\nflags:\n  - {entry}\n"),
+        );
+        rig.files.put(&format!("d{i}.yaml"), FLAGS);
+        rig.files.denied.lock().unwrap().insert(denied);
     }
-    struct Case {
-        name: &'static str,
-        what: Refused,
-        refused: usize,
-        /// Passes of the first round at one request each, the pass that lists again included: the listing, a set file
-        /// of each flag set, one request for each refused entry, two for each good one.
-        want: u32,
+    for i in 0..2 {
+        rig.files.put(&format!("g{i}.yaml"), FLAGS);
+        rig.files.put(
+            &format!("flagsets/g{i}.yaml"),
+            &format!("name: g{i}\napiKeys: [good-{i}]\nflags:\n  - key: g{i}.yaml\n"),
+        );
     }
-    let cases = [
-        Case {
-            name: "two refused flag files",
-            what: Refused::Files,
-            refused: 2,
-            want: 12,
-        },
-        Case {
-            name: "five refused flag files",
-            what: Refused::Files,
-            refused: 5,
-            want: 18,
-        },
-        Case {
-            name: "two refused folder listings",
-            what: Refused::Folders,
-            refused: 2,
-            want: 12,
-        },
-        Case {
-            name: "five refused folder listings",
-            what: Refused::Folders,
-            refused: 5,
-            want: 18,
-        },
-    ];
-    for case in cases {
-        let mut rig = rig_of(1, 0);
-        for i in 0..case.refused {
-            let (entry, denied) = match case.what {
-                Refused::Files => (format!("key: d{i}.yaml"), format!("d{i}.yaml")),
-                Refused::Folders => (format!("prefix: d{i}/"), format!("d{i}/")),
-            };
-            rig.files.put(
-                &format!("flagsets/a{i}.yaml"),
-                &format!("name: a{i}\napiKeys: [bad-{i}]\nflags:\n  - {entry}\n"),
-            );
-            rig.files.put(&format!("d{i}.yaml"), FLAGS);
-            rig.files.denied.lock().unwrap().insert(denied);
-        }
-        for i in 0..2 {
-            rig.files.put(&format!("g{i}.yaml"), FLAGS);
-            rig.files.put(
-                &format!("flagsets/g{i}.yaml"),
-                &format!("name: g{i}\napiKeys: [good-{i}]\nflags:\n  - key: g{i}.yaml\n"),
-            );
-        }
-        let passes = rig.passes_until_listed(2).await;
-        assert_eq!(passes, case.want, "{}", case.name);
-        let before = rig.versions_of("g");
-        assert_eq!(before.len(), 2, "{}: the good files are read", case.name);
-        rig.files.put("g1.yaml", &FLAGS.replace("f1:", "f2:"));
-        assert_ne!(rig.passes_until_listed(4).await, 0, "{}", case.name);
-        assert_ne!(rig.versions_of("g")[1], before[1], "{}", case.name);
-    }
+    let passes = rig.passes_until_listed(2).await;
+    assert_eq!(passes, case.want);
+    let before = rig.versions_of("g");
+    assert_eq!(before.len(), 2, "the good files are read");
+    rig.files.put("g1.yaml", &FLAGS.replace("f1:", "f2:"));
+    assert_ne!(rig.passes_until_listed(4).await, 0);
+    assert_ne!(rig.versions_of("g")[1], before[1]);
 }
 
 /// A paged listing over the limit is refused without a request, and says that no page was answered.
@@ -995,100 +954,83 @@ async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     assert_eq!(source.refused(), 1, "over the limit");
 }
 
+struct APrefixThatCannotBeListedCase {
+    /// The prefix was listed before the refusal: its last content stands in.
+    held: bool,
+    /// What the log names, and the line of each pass after the refusal.
+    file: &'static str,
+    lines: [usize; 3],
+}
+
 /// semaphore v1.15.0 `failPrefix`: a flag set file with a prefix that cannot be listed is told in the log, though the
 /// pass is a partial one; once, and after a second pass when the flag set never loaded (semaphore `noteInvalid`).
-#[tokio::test]
-async fn a_prefix_that_cannot_be_listed_is_told_in_the_log() {
-    struct Case {
-        name: &'static str,
-        /// The prefix was listed before the refusal: its last content stands in.
-        held: bool,
-        /// What the log names, and the line of each pass after the refusal.
-        file: &'static str,
-        lines: [usize; 3],
-    }
-    let cases = [
-        Case {
-            name: "content stands in",
+#[rstest]
+#[case::content_stands_in(APrefixThatCannotBeListedCase {
             held: true,
             file: "flags flags/p/",
             lines: [1, 1, 1],
-        },
-        Case {
-            name: "the flag set never loaded",
+        })]
+#[case::the_flag_set_never_loaded(APrefixThatCannotBeListedCase {
             held: false,
             file: "flagsets/s00.yaml",
             lines: [0, 1, 1],
-        },
-    ];
-    for case in cases {
-        let log = capture_logs();
-        let mut rig = rig_of(100, 1);
-        rig.files.put("p/f.yaml", FLAGS);
-        rig.files.put(
-            "flagsets/s00.yaml",
-            "name: s00\napiKeys: [set-00]\nflags:\n  - prefix: p/\n",
-        );
-        if case.held {
-            rig.pass().await;
-        }
-        rig.files.denied.lock().unwrap().insert("p/".to_owned());
-        for want in case.lines {
-            rig.pass().await;
-            let text = log.text();
-            let lines: Vec<&str> = text
-                .lines()
-                .filter(|line| line.contains("a flag set file is not usable"))
-                .collect();
-            assert_eq!(lines.len(), want, "{}: {text}", case.name);
-            assert!(
-                lines.iter().all(|line| line.contains(case.file)),
-                "{}: {text}",
-                case.name
-            );
-        }
+        })]
+#[tokio::test]
+async fn a_prefix_that_cannot_be_listed_is_told_in_the_log(
+    #[case] case: APrefixThatCannotBeListedCase,
+) {
+    let log = capture_logs();
+    let mut rig = rig_of(100, 1);
+    rig.files.put("p/f.yaml", FLAGS);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\napiKeys: [set-00]\nflags:\n  - prefix: p/\n",
+    );
+    if case.held {
+        rig.pass().await;
     }
+    rig.files.denied.lock().unwrap().insert("p/".to_owned());
+    for want in case.lines {
+        rig.pass().await;
+        let text = log.text();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("a flag set file is not usable"))
+            .collect();
+        assert_eq!(lines.len(), want, "{text}");
+        assert!(lines.iter().all(|line| line.contains(case.file)), "{text}");
+    }
+}
+
+const KEYED: &str = "name: s00\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n";
+
+struct ALostClaimIsDegradedCase {
+    first: &'static str,
+    second: &'static str,
 }
 
 /// semaphore v1.15.0 `claims.go` `lose`: a flag set file that lost its name, an API key or a public flag key is an
 /// invalid one, so `degraded`.
-#[tokio::test]
-async fn a_lost_claim_is_degraded() {
-    struct Case {
-        name: &'static str,
-        first: &'static str,
-        second: &'static str,
-    }
-    let keyed = "name: s00\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n";
-    let cases = [
-        Case {
-            name: "a name",
-            first: keyed,
+#[rstest]
+#[case::a_name(ALostClaimIsDegradedCase {
+            first: KEYED,
             second: "name: s00\napiKeys: [set-01]\nflags:\n  - key: f.yaml\n",
-        },
-        Case {
-            name: "an API key",
-            first: keyed,
+        })]
+#[case::an_api_key(ALostClaimIsDegradedCase {
+            first: KEYED,
             second: "name: s01\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n",
-        },
-        Case {
-            name: "a public flag key",
+        })]
+#[case::a_public_flag_key(ALostClaimIsDegradedCase {
             first: "name: s00\nflags:\n  - key: f.yaml\n",
             second: "name: s01\nflags:\n  - key: f.yaml\n",
-        },
-    ];
-    for case in cases {
-        let mut rig = rig_of(100, 1);
-        rig.files.put("flagsets/s00.yaml", case.first);
-        rig.files.put("flagsets/s01.yaml", case.second);
-        rig.pass().await;
-        assert_eq!(
-            rig.status.readiness(),
-            Readiness::Ready("degraded"),
-            "{}",
-            case.name
-        );
-    }
+        })]
+#[tokio::test]
+async fn a_lost_claim_is_degraded(#[case] case: ALostClaimIsDegradedCase) {
+    let mut rig = rig_of(100, 1);
+    rig.files.put("flagsets/s00.yaml", case.first);
+    rig.files.put("flagsets/s01.yaml", case.second);
+    rig.pass().await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 /// A key that was listed before and now cannot be listed is read to judge it. With more such keys than requests a
@@ -1273,95 +1215,84 @@ fn break_places(files: &Files, broken: Broken) {
     }
 }
 
+const PART: &str = "flag source: part of the pass failed, what could not be read stays as it was";
+const WHOLE: &str = "flag source: the pass failed, the previous state stays";
+
+struct AFailedPassAndItsRecoveryCase {
+    by_key: bool,
+    broken: Broken,
+    line: &'static str,
+    error: &'static str,
+}
+
 /// semaphore `lane.failed`: a pass that could not read all it needs is told once until what it lacks changes, and the
 /// first pass that reads it all again is told. A problem of one object (refused) is no failed pass.
-#[tokio::test]
-async fn a_failed_pass_and_its_recovery_are_told_once() {
-    const PART: &str =
-        "flag source: part of the pass failed, what could not be read stays as it was";
-    const WHOLE: &str = "flag source: the pass failed, the previous state stays";
-    const RECOVERED: &str = "flag source recovered";
-    struct Case {
-        name: &'static str,
-        by_key: bool,
-        broken: Broken,
-        line: &'static str,
-        error: &'static str,
-    }
-    for case in [
-        Case {
-            name: "the read of a named key fails",
+#[rstest]
+#[case::the_read_of_a_named_key_fails(AFailedPassAndItsRecoveryCase {
             by_key: true,
             broken: Broken::Read,
             line: PART,
             error: "polling: pass failed: cannot read the connection \"flags\": the store could not be read now (service)",
-        },
-        Case {
-            name: "the only prefix cannot be listed",
+        })]
+#[case::the_only_prefix_cannot_be_listed(AFailedPassAndItsRecoveryCase {
             by_key: false,
             broken: Broken::Listing,
             line: WHOLE,
             error: "polling: pass failed: cannot list flags/flagsets/: ",
-        },
-        Case {
-            name: "one object is refused",
+        })]
+#[case::one_object_is_refused(AFailedPassAndItsRecoveryCase {
             by_key: true,
             broken: Broken::Object,
             line: "",
             error: "",
-        },
-        Case {
-            name: "a prefix of a set file cannot be listed and an object cannot be read",
+        })]
+#[case::a_prefix_of_a_set_file_cannot_be_listed_and_an_object_cannot_be_read(AFailedPassAndItsRecoveryCase {
             by_key: false,
             broken: Broken::EntryAndRead,
             line: PART,
             error: "polling: pass failed: cannot read the connection \"flags\": ",
-        },
-    ] {
-        let log = capture_logs();
-        let mut rig = if case.by_key {
-            rig_by_unlisted_key()
-        } else {
-            rig_of(100, 0)
-        };
-        put_places(&rig, case.broken, case.by_key);
+        })]
+#[tokio::test]
+async fn a_failed_pass_and_its_recovery_are_told_once(#[case] case: AFailedPassAndItsRecoveryCase) {
+    const RECOVERED: &str = "flag source recovered";
+    let log = capture_logs();
+    let mut rig = if case.by_key {
+        rig_by_unlisted_key()
+    } else {
+        rig_of(100, 0)
+    };
+    put_places(&rig, case.broken, case.by_key);
+    rig.pass().await;
+    let told = |line: &str| log.lines_with(line);
+    assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
+    let files = Arc::clone(&rig.files);
+    break_places(&files, case.broken);
+    for _ in 0..3 {
         rig.pass().await;
-        let told = |line: &str| log.lines_with(line);
-        assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
-        let files = Arc::clone(&rig.files);
-        break_places(&files, case.broken);
-        for _ in 0..3 {
-            rig.pass().await;
-        }
-        let want = usize::from(!case.line.is_empty());
-        assert_eq!(
-            told(PART) + told(WHOLE),
-            want,
-            "{}: {}",
-            case.name,
-            log.text()
-        );
-        if want == 1 {
-            let text = log.text();
-            let line = text
-                .lines()
-                .find(|l| l.contains(case.line))
-                .unwrap_or_default();
-            assert!(line.contains("WARN"), "{}: {text}", case.name);
-            assert!(line.contains(case.error), "{}: {text}", case.name);
-            assert!(
-                line.contains("component=\"flagsource\""),
-                "{}: {text}",
-                case.name
-            );
-        }
-        files.denied.lock().unwrap().clear();
-        files.failing.lock().unwrap().clear();
-        for _ in 0..3 {
-            rig.pass().await;
-        }
-        assert_eq!(told(RECOVERED), want, "{}: {}", case.name, log.text());
     }
+    let want = usize::from(!case.line.is_empty());
+    assert_eq!(
+        told(PART).saturating_add(told(WHOLE)),
+        want,
+        "{}",
+        log.text()
+    );
+    if want == 1 {
+        let text = log.text();
+        let line = text
+            .lines()
+            .find(|l| l.contains(case.line))
+            .unwrap_or_default();
+        assert!(line.contains("WARN"), "{text}");
+        assert!(line.contains(case.error), "{text}");
+        assert!(line.contains("component=\"flagsource\""), "{text}");
+    }
+    files.denied.lock().unwrap().clear();
+    files.failing.lock().unwrap().clear();
+    for _ in 0..3 {
+        rig.pass().await;
+    }
+    assert_eq!(told(RECOVERED), want, "{}", log.text());
 }
 
 /// Issue #261, under a request limit: a `key:` file of the `flags` block that turns unreadable inside a round is not judged while the round is
@@ -1475,64 +1406,62 @@ async fn a_prefix_that_fails_again_is_told_again() {
     }
 }
 
+const DENIED: &str =
+    "no flag set file of the place could be read: the store refuses the object (denied)";
+const FAILED: &str = "no flag set file of the place could be read: source failed: service";
+const FIRST: &str = "flagsets/s00.yaml";
+const SECOND: &str = "flagsets/s01.yaml";
+
+struct ASourceWhoseFlagSetFilesCase {
+    denied: &'static [&'static str],
+    failing: &'static [&'static str],
+    reason: &'static str,
+    detail: &'static str,
+}
+
 /// semaphore `unreadOf` and `startCauses`: a source that lists its flag set files and could read none of them has the
 /// cause of the first of them by name; the timeout cause is only of a source that no completed read explains.
-#[tokio::test]
-async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start() {
-    struct Case {
-        name: &'static str,
-        denied: &'static [&'static str],
-        failing: &'static [&'static str],
-        reason: &'static str,
-        detail: &'static str,
-    }
-    const DENIED: &str =
-        "no flag set file of the place could be read: the store refuses the object (denied)";
-    const FAILED: &str = "no flag set file of the place could be read: source failed: service";
-    const FIRST: &str = "flagsets/s00.yaml";
-    const SECOND: &str = "flagsets/s01.yaml";
-    for case in [
-        Case {
-            name: "every read is refused",
+#[rstest]
+#[case::every_read_is_refused(ASourceWhoseFlagSetFilesCase {
             denied: &[FIRST, SECOND],
             failing: &[],
             reason: "refused",
             detail: DENIED,
-        },
-        Case {
-            name: "every read fails",
+        })]
+#[case::every_read_fails(ASourceWhoseFlagSetFilesCase {
             denied: &[],
             failing: &[FIRST, SECOND],
             reason: "unavailable",
             detail: FAILED,
-        },
-        Case {
-            name: "the first file by name is told",
+        })]
+#[case::the_first_file_by_name_is_told(ASourceWhoseFlagSetFilesCase {
             denied: &[SECOND],
             failing: &[FIRST],
             reason: "unavailable",
             detail: FAILED,
-        },
+        })]
+#[tokio::test]
+async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start(
+    #[case] case: ASourceWhoseFlagSetFilesCase,
+) {
+    let mut rig = rig_of(100, 2);
+    for (held, keys) in [
+        (&rig.files.denied, case.denied),
+        (&rig.files.failing, case.failing),
     ] {
-        let mut rig = rig_of(100, 2);
-        for (held, keys) in [
-            (&rig.files.denied, case.denied),
-            (&rig.files.failing, case.failing),
-        ] {
-            held.lock()
-                .unwrap()
-                .extend(keys.iter().map(|key| (*key).to_owned()));
-        }
-        assert_eq!(rig.pass().await.0, 0, "{}", case.name);
-        let places = rig.status.start_places().unwrap();
-        let causes = &places.causes;
-        let [cause] = causes.as_slice() else {
-            panic!("{}: {causes:?}", case.name);
-        };
-        assert_eq!(cause.source, "flags/flagsets/", "{}", case.name);
-        assert_eq!(cause.reason, case.reason, "{}", case.name);
-        assert_eq!(cause.detail, case.detail, "{}", case.name);
+        held.lock()
+            .unwrap()
+            .extend(keys.iter().map(|key| (*key).to_owned()));
     }
+    assert_eq!(rig.pass().await.0, 0);
+    let places = rig.status.start_places().unwrap();
+    let causes = &places.causes;
+    let [cause] = causes.as_slice() else {
+        panic!("{causes:?}");
+    };
+    assert_eq!(cause.source, "flags/flagsets/");
+    assert_eq!(cause.reason, case.reason);
+    assert_eq!(cause.detail, case.detail);
 }
 
 /// Two places that list their flag set files and can read none of them: each is told with its own cause.
