@@ -86,6 +86,18 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
 }
 
 #[tokio::test]
+async fn held_set_with_an_id_over_the_limit_answers_its_other_members() {
+    let long = "x".repeat(600);
+    let store = store_of(&["alice", &long, "carol"]);
+    let (segments, _) = segments_on(DEFAULT, &store);
+    assert_eq!(refresh_held(&segments, None).await, 0);
+    for (id, want) in [("alice", Member), ("carol", Member), ("bob", NotMember)] {
+        assert_eq!(ask(&segments, id).await, want, "{id}");
+    }
+    assert_eq!(store.calls(), 0);
+}
+
+#[tokio::test]
 async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_down() {
     let store = store_of(&["alice"]);
     let (segments, clock) = segments_on(DEFAULT, &store);

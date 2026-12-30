@@ -73,6 +73,11 @@ const CLEAN: &str = "clean-flag:\n  variations: {on: true}\n  defaultRule: {vari
 
 /// A flag set over `yaml`; with segments, `beta` is static and `audience` is not.
 fn set(yaml: &str, with_segments: bool) -> FlagSetState {
+    set_of(yaml, with_segments.then(|| vec!["ann".to_owned()]))
+}
+
+/// A flag set over `yaml`; `beta` holds the members, if there are segments.
+fn set_of(yaml: &str, beta: Option<Vec<String>>) -> FlagSetState {
     let flags = semaffore_testhelpers::flags(yaml).map_or_default(|flags| flags.0);
     assert!(!flags.is_empty(), "the flag file of the test is read");
     let queries = Queries::for_flags(flags.values());
@@ -83,10 +88,10 @@ fn set(yaml: &str, with_segments: bool) -> FlagSetState {
             (!found.is_empty()).then(|| (key.clone(), found))
         })
         .collect();
-    let segments = with_segments.then(|| {
+    let segments = beta.map(|beta| {
         let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
         segments.add_store("v", Arc::new(MemoryStore::new()));
-        segments.add_static("beta", ["ann".to_owned()]);
+        segments.add_static("beta", beta);
         SegmentsHandle(Arc::new(segments))
     });
     semaffore_testhelpers::flag_set(
@@ -148,22 +153,55 @@ fn tag_inputs_known_without_a_lookup(
     let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
     let set = set(yaml, segments);
     let got = set.tag_inputs_without_lookups(&wanted);
-    let want = want.then(|| (set.pre_tag(&wanted), String::new()));
+    let want = want.then(|| (set.pre_tag(&wanted), false, String::new()));
     assert_eq!(
-        got.map(|(generation, asked)| (Some(generation), asked)),
+        got.map(|inputs| (Some(inputs.content), inputs.dynamic, inputs.answers)),
         want
     );
 }
 
+/// The digest is of the content: the same on every build of it, whatever the order of the static members.
+#[rstest]
+#[case::built_again(CLEAN, false, CLEAN, false, true)]
+#[case::another_flag_file(CLEAN, false, FLAGS, false, false)]
+#[case::segments_that_resolve(FLAGS, false, FLAGS, true, false)]
+fn the_content_digest_of_a_flag_set(
+    #[case] first: &str,
+    #[case] first_segments: bool,
+    #[case] second: &str,
+    #[case] second_segments: bool,
+    #[case] same: bool,
+) {
+    let first = set(first, first_segments).content_digest();
+    let second = set(second, second_segments).content_digest();
+    assert_eq!((first == second, first.len()), (same, 64));
+}
+
+/// Each build holds its members in a set of its own, with its own hash seed, so the order in which a set lists them is
+/// not that of another: the digest must not follow it.
+#[rstest]
+#[case::given_in_the_same_order((0..64).collect(), true)]
+#[case::given_in_the_reverse_order((0..64).rev().collect(), true)]
+#[case::given_from_the_middle((32..64).chain(0..32).collect(), true)]
+#[case::each_given_twice((0..64).chain((0..64).rev()).collect(), true)]
+#[case::one_other_member((0..63).chain([64]).collect(), false)]
+#[case::one_member_more((0..65).collect(), false)]
+#[case::one_member_fewer((0..63).collect(), false)]
+fn the_content_digest_of_static_members(#[case] second: Vec<u32>, #[case] same: bool) {
+    let digest = |ids: Vec<u32>| {
+        let ids = ids.into_iter().map(|id| format!("u-{id}")).collect();
+        set_of(FLAGS, Some(ids)).content_digest()
+    };
+    assert_eq!(digest((0..64).collect()) == digest(second), same);
+}
+
 #[test]
-fn each_generation_of_a_flag_set_has_its_own_tag_inputs() {
+fn a_clone_computes_its_digest_anew() {
     let none = BTreeSet::new();
     let first = set(CLEAN, false);
-    let again = set(CLEAN, false);
-    assert_eq!(first.pre_tag(&none), first.pre_tag(&none), "one generation");
-    assert_ne!(first.pre_tag(&none), again.pre_tag(&none), "a rebuild");
+    assert!(first.pre_tag(&none).is_some());
     let mut changed = first.clone();
     changed.flags = set(FLAGS, false).flags;
-    assert_eq!(changed.pre_tag(&none), None, "a clone computes anew");
+    assert_eq!(changed.pre_tag(&none), None);
     assert!(first.pre_tag(&none).is_some(), "the original keeps its own");
 }

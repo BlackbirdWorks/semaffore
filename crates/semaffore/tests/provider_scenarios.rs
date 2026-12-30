@@ -46,6 +46,39 @@ const NOT_SERVED: [&str; 4] = [
     "a keyless flag set follows the same loop",
 ];
 
+/// The steps that expect another answer of this relay, by the sequence, the step and the tag that the client sends: the
+/// bulk tag is derived from the inputs of the answer and not from its body (`docs/dev/architecture.md`, "Known
+/// differences"), so a changed flag of the request and another context are a 200.
+const TAG_OF_INPUTS: [(&str, usize, &str); 2] = [
+    (
+        "bulk ETag: a change that cannot affect the result of this context keeps the tag",
+        5,
+        "t1",
+    ),
+    (
+        "bulk ETag: a tag of one context never validates another context whose result differs",
+        2,
+        "tfree",
+    ),
+];
+
+/// `file` with the steps of [`TAG_OF_INPUTS`] expecting a whole answer under another tag.
+fn by_inputs(mut file: SequenceFile) -> SequenceFile {
+    for (name, index, held) in TAG_OF_INPUTS {
+        let step = file
+            .sequences
+            .iter_mut()
+            .find(|sequence| sequence.name == name)
+            .and_then(|sequence| sequence.steps.get_mut(index))
+            .unwrap_or_else(|| panic!("no step {index}: {name}"));
+        assert_eq!(step.expect.status, 304, "{name}: the step changed");
+        step.expect.status = 200;
+        step.expect.empty_body = false;
+        step.expect.etag = Some(format!("differs:{held}"));
+    }
+    file
+}
+
 fn shared(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../provider_tests")
@@ -1156,7 +1189,7 @@ macro_rules! sequence_cases {
         $(#[case::$case($name, Ran { requests: $requests, publishes: $publishes, stream: $stream })])*
         #[tokio::test]
         async fn every_sequence_step(#[case] name: &str, #[case] steps: Ran) {
-            let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+            let file = by_inputs(parsed("ofrep-scenarios/sequences.json"));
             let sequence = file
                 .sequences
                 .iter()

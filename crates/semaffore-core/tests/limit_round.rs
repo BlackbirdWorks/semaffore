@@ -823,12 +823,11 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
     (loader.pass().await.failures, status.readiness())
 }
 
-/// A prefix that the request limit refused is one refusal, so it does not take the invalid file of the same pass off
-/// the failures.
+/// Neither a prefix that the request limit refused nor an invalid file delays the next pass (semaphore `troubleOf`).
 #[tokio::test]
-async fn a_refused_prefix_beside_an_invalid_file_leaves_the_pass_failed() {
-    let (failures, _) = first_pass_of(3, &["[", "[{prefix: big/}]"]).await;
-    assert_eq!(failures, 1);
+async fn a_refused_prefix_beside_an_invalid_file_delays_no_pass() {
+    let (failures, readiness) = first_pass_of(3, &["[", "[{prefix: big/}]"]).await;
+    assert_eq!((failures, readiness), (0, Readiness::Ready("degraded")));
 }
 
 /// semaphore `Readiness.state`: a listing that the store refused says `degraded`, also when the limit cut the pass.

@@ -15,6 +15,7 @@ use crate::segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
+mod digest;
 mod events;
 mod json;
 mod yamltree;

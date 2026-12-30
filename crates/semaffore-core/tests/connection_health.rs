@@ -4,15 +4,15 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::snapshot_of;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, MetaRead, MetaWatch, Registry, Reply, SegmentSetup, Segments,
-    SegmentsHandle, Store, StoreError, Trace, default_key, run_meta_watch,
+    BoxFuture, Command, ConnStates, Members, MetaRead, MetaWatch, Registry, Reply, SegmentSetup,
+    Segments, SegmentsHandle, Store, StoreError, Trace, default_key, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
@@ -37,10 +37,7 @@ impl Store for Fails {
         Box::pin(async { Err(StoreError::Unavailable) })
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         if self.keys.iter().any(|failing| failing == key) {
             return Box::pin(async { Err(StoreError::Unavailable) });
         }

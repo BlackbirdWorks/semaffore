@@ -18,6 +18,8 @@ dashmap = "6"
 fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)
 foldhash = "0.2"
+# the table of `Members`, which holds places in a text instead of keys: std has no such table (already in the tree)
+hashbrown = { version = "0.17", default-features = false }
 jiff.workspace = true
 radix_fmt = "1"
 semaffore-config = { path = "../semaffore-config" }

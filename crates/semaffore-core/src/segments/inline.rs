@@ -1,14 +1,13 @@
 //! What the in-process providers are given of the segments: the members that go into the rules (port of semaphore
 //! `flagruntime/segcatalog.go`, `captureSnapshots` and `inlineFlag`).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, Normalize, Segments, bump, lock};
+use super::{DialState, Members, Normalize, Segments, bump, lock};
 use crate::{HeldMembers, NoList, inprocess::InlineLimits};
 
 impl Segments {
@@ -109,12 +108,12 @@ impl Segments {
             });
         }
         bump(&self.stats.member_lists, 1);
-        MemberList::new(members.iter().map(String::as_str)).map_err(NoList::Member)
+        MemberList::new(members.iter()).map_err(NoList::Member)
     }
 }
 
 /// The bytes of all the ids, and of the longest.
-fn measure(members: &HashSet<String>) -> (usize, usize) {
+fn measure(members: &Members) -> (usize, usize) {
     members.iter().fold((0, 0), |(size, longest), id| {
         (size.saturating_add(id.len()), longest.max(id.len()))
     })

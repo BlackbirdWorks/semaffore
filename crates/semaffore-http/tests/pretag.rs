@@ -1,5 +1,5 @@
-//! The bulk answers that are 304 from the memo (semaphore `handler/ofrep/bulk_tag_test.go`). The memo counts the
-//! requests it answers with no flag evaluated.
+//! The bulk answers that are 304 by the tag of their inputs (semaphore `handler/ofrep/bulk_tag_test.go`, issue 464).
+//! Every relay derives the same tag, so a 304 with an `in-` tag is one that no flag was evaluated for.
 
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
@@ -18,16 +18,17 @@ use semaffore_core::{
     ObjectInfo, Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot,
     Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
 };
-use semaffore_eval::{Clock, Queries};
+use semaffore_eval::{Clock, ErrorCode, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
-use semaffore_http::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
 
 /// The test keys in base64: two of the first flag set and one of the second.
 const KEY_ONE: &str = "a2V5LTE=";
 const KEY_TWO: &str = "a2V5LTI=";
 const KEY_THREE: &str = "a2V5LTM=";
+/// A key that no flag set holds.
+const WRONG_KEY: &str = "a2V5LTk=";
 
 const VIP: &str = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
 const SIZE: &str = r#"{"context":{"targetingKey":"user-1","n":1}}"#;
@@ -122,23 +123,24 @@ fn served(yaml: &str, members: &str) -> Snapshot {
 
 struct Relay {
     state: AppState,
-    memo: Arc<TagMemo>,
     usage: Arc<UsageLedger>,
     clock: Arc<StepClock>,
 }
 
-fn relay_with(yaml: &str, size: usize) -> Relay {
+fn relay_with(yaml: &str) -> Relay {
+    relay_set(yaml, Settings::default())
+}
+
+fn relay_set(yaml: &str, settings: Settings) -> Relay {
     let registry = Arc::new(Registry::new());
     registry.store(served(yaml, "user-9"));
-    let memo = Arc::new(TagMemo::new(size));
     let usage = Arc::new(UsageLedger::new());
     // the handlers are called without the router, which does this for a relay
     registry.count_into(Arc::clone(&usage));
     let clock = Arc::new(StepClock::default());
     let settings = Settings {
-        tag_memo: Arc::clone(&memo),
         usage: Some(Arc::clone(&usage)),
-        ..Settings::default()
+        ..settings
     };
     Relay {
         state: AppState {
@@ -147,14 +149,13 @@ fn relay_with(yaml: &str, size: usize) -> Relay {
             clock: Arc::<StepClock>::clone(&clock),
             settings: Arc::new(settings),
         },
-        memo,
         usage,
         clock,
     }
 }
 
 fn relay() -> Relay {
-    relay_with(FLAGS, DEFAULT_BULK_TAG_MEMO)
+    relay_with(FLAGS)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -176,7 +177,7 @@ struct Answer {
     status: StatusCode,
     tag: String,
     body: String,
-    /// Answered from the memo: no flag was evaluated.
+    /// A 304 by the tag of the inputs: no flag was evaluated.
     remembered: bool,
 }
 
@@ -197,7 +198,6 @@ impl Relay {
         if let Some(tag) = tag.and_then(|tag| HeaderValue::from_str(tag).ok()) {
             headers.insert(header::IF_NONE_MATCH, tag);
         }
-        let before = self.memo.hits();
         let mut request = Request::new(Body::from(ask.body.to_owned()));
         *request.headers_mut() = headers;
         let response = evaluate_bulk(
@@ -214,6 +214,7 @@ impl Relay {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
+        let by_inputs = tag.starts_with("\"in-");
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap_or_default();
@@ -221,7 +222,7 @@ impl Relay {
             status,
             tag,
             body: String::from_utf8_lossy(&body).into_owned(),
-            remembered: self.memo.hits() > before,
+            remembered: status == StatusCode::NOT_MODIFIED && by_inputs,
         }
     }
 
@@ -252,7 +253,7 @@ async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
     ];
     relay.state.registry.store(snapshot_of(content));
     let issued = relay.send(ask(VIP), None).await;
-    // the second time from the memo, when the first asked for it
+    // twice: nothing is remembered between them
     for _ in 0..2 {
         let own = relay.send(asked, Some(&issued.tag)).await;
         assert_eq!((own.status, own.remembered), ANEW);
@@ -319,23 +320,21 @@ async fn the_answers_of_the_segment_store_are_part_of_the_key(
 
 /// `form`: what of the tag issued goes into `If-None-Match`, `TAG` for the tag; empty, no header.
 #[rstest]
-#[case::strong_tag("TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
-#[case::weak_tag("W/TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
-#[case::any_tag("*", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
-#[case::tag_in_a_list("\"another\", TAG", FLAGS, DEFAULT_BULK_TAG_MEMO, HIT)]
-#[case::another_tag("\"another\"", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
-#[case::no_tag("", FLAGS, DEFAULT_BULK_TAG_MEMO, ANEW)]
-#[case::flag_set_that_is_not_pre_taggable("TAG", SCHEDULED, DEFAULT_BULK_TAG_MEMO, EVALUATED)]
-#[case::plain_flag_set("TAG", SECOND, DEFAULT_BULK_TAG_MEMO, HIT)]
-#[case::no_memo("TAG", FLAGS, 0, EVALUATED)]
+#[case::strong_tag("TAG", FLAGS, HIT)]
+#[case::weak_tag("W/TAG", FLAGS, HIT)]
+#[case::any_tag("*", FLAGS, HIT)]
+#[case::tag_in_a_list("\"another\", TAG", FLAGS, HIT)]
+#[case::another_tag("\"another\"", FLAGS, ANEW)]
+#[case::no_tag("", FLAGS, ANEW)]
+#[case::flag_set_that_is_not_pre_taggable("TAG", SCHEDULED, EVALUATED)]
+#[case::plain_flag_set("TAG", SECOND, HIT)]
 #[tokio::test]
 async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
     #[case] form: &str,
     #[case] yaml: &str,
-    #[case] size: usize,
     #[case] want: (StatusCode, bool),
 ) {
-    let relay = relay_with(yaml, size);
+    let relay = relay_with(yaml);
     let first = relay.send(ask(VIP), None).await;
     assert_eq!(first.status, StatusCode::OK);
     let held = (!form.is_empty()).then(|| form.replace("TAG", &first.tag));
@@ -350,18 +349,228 @@ async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
     assert_eq!(got.body, want_body);
 }
 
+/// The tag is a strong quoted one; the date decides the flags of `dated`, which keep the tag of their body.
+#[rstest]
+#[case::inputs(FLAGS, true)]
+#[case::dated(SCHEDULED, false)]
+#[tokio::test]
+async fn the_form_of_the_tag(#[case] yaml: &str, #[case] by_inputs: bool) {
+    let tag = relay_with(yaml).send(ask(VIP), None).await.tag;
+    let inner = tag.strip_prefix('"').and_then(|tag| tag.strip_suffix('"'));
+    assert_eq!(
+        inner.map(|inner| inner.starts_with("in-") && inner.len() == 35),
+        Some(by_inputs)
+    );
+}
+
+/// A second relay that never saw the context confirms the tag of the first: the static members come in another order.
 #[rstest]
 #[case::every_flag(VIP)]
 #[case::a_list(LIST_A)]
 #[case::no_targeting_key(r#"{"context":{"tier":"vip"}}"#)]
 #[tokio::test]
-async fn the_tag_and_the_body_are_the_same_without_the_memo(#[case] body: &str) {
-    let with = relay().send(ask(body), None).await;
-    let without = relay_with(FLAGS, 0).send(ask(body), None).await;
-    assert_eq!(with, without);
+async fn another_relay_confirms_the_tag(#[case] body: &str) {
+    let relay = |members: &[&str]| {
+        let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+        segments.add_static("beta", members.iter().map(|&id| id.to_owned()));
+        let relay = relay();
+        let held = over("tenant", &[KEY_ONE], FLAGS, segments);
+        relay.state.registry.store(snapshot_of(vec![held]));
+        relay
+    };
+    let first = relay(&["u1", "u2", "u3", "u4"]).send(ask(body), None).await;
+    let other = relay(&["u4", "u3", "u2", "u1", "u1"]);
+    let got = other.send(ask(body), Some(&first.tag)).await;
+    assert_eq!((got.status, got.remembered), HIT);
+    assert_eq!(got.tag, first.tag);
+}
+
+/// The settings that reach the body, and those of the request that the relay strips.
+#[derive(Debug, Clone, Copy)]
+enum Setting {
+    Default,
+    NoMetadata,
+    NoDate,
+    Environment,
+    Stream(&'static str, Option<u64>),
+}
+
+fn settings(setting: Setting) -> Settings {
+    let mut settings = Settings::default();
+    match setting {
+        Setting::Default => {}
+        Setting::NoMetadata => settings.disable_semaphore_metadata = true,
+        Setting::NoDate => settings.allow_context_date_time = false,
+        Setting::Environment => {
+            let env = serde_json::Value::from("prod");
+            settings.context_enrichment =
+                Arc::new(serde_json::Map::from_iter([("env".to_owned(), env)]));
+        }
+        Setting::Stream(url, delay) => {
+            settings.event_stream = Some(Arc::new(semaffore_http::Advertised::new(url, delay)));
+        }
+    }
+    settings
+}
+
+const STREAM: Setting = Setting::Stream("https://relay.example", Some(60));
+
+/// A relay with `before` issues the tag; one with `after` is asked with it.
+#[rstest]
+#[case::metadata_off(Setting::Default, Setting::NoMetadata, KEY_ONE, ANEW)]
+#[case::environment(Setting::Default, Setting::Environment, KEY_ONE, ANEW)]
+#[case::stream_on(Setting::Default, STREAM, KEY_ONE, ANEW)]
+#[case::the_same_stream(STREAM, STREAM, KEY_ONE, HIT)]
+#[case::another_url(
+    STREAM,
+    Setting::Stream("https://other.example", Some(60)),
+    KEY_ONE,
+    ANEW
+)]
+#[case::another_delay(
+    STREAM,
+    Setting::Stream("https://relay.example", Some(30)),
+    KEY_ONE,
+    ANEW
+)]
+#[case::another_key_with_a_stream(STREAM, STREAM, KEY_TWO, ANEW)]
+#[case::another_key_without_a_stream(Setting::Default, Setting::Default, KEY_TWO, HIT)]
+#[tokio::test]
+async fn a_setting_that_reaches_the_body_reaches_the_tag(
+    #[case] before: Setting,
+    #[case] after: Setting,
+    #[case] key_after: &str,
+    #[case] want: (StatusCode, bool),
+) {
+    let first = relay_set(FLAGS, settings(before))
+        .send(ask(VIP), None)
+        .await;
+    let other = relay_set(FLAGS, settings(after));
+    let got = other.send(ask_with(VIP, key_after), Some(&first.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+}
+
+const DATED_ONCE: &str =
+    r#"{"context":{"targetingKey":"u","semaphore":{"currentDateTime":"2026-01-01T00:00:00Z"}}}"#;
+const DATED_LATER: &str =
+    r#"{"context":{"targetingKey":"u","semaphore":{"currentDateTime":"2027-01-01T00:00:00Z"}}}"#;
+
+#[rstest]
+#[case::accepted_and_hashed(Setting::Default, ANEW)]
+#[case::refused_and_stripped(Setting::NoDate, HIT)]
+#[tokio::test]
+async fn the_current_date_time_of_a_request(
+    #[case] setting: Setting,
+    #[case] want: (StatusCode, bool),
+) {
+    let relay = relay_set(FLAGS, settings(setting));
+    let first = relay.send(ask(DATED_ONCE), None).await;
+    let got = relay.send(ask(DATED_LATER), Some(&first.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+}
+
+/// Static segments of a flag set, its name and its binding; `None` for members: no segment of that name.
+#[rstest]
+#[case::no_member_came("tenant", Some("user-9"), HIT)]
+#[case::another_member("tenant", Some("user-8"), ANEW)]
+#[case::static_to_unresolved("tenant", None, ANEW)]
+#[case::another_flag_set("elsewhere", Some("user-9"), ANEW)]
+#[tokio::test]
+async fn the_binding_of_a_segment_is_part_of_the_tag(
+    #[case] name: &str,
+    #[case] members: Option<&str>,
+    #[case] want: (StatusCode, bool),
+) {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    if let Some(member) = members {
+        segments.add_static("beta", [member.to_owned()]);
+    }
+    let held = over(name, &[KEY_ONE], FLAGS, segments);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let got = relay.send(ask(VIP), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+}
+
+/// A wrong or missing key is refused before the tag is looked at, and gets none.
+#[rstest]
+#[case::no_key_and_the_tag("", "TAG")]
+#[case::no_key_and_any("", "*")]
+#[case::wrong_key_and_the_tag(WRONG_KEY, "TAG")]
+#[case::wrong_key_and_a_weak_tag(WRONG_KEY, "W/TAG")]
+#[case::wrong_key_and_any(WRONG_KEY, "*")]
+#[tokio::test]
+async fn a_refused_request_gets_no_tag(#[case] api_key: &str, #[case] form: &str) {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    let held = form.replace("TAG", &issued.tag);
+    let got = relay.send(ask_with(VIP, api_key), Some(&held)).await;
+    assert_eq!(
+        (got.status, got.tag.as_str()),
+        (StatusCode::UNAUTHORIZED, "")
+    );
+}
+
+/// The registry is swapped while the request is between its flag set and its answer.
+#[derive(Clone)]
+struct Swap(Arc<Registry>, &'static str);
+
+struct Ignored;
+
+impl Span for Ignored {
+    fn finish(&mut self, _: SpanEnd) {}
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+    fn set(&mut self, _: &'static str, _: Attr) {}
+    fn fail(&mut self, _: &str) {}
+    fn ok(&mut self) {}
+}
+
+impl Parent for Swap {
+    fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+        self.0.store(served(self.1, "user-9"));
+        Box::new(Ignored)
+    }
+}
+
+#[tokio::test]
+async fn a_swap_during_a_request_leaves_the_old_body_under_the_old_tag() {
+    let old = relay().send(ask(VIP), None).await;
+    let relay = relay();
+    let swap = Swap(Arc::clone(&relay.state.registry), EDITED);
+    let got = relay
+        .send_traced(ask(VIP), None, Trace::on(Arc::new(swap)))
+        .await;
+    assert_eq!((got.tag, got.body), (old.tag.clone(), old.body));
+    let next = relay.send(ask(VIP), Some(&old.tag)).await;
+    assert_eq!((next.status, next.remembered), ANEW);
+}
+
+#[rstest]
+#[case::repeated_and_out_of_order(r#"["b","a","b"]"#)]
+#[case::out_of_order(r#"["b","a"]"#)]
+#[tokio::test]
+async fn a_list_in_another_order_gives_the_same_body_under_another_tag(#[case] list: &str) {
+    let body = |list: &str| format!(r#"{{"context":{{"semaphore":{{"flagList":{list}}}}}}}"#);
+    let relay = relay();
+    let want = relay.send(ask(&body(r#"["a","b"]"#)), None).await;
+    let got = relay.send(ask(&body(list)), Some(&want.tag)).await;
+    assert_eq!((got.status, &got.body), (StatusCode::OK, &want.body));
+    assert_ne!(got.tag, want.tag);
+}
+
+#[rstest]
+#[case::targeting_key_missing(ErrorCode::TargetingKeyMissing)]
+#[case::flag_config(ErrorCode::FlagConfig)]
+#[case::general(ErrorCode::General)]
+fn a_failure_of_an_evaluation_that_keeps_the_tag(#[case] code: ErrorCode) {
+    assert!(code.follows_from_inputs());
 }
 
 const LIST_B: &str = r#"{"context":{"targetingKey":"user-1","semaphore":{"flagList":["b"]}}}"#;
+const LEGACY_A: &str = r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["a"]}}}"#;
 const LIST_A: &str = r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a"]}}}"#;
 
 /// The cases with `hit` false differ in something the evaluation tells apart, the others in nothing.
@@ -580,8 +789,8 @@ async fn the_key_is_everything_that_decides_the_body(
     assert_eq!(issued.status, StatusCode::OK);
     let got = relay.send(asked, Some(&issued.tag)).await;
     assert_eq!(got.remembered, hit);
-    // the memo gives what the evaluation would have given
-    let plain = relay_with(FLAGS, 0).send(asked, Some(&issued.tag)).await;
+    // another relay says the same
+    let plain = self::relay().send(asked, Some(&issued.tag)).await;
     assert_eq!(
         (got.status, got.tag, got.body),
         (plain.status, plain.tag, plain.body)
@@ -616,10 +825,10 @@ async fn numbers_of_the_same_raw_bytes_have_their_own_answers(
     #[case] small: &str,
     #[case] large: &str,
 ) {
-    let relay = relay_with(LARGE, DEFAULT_BULK_TAG_MEMO);
+    let relay = relay_with(LARGE);
     let issued = relay.send(ask(small), None).await;
     let got = relay.send(ask(large), Some(&issued.tag)).await;
-    let want = relay_with(LARGE, 0).send(ask(large), None).await;
+    let want = relay_with(LARGE).send(ask(large), None).await;
     assert_ne!(want.body, issued.body, "the two answers differ");
     assert_eq!(got, want);
 }
@@ -627,9 +836,9 @@ async fn numbers_of_the_same_raw_bytes_have_their_own_answers(
 #[rstest]
 #[case::the_flag_file_changed(EDITED, "user-9", ANEW)]
 #[case::a_static_segment_changed(FLAGS, "user-1", ANEW)]
-#[case::a_reload_of_the_same_content_evaluates_and_keeps_the_tag(FLAGS, "user-9", EVALUATED)]
+#[case::a_reload_of_the_same_content_keeps_the_tag(FLAGS, "user-9", HIT)]
 #[tokio::test]
-async fn a_change_of_what_is_served_is_never_answered_from_the_memo(
+async fn a_change_of_what_is_served_changes_the_tag(
     #[case] yaml: &str,
     #[case] members: &str,
     #[case] want: (StatusCode, bool),
@@ -689,6 +898,7 @@ impl Source for Files {
 
 const MEMBERS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-9]}\n";
+const ANOTHER_SEGMENT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-9]}\n  - {name: gamma, members: [user-1]}\n";
 const OTHER_MEMBERS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-1]}\n";
 
@@ -757,11 +967,15 @@ const PUBLIC_OF_TWO_SETS: Sets = Sets {
 #[rstest]
 #[case::nothing_changed(VIP, FLAGS, None, HIT)]
 #[case::a_flag_changed(VIP, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
+#[case::an_unreferenced_segment_changed(VIP, FLAGS, Some(("seg/s.yaml", ANOTHER_SEGMENT)), HIT)]
+#[case::a_listed_flag_changed(LIST_A, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
 #[case::a_segments_file_changed(VIP, FLAGS, Some(("seg/s.yaml", OTHER_MEMBERS)), ANEW)]
-#[case::a_flag_outside_the_list_changed(LIST_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), EVALUATED)]
+#[case::a_flag_outside_the_list_changed(LIST_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), HIT)]
 #[case::a_scheduled_rollout_is_never_remembered(VIP, SCHEDULED, None, EVALUATED)]
+#[case::a_flag_of_the_legacy_list_changed(LEGACY_A, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
+#[case::a_flag_outside_the_legacy_list_changed(LEGACY_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), HIT)]
 #[tokio::test]
-async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered(
+async fn a_loader_pass_over_the_same_content_keeps_the_tag(
     #[case] body: &str,
     #[case] flags: &str,
     #[case] change: Option<(&str, &str)>,
@@ -798,7 +1012,7 @@ async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered(
 
 #[tokio::test]
 async fn a_scheduled_step_that_became_due_is_evaluated() {
-    let relay = relay_with(SCHEDULED, DEFAULT_BULK_TAG_MEMO);
+    let relay = relay_with(SCHEDULED);
     let issued = relay.send(ask(VIP), None).await;
     // 2030-06-01
     relay.clock.0.store(1_906_502_400, Ordering::SeqCst);
@@ -807,35 +1021,11 @@ async fn a_scheduled_step_that_became_due_is_evaluated() {
     assert_ne!(got.tag, issued.tag);
 }
 
-#[tokio::test]
-async fn the_memo_keeps_a_fixed_number_of_answers_and_drops_the_oldest() {
-    assert_eq!(DEFAULT_BULK_TAG_MEMO, 8192);
-    let relay = relay_with(FLAGS, 2);
-    let body = |user: &str| format!(r#"{{"context":{{"targetingKey":"{user}"}}}}"#);
-    let mut tags = Vec::new();
-    for user in ["u1", "u2"] {
-        tags.push(relay.send(ask(&body(user)), None).await.tag);
-    }
-    // a read of the oldest does not make it younger
-    let read = relay
-        .send(ask(&body("u1")), tags.first().map(String::as_str))
-        .await;
-    assert!(read.remembered);
-    tags.push(relay.send(ask(&body("u3")), None).await.tag);
-    for (user, tag, want) in [("u3", 2, true), ("u2", 1, true), ("u1", 0, false)] {
-        let got = relay
-            .send(ask(&body(user)), tags.get(tag).map(String::as_str))
-            .await;
-        assert_eq!(got.status, StatusCode::NOT_MODIFIED, "{user}");
-        assert_eq!(got.remembered, want, "{user}");
-    }
-}
-
 #[rstest]
 #[case::every_flag(VIP, &[("a", 1), ("b", 1)])]
 #[case::a_list_with_an_unknown_name(r#"{"context":{"semaphore":{"flagList":["b","none"]}}}"#, &[("b", 1)])]
 #[tokio::test]
-async fn a_304_from_the_memo_counts_usage_as_the_answer_it_replaces(
+async fn a_304_by_the_inputs_counts_usage_as_the_answer_it_replaces(
     #[case] body: &str,
     #[case] want: &[(&str, i64)],
 ) {
@@ -900,7 +1090,7 @@ enum Asks {
 
 fn relay_that(asks: Asks) -> Relay {
     match asks {
-        Asks::Nothing => relay_with(EDITED, DEFAULT_BULK_TAG_MEMO),
+        Asks::Nothing => relay_with(EDITED),
         Asks::StaticMembers => relay(),
         Asks::MembersOfAStore => {
             let store = Arc::new(MemoryStore::new());
@@ -919,7 +1109,7 @@ fn relay_that(asks: Asks) -> Relay {
 const BULK: &str = "AllFlagsState";
 const COUNT: &str = "AllFlagsState.numberEvaluation";
 
-/// Go `noteNotModified` sets no count; semaphore remembers no answer that asks a store, so there it is evaluated.
+/// Go `noteNotModified` sets no count; an answer that asks a store is looked up first, and its count noted.
 #[rstest]
 #[case::plain_set_evaluated(Asks::Nothing, false, &[BULK], true)]
 #[case::plain_set_remembered(Asks::Nothing, true, &[BULK], false)]
@@ -952,7 +1142,7 @@ async fn the_spans_of_a_bulk_304(
 
 #[tokio::test]
 async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives() {
-    let relay = relay_with(FLAGS, DEFAULT_BULK_TAG_MEMO);
+    let relay = relay_with(FLAGS);
     let owners = |registry: &Registry| Arc::strong_count(&registry.load());
     let before = owners(&relay.state.registry);
     let during = Arc::new(Mutex::new(0));
@@ -980,9 +1170,26 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
     );
 }
 
+/// One background read of the connection `v` of the flag set `tenant`; the number of segments it could not read.
+async fn watched(relay: &Relay) -> usize {
+    let snapshot = relay.state.registry.load();
+    let found = snapshot
+        .told_set("tenant")
+        .and_then(|set| set.segments.as_ref());
+    let Some(handle) = found else {
+        return usize::MAX;
+    };
+    let _due = handle
+        .0
+        .watch_due("v", std::time::Duration::ZERO, &mut |_| {
+            std::time::Duration::ZERO
+        });
+    watch_pass(&handle.0, "v", Due::ALL, None).await
+}
+
 /// A snapshot set that could not be read again still answers, marked stale: that is not the answer the tag was made of.
 #[tokio::test]
-async fn a_stale_snapshot_is_not_answered_from_the_memo() {
+async fn a_stale_snapshot_changes_the_tag() {
     let store = Arc::new(MemoryStore::new());
     let name = default_key("", "audience", Layout::Set);
     store.put_set(&name, &["user-1"]);
@@ -1000,20 +1207,235 @@ async fn a_stale_snapshot_is_not_answered_from_the_memo() {
     assert_eq!((fresh.status, fresh.remembered), HIT);
 
     store.set_down(true);
-    let snapshot = relay.state.registry.load();
-    let handle = snapshot
-        .told_set("tenant")
-        .and_then(|set| set.segments.as_ref())
-        .unwrap();
-    let _due = handle
-        .0
-        .watch_due("v", std::time::Duration::ZERO, &mut |_| {
-            std::time::Duration::ZERO
-        });
-    assert_eq!(watch_pass(&handle.0, "v", Due::ALL, None).await, 1);
+    assert_eq!(watched(&relay).await, 1);
     let stale = relay.send(ask(VIP), Some(&first.tag)).await;
 
     assert!(!stale.remembered);
     let whole = relay.send(ask(VIP), None).await;
     assert_eq!(stale.tag, whole.tag);
+
+    store.set_down(false);
+    assert_eq!(watched(&relay).await, 0);
+    let back = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!((back.status, back.remembered), HIT);
+}
+
+/// The second relay never saw the context: its 304 notes no count of evaluated flags.
+#[rstest]
+#[case::plain_set(Asks::Nothing)]
+#[case::static_segments(Asks::StaticMembers)]
+#[tokio::test]
+async fn a_cold_relay_answers_304_with_no_evaluation(#[case] asks: Asks) {
+    let issued = relay_that(asks).send(ask(VIP), None).await;
+    let spans = Spans::default();
+    let trace = Trace::on(Arc::new(spans.clone()));
+    let got = relay_that(asks)
+        .send_traced(ask(VIP), Some(&issued.tag), trace)
+        .await;
+    assert_eq!((got.status, got.remembered), HIT);
+    let got = spans.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let counted = got.iter().any(|(_, keys)| keys.contains(&COUNT));
+    assert_eq!((got.len(), counted), (1, false));
+}
+
+/// A member added to a snapshot set changes the tag of that member's context alone.
+#[rstest]
+#[case::the_context_of_the_new_member("user-2", ANEW)]
+#[case::another_context("user-3", HIT)]
+#[tokio::test]
+async fn a_snapshot_answer_is_per_context(#[case] user: &str, #[case] want: (StatusCode, bool)) {
+    let store = Arc::new(MemoryStore::new());
+    let name = default_key("", "audience", Layout::Set);
+    store.put_set(&name, &["user-1"]);
+    store.put_version("ver", "1");
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: audience, connection: v, mode: snapshot, version: {key: ver, interval: 1s}}\n",
+        &store,
+    );
+    assert_eq!(segments.refresh().await, 0);
+    let relay = relay();
+    let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let body = format!(r#"{{"context":{{"targetingKey":"{user}"}}}}"#);
+    let issued = relay.send(ask(&body), None).await;
+
+    store.put_set(&name, &["user-1", "user-2"]);
+    store.put_version("ver", "2");
+    assert_eq!(watched(&relay).await, 0);
+    let got = relay.send(ask(&body), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), want);
+}
+
+/// The same answer from a static segment and from a store is not the same answer to a client that caches.
+#[tokio::test]
+async fn a_segment_that_turns_dynamic_changes_the_tag() {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    let store = Arc::new(MemoryStore::new());
+    let (segments, _clock) = segments_on(
+        "segments:\n  - {name: beta, connection: v, mode: lookup, lru: {enabled: false}}\n",
+        &store,
+    );
+    let held = over("tenant", &[KEY_ONE], FLAGS, segments);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let got = relay.send(ask(VIP), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), ANEW);
+}
+
+const KEYS_ONE: &[&str] = &[KEY_ONE];
+const NO_KEYS: &[&str] = &[];
+
+/// A flag set of one test row: its name, its keys and its flag file.
+type Held = (&'static str, &'static [&'static str], &'static str);
+
+/// A keyed flag set, the keyless public one and one of other flags give their own tags.
+#[rstest]
+#[case::keyed_against_public(("tenant", KEYS_ONE, FLAGS), ("open", NO_KEYS, FLAGS))]
+#[case::flags_against_none(("tenant", KEYS_ONE, FLAGS), ("tenant", KEYS_ONE, SECOND))]
+#[tokio::test]
+async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] second: Held) {
+    let mut tags = Vec::new();
+    for (name, keys, yaml) in [first, second] {
+        let relay = relay();
+        let held = set(name, keys, yaml, "user-9");
+        relay.state.registry.store(snapshot_of(vec![held]));
+        let api_key = keys.first().copied().unwrap_or_default();
+        tags.push(relay.send(ask_with(VIP, api_key), None).await.tag);
+    }
+    assert!(tags.iter().all(|tag| tag.starts_with("\"in-")));
+    assert_ne!(tags.first(), tags.last());
+}
+
+/// A rule reads the list in the order, and with the repeats, that the client sent it (semaphore hands its context on).
+#[rstest]
+#[case::as_sent(r#"["b","first","b"]"#, r#""value":true"#)]
+#[case::the_other_way_round(r#"["first","b","b"]"#, r#""value":false"#)]
+#[tokio::test]
+async fn a_rule_reads_the_list_of_flags_as_sent(#[case] list: &str, #[case] want: &str) {
+    let relay = relay_with(
+        r#"
+first:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"==": [{"var": "semaphore.flagList.0"}, "b"]}', variation: on}
+  defaultRule: {variation: off}
+b:
+  variations: {on: 1}
+  defaultRule: {variation: on}
+"#,
+    );
+    let body = format!(r#"{{"context":{{"targetingKey":"u","semaphore":{{"flagList":{list}}}}}}}"#);
+    let got = relay.send(ask(&body), None).await;
+    assert!(got.body.contains(want), "{}", got.body);
+}
+
+const GAMMA_A: &str = "a:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"gamma\")', variation: on}\n  defaultRule: {variation: off}\n";
+
+/// Two flag sets name one segments file; the edit is of a segment that only the second uses.
+#[tokio::test]
+async fn an_edit_of_a_segment_of_another_flag_set_keeps_the_304() {
+    let files = Files::default();
+    files.put("flags/f.yaml", FLAGS);
+    files.put("flags/g.yaml", GAMMA_A);
+    files.put("seg/s.yaml", ANOTHER_SEGMENT);
+    let (mut loader, relay) = loading(&files, &["tenant", "second"], "");
+    for (name, file, api_key) in [("tenant", "f", KEY_ONE), ("second", "g", KEY_THREE)] {
+        files.put(
+            &format!("sets/{name}.yaml"),
+            &format!(
+                "apiKeys: [{}]\nflags:\n  - {{key: flags/{file}.yaml}}\nsegments:\n  - {{key: seg/s.yaml}}\n",
+                key(api_key)
+            ),
+        );
+    }
+    loader.pass().await;
+    let own = relay.send(ask(VIP), None).await;
+    let other = relay.send(ask_with(VIP, KEY_THREE), None).await;
+    files.put(
+        "seg/s.yaml",
+        &ANOTHER_SEGMENT.replace("gamma, members: [user-1]", "gamma, members: [user-2]"),
+    );
+    loader.pass().await;
+    let got = relay.send(ask(VIP), Some(&own.tag)).await;
+    assert_eq!((got.status, got.remembered), HIT);
+    let got = relay.send(ask_with(VIP, KEY_THREE), Some(&other.tag)).await;
+    assert_eq!((got.status, got.remembered), ANEW);
+}
+
+const LOOKUP_BETA: &str =
+    "segments:\n  - {name: beta, connection: v, mode: lookup, lru: {enabled: false}}\n";
+
+#[tokio::test]
+async fn a_segment_that_no_file_defined_and_is_now_looked_up_changes_the_tag() {
+    let relay = relay();
+    let unresolved = Segments::new(Arc::new(ManualTicker::default()), 0);
+    let held = over("tenant", &[KEY_ONE], FLAGS, unresolved);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let issued = relay.send(ask(VIP), None).await;
+    let (segments, _clock) = segments_on(LOOKUP_BETA, &Arc::new(MemoryStore::new()));
+    let held = over("tenant", &[KEY_ONE], FLAGS, segments);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let got = relay.send(ask(VIP), Some(&issued.tag)).await;
+    assert_eq!((got.status, got.remembered), ANEW);
+}
+
+/// A store that failed answers again: the client that held the healthy answer is confirmed again. With the breaker
+/// open the store is not asked, so that waits for the cool-down.
+#[rstest]
+#[case::store_error("false", std::time::Duration::ZERO)]
+#[case::open_breaker("true, failures: 1, cooldown: 30s", std::time::Duration::from_secs(30))]
+#[tokio::test]
+async fn a_recovery_gives_the_first_tag_again(
+    #[case] breaker: &str,
+    #[case] cooldown: std::time::Duration,
+) {
+    let store = Arc::new(MemoryStore::new());
+    let name = default_key("", "audience", Layout::Set);
+    store.put_set(&name, &["user-1"]);
+    let (segments, clock) = segments_on(
+        &format!(
+            "segments:\n  - {{name: audience, connection: v, mode: lookup, lru: {{enabled: false}}, breaker: {{enabled: {breaker}}}}}\n"
+        ),
+        &store,
+    );
+    let relay = relay();
+    let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
+    relay.state.registry.store(snapshot_of(vec![held]));
+    let first = relay.send(ask(VIP), None).await;
+    store.set_down(true);
+    let failed = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!((failed.status, failed.remembered), ANEW);
+    store.set_down(false);
+    if !cooldown.is_zero() {
+        let open = relay.send(ask(VIP), Some(&failed.tag)).await;
+        assert_eq!(open.status, StatusCode::NOT_MODIFIED);
+    }
+    clock.advance(cooldown);
+    let back = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!(back.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(back.tag, first.tag);
+}
+
+/// An empty flag set has a tag that is confirmed; a relay with no flag set refuses the caller, whatever tag it holds.
+#[tokio::test]
+async fn an_empty_flag_set_has_a_tag_and_no_flag_set_confirms_none() {
+    let empty = semaffore_testhelpers::flag_set(
+        "tenant".to_owned(),
+        vec![ApiKey::from(key(KEY_ONE))],
+        Default::default(),
+        "1".to_owned(),
+        Arc::default(),
+    );
+    let relay = relay();
+    relay.state.registry.store(snapshot_of(vec![empty]));
+    let first = relay.send(ask(VIP), None).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let again = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!((again.status, again.remembered), HIT);
+    relay.state.registry.store(snapshot_of(Vec::new()));
+    let none = relay.send(ask(VIP), Some(&first.tag)).await;
+    assert_eq!(
+        (none.status, none.tag),
+        (StatusCode::UNAUTHORIZED, String::new())
+    );
 }

@@ -1,7 +1,7 @@
 //! Conditional headers and 401 answers, byte for byte as the Go relay reads and writes them.
 //!
 //! `fixtures/if_none_match.jsonl` and `fixtures/unauthorized.jsonl` were recorded from a real Go relay by
-//! `tools/golden/http/http_parity.py`. The requests are written by hand on a socket, because a client library refuses
+//! `tools/golden/live/http`. The requests are written by hand on a socket, because a client library refuses
 //! some of the header bytes.
 
 use base64::Engine;
@@ -109,6 +109,22 @@ fn conditional() -> (Served, Vec<Conditional>) {
     (served, rows)
 }
 
+/// `value` with each `from` in it written as `to`.
+fn replaced(value: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((&first, tail)) = rest.split_first() {
+        if let Some(after) = rest.strip_prefix(from) {
+            out.extend_from_slice(to);
+            rest = after;
+        } else {
+            out.push(first);
+            rest = tail;
+        }
+    }
+    out
+}
+
 /// Every conditional and date header is answered 200 or 304 as the Go relay answers it.
 #[tokio::test]
 async fn conditional_headers_are_read_as_the_go_relay_reads_them() {
@@ -117,13 +133,22 @@ async fn conditional_headers_are_read_as_the_go_relay_reads_them() {
     let rig = Rig::start(&files(&served.flags, "public"), "").await;
     let first = exchange(&rig, BULK, &[]).await;
     let tag = first.headers.iter().find(|(name, _)| name == "etag");
-    assert_eq!(tag.map(|(_, value)| value), Some(&served.tag));
+    let issued = tag.map_or("", |(_, value)| value.as_str());
+    assert!(crate::replay::input_tag(issued), "{issued}");
+    // the rows revalidate with the tag the Go relay issued: this relay is sent its own in that place
+    let (recorded, issued) = (served.tag.trim_matches('"'), issued.trim_matches('"'));
     let mut differ = Vec::new();
     for row in &rows {
         let headers: Vec<(&str, Vec<u8>)> = row
             .headers
             .iter()
-            .map(|(name, value)| (name.as_str(), STANDARD.decode(value).unwrap()))
+            .map(|(name, value)| {
+                let value = STANDARD.decode(value).unwrap();
+                (
+                    name.as_str(),
+                    replaced(&value, recorded.as_bytes(), issued.as_bytes()),
+                )
+            })
             .collect();
         let got = exchange(&rig, &row.path, &headers).await;
         let etag = got.headers.iter().any(|(name, _)| name == "etag");

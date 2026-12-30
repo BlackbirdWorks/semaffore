@@ -1,7 +1,7 @@
 //! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
 //! the store call, and the privacy scan of everything that was exported.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,8 +12,8 @@ use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
-    StoreError, default_key,
+    BoxFuture, Command, DialState, InProcess, Members, MetaRead, Reply, SegmentSetup, SharedTracer,
+    Store, StoreError, default_key,
 };
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;
@@ -288,7 +288,7 @@ tagged:
   defaultRule: {name: default, variation: a}
   metadata: {team: core, weight: 2, ratio: 0.5, live: true, list: [a]}
   spanAttributes:
-    requestHeaders: [x-own, X-Internal]
+    requestHeaders: [x-own, X-Internal, If-None-Match]
     flagMetadata: [weight, ratio, live, list, absent, team]
 ";
 
@@ -345,7 +345,12 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
     prepared.loader.pass().await;
     prepared.state.settings = Arc::new(ServerSettings {
         span_entries: Arc::new(SpanEntries {
-            request_headers: vec!["X-Tenant".to_owned(), "cookie".to_owned()],
+            request_headers: vec![
+                "X-Tenant".to_owned(),
+                "cookie".to_owned(),
+                // the bootstrap refuses it; settings built without one must not record it either
+                "If-None-Match".to_owned(),
+            ],
             flag_metadata: vec!["team".to_owned()],
             refused_headers: vec!["x-internal".to_owned()],
         }),
@@ -378,6 +383,7 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
         .header("x-own", "mine")
         .header("x-internal", "hidden")
         .header("cookie", "hidden")
+        .header("if-none-match", "\"hidden\"")
         .body(Body::from(context().to_string()))
         .unwrap();
     app.oneshot(request).await.unwrap();
@@ -415,10 +421,7 @@ impl Store for Undialled {
         self.inner.round_trip(commands)
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 
@@ -624,10 +627,7 @@ impl Store for Faulty {
         }
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 

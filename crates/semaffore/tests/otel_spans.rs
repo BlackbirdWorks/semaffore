@@ -10,7 +10,6 @@ use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -25,8 +24,8 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::{fixture, rstest};
 use semaffore::streaming::tick_once;
 use semaffore_core::{
-    BoxFuture, ChangeFeed, Command, Component, MetaRead, Object, ObjectInfo, Registry, Reply,
-    ScheduleTicks, SharedTracer, SourceError, SpanEnd, StoreError, Transport,
+    BoxFuture, ChangeFeed, Command, Component, Members, MetaRead, Object, ObjectInfo, Registry,
+    Reply, ScheduleTicks, SharedTracer, SourceError, SpanEnd, StoreError, Transport,
 };
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
@@ -562,10 +561,7 @@ impl semaffore_core::Store for HangingSegmentStore {
         Box::pin(std::future::pending())
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(std::future::pending())
     }
 
@@ -805,10 +801,7 @@ impl semaffore_core::Store for SilentStore {
         Box::pin(std::future::pending())
     }
 
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(std::future::pending())
     }
 

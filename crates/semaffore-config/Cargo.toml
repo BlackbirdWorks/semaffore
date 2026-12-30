@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# SHA-256 of the digests that bulk tags are made of; already in the tree through TLS
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64.workspace = true
 jiff.workspace = true
 semaffore-yaml = { path = "../semaffore-yaml" }

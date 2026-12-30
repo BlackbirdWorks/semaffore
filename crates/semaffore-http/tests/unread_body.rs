@@ -8,7 +8,7 @@ pub mod common;
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,8 +23,8 @@ mod rows {
     use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::{
-        BoxFuture, CallBound, Command, ConnStates, InProcess, Registry, Reply, SegmentSetup,
-        SegmentsHandle, Store, StoreError,
+        BoxFuture, CallBound, Command, ConnStates, InProcess, Members, Registry, Reply,
+        SegmentSetup, SegmentsHandle, Store, StoreError,
     };
     use semaffore_eval::Queries;
     use semaffore_http::{
@@ -85,7 +85,7 @@ mod rows {
         fn members<'a>(
             &'a self,
             _key: &'a str,
-        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        ) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
             Box::pin(async { Ok(None) })
         }
 

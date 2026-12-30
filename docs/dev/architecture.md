@@ -82,6 +82,18 @@ flowchart TB
   `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data. It holds the API keys; keep it private.
 
+## The tag of a bulk answer
+
+`"in-<hex>"` is a SHA-256, cut to 128 bits, over everything that reaches a byte of the answer (`semaffore-http/src/tag.rs`):
+the hash of the answering sources (`build.rs`) and `BULK_TAG_EPOCH` (raised for a dependency that changes an answer),
+the content digests of the flags and static segments asked for, the membership and status of every other segment term,
+the relay settings that reach the body, and the context as the client sent it (after the date strip and the reading of
+whole numbers, as semaphore does them). The digests are made when a state is built, never on a request, and there is no
+memo: nothing has to be remembered for a 304. `flagsetDigests` of `/info` shows the digest of each flag set, so two pods
+can be compared. An answer that the date decides keeps the tag of its body. The tag may derive from an API key, so it is
+never logged, put on a span or used as a label. `build.rs` needs the sibling crates, so `semaffore-http` builds only
+inside this repository and says so otherwise.
+
 ## Segments
 
 - One segment is held once. Every flag set that lists the same segments file (same connection, key and content) shares
@@ -470,7 +482,7 @@ measured.
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
 to choose. It is compiled for the baseline of the platform: any x86-64 CPU (SSE2) and any 64-bit Arm CPU (NEON) is
-enough. Some libraries use wider instructions when they find them at run time (the SHA-1 of a bulk `ETag` uses AVX2 on
+enough. Some libraries use wider instructions when they find them at run time (the SHA-1 of the `ETag` of a dated bulk answer uses AVX2 on
 x86-64, for one). There is no x86-64-v3 build: in a measurement on the request routes it showed no clear gain. An
 aarch64 build for newer cores was not measured.
 
@@ -511,6 +523,13 @@ lines to 1 s.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
+- The `ETag` of a bulk answer is `"in-<hex>"`, a SHA-256 over the inputs of the answer, and not the length and SHA-1 of
+  the body: any relay with the same build, settings and content confirms it with no flag evaluated. It changes when an
+  input changes, also where the answer of a context does not: an edit of any flag of a request for all flags, or
+  another context with the same values (a `flagList` in another order or with a repeat: the list is read by rules as
+  sent, so it is hashed as sent), is a 200. Flags that the date decides keep the tag of the body. Two steps of the
+  OFREP scenarios expect 200 for this where the Go relay answers 304 (`TAG_OF_INPUTS` in `provider_scenarios.rs`).
+- `flagsetDigests` of `/info` (the content digest of each flag set served) is an addition of this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
 
 - The command line flags are those of semaphore, with four differences: a refusal never repeats a value (an unexpected
@@ -543,6 +562,12 @@ lines to 1 s.
   relay has no such limit, and at 1 GiB of answers not yet taken it only reads no further ahead of the pass.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
+- The wait of a flag source backs off only for a place it cannot list and a read that the store failed, as semaphore's
+  `troubleOf` does. A refused, oversized or invalid object, and a refused listing of one entry of a flag set, concern
+  their flag set alone: the next pass comes after the interval.
+- Reconnect on a Valkey cluster, measured with both relays on 3 primaries and 3 replicas with one primary shut down:
+  the last `STORE_ERROR` came after 12.9 to 20.2 s from Semaffore without its own probes and 3.8 to 4.6 s from semaphore
+  1.17.0.
 - A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to 30 s and at most
   half of what is left of `startTimeout` (not under 1 s), each with jitter, as on semaphore. These tries do not lengthen the wait after the
   start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
