@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::PoisonError;
 
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
 /// files says which one in the reason.
@@ -40,10 +41,10 @@ pub(super) fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, Stri
 pub(super) const NOT_LISTED: &str =
     "flag data: a source could not be listed, its flag sets stay as they are";
 
-/// semaphore `noteIncomplete`, for a place that was never read.
 const LEFT_OUT: &str =
     "flag data: JSON and TOML files are not read (only YAML is read): rewrite them as YAML";
 
+/// semaphore `noteIncomplete`, for a place that was never read.
 pub(super) const NEVER_READ: &str = "flag data: a flag source cannot be read and has never been read: the relay is not ready until it is read once (check the access of its connection)";
 
 pub(super) const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
@@ -320,6 +321,11 @@ pub(super) struct Told {
 }
 
 impl Told {
+    /// The files that folders left out for their format, as the last complete pass found them.
+    pub(super) const fn left_out(&self) -> &LeftOut {
+        &self.left_out
+    }
+
     /// Keep the listings that failed now; true when they are not the ones told last.
     pub(super) fn listing_changed(&mut self, now: &[ListingFailure]) -> bool {
         let changed = self.listing != now;
@@ -912,16 +918,30 @@ impl Loader {
         self.tell_left_out();
     }
 
-    /// One line for each folder that leaves out JSON or TOML files, again only when those files change.
+    /// One line for each folder that leaves out JSON or TOML files, whichever lanes read it, again only when those
+    /// files change.
     fn tell_left_out(&mut self) {
         let now = std::mem::take(&mut self.pass.left_out);
+        let mut shared = self
+            .left_out_told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (place, keys) in &self.told.left_out {
+            if !now.contains_key(place) && shared.get(place) == Some(keys) {
+                shared.remove(place);
+            }
+        }
+        // a lane speaks of what is new to itself: an older listing of another lane does not undo a newer line
         for (place, keys) in &now {
-            if self.told.left_out.get(place) != Some(keys) {
+            if self.told.left_out.get(place) != Some(keys)
+                && shared.insert(place.clone(), keys.clone()).as_ref() != Some(keys)
+            {
                 let (connection, prefix) = place;
                 let files = named_flags(keys.iter().map(String::as_str));
                 tracing::warn!(connection = %connection, prefix = %prefix, count = keys.len(), files = %files, "{LEFT_OUT}");
             }
         }
+        drop(shared);
         self.told.left_out = now;
     }
 

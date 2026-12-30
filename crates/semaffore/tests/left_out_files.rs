@@ -45,23 +45,33 @@ fn told(log: &str) -> Vec<&str> {
 
 #[rstest]
 #[case::a_flag_set_file_in_json(
+    "",
     &[("sets/s.json", "{}")],
     &[r#"connection=c prefix=sets/ count=1 files="sets/s.json""#]
 )]
 #[case::a_toml_file_beside_the_yaml_one_of_a_folder(
+    "",
     &[("sets/s.yaml", "flags: [{prefix: f/}]\n"), ("f/f.TOML", ""), ("f/g.yaml", FLAG)],
     &[r#"connection=c prefix=f/ count=1 files="f/f.TOML""#]
 )]
 #[case::two_files_are_one_line(
+    "",
     &[("sets/s.yaml", "flags: [{prefix: f/}]\n"), ("f/a.json", "{}"), ("f/b.json", "{}"), ("f/g.yaml", FLAG)],
     &[r#"connection=c prefix=f/ count=2 files="f/a.json", "f/b.json""#]
 )]
+#[case::a_folder_that_two_lanes_read_is_one_line(
+    "flags: {sources: [{connection: c, prefix: f/}]}\n",
+    &[("sets/s.yaml", "flags: [{prefix: f/}]\n"), ("f/a.json", "{}"), ("f/g.yaml", FLAG)],
+    &[r#"connection=c prefix=f/ count=1 files="f/a.json""#]
+)]
 #[case::other_names_stay_quiet(
+    "",
     &[("sets/s.yaml", "flags: [{prefix: f/}]\n"), ("f/README.md", ""), ("f/.f.json", "{}"), ("f/g.yaml", FLAG)],
     &[]
 )]
 #[tokio::test]
 async fn a_folder_says_once_what_it_leaves_out(
+    #[case] block: &str,
     #[case] files: &[(&str, &str)],
     #[case] want: &[&str],
 ) {
@@ -75,7 +85,7 @@ async fn a_folder_says_once_what_it_leaves_out(
         write_file(dir.path(), name, &text);
     }
     let logs = capture_logs();
-    let mut relay = steps(dir.path(), "").await;
+    let mut relay = steps(dir.path(), block).await;
     for _ in 0..3 {
         relay.pass().await;
     }
@@ -98,6 +108,24 @@ async fn the_line_is_written_again_when_the_files_change() {
             "connection=c prefix=sets/ count=1 files=\"sets/a.json\"",
             "connection=c prefix=sets/ count=2 files=\"sets/a.json\", \"sets/b.json\"",
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_line_is_written_again_when_the_files_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "sets/a.json", "{}");
+    let logs = capture_logs();
+    let block = "flags: {sources: [{connection: c, prefix: sets/}]}\n";
+    let mut relay = steps(dir.path(), block).await;
+    relay.pass().await;
+    std::fs::remove_file(dir.path().join("sets/a.json")).unwrap();
+    relay.pass().await;
+    write_file(dir.path(), "sets/a.json", "{}");
+    relay.pass().await;
+    assert_eq!(
+        told(&logs.text()),
+        ["connection=c prefix=sets/ count=1 files=\"sets/a.json\""; 2]
     );
 }
 

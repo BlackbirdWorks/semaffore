@@ -67,12 +67,14 @@ use offload::Offload;
 use parsing::read_flags;
 use parsing::repeated_keys;
 use parsing::set_file_rules;
+use passes::LeftOut;
 use passes::PassState;
 use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
 use problems::REJECTED_DEFINITIONS;
 use problems::Told;
+use problems::named_flags;
 use problems::told_as;
 use publish::Publishing;
 use restore::Unlisted;
@@ -808,6 +810,8 @@ pub struct Loader {
     named_places: BTreeSet<(String, String)>,
     // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
     namers: Namers,
+    // shared by the lanes, so that a folder that several of them read is told once
+    left_out_told: Arc<Mutex<LeftOut>>,
     // the flag files, segments files and refusals of the objects
     objects: ObjectCache,
     // what each set source listed last time it could be listed
@@ -970,6 +974,7 @@ impl Loader {
             set_files: SetFiles::default(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
+            left_out_told: Arc::default(),
             objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -1089,6 +1094,7 @@ impl Loader {
         lane.start_timeout = self.start_timeout;
         lane.check_waiter = Arc::clone(&self.check_waiter);
         lane.namers = Arc::clone(&self.namers);
+        lane.left_out_told = Arc::clone(&self.left_out_told);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.connections_declared = Arc::clone(&self.connections_declared);

@@ -29,7 +29,11 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - A file named by its `key` is refused with `only YAML is read`.
 - A flag set whose folders hold no YAML flag file is not served, and its API keys answer `401`.
 
-`/readyz` still answers `200` in these cases, so check the log, `/info` or [`semaffore check`](../tooling/check.md).
+`/readyz` still answers `200` in these cases, so check before you move:
+
+- [`semaffore check`](../tooling/check.md) warns about each folder that holds such files and names the first few of them.
+- The log has the `warn` line above.
+- `/info` lists only a flag set that is not served, with its reason. It does not list files left out of a served one.
 
 ## Configuration & runtime differences
 
