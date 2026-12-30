@@ -90,11 +90,11 @@ async fn the_enrichment_and_the_environment_reach_the_rules(
     rig.stop().await;
 }
 
-/// `server.inProcessEvaluation` turns the flag configuration route on; the environment is not in what it shows.
 const SHOWN: &str =
     "{\"flags\":{},\"evaluationContextEnrichment\":{\"env\":\"dev\",\"plan\":\"pro\"}}\n";
 const NOT_FOUND: &str = "{\"message\":\"Not Found\"}\n";
 
+/// `server.inProcessEvaluation` turns the flag configuration route on; the environment is not in what it shows.
 #[rstest]
 #[case::by_default("", 404, NOT_FOUND)]
 #[case::turned_off("  inProcessEvaluation: false\n", 404, NOT_FOUND)]

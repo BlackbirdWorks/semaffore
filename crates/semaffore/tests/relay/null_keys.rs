@@ -119,11 +119,11 @@ async fn who_reads_a_set_by_the_form_of_its_api_keys(
     rig.stop().await;
 }
 
-/// A reload of a served set to refused key settings takes it away, and no later content that is broken in another way
-/// brings the old one back; the fixed file is served again.
 const KEYS: &str = "apiKeys: [KEY]\n";
 const OPEN: &str = "public: true\n";
 
+/// A reload of a served set to refused key settings takes it away, and no later content that is broken in another way
+/// brings the old one back; the fixed file is served again.
 #[rstest]
 #[case::a_null_beside_the_key(KEYS, KEYED, "apiKeys: [KEY, ~]\n")]
 #[case::only_a_null(KEYS, KEYED, "apiKeys: [~]\n")]
