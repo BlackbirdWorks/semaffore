@@ -106,7 +106,7 @@ pub(super) fn parse_flags(
     since: (&FlagMap, i128),
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
-        .map_err(|e| Refusal::Document(redact(&e)))
+        .map_err(|_| Refusal::NotYaml)
         .and_then(|()| prepare_flags(&object.body, refused, since));
     (object, parsed)
 }
@@ -139,7 +139,7 @@ pub(super) fn parse_segments(
     key: &str,
 ) -> (Object, Result<SegmentsParsed, Refusal>) {
     let parsed = require_yaml(key)
-        .map_err(|e| Refusal::Document(redact(&e)))
+        .map_err(|_| Refusal::NotYaml)
         .and_then(|()| crate::text::document(&object.body).ok_or(Refusal::NotUtf8))
         .and_then(|text| {
             SegmentsDocument::from_yaml_noting(&text).map_err(|e| Refusal::Document(redact(&e)))

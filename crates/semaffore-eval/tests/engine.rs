@@ -112,21 +112,26 @@ type Answer<'a> = (&'a str, &'a str, Option<&'a str>, bool);
 // semaphore reads an instant that `jiff::Timestamp` can not hold (the last day of the year 9999)
 #[case::a_second_before_a_step_of_year_9999(LATE, dated("9999-12-31T11:59:59Z"), ("a", "STATIC", None, false))]
 #[case::at_a_step_of_year_9999(LATE, dated("9999-12-31T12:00:00Z"), ("b", "STATIC", None, false))]
-// semaphore `GetBucketingKeyValue` returns the targeting key for `bucketingKey: ""` without the emptiness check
+// semaphore `GetBucketingKeyValue` reads `bucketingKey: ""` as an unset one (`bucketing_key_audit_test.go`)
 #[case::empty_bucketing_key_a_rule_matches_without_a_key(
     ("min", EMPTY_KEY),
     keyless("pro"),
-    ("a", "TARGETING_MATCH", None, true)
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
 )]
 #[case::empty_bucketing_key_a_percentage_needs_a_key(
     ("min", EMPTY_KEY),
     keyless("free"),
-    ("SdkDefault", "ERROR", Some("FLAG_CONFIG"), false)
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
 )]
 #[case::empty_bucketing_key_the_default_percentage_needs_a_key(
     ("min3", EMPTY_KEY),
     keyless("pro"),
-    ("SdkDefault", "ERROR", Some("FLAG_CONFIG"), false)
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
+)]
+#[case::missing_custom_bucketing_key_fails_the_lookup(
+    ("custom", EMPTY_KEY),
+    keyless("pro"),
+    ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
 )]
 #[case::unset_bucketing_key_keeps_the_missing_key_answer(
     ("unset", EMPTY_KEY),

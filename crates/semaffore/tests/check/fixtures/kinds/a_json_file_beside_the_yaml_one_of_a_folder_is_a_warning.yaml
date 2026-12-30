@@ -1,0 +1,14 @@
+files:
+  flagsets/a.yaml: |
+    public: true
+    flags:
+      - prefix: f/
+  f/g.yaml: |
+    f:
+      variations: {a: 1}
+      defaultRule: {variation: a}
+  f/h.json: |
+    {}
+code: 0
+lines:
+- 'warning: f/: JSON and TOML files are not read (only YAML is read), rewrite them as YAML: "f/h.json"'

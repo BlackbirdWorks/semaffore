@@ -211,6 +211,9 @@ struct LaneLink {
 enum Refusal {
     #[error("{}", NOT_UTF8)]
     NotUtf8,
+    /// A file that is named as something else than YAML.
+    #[error("the object is not valid: only YAML is read")]
+    NotYaml,
     /// The redacted text of the reader.
     #[error("{0}")]
     Document(String),
