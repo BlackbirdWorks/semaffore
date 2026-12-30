@@ -189,17 +189,6 @@ impl ObjectCache {
         }
     }
 
-    /// Forget the content, so that the object is read again; why it was refused as a segments or flag set file stays.
-    pub(super) fn forget_content(&mut self, id: &ObjectId) {
-        if let Some(entry) = self.0.get_mut(id) {
-            entry.flags = None;
-            entry.segments = SegmentsEntry {
-                refused: entry.segments.refused.take(),
-                ..SegmentsEntry::default()
-            };
-        }
-    }
-
     /// Forget the content and the refusal of the object.
     pub(super) fn forget(&mut self, id: &ObjectId) {
         if let Some(entry) = self.0.get_mut(id) {

@@ -634,7 +634,7 @@ lines to 1 s.
 ## Following semaphore `main`
 
 The differential test compares with the released image (v1.16.0). These behaviours follow semaphore `main` ahead of its
-next release (semaphore 871, 873, 875 and 877). None shows in the differential test, so `KNOWN_DIFFERENCES` has no entry for them.
+next release (semaphore 871, 873, 875 and 877). `KNOWN_DIFFERENCES` has no entry for them.
 
 - `slowObjects` of `config.flagSources` in `/info`: the objects whose read passed its bound and that no later read has answered, with content or with an error (as by semaphore).
   Absent when zero.
@@ -643,6 +643,8 @@ next release (semaphore 871, 873, 875 and 877). None shows in the differential t
 - A failed first read is tried again after 1 s, doubling up to 30 s and at most half of what is left of
   `startTimeout`.
 - With `flagSets.jitter: 0` the backoff after a failed pass and the retries of the start are exact.
+- With `cacheDir`, restored flags whose read is cut at the start bound stay served. The differential test accepts the
+  other answer from the released image alone (semaphore#858).
 - One read of a whole segment set has one minute, however many pages it takes.
 - Each page of a whole set read is sent with what names the server (`CLIENT ID`, `INFO`). A name that changes between
   pages starts the scan again. Only the `INFO` run id names a server process, so only with it is a set sure to be
@@ -673,7 +675,6 @@ Deliberate differences from semaphore `main`:
 - `readConnection` of an exporter is ignored.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
-- With `cacheDir`, restored flags whose read is cut at the start bound are not served; semaphore keeps them.
 
 ## Limits of a targeting rule
 
