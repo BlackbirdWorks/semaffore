@@ -11,7 +11,7 @@ const SOURCES: [&str; 7] = [
     "../semaffore-config/src",
     "../semaffore-eval/src",
     "../semaffore-rules/src",
-    "../semaffore-core/src/evaluation.rs",
+    "../semaffore-core/src",
     "src/ofrep.rs",
     "src/sse.rs",
     "src/tag.rs",

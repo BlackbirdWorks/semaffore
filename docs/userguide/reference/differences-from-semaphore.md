@@ -58,6 +58,7 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
 - **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
 - **Bulk `ETag`**: Semaffore's tag is `"in-<hex>"`, a hash of what goes into the answer; Semaphore's is a hash of the answer. Each client gets one `200` after any edit of the flag set it asks, and a `flagList` in another order gets another tag, although the answer may be the same. See [client caching](../openfeature/ofrep.md#client-caching-with-etag-and-change-streams).
+- **`If-None-Match` on spans**: the header sends a bulk tag back, which can be derived from an API key. Semaffore refuses to start when `observability.tracing.spanAttributes.requestHeaders` names it; a flag that names it in its own `spanAttributes` is served, and the header is left out of its spans. Semaphore records it in both cases.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 
 Contributors can find the full list of differences in the [Semaffore repository](https://github.com/BlackbirdWorks/semaffore).
