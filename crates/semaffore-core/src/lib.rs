@@ -110,8 +110,8 @@ pub use state::{
 pub use supervisor::{JOIN_BOUND, LaneCount, Schedule, run_lanes};
 pub use text::{document, hex};
 pub use trace::{
-    Attr, BackgroundSpan, Child, Component, Parent, PassTrace, ServerStart, SharedTracer, Span,
-    SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
+    Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
+    SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
 };
 pub use usage::{
     AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
