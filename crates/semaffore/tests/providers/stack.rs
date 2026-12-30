@@ -1,10 +1,16 @@
-//! What the rows share: one relay that reads its flag sets from the S3 emulator and its segments from Valkey, and one
-//! container of each driver image. The first row starts them, the last one that holds them removes them.
+//! What the rows share. The S3 emulator, Valkey and one container of each driver image start with the first row and stay
+//! for the run of the test binary, whatever the number of test threads; [`remove_at_exit`] removes them when the process
+//! ends. One relay reads its flag sets from the emulator and its segments from Valkey: the first row that runs starts
+//! it, and the last one that holds it ends it, so it writes its coverage.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use aws_sdk_s3::config::timeout::TimeoutConfig;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
 use semaffore_testhelpers::{
@@ -21,7 +27,7 @@ use crate::valkey_docker;
 const COMPOSE: &str = include_str!("../../../../provider_tests/compose.yaml");
 /// The name by which a container reaches the machine that the relay runs on. The Java providers refuse a name under
 /// `.internal` as an invalid URL, so it is a single label.
-const RELAY_HOST: &str = "relay";
+pub(crate) const RELAY_HOST: &str = "relay";
 const TICK: Duration = Duration::from_millis(100);
 /// How often the relay reads the flag sets: short, so a change of a row is served soon.
 const POLL: &str = "1s";
@@ -29,10 +35,10 @@ const BUCKET: &str = "flags";
 /// The emulator's word for both static credentials, kept encoded so that no scanner takes it for a secret.
 const WORD: &str = "dGVzdA==";
 
-// The one thing the rows share, and the only static of this test: the containers and the relay, which take seconds to
-// start. It holds nothing a row can change. rstest's `#[once]` fixture would share the start too, but it keeps its value
-// in a static that is never dropped, so no container would be removed; a `Weak` lets the last row that holds the stack
-// drop it.
+// The two statics hold what the rows share and take seconds to start; a row can change neither. The other statics of
+// this test are its parsed fixtures (`LazyLock` in `scenarios.rs`, `deviations.rs` and `sequences.rs`). rstest's
+// `#[once]` fixture keeps its value in a static too, and could not end the relay with the last row that holds it.
+static SERVICES: OnceLock<Services> = OnceLock::new();
 static STACK: Mutex<Weak<Stack>> = Mutex::new(Weak::new());
 
 #[derive(Deserialize)]
@@ -175,27 +181,41 @@ impl Stores {
     }
 }
 
-/// The relay, its stores and the drivers by the name of their image.
-pub(crate) struct Stack {
-    relay: Relay,
+/// The stores and the drivers by the name of their image.
+pub(crate) struct Services {
     drivers: BTreeMap<String, Container>,
     stores: Stores,
     _emulator: Container,
     valkey: (valkey_docker::Container, u16),
     writer: SdkWriter,
     /// Where every S3 request runs: the client keeps connections, which must not end with the runtime of one row.
-    runtime: Option<tokio::runtime::Runtime>,
+    runtime: tokio::runtime::Runtime,
     client: aws_sdk_s3::Client,
     _credentials: tempfile::NamedTempFile,
+    /// Its standard input is the pipe whose end tells [`remove_at_exit`] that this process has ended.
+    _exit: Child,
 }
 
-impl Drop for Stack {
-    fn drop(&mut self) {
-        // the last row drops the stack inside its own runtime, where a runtime must not block
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
-    }
+/// What a row holds: the services and the shared relay.
+pub(crate) struct Stack {
+    services: &'static Services,
+    relay: Relay,
+}
+
+/// Start a shell that waits for this process to end, however it ends, and then removes the containers it owns and
+/// `paths`: a static is never dropped. It ends when the pipe of the returned child closes, in a process group of its own so that an
+/// interrupt of the test does not end it first.
+fn remove_at_exit(paths: &[&Path]) -> Child {
+    let script = "cat >/dev/null; docker ps -aq --filter \"label=$0\" | xargs -r docker rm -f; rm -rf -- \"$@\"";
+    Command::new("sh")
+        .args(["-c", script, &containers::owned()])
+        .args(paths)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap()
 }
 
 fn word() -> String {
@@ -209,6 +229,11 @@ fn s3_client(endpoint: &str) -> aws_sdk_s3::Client {
         .region(Region::new("us-east-1"))
         .endpoint_url(endpoint)
         .force_path_style(true)
+        .timeout_config(
+            TimeoutConfig::builder()
+                .operation_timeout(test_timeout())
+                .build(),
+        )
         .credentials_provider(Credentials::new(word(), word(), None, None, "test"))
         .build();
     aws_sdk_s3::Client::from_conf(config)
@@ -229,8 +254,8 @@ fn start_drivers() -> BTreeMap<String, Container> {
     })
 }
 
-impl Stack {
-    /// Start everything. It runs on a thread of its own: the rows that call it are async.
+impl Services {
+    /// Start everything but the relay. It runs on a thread of its own: the rows that call it are async.
     fn start() -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -239,11 +264,12 @@ impl Stack {
             .unwrap();
         let credentials = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(credentials.path(), word()).unwrap();
+        let writer = SdkWriter::build();
+        let exit = remove_at_exit(&[credentials.path(), writer.dir()]);
         let drivers = start_drivers();
         let emulator = Container::start(&pulled(GOPHERSTACK_IMAGE), 8000);
-        let writer = SdkWriter::build();
         let client = s3_client(&emulator.url);
-        let (relay, stores, valkey) = runtime.block_on(async {
+        let (stores, valkey) = runtime.block_on(async {
             emulator.healthy("/_gopherstack/health").await;
             client.create_bucket().bucket(BUCKET).send().await.unwrap();
             let valkey =
@@ -253,31 +279,36 @@ impl Stack {
                 valkey: valkey.1,
                 credentials: credentials.path().display().to_string(),
             };
-            let relay = stores.relay(&RelaySetup::default()).await;
-            (relay, stores, valkey)
+            (stores, valkey)
         });
         Self {
-            relay,
             drivers,
             stores,
             _emulator: emulator,
             valkey,
             writer,
-            runtime: Some(runtime),
+            runtime,
             client,
             _credentials: credentials,
+            _exit: exit,
         }
     }
 }
 
-/// The stack of the rows that run now, started when there is none.
+/// The stack of the rows that run now: the services, and a relay started when there is none.
 pub(crate) fn stack() -> Arc<Stack> {
     let mut held = STACK.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(stack) = held.upgrade() {
         return stack;
     }
     let stack = Arc::new(std::thread::scope(|scope| {
-        scope.spawn(Stack::start).join().unwrap()
+        let start = || {
+            let services = SERVICES.get_or_init(Services::start);
+            let setup = RelaySetup::default();
+            let relay = services.runtime.block_on(services.stores.relay(&setup));
+            Stack { services, relay }
+        };
+        scope.spawn(start).join().unwrap()
     }));
     *held = Arc::downgrade(&stack);
     stack
@@ -291,7 +322,7 @@ pub(crate) fn url_of(relay: &Relay) -> String {
 impl Stack {
     /// The base URL of the driver of `image`, once it is healthy.
     pub(crate) async fn driver(&self, image: &str) -> String {
-        let driver = &self.drivers[image];
+        let driver = &self.services.drivers[image];
         driver.healthy("/v1/health").await;
         driver.url.clone()
     }
@@ -303,24 +334,28 @@ impl Stack {
 
     /// A relay of one row over the same stores.
     pub(crate) async fn own_relay(&self, setup: &RelaySetup) -> Relay {
-        self.stores.relay(setup).await
+        self.services.stores.relay(setup).await
     }
 
     /// Put the object `key` of the flag bucket.
     pub(crate) async fn put(&self, key: &str, body: &str) {
         let request = self
+            .services
             .client
             .put_object()
             .bucket(BUCKET)
             .key(key)
             .body(ByteStream::from(body.as_bytes().to_vec()));
-        let runtime = self.runtime.as_ref().unwrap();
+        let runtime = &self.services.runtime;
         runtime.spawn(request.send()).await.unwrap().unwrap();
     }
 
     /// Do the step of the Go SDK of semaphore on the Valkey of the segments.
     pub(crate) fn write_members(&self, step: &Value) {
-        let answers = self.writer.run(self.valkey.1, std::slice::from_ref(step));
+        let services = self.services;
+        let answers = services
+            .writer
+            .run(services.valkey.1, std::slice::from_ref(step));
         let written = answers
             .iter()
             .all(|answer| answer.version > 0 && answer.counts.is_none());

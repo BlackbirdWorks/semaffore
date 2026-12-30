@@ -11,6 +11,9 @@ segments from Valkey, whose members `tools/sdkwriter` writes, so the Go toolchai
 
 The drivers reach the relay as `relay`, which the test maps to the host.
 
+The JavaScript image also reports `goff-web` (the GO Feature Flag web provider). No row uses it, so only its version is
+checked: it reads `/v1/allflags`, which this relay does not serve.
+
 The rows `two_relays_share_the_bulk_tag` use no driver: two relays over the same stores must give one bulk evaluation the
 same tag, and no SDK shows a tag.
 
@@ -38,8 +41,10 @@ as written.
 IMAGE_REGISTRY=mirror.example/proxy PROVIDER_IMAGE_REGISTRY=mirror.example/ghcr task provider-tests
 ```
 
-The emulator and differential tests (`task test-emulator`, `task coverage`) start containers too, with `IMAGE_REGISTRY`.
+The emulator and differential tests (`task test-emulator`, `task coverage`) start containers too, with `IMAGE_REGISTRY`;
+`task coverage` also runs the provider tests, so behind a mirror it needs `PROVIDER_IMAGE_REGISTRY` as well.
 
 ```sh
 IMAGE_REGISTRY=mirror.example/proxy task test-emulator
+IMAGE_REGISTRY=mirror.example/proxy PROVIDER_IMAGE_REGISTRY=mirror.example/ghcr task coverage
 ```

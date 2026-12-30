@@ -25,6 +25,8 @@ pub mod sdkwriter;
 mod sequences;
 #[path = "providers/stack.rs"]
 mod stack;
+#[path = "providers/tap.rs"]
+mod tap;
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
 #[path = "providers/versions.rs"]
@@ -35,7 +37,7 @@ use std::time::Duration;
 
 use driver::{Details, Type};
 use relay_process::http_client;
-use row::{Kind, Row, greeting, refusal_of, user};
+use row::{Kind, Row, greeting, greeting_and_still, refusal_of, user};
 use rstest::rstest;
 use scenarios::{Feature, Scenario};
 use semaffore_testhelpers::wait_until;
@@ -65,6 +67,11 @@ impl Row {
     }
 }
 
+/// Whether an answer with an error code has words for it.
+fn worded(got: &Details) -> bool {
+    got.error_code.is_empty() || !got.error_message.is_empty()
+}
+
 /// Where the answer differs from what the scenario expects.
 fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> {
     let want = deviations::want(kind, scenario);
@@ -85,7 +92,7 @@ fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> 
         .absent_metadata
         .iter()
         .all(|key| got.flag_metadata.contains_key(key) == deviations::keeps(kind, key));
-    (answer(&want) != answer(got) || !metadata_held || !metadata_absent)
+    (answer(&want) != answer(got) || !metadata_held || !metadata_absent || !worded(got))
         .then(|| format!("{}: want {:?}, got {got:?}", scenario.name, answer(&want)))
 }
 
@@ -151,6 +158,19 @@ const TYPED_FLAGS: &str = "boolean:\n  variations: {a: true}\n  defaultRule: {va
     float:\n  variations: {a: 100.25}\n  defaultRule: {variation: a}\n\
     object:\n  variations: {a: {k: v}}\n  defaultRule: {variation: a}\n";
 
+/// The flags of [`TYPED_FLAGS`] disabled, each named `off-` and its type.
+fn disabled_typed_flags() -> String {
+    let flags: serde_json::Map<String, Value> = yaml_serde::from_str(TYPED_FLAGS).unwrap();
+    let disabled: serde_json::Map<String, Value> = flags
+        .into_iter()
+        .map(|(name, mut flag)| {
+            flag["disable"] = json!(true);
+            (format!("off-{name}"), flag)
+        })
+        .collect();
+    yaml_serde::to_string(&disabled).unwrap()
+}
+
 const TYPES: [(&str, Type); 5] = [
     ("boolean", Type::Boolean),
     ("string", Type::String),
@@ -169,7 +189,22 @@ fn default_of(kind: Type) -> Value {
     }
 }
 
-/// Every flag type asked as every other type.
+/// What the SDK shows of `flag` asked as `asked`, where that is not `want`.
+async fn mismatched(
+    row: &Row,
+    flag: &str,
+    asked: Type,
+    want: (Value, String, String),
+    default: Value,
+) -> Option<String> {
+    let got = row.details(flag, asked, default, &user()).await;
+    let worded = worded(&got);
+    let got = (got.value, got.reason, got.error_code);
+    (got != want || !worded)
+        .then(|| format!("{flag} as {asked:?}: want {want:?}, got {got:?}, worded {worded}"))
+}
+
+/// Every flag type asked as every other type, of enabled and of disabled flags.
 #[rstest]
 #[tokio::test]
 async fn type_mismatch(
@@ -192,21 +227,18 @@ async fn type_mismatch(
     )]
     kind: Kind,
 ) {
-    let row = Row::start(kind, "type-mismatch", TYPED_FLAGS).await;
+    let flags = format!("{TYPED_FLAGS}{}", disabled_typed_flags());
+    let row = Row::start(kind, "type-mismatch", &flags).await;
     row.follow().await;
-    let context = user();
     let mut wrong = Vec::new();
     for (flag, _) in TYPES {
         for (asked_name, asked) in TYPES.into_iter().filter(|(name, _)| *name != flag) {
             let default = default_of(asked);
-            let got = row.details(flag, asked, default.clone(), &context).await;
-            let want = deviations::mismatch(kind, flag, asked_name, default);
-            let got = (got.value, got.reason, got.error_code);
-            if got != want {
-                wrong.push(format!(
-                    "{flag} as {asked_name}: want {want:?}, got {got:?}"
-                ));
-            }
+            let want = deviations::mismatch(kind, flag, asked_name, default.clone());
+            wrong.extend(mismatched(&row, flag, asked, want, default.clone()).await);
+            let off = format!("off-{flag}");
+            let want = deviations::disabled_mismatch(kind, default.clone());
+            wrong.extend(mismatched(&row, &off, asked, want, default).await);
         }
     }
     row.client.close().await;
@@ -235,11 +267,13 @@ async fn flag_change_reaches_the_same_instance(
     )]
     kind: Kind,
 ) {
-    let row = Row::start(kind, "flag-change", &greeting("hello")).await;
+    let row = Row::start(kind, "flag-change", &greeting_and_still("hello")).await;
     row.follow().await;
     row.until_greeting("hello").await;
-    row.write_flags(&greeting("bye")).await;
+    assert_eq!(row.still().await, "same");
+    row.write_flags(&greeting_and_still("bye")).await;
     row.until_greeting("bye").await;
+    assert_eq!(row.still().await, "same");
     row.client.close().await;
 }
 
@@ -316,18 +350,27 @@ async fn change_event(
     )]
     kind: Kind,
 ) {
-    let row = Row::start(kind, "change-event", &greeting("hello")).await;
+    let row = Row::start(kind, "change-event", &greeting_and_still("hello")).await;
     row.follow().await;
     row.until_greeting("hello").await;
-    let after = row.client.events(0, 0).await.last;
-    row.write_flags(&greeting("bye")).await;
-    let changed = row.changed_after(after).await;
-    row.until_greeting("bye").await;
+    let changes = two_changes(&row).await;
     row.client.close().await;
-    assert!(
-        changed.is_empty() || changed == ["greeting"],
-        "flags changed: {changed:?}"
-    );
+    let named = deviations::named(kind, "greeting");
+    assert_eq!(changes, [named.clone(), named]);
+}
+
+/// Change `greeting` twice, waiting for the event of each: the flags named by every change event since before the first.
+/// The event of the second change is the bound for a second event of the first one.
+async fn two_changes(row: &Row) -> Vec<Vec<String>> {
+    let after = row.client.events(0, 0).await.last;
+    row.write_flags(&greeting_and_still("bye")).await;
+    let first = row.changed_after(after).await;
+    row.until_greeting("bye").await;
+    row.write_flags(&greeting_and_still("hello")).await;
+    row.changed_after(first).await;
+    row.until_greeting("hello").await;
+    assert_eq!(row.still().await, "same");
+    row.changes_after(after).await
 }
 
 /// Wait until the relay counts a subscriber of its stream: a change before that is not told to it.
@@ -351,19 +394,22 @@ async fn event_streams(#[values(Kind::JsWeb)] kind: Kind) {
         stream: true,
         ..RelaySetup::default()
     };
-    let row = Row::alone(kind, "event-streams", &greeting("hello"), setup).await;
+    let row = Row::alone(kind, "event-streams", &greeting_and_still("hello"), setup).await;
+    let tap = tap::Tap::start(row.relay().ports.0).await;
     let mut create = row.instance(&user());
+    create.relay_url.clone_from(&tap.url);
     create.options.stream = Some(true);
     create.options.poll_interval_ms = Some(0);
     row.client.create(&create).await.unwrap();
     row.until_greeting("hello").await;
     until_subscribed(&row).await;
-    let after = row.client.events(0, 0).await.last;
-    row.write_flags(&greeting("bye")).await;
-    let changed = row.changed_after(after).await;
-    row.until_greeting("bye").await;
+    // the query of a refetch names the event that caused it, so no poll and no first fetch holds it
+    assert!(!tap.sent("flagConfigEtag="));
+    let changes = two_changes(&row).await;
     row.client.close().await;
-    assert_eq!(changed, ["greeting"]);
+    assert!(tap.sent("flagConfigEtag="), "no refetch for an event");
+    let named = deviations::named(kind, "greeting");
+    assert_eq!(changes, [named.clone(), named]);
 }
 
 #[rstest]
@@ -413,8 +459,8 @@ fn segments_file(members: Members, name: &str) -> String {
 }
 
 impl Row {
-    /// The value and the variant of `beta` for `targeting_key`.
-    async fn beta(&self, targeting_key: &str) -> (Value, String) {
+    /// The value, the variant and the reason of `beta` for `targeting_key`.
+    async fn beta(&self, targeting_key: &str) -> (Value, String, String) {
         let context = json!({"targetingKey": targeting_key});
         if self.kind == Kind::JsWeb {
             self.client.set_context(&context).await;
@@ -422,7 +468,7 @@ impl Row {
         let got = self
             .details("beta", Type::Boolean, json!(false), &context)
             .await;
-        (got.value, got.variant)
+        (got.value, got.variant, got.reason)
     }
 
     /// Set the members of the segment of the row.
@@ -446,7 +492,7 @@ impl Row {
 
 impl Row {
     /// Wait until `beta` for `targeting_key` is `want`.
-    async fn until_beta(&self, targeting_key: &str, want: &(Value, String)) {
+    async fn until_beta(&self, targeting_key: &str, want: &(Value, String, String)) {
         let seen = wait_until(TICK, async || self.beta(targeting_key).await == *want).await;
         assert!(
             seen,
@@ -474,8 +520,9 @@ impl Row {
 async fn segment_row(kind: Kind, members: Members) {
     let (row, name) = Row::with_segment(kind, members).await;
     row.follow().await;
-    let on = (json!(true), "on".to_owned());
-    let off = (json!(false), "off".to_owned());
+    let on = (json!(true), "on".to_owned(), "TARGETING_MATCH".to_owned());
+    let reason = deviations::outside_segment(kind).to_owned();
+    let off = (json!(false), "off".to_owned(), reason);
     row.until_beta("alice", &on).await;
     assert_eq!(row.beta("bob").await, off);
     row.set_members(members, &name, &["alice", "bob"]).await;
@@ -604,7 +651,9 @@ impl Run {
         let instance = self.unmade(number, &request.key);
         let mut create = instance.instance(request.context());
         create.relay_url = stack::url_of(self.row.relay());
+        let before = self.row.answered(request.expect.status);
         let got = if let Err(error) = instance.client.create(&create).await {
+            assert!(!error.message.is_empty(), "{error:?}");
             format!("start {}", error.code)
         } else {
             let details = instance
@@ -616,10 +665,12 @@ impl Run {
                 )
                 .await;
             assert_eq!(details.value, "the-default");
+            assert!(worded(&details), "{details:?}");
             instance.client.close().await;
             format!("evaluation {}", details.error_code)
         };
         assert_eq!(got, refusal_of(self.row.kind), "key {:?}", request.key);
+        self.row.until_answered(request.expect.status, before).await;
     }
 
     async fn request(&mut self, request: &'static Request, number: usize) {
@@ -797,10 +848,12 @@ async fn sequence(
     let sequence = name.sequence();
     let feature = format!("{name:?}");
     let (image, driver_kind) = kind.driver();
-    let own = sequence.own_relay().then(|| RelaySetup {
+    // a sequence with a refused key has a relay of its own, which logs the refusal
+    let refuses = sequence.refuses();
+    let own = (sequence.own_relay() || refuses).then(|| RelaySetup {
         prefix: format!("{image}-{driver_kind}-{feature}/").to_lowercase(),
         stream: sequence.stream(),
-        debug: false,
+        debug: refuses,
         admin_keys: sequence.admin_keys(),
     });
     let mut run = Run {
@@ -853,7 +906,13 @@ async fn refused_key(
     )]
     kind: Kind,
 ) {
-    let row = Row::start(kind, &format!("key-{key:?}"), &greeting("hello")).await;
+    // a relay of the row, so that every 401 it logs is one of this client; it logs them at debug
+    let setup = RelaySetup {
+        debug: true,
+        ..RelaySetup::default()
+    };
+    let row = Row::alone(kind, &format!("key-{key:?}"), &greeting("hello"), setup).await;
+    let before = row.answered(401);
     let mut create = row.instance(&user());
     create.api_key = match key {
         BadKey::Unknown => format!("not-{}", row.api_key),
@@ -861,16 +920,21 @@ async fn refused_key(
     };
     let refusal = row.client.create(&create).await;
     let got = if let Err(error) = refusal {
+        assert!(!error.message.is_empty(), "{error:?}");
         format!("start {}", error.code)
     } else {
         let details = row
             .details("greeting", Type::String, json!("the-default"), &user())
             .await;
         assert_eq!(details.value, "the-default");
-        row.client.close().await;
+        assert!(worded(&details), "{details:?}");
         format!("evaluation {}", details.error_code)
     };
     assert_eq!(got, refusal_of(kind));
+    row.until_answered(401, before).await;
+    if got.starts_with("evaluation") {
+        row.client.close().await;
+    }
 }
 
 #[rstest]

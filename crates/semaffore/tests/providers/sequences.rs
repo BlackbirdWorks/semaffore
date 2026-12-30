@@ -141,6 +141,13 @@ impl Sequence {
             .collect()
     }
 
+    /// Whether a step of it expects a refusal of the key.
+    pub(crate) fn refuses(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(step, Step::Request(request) if matches!(request.expect.status, 401 | 403))
+        })
+    }
+
     /// Whether it needs a relay of its own: a public flag set, or a setting of the relay.
     pub(crate) fn own_relay(&self) -> bool {
         self.stream()

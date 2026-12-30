@@ -362,12 +362,50 @@
      "name": "my_company",
      "size": 120
     },
-    "version": "11.0.0"
+    "version": "10.0.0-10"
    },
    "body": {
     "value": true,
     "variant": "True",
     "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a semver matching test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/4764"
+   }
+  },
+  {
+   "name": "goff rules semver below the boundary",
+   "flag": "boolean_semver_targeting_match",
+   "type": "boolean",
+   "context": {
+    "targetingKey": "d45e303a-38c2-11ed-a261-0242ac120002",
+    "email": "john.doe@gofeatureflag.org",
+    "firstname": "john",
+    "lastname": "doe",
+    "anonymous": false,
+    "professional": true,
+    "rate": 3.14,
+    "age": 30,
+    "admin": true,
+    "labels": [
+     "pro",
+     "beta"
+    ],
+    "company_info": {
+     "name": "my_company",
+     "size": 120
+    },
+    "version": "10.0.0-2"
+   },
+   "body": {
+    "value": false,
+    "variant": "False",
+    "reason": "TARGETING_MATCH"
+   },
+   "metadata": {
+    "description": "this is a semver matching test",
+    "pr_link": "https://github.com/thomaspoignant/go-feature-flag/pull/4764"
    }
   },
   {

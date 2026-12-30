@@ -57,7 +57,9 @@ fn java(scenario: &Scenario, want: &mut Details) {
 ///
 /// Source: observed from the in process providers of the four SDKs, at the versions of `versions.json`.
 fn in_process(scenario: &Scenario, want: &mut Details) {
-    let default_rule = scenario.name.contains("miss") || scenario.name.ends_with("the attribute");
+    let default_rule = scenario.name.contains("miss")
+        || scenario.name.ends_with("the attribute")
+        || scenario.name.ends_with("below the boundary");
     if default_rule && want.reason == "TARGETING_MATCH" {
         "DEFAULT".clone_into(&mut want.reason);
     }
@@ -66,6 +68,19 @@ fn in_process(scenario: &Scenario, want: &mut Details) {
         .starts_with("rule with a percentage, rule matches")
     {
         "TARGETING_MATCH_SPLIT".clone_into(&mut want.reason);
+    }
+}
+
+/// The rule evaluator of the Go provider in process matches no pre-release for `version ge 10.0.0-10`, so the default
+/// rule answers both semver scenarios.
+///
+/// Source: `provider_tests/go/inprocess_test.go` (`otherAnswers`) of semaphore's port of the suite, the same provider
+/// version as `versions.json` pins.
+fn go_semver(scenario: &Scenario, want: &mut Details) {
+    if scenario.name.starts_with("goff rules semver") {
+        want.value = json!(false);
+        "False".clone_into(&mut want.variant);
+        "DEFAULT".clone_into(&mut want.reason);
     }
 }
 
@@ -113,7 +128,11 @@ pub(crate) fn want(kind: Kind, scenario: &Scenario) -> Details {
     let mut want = scenario.want();
     match kind {
         Kind::JavaOfrep | Kind::JavaGoff => java(scenario, &mut want),
-        Kind::JsInProcess | Kind::GoInProcess | Kind::JavaInProcess | Kind::DotnetInProcess => {
+        Kind::GoInProcess => {
+            in_process(scenario, &mut want);
+            go_semver(scenario, &mut want);
+        }
+        Kind::JsInProcess | Kind::JavaInProcess | Kind::DotnetInProcess => {
             in_process(scenario, &mut want);
         }
         Kind::DotnetContrib => dotnet_contrib(scenario, &mut want),
@@ -168,6 +187,36 @@ fn handed_over(kind: Kind, flag: &str, asked: &str) -> Option<Value> {
         ("float", "object") if takes_any_object => Some(json!(100.25)),
         _ => None,
     }
+}
+
+/// The reason a non-member of a segment gets from the default rule: a provider that evaluates in process names it
+/// `DEFAULT`, the relay `TARGETING_MATCH`.
+///
+/// Source: `TestProvider_segmentRule` in `provider_tests/go/inprocess_test.go` of semaphore's port of the suite, and the
+/// in process providers at the versions of `versions.json`.
+pub(crate) const fn outside_segment(kind: Kind) -> &'static str {
+    if kind.in_process() {
+        "DEFAULT"
+    } else {
+        "TARGETING_MATCH"
+    }
+}
+
+/// The flags a change event names when `changed` alone changed: the Go and .NET providers that evaluate in process
+/// name none.
+///
+/// Source: observed from those providers, at the versions of `versions.json`.
+pub(crate) fn named(kind: Kind, changed: &str) -> Vec<String> {
+    match kind {
+        Kind::GoInProcess | Kind::DotnetInProcess => Vec::new(),
+        _ => vec![changed.to_owned()],
+    }
+}
+
+/// What the SDK of `kind` shows of a disabled flag whose own type is not the one asked.
+pub(crate) fn disabled_mismatch(kind: Kind, default: Value) -> (Value, String, String) {
+    let (reason, error_code) = disabled(kind);
+    (default, reason, error_code)
 }
 
 /// What the SDK of `kind` shows of the flag `flag` asked as `asked`.

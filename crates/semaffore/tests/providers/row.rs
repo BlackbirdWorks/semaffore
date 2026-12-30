@@ -252,8 +252,37 @@ impl Row {
         );
     }
 
-    /// Wait for a `configurationChanged` event after number `after`: the flags it names.
-    pub(crate) async fn changed_after(&self, mut after: u64) -> Vec<String> {
+    /// How many requests the relay of the row answered with `status`.
+    pub(crate) fn answered(&self, status: u16) -> usize {
+        let line = format!(r#""status":{status}"#);
+        self.relay().log_of().matches(&line).count()
+    }
+
+    /// Wait until the relay of the row has answered more than `before` requests with `status`.
+    pub(crate) async fn until_answered(&self, status: u16, before: usize) {
+        let seen = wait_until(TICK, async || self.answered(status) > before).await;
+        assert!(seen, "no new {status}: {}", self.relay().log_of());
+    }
+
+    /// The value of the flag `still`, which no row changes.
+    pub(crate) async fn still(&self) -> Value {
+        self.details("still", Type::String, json!("the-default"), &user())
+            .await
+            .value
+    }
+
+    /// The flags named by every `configurationChanged` event after number `after`, one entry an event.
+    pub(crate) async fn changes_after(&self, after: u64) -> Vec<Vec<String>> {
+        let events = self.client.events(after, 0).await.events;
+        events
+            .into_iter()
+            .filter(|event| event.kind == "configurationChanged")
+            .map(|event| event.flags_changed)
+            .collect()
+    }
+
+    /// Wait for a `configurationChanged` event after number `after`: its number.
+    pub(crate) async fn changed_after(&self, mut after: u64) -> u64 {
         tokio::time::timeout(test_timeout(), async {
             loop {
                 let next = self.client.events(after, EVENT_WAIT_MS).await;
@@ -263,7 +292,7 @@ impl Row {
                     .into_iter()
                     .find(|event| event.kind == "configurationChanged");
                 if let Some(change) = change {
-                    break change.flags_changed;
+                    break change.n;
                 }
             }
         })
@@ -282,6 +311,14 @@ pub(crate) async fn start_again(relay: &mut Relay) {
 /// The context of the rows that do not come from a scenario.
 pub(crate) fn user() -> Value {
     json!({"targetingKey": "user-1", "plan": "free"})
+}
+
+/// [`greeting`] and a flag `still` that stays as it is.
+pub(crate) fn greeting_and_still(default: &str) -> String {
+    format!(
+        "{}still:\n  variations: {{a: same}}\n  defaultRule: {{variation: a}}\n",
+        greeting(default)
+    )
 }
 
 /// A flag whose value the plan of the context picks, and by default is `default`.
