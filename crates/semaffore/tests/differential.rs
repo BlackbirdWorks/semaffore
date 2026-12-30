@@ -11,6 +11,7 @@ mod random_differential;
 #[path = "common/sdkwriter.rs"]
 pub mod sdkwriter;
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
@@ -2879,21 +2880,19 @@ async fn sockets_told(sockets: &mut [WebSocket], what: &str, flag: &str) {
 }
 
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
-/// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
+/// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte. With in-process
+/// evaluation on, a WebSocket message holds the definitions, in the form such a client gets them, also of a flag with
+/// a segment and of one with a number that it would read wrongly.
+#[rstest]
+#[case::changes(false)]
+#[case::definitions(true)]
 #[tokio::test]
-async fn both_relays_stream_changes_alike() {
-    stream_changes_alike(false).await;
+async fn both_relays_stream_alike(#[case] in_process: bool) {
+    stream_changes_alike(in_process).await;
 }
 
 /// How far ahead the scheduled step of a comparison lies: the limit for both relays to load the file that holds it.
 const SCHEDULE_LEAD_SECS: i64 = 30;
-
-/// The same with in-process evaluation on: a WebSocket message holds the definitions, in the form such a client gets
-/// them, also of a flag with a segment and of one with a number that it would read wrongly.
-#[tokio::test]
-async fn both_relays_stream_definitions_alike() {
-    stream_changes_alike(true).await;
-}
 
 /// A Valkey server whose snapshot segment `snap` the Go SDK writes.
 struct Audience {

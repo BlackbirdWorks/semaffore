@@ -6,6 +6,7 @@
 
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
+use rstest::rstest;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -223,80 +224,57 @@ async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTrac
 
 /// Semaphore's client traces each dial it makes (`valkeyotel` `trackDialing`): a client span `valkey.dial` of the server
 /// address, a root when the dial is background work. The class of a failure stands where semaphore has the error text.
+#[rstest]
+#[case::a_store_that_answers(true, opentelemetry::trace::Status::Ok, None)]
+#[case::nothing_listens(false, opentelemetry::trace::Status::error("refused"), Some("refused"))]
 #[tokio::test]
-async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
-    struct Case {
-        name: &'static str,
-        port: u16,
-        status: opentelemetry::trace::Status,
-        class: Option<&'static str>,
-    }
+async fn each_try_of_the_background_dial_has_a_root_span_of_its_own(
+    #[case] answers: bool,
+    #[case] status: opentelemetry::trace::Status,
+    #[case] class: Option<&str>,
+) {
     let server = Server::start_as(false).await;
-    let cases = [
-        Case {
-            name: "a store that answers",
-            port: server.port,
-            status: opentelemetry::trace::Status::Ok,
-            class: None,
-        },
-        Case {
-            name: "nothing listens",
-            port: free_port(),
-            status: opentelemetry::trace::Status::error("refused"),
-            class: Some("refused"),
-        },
+    let port = if answers { server.port } else { free_port() };
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(),
+        exporter.clone(),
+    ));
+    let waiter = Arc::new(ManualWaiter::default());
+    let options = GlideOptions {
+        dial_tracer: Some(DialTracer(tracer)),
+        retry_waiter: Some(RetryWaiter(waiter)),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", &connection(port), &options, &|_| None)
+        .await
+        .unwrap();
+    let ended = async || !exporter.get_finished_spans().unwrap().is_empty();
+    assert!(wait_until(Duration::from_millis(20), ended).await);
+    let spans = exporter.get_finished_spans().unwrap();
+    let dial = &spans[0];
+    assert_eq!(dial.name, "valkey.dial");
+    assert_eq!(dial.span_kind, SpanKind::Client);
+    assert_eq!(dial.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    assert_eq!(dial.status, status);
+    let port = port.to_string();
+    let mut want = vec![
+        ("db.system", "valkey"),
+        ("server.address", "127.0.0.1"),
+        ("server.port", port.as_str()),
     ];
-    for case in cases {
-        let exporter = InMemorySpanExporter::default();
-        let tracer = Arc::new(OtelTracer::with_simple_exporter(
-            &settings(),
-            exporter.clone(),
-        ));
-        let waiter = Arc::new(ManualWaiter::default());
-        let options = GlideOptions {
-            dial_tracer: Some(DialTracer(tracer)),
-            retry_waiter: Some(RetryWaiter(waiter)),
-            ..GlideOptions::default()
-        };
-        let store = ValkeyStore::connect_with("v", &connection(case.port), &options, &|_| None)
-            .await
-            .unwrap();
-        let ended = async || !exporter.get_finished_spans().unwrap().is_empty();
-        assert!(
-            wait_until(Duration::from_millis(20), ended).await,
-            "{}",
-            case.name
-        );
-        let spans = exporter.get_finished_spans().unwrap();
-        let dial = &spans[0];
-        assert_eq!(dial.name, "valkey.dial", "{}", case.name);
-        assert_eq!(dial.span_kind, SpanKind::Client, "{}", case.name);
-        assert_eq!(
-            dial.parent_span_id,
-            opentelemetry::trace::SpanId::INVALID,
-            "{}",
-            case.name
-        );
-        assert_eq!(dial.status, case.status, "{}", case.name);
-        let port = case.port.to_string();
-        let mut want = vec![
-            ("db.system", "valkey"),
-            ("server.address", "127.0.0.1"),
-            ("server.port", port.as_str()),
-        ];
-        want.extend(case.class.map(|class| ("error.type", class)));
-        let got: Vec<(String, String)> = dial
-            .attributes
-            .iter()
-            .map(|kv| (kv.key.to_string(), kv.value.to_string()))
-            .collect();
-        let want: Vec<(String, String)> = want
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect();
-        assert_eq!(got, want, "{}", case.name);
-        drop(store);
-    }
+    want.extend(class.map(|class| ("error.type", class)));
+    let got: Vec<(String, String)> = dial
+        .attributes
+        .iter()
+        .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+        .collect();
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    assert_eq!(got, want);
+    drop(store);
 }
 
 /// Semaphore `startRetryTx`: the try of a refused transaction is background work, a root span of its own and never a

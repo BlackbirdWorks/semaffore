@@ -11,6 +11,7 @@ pub mod from_bootstrap;
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
 
+use rstest::rstest;
 use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::free_port;
 use std::os::unix::fs::PermissionsExt as _;
@@ -981,105 +982,103 @@ fn not_exported(exported: &std::sync::Mutex<Vec<u8>>) -> Vec<&'static str> {
     .collect()
 }
 
+struct InfoTellsCase {
+    break_the_set: bool,
+    /// Restart while the flag set files cannot be listed: what is served comes from `cacheDir`.
+    restart: bool,
+    want: &'static str,
+}
+
 // the `want` of each row is what semaphore served for the same files and the same store
+#[rstest]
+#[case::every_set_held(InfoTellsCase {
+    break_the_set: false,
+    restart: false,
+    want: include_str!("fixtures/info_config/segments.json"),
+})]
+#[case::a_set_of_the_wrong_type(InfoTellsCase {
+    break_the_set: true,
+    restart: false,
+    want: include_str!("fixtures/info_config/segments_broken.json"),
+})]
+#[case::restored_from_cachedir(InfoTellsCase {
+    break_the_set: false,
+    restart: true,
+    want: include_str!("fixtures/info_config/segments.json"),
+})]
 #[tokio::test]
-async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does() {
-    struct Case {
-        name: &'static str,
-        break_the_set: bool,
-        /// Restart while the flag set files cannot be listed: what is served comes from `cacheDir`.
-        restart: bool,
-        want: &'static str,
+async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
+    #[case] case: InfoTellsCase,
+) {
+    let server = Server::start("info", None).await;
+    if case.break_the_set {
+        server.cli(&["SET", SNAP_SET, "text"]);
+    } else {
+        server.cli(&["SADD", SNAP_SET, "a", "b", "c"]);
     }
-    let cases = [
-        Case {
-            name: "every set held",
-            break_the_set: false,
-            restart: false,
-            want: include_str!("fixtures/info_config/segments.json"),
-        },
-        Case {
-            name: "a set of the wrong type",
-            break_the_set: true,
-            restart: false,
-            want: include_str!("fixtures/info_config/segments_broken.json"),
-        },
-        Case {
-            name: "restored from cacheDir",
-            break_the_set: false,
-            restart: true,
-            want: include_str!("fixtures/info_config/segments.json"),
-        },
-    ];
-    for case in cases {
-        let server = Server::start("info", None).await;
-        if case.break_the_set {
-            server.cli(&["SET", SNAP_SET, "text"]);
-        } else {
-            server.cli(&["SADD", SNAP_SET, "a", "b", "c"]);
-        }
-        seed_the_sets(&server);
-        let dir = segment_files();
-        // a second flag set of the same segments file: one binding for both
-        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
-        std::fs::write(
-            dir.path().join("flagsets/t.yaml"),
-            format!("name: t\napiKeys: [{key}]\nflags: [{{key: f.yaml}}]\nsegments: [{{key: segs.yaml}}]\n"),
-        )
-        .unwrap();
-        let (api, ops, gone) = (free_port(), free_port(), free_port());
-        let (otlp, exported) = collector();
-        let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
-        let yaml = format!(
-            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
-            v = valkey(server.port),
-            other = valkey(gone),
-            path = dir.path().display(),
-        );
-        let config = dir.path().join("bootstrap.yaml");
-        std::fs::write(&config, yaml).unwrap();
-        let mut running = Running(relay_process(&config));
-        let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        // the recording is semaphore's answer and is compared whole, but for these members:
-        // - `segmentBindings.heldMembers` and `exporters[].usageDropped`: this relay's own, semaphore's `/info` has no
-        //   such keys. They are added: the members of both snapshots, the shared sets counted once, and no dropped count
-        // - `unknownFields[].fields`: semaphore names a field as `object/flag.key` with a hash of the run's directory in
-        //   the object, this relay names the file that holds the key and the place where it stands
-        let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
-        let mut with_held = want.clone();
-        with_held["unknownFields"][0]["fields"] =
-            serde_json::json!(["control/f.yaml: f.<name on line 2 column 3>"]);
-        with_held["unknownFields"][1]["fields"] =
-            serde_json::json!(["control/segs.yaml: <name on line 3 column 1>"]);
-        with_held["segmentBindings"]["heldMembers"] = held;
-        with_held["exporters"][0]["usageDropped"] = serde_json::json!(0);
-        let got = info_when(ops, segment_fields, &with_held).await;
-        assert_eq!(got, with_held, "{}", case.name);
-        // the background work of the segments is traced by the running relay, not only by its parts
-        let mut missing = Vec::new();
-        let _ = wait_until(Duration::from_millis(100), async || {
-            missing = not_exported(&exported);
-            missing.is_empty()
-        })
-        .await;
-        assert_eq!(missing, Vec::<&str>::new(), "{}", case.name);
-        if case.restart {
-            // SIGTERM: the copy is written by the time the relay is gone
-            let target = signal_target(running.0.id()).unwrap();
-            let stopped = Process::new("kill").arg(target.to_string()).status();
-            assert!(stopped.unwrap().success(), "{}", case.name);
-            running.0.wait().unwrap();
-            let flagsets = dir.path().join("flagsets");
-            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let listed = std::fs::read_dir(&flagsets).is_ok();
-            let restarted = Running(relay_process(&config));
-            let bindings = |info: &serde_json::Value| info["config"]["segmentBindings"].clone();
-            let got = info_when(ops, bindings, &with_held["segmentBindings"]).await;
-            drop(restarted);
-            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert!(!listed, "{}: the modes are not enforced", case.name);
-            assert_eq!(got, with_held["segmentBindings"], "{}", case.name);
-        }
+    seed_the_sets(&server);
+    let dir = segment_files();
+    // a second flag set of the same segments file: one binding for both
+    let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+    std::fs::write(
+        dir.path().join("flagsets/t.yaml"),
+        format!(
+            "name: t\napiKeys: [{key}]\nflags: [{{key: f.yaml}}]\nsegments: [{{key: segs.yaml}}]\n"
+        ),
+    )
+    .unwrap();
+    let (api, ops, gone) = (free_port(), free_port(), free_port());
+    let (otlp, exported) = collector();
+    let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
+        v = valkey(server.port),
+        other = valkey(gone),
+        path = dir.path().display(),
+    );
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::write(&config, yaml).unwrap();
+    let mut running = Running(relay_process(&config));
+    let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
+    // the recording is semaphore's answer and is compared whole, but for these members:
+    // - `segmentBindings.heldMembers` and `exporters[].usageDropped`: this relay's own, semaphore's `/info` has no
+    //   such keys. They are added: the members of both snapshots, the shared sets counted once, and no dropped count
+    // - `unknownFields[].fields`: semaphore names a field as `object/flag.key` with a hash of the run's directory in
+    //   the object, this relay names the file that holds the key and the place where it stands
+    let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
+    let mut with_held = want.clone();
+    with_held["unknownFields"][0]["fields"] =
+        serde_json::json!(["control/f.yaml: f.<name on line 2 column 3>"]);
+    with_held["unknownFields"][1]["fields"] =
+        serde_json::json!(["control/segs.yaml: <name on line 3 column 1>"]);
+    with_held["segmentBindings"]["heldMembers"] = held;
+    with_held["exporters"][0]["usageDropped"] = serde_json::json!(0);
+    let got = info_when(ops, segment_fields, &with_held).await;
+    assert_eq!(got, with_held);
+    // the background work of the segments is traced by the running relay, not only by its parts
+    let mut missing = Vec::new();
+    let _ = wait_until(Duration::from_millis(100), async || {
+        missing = not_exported(&exported);
+        missing.is_empty()
+    })
+    .await;
+    assert_eq!(missing, Vec::<&str>::new());
+    if case.restart {
+        // SIGTERM: the copy is written by the time the relay is gone
+        let target = signal_target(running.0.id()).unwrap();
+        let stopped = Process::new("kill").arg(target.to_string()).status();
+        assert!(stopped.unwrap().success());
+        running.0.wait().unwrap();
+        let flagsets = dir.path().join("flagsets");
+        std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = std::fs::read_dir(&flagsets).is_ok();
+        let restarted = Running(relay_process(&config));
+        let bindings = |info: &serde_json::Value| info["config"]["segmentBindings"].clone();
+        let got = info_when(ops, bindings, &with_held["segmentBindings"]).await;
+        drop(restarted);
+        std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!listed, "the modes are not enforced");
+        assert_eq!(got, with_held["segmentBindings"]);
     }
 }
 
