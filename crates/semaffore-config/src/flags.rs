@@ -825,44 +825,54 @@ impl SegmentsDocument {
             return faults;
         };
         for (index, part) in items.iter().enumerate() {
-            let judged = yamltree::judge::<SegmentDefinition>(tree, part);
-            tree.note_ignored(part, ignored);
-            let refused = !judged.faults.is_empty();
-            let lines: Vec<String> = judged
-                .faults
-                .into_iter()
-                .map(yamltree::fault_line)
-                .collect();
-            // the rules are those of every field that reads, whatever another one is refused for
-            let mut untold = 0;
-            let (read, places) = if !refused || judged.stop {
-                (judged.value, BTreeMap::new())
-            } else {
-                let fields = yamltree::fields_of::<SegmentDefinition>(tree, part);
-                untold = fields.lost.len().saturating_sub(lines.len());
-                let read = fields.value;
-                (
-                    read.map(|read| standing_in(&read, &fields.lost)),
-                    fields.places,
-                )
-            };
-            if let Some(definition) = &read {
-                let own = format!("segments[{index}]");
-                let places = places
-                    .into_iter()
-                    .map(|(list, kept)| (format!("{own}.{list}"), kept))
-                    .collect();
-                faults.extend(definition_rules(tree, part, index, definition, &places));
-            }
-            faults.extend(lines);
-            if judged.more {
-                faults.push(yamltree::more_faults(part, untold.max(1)));
-            }
-            if judged.stop {
+            if Self::definition_faults(tree, (index, part), ignored, &mut faults) {
                 break;
             }
         }
         faults
+    }
+
+    /// The faults of one definition of the list; true when nothing after it can be judged.
+    fn definition_faults(
+        tree: &mut yamltree::Tree,
+        (index, part): (usize, &yamltree::Part),
+        ignored: &mut yamltree::Ignored,
+        faults: &mut Vec<String>,
+    ) -> bool {
+        let judged = yamltree::judge::<SegmentDefinition>(tree, part);
+        tree.note_ignored(part, ignored);
+        let refused = !judged.faults.is_empty();
+        let lines: Vec<String> = judged
+            .faults
+            .into_iter()
+            .map(yamltree::fault_line)
+            .collect();
+        // the rules are those of every field that reads, whatever another one is refused for
+        let mut untold = 0;
+        let (read, places) = if !refused || judged.stop {
+            (judged.value, BTreeMap::new())
+        } else {
+            let fields = yamltree::fields_of::<SegmentDefinition>(tree, part);
+            untold = fields.lost.len().saturating_sub(lines.len());
+            let read = fields.value;
+            (
+                read.map(|read| standing_in(&read, &fields.lost)),
+                fields.places,
+            )
+        };
+        if let Some(definition) = &read {
+            let own = format!("segments[{index}]");
+            let places = places
+                .into_iter()
+                .map(|(list, kept)| (format!("{own}.{list}"), kept))
+                .collect();
+            faults.extend(definition_rules(tree, part, index, definition, &places));
+        }
+        faults.extend(lines);
+        if judged.more {
+            faults.push(yamltree::more_faults(part, untold.max(1)));
+        }
+        judged.stop
     }
 
     /// The definitions that can be read, broken rules or not, of a file that may not load: each with its place in the
