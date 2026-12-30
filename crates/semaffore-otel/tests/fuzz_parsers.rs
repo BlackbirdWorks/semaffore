@@ -1,6 +1,7 @@
 //! Property and regression tests for `parse_headers`, `parse_resource_attributes`, and `build_propagator`.
 #![cfg(test)]
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 
 use opentelemetry::Key;
@@ -19,99 +20,37 @@ fn vars(pairs: &[(&str, &str)]) -> Variables {
     })
 }
 
-#[test]
-fn parser_regressions() {
-    struct HeaderCase {
-        name: &'static str,
-        raw: &'static str,
-        want: &'static [(&'static str, &'static str)],
-    }
-    struct AttrCase {
-        name: &'static str,
-        raw: &'static str,
-        want: &'static [(&'static str, &'static str)],
-    }
-    struct PropCase {
-        name: &'static str,
-        spec: Option<&'static str>,
-        want: &'static [&'static str],
-    }
-    let header_cases = [
-        HeaderCase {
-            name: "empty and malformed entries skipped",
-            raw: " , =val, noequals, k = v ",
-            want: &[("k", "v")],
-        },
-        HeaderCase {
-            name: "duplicate header keys keep last value",
-            raw: "x-team=first, x-team=second",
-            want: &[("x-team", "second")],
-        },
-        HeaderCase {
-            name: "multibyte utf8 value preserved",
-            raw: "x-note=héllo%20wörld",
-            want: &[("x-note", "héllo%20wörld")],
-        },
-    ];
-    for case in header_cases {
-        let got = parse_headers(case.raw);
-        let want: BTreeMap<String, String> = case
-            .want
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        assert_eq!(got, want, "{}", case.name);
-    }
+#[rstest]
+#[case::empty_and_malformed_entries_skipped(" , =val, noequals, k = v ", &[("k", "v")])]
+#[case::duplicate_header_keys_keep_last_value("x-team=first, x-team=second", &[("x-team", "second")])]
+#[case::multibyte_utf8_value_preserved("x-note=héllo%20wörld", &[("x-note", "héllo%20wörld")])]
+fn parse_headers_regressions(#[case] raw: &str, #[case] want: &[(&str, &str)]) {
+    let want: BTreeMap<String, String> = want
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    assert_eq!(parse_headers(raw), want);
+}
 
-    let attr_cases = [
-        AttrCase {
-            name: "percent-encoded space and empty entries",
-            raw: "team=core%20api, , =ignored, bare",
-            want: &[("team", "core api")],
-        },
-        AttrCase {
-            name: "truncated and invalid percent escapes do not panic",
-            raw: "a=%, b=%2, c=%ZZ, d=ok%2Fpath",
-            want: &[("a", "%"), ("b", "%2"), ("c", "%ZZ"), ("d", "ok/path")],
-        },
-        AttrCase {
-            name: "duplicate keys preserved in order and UTF-8 accepted",
-            raw: "env=dev, env=prod, label=café",
-            want: &[("env", "dev"), ("env", "prod"), ("label", "café")],
-        },
-    ];
-    for case in attr_cases {
-        let got = parse_resource_attributes(case.raw);
-        let want: Vec<(String, String)> = case
-            .want
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        assert_eq!(got, want, "{}", case.name);
-    }
+#[rstest]
+#[case::percent_encoded_space_and_empty_entries("team=core%20api, , =ignored, bare", &[("team", "core api")])]
+#[case::truncated_and_invalid_percent_escapes_do_not_panic("a=%, b=%2, c=%ZZ, d=ok%2Fpath", &[("a", "%"), ("b", "%2"), ("c", "%ZZ"), ("d", "ok/path")])]
+#[case::duplicate_keys_preserved_in_order_and_utf_8_accepted("env=dev, env=prod, label=café", &[("env", "dev"), ("env", "prod"), ("label", "café")])]
+fn parse_resource_attributes_regressions(#[case] raw: &str, #[case] want: &[(&str, &str)]) {
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    assert_eq!(parse_resource_attributes(raw), want);
+}
 
-    let prop_cases = [
-        PropCase {
-            name: "none disables propagators",
-            spec: Some("none"),
-            want: &[],
-        },
-        PropCase {
-            name: "mixed case, spaces, duplicates, and unknown ignored",
-            spec: Some(" B3 , b3, unknown , TRACECONTEXT , "),
-            want: &["b3", "traceparent", "tracestate"],
-        },
-        PropCase {
-            name: "empty defaults to w3c tracecontext and baggage",
-            spec: Some("   "),
-            want: &["baggage", "traceparent", "tracestate"],
-        },
-    ];
-    for case in prop_cases {
-        let got = propagator_fields(case.spec);
-        let want: Vec<String> = case.want.iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(got, want, "{}", case.name);
-    }
+#[rstest]
+#[case::none_disables_propagators(Some("none"), &[])]
+#[case::mixed_case_spaces_duplicates_and_unknown_ignored(Some(" B3 , b3, unknown , TRACECONTEXT , "), &["b3", "traceparent", "tracestate"])]
+#[case::empty_defaults_to_w3c_tracecontext_and_baggage(Some("   "), &["baggage", "traceparent", "tracestate"])]
+fn propagator_fields_regressions(#[case] spec: Option<&str>, #[case] want: &[&str]) {
+    let want: Vec<String> = want.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(propagator_fields(spec), want);
 }
 
 fn check_headers(raw: &str) -> Result<(), proptest::test_runner::TestCaseError> {

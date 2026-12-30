@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -62,66 +63,57 @@ async fn members(segments: &Segments) -> Vec<&'static str> {
     found
 }
 
-#[tokio::test]
-async fn the_first_definition_of_a_name_stands() {
-    struct Case {
-        name: &'static str,
-        files: &'static [(&'static str, &'static str)],
-        members: &'static [&'static str],
-        conflicts: &'static [(&'static str, &'static str)],
-    }
-    let cases = [
-        Case {
-            name: "two files",
+struct TheFirstDefinitionOfANameCase {
+    files: &'static [(&'static str, &'static str)],
+    members: &'static [&'static str],
+    conflicts: &'static [(&'static str, &'static str)],
+}
+
+#[rstest]
+#[case::two_files(TheFirstDefinitionOfANameCase {
             files: &[("z.yaml", ALICE), ("a.yaml", BOB)],
             members: &["alice"],
             conflicts: &[("files/z.yaml", "files/a.yaml")],
-        },
-        Case {
-            name: "two files, the other order",
+        })]
+#[case::two_files_the_other_order(TheFirstDefinitionOfANameCase {
             files: &[("a.yaml", BOB), ("z.yaml", ALICE)],
             members: &["bob"],
             conflicts: &[("files/a.yaml", "files/z.yaml")],
-        },
-        Case {
-            name: "one file twice",
+        })]
+#[case::one_file_twice(TheFirstDefinitionOfANameCase {
             files: &[("z.yaml", BOTH)],
             members: &["alice"],
             conflicts: &[("files/z.yaml", "files/z.yaml")],
-        },
-        Case {
-            name: "static before dynamic",
+        })]
+#[case::static_before_dynamic(TheFirstDefinitionOfANameCase {
             files: &[("z.yaml", ALICE), ("d.yaml", DYNAMIC_BOB)],
             members: &["alice"],
             conflicts: &[("files/z.yaml", "files/d.yaml")],
-        },
-        Case {
-            name: "dynamic before static",
+        })]
+#[case::dynamic_before_static(TheFirstDefinitionOfANameCase {
             files: &[("d.yaml", DYNAMIC_BOB), ("z.yaml", ALICE)],
             members: &["bob"],
             conflicts: &[("files/d.yaml", "files/z.yaml")],
-        },
-        Case {
-            name: "one file listed twice is no conflict",
+        })]
+#[case::one_file_listed_twice_is_no_conflict(TheFirstDefinitionOfANameCase {
             files: &[("z.yaml", ALICE), ("z.yaml", ALICE)],
             members: &["alice"],
             conflicts: &[],
-        },
-    ];
-    for case in cases {
-        let segments = flag_set(&setup(), case.files);
-        let want: Vec<SegmentConflict> = case
-            .conflicts
-            .iter()
-            .map(|(kept, skipped)| SegmentConflict {
-                name: "beta".to_owned(),
-                kept: (*kept).to_owned(),
-                skipped: (*skipped).to_owned(),
-            })
-            .collect();
-        assert_eq!(members(&segments).await, case.members, "{}", case.name);
-        assert_eq!(segments.conflicts(), want, "{}", case.name);
-    }
+        })]
+#[tokio::test]
+async fn the_first_definition_of_a_name_stands(#[case] case: TheFirstDefinitionOfANameCase) {
+    let segments = flag_set(&setup(), case.files);
+    let want: Vec<SegmentConflict> = case
+        .conflicts
+        .iter()
+        .map(|(kept, skipped)| SegmentConflict {
+            name: "beta".to_owned(),
+            kept: (*kept).to_owned(),
+            skipped: (*skipped).to_owned(),
+        })
+        .collect();
+    assert_eq!(members(&segments).await, case.members);
+    assert_eq!(segments.conflicts(), want);
 }
 
 #[tokio::test]
@@ -136,18 +128,18 @@ async fn each_flag_set_has_its_own_names() {
 }
 
 // a later definition is checked as any other, and a problem names the entry by its position in the file
-#[test]
-fn a_problem_after_a_repeated_name_names_the_position_in_the_file() {
-    for (later, path) in [
-        ("{name: beta, members: [b], connection: v}", "segments[1]"),
-        (
-            "{name: beta, members: [b]}\n  - {name: NO, members: []}",
-            "segments[2].name",
-        ),
-    ] {
-        let text = format!("{ALICE}  - {later}\n");
-        let body = semaffore_testhelpers::segments_file(&text);
-        let refused = semaffore_testhelpers::segments_document(&body).unwrap_err();
-        assert!(refused.to_string().contains(path), "{refused}");
-    }
+#[rstest]
+#[case::named_connection_on_members("{name: beta, members: [b], connection: v}", "segments[1]")]
+#[case::name_that_is_not_allowed(
+    "{name: beta, members: [b]}\n  - {name: NO, members: []}",
+    "segments[2].name"
+)]
+fn a_problem_after_a_repeated_name_names_the_position_in_the_file(
+    #[case] later: &str,
+    #[case] path: &str,
+) {
+    let text = format!("{ALICE}  - {later}\n");
+    let body = semaffore_testhelpers::segments_file(&text);
+    let refused = semaffore_testhelpers::segments_document(&body).unwrap_err();
+    assert!(refused.to_string().contains(path), "{refused}");
 }

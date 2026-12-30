@@ -2,6 +2,7 @@
 
 use super::BOOTSTRAP;
 use super::run;
+use rstest::rstest;
 use semaffore::app;
 use semaffore::wire::from_bootstrap;
 use semaffore::wire::offline_rules;
@@ -13,8 +14,14 @@ use std::sync::Arc;
 
 /// The start log names an allocator only when the program says which one it runs on: a caller of `run_with` chose its
 /// own, which the relay cannot see.
+#[rstest]
+#[case::a_caller_of_the_library(None, 0)]
+#[case::the_binary(Some("system"), 1)]
 #[tokio::test]
-async fn the_start_names_an_allocator_only_when_it_is_told_one() {
+async fn the_start_names_an_allocator_only_when_it_is_told_one(
+    #[case] allocator: Option<&'static str>,
+    #[case] want: usize,
+) {
     // taken, so each start ends at its listener
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap();
@@ -23,36 +30,31 @@ async fn the_start_names_an_allocator_only_when_it_is_told_one() {
     let server = format!("server:\n  listeners:\n    - {{name: api, address: \"{address}\"}}\n");
     std::fs::write(&file, format!("{BOOTSTRAP}{server}")).unwrap();
     let (overrides, variables) = (Overrides::default(), Variables::default());
-    for (name, allocator, want) in [
-        ("a caller of the library", None, 0),
-        ("the binary", Some("system"), 1),
-    ] {
-        let logs = semaffore_testhelpers::capture_logs();
-        let var = Arc::new(|_: &str| None);
-        let result = match allocator {
-            None => Box::pin(app::run_with(&file, &overrides, &variables, var)).await,
-            Some(allocator) => {
-                Box::pin(app::run_announcing(
-                    &mut app::Program {
-                        allocator: Some(allocator),
-                        log: None,
-                        second_signal: false,
-                        stopping: None,
-                    },
-                    &file,
-                    &overrides,
-                    &variables,
-                    var,
-                ))
-                .await
-            }
-        };
-        assert!(
-            matches!(result, Err(app::RunError::Listen { role: "main", .. })),
-            "{name}: {result:?}"
-        );
-        assert_eq!(logs.lines_with("memory allocator"), want, "{name}");
-    }
+    let logs = semaffore_testhelpers::capture_logs();
+    let var = Arc::new(|_: &str| None);
+    let result = match allocator {
+        None => Box::pin(app::run_with(&file, &overrides, &variables, var)).await,
+        Some(allocator) => {
+            Box::pin(app::run_announcing(
+                &mut app::Program {
+                    allocator: Some(allocator),
+                    log: None,
+                    second_signal: false,
+                    stopping: None,
+                },
+                &file,
+                &overrides,
+                &variables,
+                var,
+            ))
+            .await
+        }
+    };
+    assert!(
+        matches!(result, Err(app::RunError::Listen { role: "main", .. })),
+        "{result:?}"
+    );
+    assert_eq!(logs.lines_with("memory allocator"), want);
 }
 
 /// The certificate that is served is the only one generated, so its fingerprint is the only one in the log.

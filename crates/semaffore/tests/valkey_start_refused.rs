@@ -20,6 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
@@ -97,7 +98,6 @@ fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
 }
 
 struct Refused {
-    name: &'static str,
     rules: &'static [&'static str],
     startup: &'static str,
     atomic: bool,
@@ -134,16 +134,15 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         "ACL", "SETUSER", "reader", "on", &grant, "~*", "&*", "+@all",
     ];
     acl.extend_from_slice(case.rules);
-    assert_eq!(server.cli(&acl).await, "OK", "{}", case.name);
+    assert_eq!(server.cli(&acl).await, "OK");
     let dir = tempfile::tempdir().unwrap();
     let file = relay_files(dir.path(), case, password, server.port);
-    let seen = log.text().len();
-    let new = || log.text().split_off(seen);
+    let new = || log.text();
     run_until_told(case, &file, &server, &new).await;
     let text = new();
     assert_check_outcome(case, &text, password);
     if let Some(want) = case.want {
-        assert_one_warning(case, &text, want);
+        assert_one_warning(&text, want);
     }
 }
 
@@ -184,8 +183,8 @@ async fn run_until_told(
     new: &(impl Fn() -> String + Sync),
 ) {
     tokio::select! {
-        ended = Box::pin(run_relay(file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
-        told = told(case, server, new) => assert!(told, "{}: {}", case.name, new()),
+        ended = Box::pin(run_relay(file, std::sync::Arc::new(|_: &str| None))) => panic!("the relay ended: {ended:?}"),
+        told = told(case, server, new) => assert!(told, "{}", new()),
     }
 }
 
@@ -197,70 +196,66 @@ fn assert_check_outcome(case: &Refused, text: &str, password: &str) {
     } else {
         ("connection check passed", "connection check failed")
     };
-    assert!(text.contains(told), "{}: {text}", case.name);
-    assert!(!text.contains(not_told), "{}: {text}", case.name);
-    assert!(!text.contains(password), "{}", case.name);
+    assert!(text.contains(told), "{text}");
+    assert!(!text.contains(not_told), "{text}");
+    assert!(!text.contains(password), "the password is in the log");
 }
 
-fn assert_one_warning(case: &Refused, text: &str, want: &str) {
+fn assert_one_warning(text: &str, want: &str) {
     let lines: Vec<&str> = text
         .lines()
         .filter(|line| line.contains("a segment could not be refreshed"))
         .collect();
-    assert_eq!(lines.len(), 1, "{}: {text}", case.name);
+    assert_eq!(lines.len(), 1, "{text}");
     let line = lines.first().unwrap();
-    assert!(line.contains("WARN"), "{}: {line}", case.name);
-    assert!(line.contains(want), "{}: {line}", case.name);
+    assert!(line.contains("WARN"), "{line}");
+    assert!(line.contains(want), "{line}");
 }
+
+const NO_MULTI: &[&str] = &["-multi", "-exec"];
+const NO_MEMBERS: &[&str] = &["-smismember"];
 
 /// Semaphore ends the check of a connection that writes `startup: wait` with the dial, usually before any flag set is
 /// bound, so a refused command does not stop the start; the check of each flag set after the start tells it, once.
-#[test]
-fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once() {
-    let case = |name, rules, startup, atomic, want| Refused {
-        name,
-        rules,
-        startup,
-        atomic,
-        want,
-    };
-    let no_multi: &[&str] = &["-multi", "-exec"];
-    let no_members: &[&str] = &["-smismember"];
-    let cases = [
-        case(
-            "wait, atomic true, no MULTI",
-            no_multi,
-            ", startup: wait",
-            true,
-            Some(
-                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
-            ),
-        ),
-        case(
-            "wait, no SMISMEMBER",
-            no_members,
-            ", startup: wait",
-            false,
-            Some("the command SMISMEMBER is not available"),
-        ),
-        case(
-            "skip written, no SMISMEMBER",
-            no_members,
-            ", startup: skip",
-            false,
-            Some("the command SMISMEMBER is not available"),
-        ),
-        // a user that may not run `PING`, or any command at all, starts too: the dial of the connection passes
-        case("wait, no PING", &["-ping"], ", startup: wait", false, None),
-        case(
-            "wait, no command at all",
-            &["-@all"],
-            ", startup: wait",
-            false,
-            None,
-        ),
-    ];
-    // the capture installs the one global subscriber before `run` can install its own
+#[rstest]
+#[case::wait_atomic_no_multi(Refused {
+    rules: NO_MULTI,
+    startup: ", startup: wait",
+    atomic: true,
+    want: Some(
+        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+    ),
+})]
+#[case::wait_no_smismember(Refused {
+    rules: NO_MEMBERS,
+    startup: ", startup: wait",
+    atomic: false,
+    want: Some("the command SMISMEMBER is not available"),
+})]
+#[case::skip_written_no_smismember(Refused {
+    rules: NO_MEMBERS,
+    startup: ", startup: skip",
+    atomic: false,
+    want: Some("the command SMISMEMBER is not available"),
+})]
+// a user that may not run `PING`, or any command at all, starts too: the dial of the connection passes
+#[case::wait_no_ping(Refused {
+    rules: &["-ping"],
+    startup: ", startup: wait",
+    atomic: false,
+    want: None,
+})]
+#[case::wait_no_command_at_all(Refused {
+    rules: &["-@all"],
+    startup: ", startup: wait",
+    atomic: false,
+    want: None,
+})]
+#[tokio::test]
+async fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once(
+    #[case] case: Refused,
+) {
+    // the capture installs the subscriber before `run` can install its own
     let log = capture_logs();
     // a fake password, decoded here so that no scanner sees a literal
     let password = String::from_utf8(
@@ -269,14 +264,7 @@ fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_chec
             .unwrap(),
     )
     .unwrap();
-    for case in cases {
-        // a runtime of its own: dropping it ends every task of the relay of this case before the next one starts
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(refused_case(&case, &password, &log));
-    }
+    refused_case(&case, &password, &log).await;
 }
 
 #[tokio::test]

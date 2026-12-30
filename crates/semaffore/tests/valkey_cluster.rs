@@ -10,6 +10,7 @@ pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use rstest::rstest;
 use semaffore_testhelpers::NoWait;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -178,9 +179,18 @@ impl Drop for Server {
 }
 
 async fn cluster() -> Vec<Server> {
+    cluster_with(&[]).await
+}
+
+/// A cluster of three nodes, each given `settings` after its start.
+async fn cluster_with(settings: &[[&str; 2]]) -> Vec<Server> {
     let mut nodes = Vec::new();
     for _ in 0..3 {
-        nodes.push(Server::start(true).await);
+        let node = Server::start(true).await;
+        for [name, value] in settings {
+            assert_eq!(node.cli(&["CONFIG", "SET", name, value]).await, "OK");
+        }
+        nodes.push(node);
     }
     let addresses: Vec<String> = nodes.iter().map(Server::address).collect();
     let mut create = vec!["--cluster", "create"];
@@ -570,7 +580,8 @@ fn member_key(name: &str) -> String {
 /// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
-    let nodes = cluster().await;
+    // the nodes call a stopped one failed after this; the default of 15 s is all wait
+    let nodes = cluster_with(&[["cluster-node-timeout", "2000"]]).await;
     let mut names = Vec::new();
     let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
     for (node, slots) in [("seed", 0..=SEED_SLOTS_END), ("dead", 10923..=16383)] {
@@ -684,8 +695,15 @@ async fn a_user_without_info_is_connected_as_semaphore_does() {
 
 /// A node that hangs costs only its own segments, whichever of `lookupTimeout` and `callTimeout` is the smaller:
 /// the store ends each node group itself at the smaller one and keeps the replies of the other groups.
+#[rstest]
+#[case::call_timeout_below_lookup_timeout("30s", "1s")]
+#[case::call_timeout_above_lookup_timeout("1s", "30s")]
+#[case::call_timeout_equal_to_lookup_timeout("1s", "1s")]
 #[tokio::test]
-async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_bound() {
+async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_bound(
+    #[case] lookup: &str,
+    #[case] call: &str,
+) {
     let nodes = cluster().await;
     let healthy = name_in(0..=SEED_SLOTS_END, "healthy-", set_key);
     let hung = name_in(10923..=16383, "hung-", set_key);
@@ -703,32 +721,18 @@ async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_b
             .await;
     }
     let flags = flags_of(&[&healthy, &hung]);
-    let mut relays = Vec::new();
-    for (name, lookup, call) in [
-        ("callTimeout below lookupTimeout", "30s", "1s"),
-        ("callTimeout above lookupTimeout", "1s", "30s"),
-        ("callTimeout equal to lookupTimeout", "1s", "1s"),
-    ] {
-        let connection = format!(
-            "{{type: valkey, addresses: [\"{}\"], lookupTimeout: {lookup}, timeouts: {{connect: 10s, io: 30s}}}}",
-            nodes.first().unwrap().address()
-        );
-        let more = format!("segments:\n  resolver: {{callTimeout: {call}}}\n");
-        let relay = Relay::with_documents(
-            &connection,
-            "tenant",
-            &more,
-            [flags.clone(), segments.clone()],
-        )
-        .await;
-        let up = relay.values("").await;
-        assert_eq!(up, format!("{healthy}=A {hung}=A"), "{name}: up");
-        relays.push((name, relay));
-    }
+    let connection = format!(
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: {lookup}, timeouts: {{connect: 10s, io: 30s}}}}",
+        nodes.first().unwrap().address()
+    );
+    let more = format!("segments:\n  resolver: {{callTimeout: {call}}}\n");
+    let relay = Relay::with_documents(&connection, "tenant", &more, [flags, segments]).await;
+    assert_eq!(
+        relay.values("").await,
+        format!("{healthy}=A {hung}=A"),
+        "up"
+    );
     docker(&["pause", &nodes.last().unwrap().id]).await;
-    for (name, relay) in relays {
-        let got = relay.values("").await;
-        assert_eq!(got, format!("{healthy}=A {hung}=B"), "{name}");
-        relay.stop().await;
-    }
+    assert_eq!(relay.values("").await, format!("{healthy}=A {hung}=B"));
+    relay.stop().await;
 }

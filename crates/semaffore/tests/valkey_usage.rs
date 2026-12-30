@@ -728,81 +728,95 @@ impl Drop for Proxy {
 /// Go `resolve`, `settleEarlier`: the server applied the transaction and the client never got the answer; the flusher
 /// asks for the marker, finds it and does not send the counts again. The mirror: the request never reached the server,
 /// the marker is not there, the counts are sent once.
+#[rstest]
+#[case::applied_answer_lost(Fault::DropAnswer)]
+#[case::request_lost(Fault::DropRequest)]
 #[tokio::test]
-async fn a_lost_answer_is_settled_by_the_marker_and_never_counted_twice() {
-    for (fault, name) in [
-        (Fault::DropAnswer, "applied, answer lost"),
-        (Fault::DropRequest, "request lost"),
+async fn a_lost_answer_is_settled_by_the_marker_and_never_counted_twice(#[case] fault: Fault) {
+    let server = Server::start("primary", None).await;
+    let proxy = Proxy::start(server.port).await;
+    let relay = Relay::start(proxy.port, AT).await;
+    relay.evaluate().await;
+    proxy.arm(fault);
+    relay.flusher.flush(&NoWait).await;
+    assert_eq!(proxy.fired(), 1, "the fault happened");
+    let stats = relay.flusher.stats();
+    assert_eq!(
+        (stats.chunks(), stats.written(), stats.dropped()),
+        (1, 6, 0)
+    );
+    assert_eq!(relay.flusher.owed_count(), 0);
+    // the counts in the server are the true counts, read through a second connection
+    for (key, field, want) in [
+        (HOUR_KEY, "alpha", "4"),
+        (HOUR_KEY, "beta", "2"),
+        (DAY_KEY, "alpha", "4"),
+        (DAY_KEY, "beta", "2"),
     ] {
-        let server = Server::start("primary", None).await;
-        let proxy = Proxy::start(server.port).await;
-        let relay = Relay::start(proxy.port, AT).await;
-        relay.evaluate().await;
-        proxy.arm(fault);
-        relay.flusher.flush(&NoWait).await;
-        assert_eq!(proxy.fired(), 1, "{name}: the fault happened");
-        let stats = relay.flusher.stats();
-        assert_eq!(
-            (stats.chunks(), stats.written(), stats.dropped()),
-            (1, 6, 0),
-            "{name}"
-        );
-        assert_eq!(relay.flusher.owed_count(), 0, "{name}");
-        // the counts in the server are the true counts, read through a second connection
-        for (key, field, want) in [
-            (HOUR_KEY, "alpha", "4"),
-            (HOUR_KEY, "beta", "2"),
-            (DAY_KEY, "alpha", "4"),
-            (DAY_KEY, "beta", "2"),
-        ] {
-            assert_eq!(counts(&server, key, field), want, "{name}: {key} {field}");
-        }
-        // one EXEC ran on the server in both cases: not sent again when applied, sent once when it never arrived
-        assert_eq!(server.calls("exec"), 1, "{name}");
-        assert!(server.calls("get") >= 1, "{name}: the marker was asked for");
-        assert_eq!(markers(&server).len(), 1, "{name}: the marker is there");
-        relay.stop().await;
+        assert_eq!(counts(&server, key, field), want, "{key} {field}");
     }
+    // one EXEC ran on the server in both cases: not sent again when applied, sent once when it never arrived
+    assert_eq!(server.calls("exec"), 1);
+    assert!(server.calls("get") >= 1, "the marker was asked for");
+    assert_eq!(markers(&server).len(), 1, "the marker is there");
+    relay.stop().await;
 }
 
 /// A command refused inside an applied `EXEC`: the other commands are applied and only the refused counts are told
 /// as dropped (Go `judgeCommitted`, `lostUses`).
+/// What one broken key leaves of the counts of a flush.
+struct Broken {
+    key: &'static str,
+    hour: &'static str,
+    day: &'static str,
+    last: bool,
+    written: i64,
+    dropped: i64,
+}
+
+#[rstest]
+// the last-use set is a string: ZADD is refused, every count is in
+#[case::last_use_set_is_a_string(Broken { key: LAST_KEY, hour: "4", day: "4", last: false, written: 6, dropped: 0 })]
+// the hourly bucket is a string: its counts are refused, the daily ones are in; the hourly series loses 6 uses (Go
+// counts the refused counters only)
+#[case::hourly_bucket_is_a_string(Broken { key: HOUR_KEY, hour: "", day: "4", last: true, written: 0, dropped: 6 })]
 #[tokio::test]
-async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_counts() {
-    // (what to break, hour alpha, day alpha, last use present, written, dropped)
-    for (broken, hour, day, last, written, dropped) in [
-        // the last-use set is a string: ZADD is refused, every count is in
-        (LAST_KEY, "4", "4", false, 6, 0),
-        // the hourly bucket is a string: its counts are refused, the daily ones are in; the hourly series loses 6
-        // uses (Go counts the refused counters only)
-        (HOUR_KEY, "", "4", true, 0, 6),
-    ] {
-        let log = capture_logs();
-        let server = Server::start("primary", None).await;
-        assert_eq!(server.cli(&["SET", broken, "x"]), "OK");
-        let relay = Relay::start(server.port, AT).await;
-        relay.evaluate().await;
-        relay.flusher.flush(&NoWait).await;
-        let stats = relay.flusher.stats();
-        assert_eq!(
-            (stats.written(), stats.dropped(), relay.flusher.owed_count()),
-            (written, dropped, 0),
-            "{broken}"
-        );
-        if broken != HOUR_KEY {
-            assert_eq!(counts(&server, HOUR_KEY, "alpha"), hour, "{broken}");
-        }
-        assert_eq!(counts(&server, DAY_KEY, "alpha"), day, "{broken}");
-        assert_eq!(counts(&server, DAY_KEY, "beta"), "2", "{broken}");
-        assert_eq!(
-            server.cli(&["ZSCORE", LAST_KEY, "alpha"]) == AT.to_string(),
-            last,
-            "{broken}"
-        );
-        assert_eq!(server.calls("exec"), 1, "{broken}: nothing is sent again");
-        assert_eq!(log.lines_with("refused some of its commands"), 1);
-        relay.stop().await;
+async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_counts(
+    #[case] case: Broken,
+) {
+    let Broken {
+        key: broken,
+        hour,
+        day,
+        last,
+        written,
+        dropped,
+    } = case;
+    let log = capture_logs();
+    let server = Server::start("primary", None).await;
+    assert_eq!(server.cli(&["SET", broken, "x"]), "OK");
+    let relay = Relay::start(server.port, AT).await;
+    relay.evaluate().await;
+    relay.flusher.flush(&NoWait).await;
+    let stats = relay.flusher.stats();
+    assert_eq!(
+        (stats.written(), stats.dropped(), relay.flusher.owed_count()),
+        (written, dropped, 0),
+        "{broken}"
+    );
+    if broken != HOUR_KEY {
+        assert_eq!(counts(&server, HOUR_KEY, "alpha"), hour, "{broken}");
     }
+    assert_eq!(counts(&server, DAY_KEY, "alpha"), day, "{broken}");
+    assert_eq!(counts(&server, DAY_KEY, "beta"), "2", "{broken}");
+    assert_eq!(
+        server.cli(&["ZSCORE", LAST_KEY, "alpha"]) == AT.to_string(),
+        last,
+        "{broken}"
+    );
+    assert_eq!(server.calls("exec"), 1, "{broken}: nothing is sent again");
+    assert_eq!(log.lines_with("refused some of its commands"), 1);
+    relay.stop().await;
 }
 
 /// `FlagsPerTransaction`: a flag set of 501 flags is two transactions with a marker each, at the names of Go

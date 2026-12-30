@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -105,53 +106,48 @@ async fn check_one(
     run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
+#[rstest]
+#[case::auth(Class::Auth)]
+#[case::tls(Class::Tls(TlsFault::Other))]
+#[case::permission(Class::Permission)]
 #[tokio::test]
-async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() {
-    for (name, class) in [
-        ("auth", Class::Auth),
-        ("tls", Class::Tls(TlsFault::Other)),
-        ("permission", Class::Permission),
-    ] {
-        let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);
-        let timer = Virtual::default();
-        let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
-        assert_eq!(
-            verdict,
-            Verdict {
-                check: Check::Failed(class, "SSCAN"),
-                attempts: 1,
-                skipped: false,
-            },
-            "{name}"
-        );
-        assert_eq!(timer.elapsed(), Duration::ZERO, "{name}: no wait");
-    }
+async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure(
+    #[case] class: Class,
+) {
+    let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);
+    let timer = Virtual::default();
+    let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+    assert_eq!(
+        verdict,
+        Verdict {
+            check: Check::Failed(class, "SSCAN"),
+            attempts: 1,
+            skipped: false,
+        }
+    );
+    assert_eq!(timer.elapsed(), Duration::ZERO, "no wait");
 }
 
+#[rstest]
+#[case::refused(Class::Refused)]
+#[case::timeout(Class::Timeout)]
+#[case::dns(Class::Dns)]
+#[case::other(Class::Other)]
 #[tokio::test]
-async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected_timer() {
-    for (name, class) in [
-        ("refused", Class::Refused),
-        ("timeout", Class::Timeout),
-        ("dns", Class::Dns),
-        ("other", Class::Other),
-    ] {
-        let store = Scripted::new(vec![Check::Failed(class, "")]);
-        let timer = Virtual::default();
-        let verdict = run_bounded(&store, Duration::from_secs(3), true, &timer).await;
-        assert_eq!(verdict.check, Check::Failed(class, ""), "{name}");
-        assert!(
-            timer.elapsed() >= Duration::from_secs(3),
-            "{name}: the bound ended it"
-        );
-        // tries are 250 ms apart: 3 s allow 12 to 14 of them
-        assert!(
-            (12..=14).contains(&store.tries()),
-            "{name}: {}",
-            store.tries()
-        );
-        assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
-    }
+async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected_timer(
+    #[case] class: Class,
+) {
+    let store = Scripted::new(vec![Check::Failed(class, "")]);
+    let timer = Virtual::default();
+    let verdict = run_bounded(&store, Duration::from_secs(3), true, &timer).await;
+    assert_eq!(verdict.check, Check::Failed(class, ""));
+    assert!(
+        timer.elapsed() >= Duration::from_secs(3),
+        "the bound ended it"
+    );
+    // tries are 250 ms apart: 3 s allow 12 to 14 of them
+    assert!((12..=14).contains(&store.tries()), "{}", store.tries());
+    assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
 }
 
 #[tokio::test]
@@ -242,26 +238,23 @@ async fn a_stop_ends_a_check_with_no_line() {
 
 /// Port of semaphore `TestGate` (`gate_test.go`): the error of the start names the connection, its kind and endpoint, the
 /// class, and what to check; a bound with no failure reads as a timeout.
-#[test]
-fn the_error_of_the_start_is_the_text_of_gate_record() {
+#[rstest]
+#[case::timeout(
+    Class::Timeout,
+    "connection \"store\" (valkey at db:6379) did not connect, error=timeout: the start-up check did not pass: no answer within the bound: check the route to the address, the firewall and the connect timeout"
+)]
+#[case::auth(
+    Class::Auth,
+    "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key"
+)]
+fn the_error_of_the_start_is_the_text_of_gate_record(#[case] class: Class, #[case] want: &str) {
     let target = Scripted::new(vec![]).target();
-    for (class, want) in [
-        (
-            Class::Timeout,
-            "connection \"store\" (valkey at db:6379) did not connect, error=timeout: the start-up check did not pass: no answer within the bound: check the route to the address, the firewall and the connect timeout",
-        ),
-        (
-            Class::Auth,
-            "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key",
-        ),
-    ] {
-        let failed = semaffore_core::StartFailed {
-            name: "store".to_owned(),
-            target: target.clone(),
-            class,
-        };
-        assert_eq!(failed.text(), want);
-    }
+    let failed = semaffore_core::StartFailed {
+        name: "store".to_owned(),
+        target,
+        class,
+    };
+    assert_eq!(failed.text(), want);
 }
 
 /// Port of the skipped target of semaphore `connectcheck` (`run.go`: "connection check skipped: nothing uses the
@@ -282,41 +275,31 @@ async fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
 /// Port of semaphore `TestRunOutcomes` (`run_test.go`): one result line per connection with the connection, kind and
 /// endpoint, the class and its cause for a failure (the detail of the class `other` in the cause), and one
 /// `connections checked` line with the counts.
+#[rstest]
+#[case::passed(vec![Check::Passed], "connection check passed connection=c kind=valkey endpoint=db:6379 attempts=1", None)]
+#[case::refused(vec![REFUSED], "connection check failed connection=c kind=valkey endpoint=db:6379", Some("error=refused"))]
+#[case::other_with_detail(vec![Check::Failed(Class::Other, "reply MOVED")], "connection check failed connection=c kind=valkey endpoint=db:6379", Some("cause=\"the check failed (reply MOVED)\""))]
 #[tokio::test]
-async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_summary() {
-    for (answers, want, class) in [
-        (
-            vec![Check::Passed],
-            "connection check passed connection=c kind=valkey endpoint=db:6379 attempts=1",
-            None,
-        ),
-        (
-            vec![REFUSED],
-            "connection check failed connection=c kind=valkey endpoint=db:6379",
-            Some("error=refused"),
-        ),
-        (
-            vec![Check::Failed(Class::Other, "reply MOVED")],
-            "connection check failed connection=c kind=valkey endpoint=db:6379",
-            Some("cause=\"the check failed (reply MOVED)\""),
-        ),
-    ] {
-        let log = capture_logs();
-        let (_stop, stopped) = watch::channel(false);
-        let store = Scripted::new(answers);
-        check_one("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
-        assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
-        if let Some(class) = class {
-            assert_eq!(log.lines_with(class), 1, "{class}");
-        }
-        assert_eq!(
-            log.lines_with("connection=c"),
-            1,
-            "one result line per connection"
-        );
-        assert_eq!(log.lines_with("connections checked"), 1);
-        assert_eq!(log.lines_with("duration="), 1);
+async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_summary(
+    #[case] answers: Vec<Check>,
+    #[case] want: &str,
+    #[case] class: Option<&str>,
+) {
+    let log = capture_logs();
+    let (_stop, stopped) = watch::channel(false);
+    let store = Scripted::new(answers);
+    check_one("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
+    if let Some(class) = class {
+        assert_eq!(log.lines_with(class), 1, "{class}");
     }
+    assert_eq!(
+        log.lines_with("connection=c"),
+        1,
+        "one result line per connection"
+    );
+    assert_eq!(log.lines_with("connections checked"), 1);
+    assert_eq!(log.lines_with("duration="), 1);
 }
 
 /// The summary counts every connection of the start and comes once, after the last one.

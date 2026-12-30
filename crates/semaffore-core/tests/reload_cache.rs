@@ -1,6 +1,7 @@
 //! A reload of a segments file keeps the cached answers and the held set of a lookup segment whose definition did not
 //! change (semaphore `resolver.PrepareReconfigure`: the whole state object is kept), and starts a changed one empty.
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,56 +102,30 @@ async fn ask(segments: &Segments, id: &str) -> SegmentState {
     )
 }
 
+#[rstest]
+#[case::another_segment_changes("", "", ", missingKey: unknown", Member)]
+#[case::a_default_written_out("", ", missingKey: notMember, layout: set", "", Member)]
+#[case::only_the_breaker_block_changes("", ", breaker: {failures: 1}", "", Member)]
+#[case::the_cache_settings_change("", ", lru: {ttl: 30s}", "", NotMember)]
+#[case::the_key_changes("", ", key: other", "", NotMember)]
 #[tokio::test]
-async fn a_reload_keeps_the_answers_of_an_unchanged_definition_only() {
+async fn a_reload_keeps_the_answers_of_an_unchanged_definition_only(
+    #[case] before: &str,
+    #[case] after: &str,
+    #[case] gamma: &str,
+    #[case] want: SegmentState,
+) {
     // (row, settings of `beta` before, after, settings of `gamma` after, what the cached member answers)
-    let rows = [
-        (
-            "another segment changes",
-            "",
-            "",
-            ", missingKey: unknown",
-            Member,
-        ),
-        (
-            "a default written out",
-            "",
-            ", missingKey: notMember, layout: set",
-            "",
-            Member,
-        ),
-        (
-            "only the breaker block changes",
-            "",
-            ", breaker: {failures: 1}",
-            "",
-            Member,
-        ),
-        (
-            "the cache settings change",
-            "",
-            ", lru: {ttl: 30s}",
-            "",
-            NotMember,
-        ),
-        ("the key changes", "", ", key: other", "", NotMember),
-    ];
-    for (name, before, after, gamma, want) in rows {
-        let rig = Rig::new();
-        let first = rig.load(before, "").unwrap();
-        assert_eq!(ask(&first, "alice").await, Member, "{name}: cached");
-        rig.store.set_down(true);
-        // opens the breaker of `beta`
-        assert_eq!(ask(&first, "bob").await, NotMember, "{name}");
-        // the earlier segments are still served while the new file is loaded
-        let second = rig.load(after, gamma).unwrap();
-        assert_eq!(ask(&second, "alice").await, want, "{name}");
-        assert_eq!(
-            ask(&first, "alice").await,
-            Member,
-            "{name}: the earlier one"
-        );
-    }
+    let rig = Rig::new();
+    let first = rig.load(before, "").unwrap();
+    assert_eq!(ask(&first, "alice").await, Member, "cached");
+    rig.store.set_down(true);
+    // opens the breaker of `beta`
+    assert_eq!(ask(&first, "bob").await, NotMember);
+    // the earlier segments are still served while the new file is loaded
+    let second = rig.load(after, gamma).unwrap();
+    assert_eq!(ask(&second, "alice").await, want);
+    assert_eq!(ask(&first, "alice").await, Member, "the earlier one");
 }
 
 #[tokio::test]
@@ -195,36 +170,27 @@ async fn calls_of_two(rig: &Rig, first: &Segments, second: &Segments) -> u64 {
     rig.store.calls().saturating_sub(before)
 }
 
+#[rstest]
+#[case::not_read_then_fixed(MetaRead::Unsupported(Some(2), false), announced(1), Member)]
+#[case::read_then_not(announced(1), MetaRead::Unsupported(Some(2), false), NotMember)]
 #[tokio::test]
-async fn the_format_of_the_new_content_stands_after_a_reload() {
+async fn the_format_of_the_new_content_stands_after_a_reload(
+    #[case] before: MetaRead,
+    #[case] after: MetaRead,
+    #[case] want: SegmentState,
+) {
     // (row, what the writer recorded before the reload, after it, the answer for a member then)
-    let rows = [
-        (
-            "not read, then fixed",
-            MetaRead::Unsupported(Some(2), false),
-            announced(1),
-            Member,
-        ),
-        (
-            "read, then not",
-            announced(1),
-            MetaRead::Unsupported(Some(2), false),
-            NotMember,
-        ),
-    ];
-    for (name, before, after, want) in rows {
-        let rig = Rig::new();
-        rig.store.put_meta(META, before);
-        let first = rig.load("", "").unwrap();
-        first.follow_meta().await;
-        ask(&first, "alice").await;
-        // the earlier content reads no more; the first read of the new one is what tells the change
-        rig.store.put_meta(META, after);
-        let second = rig.load("", ", missingKey: unknown").unwrap();
-        second.follow_meta().await;
-        assert_eq!(ask(&second, "alice").await, want, "{name}");
-        assert_eq!(ask(&first, "alice").await, want, "{name}: the earlier one");
-    }
+    let rig = Rig::new();
+    rig.store.put_meta(META, before);
+    let first = rig.load("", "").unwrap();
+    first.follow_meta().await;
+    ask(&first, "alice").await;
+    // the earlier content reads no more; the first read of the new one is what tells the change
+    rig.store.put_meta(META, after);
+    let second = rig.load("", ", missingKey: unknown").unwrap();
+    second.follow_meta().await;
+    assert_eq!(ask(&second, "alice").await, want);
+    assert_eq!(ask(&first, "alice").await, want, "the earlier one");
 }
 
 #[tokio::test]
@@ -240,38 +206,35 @@ async fn a_content_that_does_not_read_a_segment_leaves_its_followed_version() {
     assert_eq!(ask(&first, "alice").await, Member, "still cached");
 }
 
+#[rstest]
+#[case::the_same_breaker("", 1)]
+#[case::another_breaker(", breaker: {enabled: false}", 2)]
 #[tokio::test]
-async fn a_call_is_shared_only_between_contents_that_share_the_breaker() {
+async fn a_call_is_shared_only_between_contents_that_share_the_breaker(
+    #[case] after: &str,
+    #[case] want: u64,
+) {
     // (row, settings of `beta` in the new content, store calls for one id asked of both at once)
-    let rows = [
-        ("the same breaker", "", 1),
-        ("another breaker", ", breaker: {enabled: false}", 2),
-    ];
-    for (name, after, want) in rows {
-        let rig = Rig::new();
-        let first = rig.load("", "").unwrap();
-        let second = rig.load(after, ", missingKey: unknown").unwrap();
-        assert_eq!(calls_of_two(&rig, &first, &second).await, want, "{name}");
-    }
+    let rig = Rig::new();
+    let first = rig.load("", "").unwrap();
+    let second = rig.load(after, ", missingKey: unknown").unwrap();
+    assert_eq!(calls_of_two(&rig, &first, &second).await, want);
 }
 
+#[rstest]
+#[case::the_same_breaker("", 1)]
+#[case::another_breaker(", breaker: {enabled: false}", 2)]
 #[tokio::test]
-async fn info_lists_a_shared_cache_once_for_each_breaker() {
+async fn info_lists_a_shared_cache_once_for_each_breaker(#[case] after: &str, #[case] want: usize) {
     // (row, settings of `beta` in the new content, rows of `beta`)
-    let rows = [
-        ("the same breaker", "", 1),
-        ("another breaker", ", breaker: {enabled: false}", 2),
-    ];
-    for (name, after, want) in rows {
-        let rig = Rig::new();
-        let first = rig.load("", "").unwrap();
-        let second = rig.load(after, ", missingKey: unknown").unwrap();
-        let mut bindings = Bindings::default();
-        bindings.add(&first);
-        bindings.add(&second);
-        let listed = bindings.lookups().iter().filter(|s| s.name == "beta");
-        assert_eq!(listed.count(), want, "{name}");
-    }
+    let rig = Rig::new();
+    let first = rig.load("", "").unwrap();
+    let second = rig.load(after, ", missingKey: unknown").unwrap();
+    let mut bindings = Bindings::default();
+    bindings.add(&first);
+    bindings.add(&second);
+    let listed = bindings.lookups().iter().filter(|s| s.name == "beta");
+    assert_eq!(listed.count(), want);
 }
 
 /// The key of `beta` when its definition names none.

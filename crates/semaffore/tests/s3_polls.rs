@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -321,26 +322,30 @@ async fn get(port: u16, path: &str) -> (Option<StatusCode>, String) {
 
 /// semaphore: a `ListObjectsV2` page per 1,000 keys of the prefix, one folder listing per 1,000 named flag files, and
 /// no read while the markers are the same (`polling/list.go`, `listFolder`).
+#[rstest]
+#[case::sets_400(400, 2)]
+#[case::sets_2000(2000, 4)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_poll_that_finds_nothing_changed_lists_pages_and_reads_nothing() {
-    for (sets, lists) in [(400, 2), (2000, 4)] {
-        let relay = Relay::start(sets).await;
-        relay.passed(4).await;
-        let passes = relay.store.passes();
-        let n = passes.len();
-        for pair in passes[n.saturating_sub(3)..].windows(2) {
-            let got = Counts {
-                lists: pair[1].lists.abs_diff(pair[0].lists),
-                gets: pair[1].gets.abs_diff(pair[0].gets),
-                heads: pair[1].heads.abs_diff(pair[0].heads),
-            };
-            let want = Counts {
-                lists,
-                gets: 0,
-                heads: 0,
-            };
-            assert_eq!(got, want, "{sets} flag sets");
-        }
+async fn a_poll_that_finds_nothing_changed_lists_pages_and_reads_nothing(
+    #[case] sets: usize,
+    #[case] lists: usize,
+) {
+    let relay = Relay::start(sets).await;
+    relay.passed(4).await;
+    let passes = relay.store.passes();
+    let n = passes.len();
+    for pair in passes[n.saturating_sub(3)..].windows(2) {
+        let got = Counts {
+            lists: pair[1].lists.abs_diff(pair[0].lists),
+            gets: pair[1].gets.abs_diff(pair[0].gets),
+            heads: pair[1].heads.abs_diff(pair[0].heads),
+        };
+        let want = Counts {
+            lists,
+            gets: 0,
+            heads: 0,
+        };
+        assert_eq!(got, want, "{sets} flag sets");
     }
 }
 
