@@ -82,7 +82,7 @@ tasks:
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:
-      - python3 tools/golden/bootstrap/coverage.py
+      - cargo test --locked -p semaffore-config --test bootstrap_coverage
   deny:
     desc: cargo-deny (CI job deny; needs cargo-deny installed)
     cmds:
