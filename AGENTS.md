@@ -4,6 +4,8 @@ Working rules of this repository.
 
 - Strict lints from `[workspace.lints]`; each crate has `[lints] workspace = true`. Fix the code. No crate-level or
   module-level `#![allow]`; a single item may carry `#[expect(clippy::x, reason = "...")]` with a specific reason.
+- Functions stay at Clippy cognitive complexity 13 or under (`clippy.toml`); a function over it is split, never excused.
+- No `#[allow]` or `#[expect]` anywhere; the only exception is `unsafe_code` in `crates/semaffore-yaml`.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
@@ -68,7 +70,7 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
 5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
    `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
 
-Public items are `pub` inside private modules where `unreachable_pub` and `clippy::redundant_pub_crate` clash; no allow.
+Clippy's `redundant_pub_crate` is off for the workspace; rustc's `unreachable_pub` decides visibility.
 
 ## Rust rules
 

@@ -13,6 +13,14 @@ task fmt-check
 
 `SEMAPHORE_SRC=/path/to/semaphore task test` also walks every in-scope YAML example of a semaphore checkout.
 
+## Lints
+
+The lints are in `[workspace.lints]` of `Cargo.toml` (`fuzz/Cargo.toml` for the fuzz crate) and their settings in
+`clippy.toml`. A function may have a cognitive complexity of 13 at most. To see the number of a function over it without
+failing the run, use `cargo clippy --workspace --all-targets --all-features -- -W clippy::cognitive_complexity`; only
+functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code. The one
+exception is `unsafe_code` in `crates/semaffore-yaml`.
+
 ## Test timeouts
 
 A test waits for an event or a resource, never for an amount of time, so it passes on a slow machine. What ends a test
