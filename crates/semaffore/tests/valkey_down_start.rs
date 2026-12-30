@@ -8,6 +8,7 @@ pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
+use rstest::rstest;
 use std::io::Read as _;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -38,28 +39,27 @@ enum Dial {
     Unanswered,
 }
 
+#[rstest]
+// the refusal ends the wait of a lookup and of the readiness, long before either timeout
+#[case::refused(Dial::Refused, |never| (
+    format!("lookupTimeout: {never}s, timeouts: {{connect: {never}s}}"),
+    format!("startTimeout: {never}s"),
+))]
+// the relay's own `lookupTimeout` bounds the first answer, not the dial; by default `/readyz` waits for the first dial
+// (`segments.waitForStores`), so that wait is off
+#[case::unanswered(Dial::Unanswered, |never| (
+    format!("lookupTimeout: 150ms, timeouts: {{connect: {never}s}}"),
+    "segments: {waitForStores: false}".to_owned(),
+))]
 #[tokio::test]
-async fn a_store_that_refuses_or_hangs_at_the_start_holds_neither_the_start_nor_the_first_answer() {
+async fn a_store_that_refuses_or_hangs_at_the_start_holds_neither_the_start_nor_the_first_answer(
+    #[case] dial: Dial,
+    #[case] settings: fn(u64) -> (String, String),
+) {
     // a timeout of the client that does not end while the row runs: a relay that waits for one ends at the guard
     let never = test_timeout().as_secs().max(60).saturating_mul(10);
-    let cases = [
-        // the refusal ends the wait of a lookup and of the readiness, long before either timeout
-        (
-            Dial::Refused,
-            format!("lookupTimeout: {never}s, timeouts: {{connect: {never}s}}"),
-            format!("startTimeout: {never}s"),
-        ),
-        // the relay's own `lookupTimeout` bounds the first answer, not the dial; by default `/readyz` waits for the
-        // first dial (`segments.waitForStores`), so that wait is off
-        (
-            Dial::Unanswered,
-            format!("lookupTimeout: 150ms, timeouts: {{connect: {never}s}}"),
-            "segments: {waitForStores: false}".to_owned(),
-        ),
-    ];
-    for (dial, timeouts, top) in cases {
-        holds_nothing(dial, &timeouts, &top).await;
-    }
+    let (timeouts, top) = settings(never);
+    holds_nothing(dial, &timeouts, &top).await;
 }
 
 /// Every connection that `listener` takes, kept open and never answered.
