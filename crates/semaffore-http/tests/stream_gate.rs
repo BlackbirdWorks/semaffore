@@ -27,7 +27,7 @@ mod rows {
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};
     use semaffore_http::{OpenStream, StreamGate, query_value};
-    use semaffore_stream::limiter::{Caps, Limiter, Slot, Transport};
+    use semaffore_stream::limiter::{Caps, Limiter, Transport};
     use semaffore_testhelpers::{ManualTicker, capture_all_logs};
     use tower::ServiceExt;
 
@@ -90,21 +90,18 @@ mod rows {
         ))
     }
 
-    /// The slot of a stream, held by its body.
-    struct Held(#[expect(dead_code, reason = "held for its drop")] Arc<Slot>);
-
     /// Opens a stream that never writes: the body holds the slot, and names the flag set in a header.
     async fn open(request: Request) -> Response {
         let stream = request.extensions().get::<OpenStream>().expect("admitted");
-        let held = Held(stream.slot());
+        let slot = stream.slot();
         let name = stream.flag_set_name().to_owned();
         assert!(
             !request.headers().contains_key("x-panic"),
             "a handler that panics"
         );
-        let body = futures_util::stream::unfold(held, |held| async move {
+        let body = futures_util::stream::unfold(slot, |slot| async move {
             std::future::pending::<()>().await;
-            Some((Ok::<_, std::convert::Infallible>("never"), held))
+            Some((Ok::<_, std::convert::Infallible>("never"), slot))
         });
         Response::builder()
             .header("x-flag-set", name)
