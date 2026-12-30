@@ -20,8 +20,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.19 h1:y1O
 github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.19/go.mod h1:gJPBQBUVpES5U+UBdCIYgnkTCrRn+jcbMWzLMY5C4L4=
 github.com/aws/smithy-go v1.32.0 h1:5NA31XJg0zfhyeKUWhP+oaLjXOI+B1VbDdej8dVGiFw=
 github.com/aws/smithy-go v1.32.0/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
-github.com/blackbirdworks/semaphore v1.16.0 h1:Go4JEi2swfVosygDJFpZCgbCZK+wEBI4hU6SXSVL8yg=
-github.com/blackbirdworks/semaphore v1.16.0/go.mod h1:kRPSk0ZLpHQGw7WK6fLWCvljxcdXxqDtLKFiZ1fyUWs=
+github.com/blackbirdworks/semaphore v1.17.0 h1:TLToSlXzPkDeSWVJEgwTXxSHI85l4yzrnoCMpujX6/A=
+github.com/blackbirdworks/semaphore v1.17.0/go.mod h1:fCZHzH/Y9Bi/VsDYZz0xbebpKJsTsmkWs9X6klCMpv8=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
 github.com/cenkalti/backoff/v4 v4.3.0 h1:MyRJ/UdXutAwSAT+s3wNd7MfTIcy71VQueUuFK343L8=

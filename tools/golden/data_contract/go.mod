@@ -3,7 +3,7 @@ module semaffore.invalid/golden/data_contract
 go 1.27.5
 
 require (
-	github.com/blackbirdworks/semaphore v1.15.1-0.20261225015332-960b05e8efa9
+	github.com/blackbirdworks/semaphore v1.17.0
 	github.com/valkey-io/valkey-go v1.0.81
 )
 

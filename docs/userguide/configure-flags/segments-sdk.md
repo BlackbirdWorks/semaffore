@@ -14,10 +14,10 @@ Semaffore and Semaphore use the same data layout in Valkey.
 
 ## Write segments with the Semaphore Go SDK
 
-Install the Semaphore module (tested with `v1.16.0`) and `valkey-go`:
+Install the Semaphore module (tested with `v1.17.0`) and `valkey-go`:
 
 ```shell
-go get github.com/blackbirdworks/semaphore@v1.16.0 github.com/valkey-io/valkey-go@v1.0.81
+go get github.com/blackbirdworks/semaphore@v1.17.0 github.com/valkey-io/valkey-go@v1.0.81
 ```
 
 Example writing both a `set` snapshot segment and a `keys` lookup segment:
