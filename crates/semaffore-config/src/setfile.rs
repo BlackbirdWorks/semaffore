@@ -528,7 +528,7 @@ impl SetFile {
     fn told_entries(
         text: &str,
         told: &BTreeMap<String, String>,
-        (lists, read): ([&str; 2], [Vec<(usize, Entry, Vec<String>)>; 2]),
+        (lists, read): ([&str; 2], ReadEntries),
     ) -> [Vec<SoundEntry>; 2] {
         let names = ConfigError::read_names(text);
         let mut list_names = lists.into_iter();
@@ -574,6 +574,9 @@ impl SetFile {
             .collect()
     }
 }
+
+/// The entries of the two lists of a set file: each with its place in the list and the fields that were not read.
+type ReadEntries = [Vec<(usize, Entry, Vec<String>)>; 2];
 
 /// One flag set of a `kind: FlagSet` document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
