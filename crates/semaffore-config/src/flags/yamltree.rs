@@ -365,6 +365,8 @@ pub(super) struct Tree {
     aliased: Cell<usize>,
     /// The bytes of the scalars read through aliases ([`MAX_ALIASED_BYTES`]).
     copied: Cell<usize>,
+    /// The bound of `copied`.
+    max_copied: usize,
     /// The nodes are walked, not decoded: nothing counts.
     walking: Cell<bool>,
     /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
@@ -704,6 +706,7 @@ impl Tree {
             decodes: Cell::new(0),
             aliased: Cell::new(0),
             copied: Cell::new(0),
+            max_copied: MAX_ALIASED_BYTES,
             walking: Cell::new(false),
             any_keys: Cell::new(false),
             notes: RefCell::default(),
@@ -1156,7 +1159,7 @@ impl Tree {
         }
         let copied = self.copied.get().saturating_add(bytes);
         self.copied.set(copied);
-        if copied > MAX_ALIASED_BYTES {
+        if copied > self.max_copied {
             return Err(ReadError::Reason(TOO_BIG));
         }
         Ok(())
@@ -2889,9 +2892,19 @@ impl ConfigError {
         text: &str,
         lists: [&str; N],
     ) -> [Vec<(usize, T, Vec<String>)>; N] {
+        Self::set_file_items_within(text, lists, MAX_ALIASED_BYTES)
+    }
+
+    /// [`ConfigError::set_file_items`] with at most `max_aliased` bytes of text read through aliases.
+    pub(crate) fn set_file_items_within<T: de::DeserializeOwned, const N: usize>(
+        text: &str,
+        lists: [&str; N],
+        max_aliased: usize,
+    ) -> [Vec<(usize, T, Vec<String>)>; N] {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return lists.map(|_| Vec::new());
         };
+        tree.max_copied = max_aliased;
         tree.drop_repeated();
         let parts = tree.root_parts(true).unwrap_or_default();
         lists.map(|list| {
@@ -3354,5 +3367,26 @@ impl Cursor<'_> {
             return Some("Z".to_owned());
         }
         Some(format!("{sign}{hours:02}:{minutes:02}"))
+    }
+}
+
+// here because the bound is a constant of 64 MiB: the public API reaches it only with a text that the interpreter of
+// the nightly run does not get through
+#[cfg(test)]
+mod tests {
+    use crate::{ConfigError, Entry};
+
+    /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
+    #[test]
+    fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
+        let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
+        let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
+        let [flags] = ConfigError::set_file_items_within::<Entry, 1>(&text, ["flags"], 4_000);
+        let kept = flags
+            .iter()
+            .filter(|(_, entry, _)| entry.key.as_ref().is_some_and(|key| key.len() > 1))
+            .count();
+        // the written entry and, of the 10 aliases, those that fit into the bound
+        assert!((2..=5).contains(&kept), "{kept}");
     }
 }

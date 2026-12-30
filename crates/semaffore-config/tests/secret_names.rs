@@ -6,7 +6,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::{prop_assert, prop_assume, proptest};
 use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, Place, SetFile, SoundEntry, Told, valid_name};
+use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
 
 // Secret-looking names are kept encoded.
 const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
@@ -144,18 +144,6 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
     assert_eq!(told, want);
 }
 
-/// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
-#[test]
-fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
-    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900_000));
-    let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(80));
-    let [flags, _] = SetFile::sound_entries(&text);
-    let long = |one: &&SoundEntry| one.entry.key.as_ref().is_some_and(|key| key.len() > 1);
-    let kept = flags.iter().filter(long).count();
-    // the written entry and, of the 80 aliases, those that fit into 64 MiB
-    assert!(kept <= 75, "{kept}");
-}
-
 /// A repeated key of a `client` block keeps its first value, and so the place of the first.
 #[test]
 fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
@@ -171,11 +159,16 @@ fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
 /// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
 #[test]
 fn no_name_is_read_of_a_document_refused_for_its_aliases() {
-    let entry = format!("&e {{connection: \"{}\"}}", "c".repeat(100_000));
+    // each list names the one before it ten times: a few hundred bytes with over ten thousand aliases to follow
+    let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
     let text = format!(
-        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{entry}{}]\n",
+        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
         decoded(SPACED),
-        ", *e".repeat(3_000)
+        "x",
+        ten('a'),
+        ten('b'),
+        ten('c'),
+        ten('d'),
     );
     let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
     let told = format!("{rules:?}");

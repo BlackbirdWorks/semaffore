@@ -594,9 +594,11 @@ fn not_served() -> Vec<Obs> {
     ]
 }
 
-/// `Consumer.finish`: a flag set with no flag file to serve is not served, however good its segments file is (Go answers
-/// 401 and `empty` for each). A segments file that never loaded refuses the whole flag set, and the log says so: not
-/// "the other files are served" (`Consumer.variantOf` returns the first problem as the problem of the flag set file).
+/// `Consumer.variantOf`: a flag set with no flag file to serve is not served, however good its segments file is. In
+/// both relays `/readyz` answers 200 `degraded` and OFREP answers 401: the refused flag set file counts as invalid,
+/// which `/readyz` reads before `empty`. A segments file that never loaded refuses the whole flag set, and the log says
+/// so: not "the other files are served" (`Consumer.variantOf` returns the first problem as the problem of the flag set
+/// file).
 #[rstest]
 #[case::an_empty_flag_file(bad_flag_file(""), not_served())]
 #[case::a_flag_file_that_does_not_parse(bad_flag_file("f: ["), not_served())]

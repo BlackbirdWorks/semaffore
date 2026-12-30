@@ -53,6 +53,8 @@ All suites:
   Node (`NODE_EXTRA_CA_CERTS`), pip and Python (`PIP_CERT`, `REQUESTS_CA_BUNDLE`) and Maven (a temporary copy of the
   Java trust store). Some of these replace the system certificates, so put every CA that is needed into the file. A
   variable of one tool that you set yourself stays as it is.
+- On macOS, Go (1.27) reads `SSL_CERT_FILE` in place of the system keychain, so the file must hold every CA here
+  too. .NET uses the keychain: add the CA to it for the .NET suites.
 
 ```sh
 export HTTPS_PROXY=http://proxy.example:3128
