@@ -1628,12 +1628,44 @@ fn json_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// The headers of the two answers, byte for byte, but for one value: the bulk tag of this relay is `"in-<hex>"`, the
+/// hash of the inputs, where the Go relay sends that of the body (`docs/dev/architecture.md`, known differences). It is
+/// checked by its form alone; each relay is asked with the tag it issued itself.
+fn same_headers(go: &Reply, rs: &Reply) -> bool {
+    go.headers.len() == rs.headers.len()
+        && go.headers.iter().all(|(name, value)| {
+            rs.headers.get(name).is_some_and(|got| {
+                got == value || (name == "etag" && body_tag(value) && input_tag(got))
+            })
+        })
+}
+
+/// `"<length>-<SHA-1>"`.
+fn body_tag(tag: &str) -> bool {
+    tag.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .and_then(|t| t.split_once('-'))
+        .is_some_and(|(len, sha)| {
+            len.parse::<usize>().is_ok()
+                && sha.len() == 40
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+fn input_tag(tag: &str) -> bool {
+    tag.strip_prefix("\"in-")
+        .and_then(|t| t.strip_suffix('"'))
+        .is_some_and(|hex| {
+            hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 fn categories(go: &Reply, rs: &Reply) -> Vec<&'static str> {
     let mut out = vec![];
     if go.status != rs.status {
         out.push("status");
     }
-    if go.headers != rs.headers {
+    if !same_headers(go, rs) {
         out.push("headers");
     }
     let parsed = (
