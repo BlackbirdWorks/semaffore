@@ -8,9 +8,9 @@ use std::sync::{Arc, OnceLock};
 use fnv::FnvHasher;
 use semaffore_config::{Flag, ScheduledStep, gojson};
 use semaffore_rules::SegmentTerm;
-use serde_json::{Map, Value};
 
 use crate::engine::{Stage, Values, json_values, rule_requires_bucketing};
+use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
 use crate::schedule;
 
@@ -82,10 +82,10 @@ impl PreparedFlag {
         let mut dates: Vec<i128> = dated_steps(&flag).map(|(date, _)| date).collect();
         dates.sort_unstable();
         dates.dedup();
-        let metadata: Map<String, Value> = flag
+        let metadata: AnswerMetadata = flag
             .metadata
             .iter()
-            .flat_map(|held| held.iter())
+            .flat_map(semaffore_config::Metadata::iter)
             .filter_map(|(name, value)| Some((name.clone(), serde_json::to_value(value).ok()?)))
             .collect();
         let own_queries = if dates.is_empty() {
@@ -305,7 +305,7 @@ impl PreparedFlag {
         )
     }
 
-    pub(crate) fn metadata(&self) -> &Map<String, Value> {
+    pub(crate) fn metadata(&self) -> &AnswerMetadata {
         &self.base.metadata
     }
 }

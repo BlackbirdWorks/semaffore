@@ -237,6 +237,38 @@ mod rows {
         assert!(!asked.load(Ordering::SeqCst));
     }
 
+    /// `form`: what `If-None-Match` holds, `TAG` for the tag of the served answer.
+    #[rstest]
+    #[case::wrong_key_tag(Some(WRONG), BULK, "TAG", BODY_KEY)]
+    #[case::wrong_key_weak_tag(Some(WRONG), BULK, "W/TAG", BODY_KEY)]
+    #[case::wrong_key_any_tag(Some(WRONG), BULK, "*", BODY_KEY)]
+    #[case::wrong_key_one_flag(Some(WRONG), ONE, "*", BODY_KEY)]
+    #[case::no_key_tag(None, BULK, "TAG", BODY_MISSING)]
+    #[case::no_key_any_tag(None, BULK, "*", BODY_MISSING)]
+    #[tokio::test]
+    async fn a_tag_is_never_confirmed_without_an_accepted_key(
+        #[case] key: Option<&str>,
+        #[case] path: &str,
+        #[case] form: &str,
+        #[case] want: &str,
+    ) {
+        let relay = relay();
+        let served = post(BULK, &[("x-api-key", decoded(KEY).as_bytes())]);
+        let Ok(served) = relay.app.clone().oneshot(served).await;
+        let tag = served.headers().get(header::ETAG).expect("a tag");
+        let held = form.replace("TAG", tag.to_str().expect("text"));
+        let key = key.map(decoded);
+        let mut lines = vec![("if-none-match", held.as_bytes())];
+        lines.extend(key.iter().map(|key| ("x-api-key", key.as_bytes())));
+        let Ok(refused) = relay.app.clone().oneshot(post(path, &lines)).await;
+        assert_eq!(
+            (refused.status(), refused.headers().get(header::ETAG)),
+            (StatusCode::UNAUTHORIZED, None)
+        );
+        let body = refused.into_body().collect().await.expect("body");
+        assert_eq!(body.to_bytes(), want);
+    }
+
     async fn listening(
         app: MainService<Router>,
     ) -> (std::net::SocketAddr, JoinHandle<std::io::Result<()>>) {

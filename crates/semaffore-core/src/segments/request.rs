@@ -184,6 +184,16 @@ impl Prefetched {
         let id = id_of(subject?)?;
         self.answers.get(segment, &id)
     }
+
+    /// The answer that a rule with `term` reads; `None` when the pair was not asked.
+    pub(crate) fn answer_to(
+        &self,
+        term: &SegmentTerm,
+        ctx: &EvalContext<'_>,
+    ) -> Option<SegmentAnswer> {
+        let id = borrowed_id(ctx, &term.path)?;
+        self.answers.get(&term.name, &id).copied()
+    }
 }
 
 impl SegmentLookup for Prefetched {

@@ -6,6 +6,7 @@
 
 use crate::Groups;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -324,49 +325,161 @@ const YIELD_STEPS: usize = 10_000;
 /// What a flag counts beside the steps of its rules: a set of many flags without a rule is work too.
 const FLAG_STEPS: usize = 10;
 
-/// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order.
+/// A bulk evaluation whose segment memberships are known and whose flags are not evaluated yet.
 ///
-/// ONE segment prefetch serves all of them, under the span of the bulk evaluation. Between two flags it yields to the
-/// runtime once enough steps are spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
+/// Every flag when the list of wanted flags is empty, else the wanted ones that exist, in key order.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeSet;
+/// use std::sync::Arc;
+///
+/// use semaffore_core::{BulkEvaluation, Child};
+/// use semaffore_eval::{Context, Queries};
+/// use semaffore_testhelpers::FixedClock;
+///
+/// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+/// let queries = Queries::for_flags(flags.values());
+/// let set = semaffore_testhelpers::flag_set(
+///     "set".to_owned(),
+///     Vec::new(),
+///     (flags, queries),
+///     "v1".to_owned(),
+///     Arc::default(),
+/// );
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// let (wanted, context) = (BTreeSet::new(), Context::default());
+/// let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+/// assert!(bulk.tag_inputs().is_some());
+/// let answers = bulk.evaluate(&FixedClock::epoch()).await;
+/// assert_eq!(answers[0].1.variation, "a");
+/// # });
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
+pub struct BulkEvaluation<'a, 'c> {
+    set: &'a FlagSetState,
+    wanted: &'c BTreeSet<String>,
+    // a list is searched once, not the whole flag set walked; both are ordered by key
+    listed: Vec<(&'a String, &'a FlagEntry)>,
+    ctx: &'c Context,
+    batches: Batches,
+}
+
+impl<'a, 'c> BulkEvaluation<'a, 'c> {
+    /// Fetches the memberships that the flags can ask for: ONE segment prefetch serves all of them, under the span of the
+    /// bulk evaluation.
+    pub async fn prepare(
+        set: &'a FlagSetState,
+        wanted: &'c BTreeSet<String>,
+        ctx: &'c Context,
+        span: &mut Child,
+    ) -> Self {
+        let mut listed = Vec::with_capacity(wanted.len().min(set.flags.len()));
+        listed.extend(wanted.iter().filter_map(|key| set.flags.get_key_value(key)));
+        let entries = (!wanted.is_empty()).then(|| listed.iter().map(|(_, entry)| *entry));
+        let batches = Batches::gather(set, entries, ctx, span).await;
+        Self {
+            set,
+            wanted,
+            listed,
+            ctx,
+            batches,
+        }
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = (&'a String, &'a FlagEntry)> {
+        let all = self.wanted.is_empty().then(|| self.set.flags.iter());
+        all.into_iter().flatten().chain(self.listed.iter().copied())
+    }
+
+    /// The number of flags that [`BulkEvaluation::evaluate`] evaluates.
+    #[must_use]
+    pub fn flag_count(&self) -> usize {
+        if self.wanted.is_empty() {
+            self.set.flags.len()
+        } else {
+            self.listed.len()
+        }
+    }
+
+    /// What decides the answer beside the context and the list of flags: the generation of the flag set, and what each
+    /// segment term of the flags was answered, in the order of the flags; no memberships when the segments files answer
+    /// every term ([`FlagSetState::tag_inputs_without_lookups`]). `None` when the date decides too
+    /// ([`FlagSetState::pre_tag`]).
+    #[must_use]
+    pub fn tag_inputs(&self) -> Option<(u64, String)> {
+        if let Some(inputs) = self.set.tag_inputs_without_lookups(self.wanted) {
+            return Some(inputs);
+        }
+        let generation = self.set.pre_tag(self.wanted)?;
+        let eval_ctx = self.ctx.eval_context();
+        let mut memberships = String::new();
+        for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
+            let fetched = self
+                .set
+                .segments_for(entry)
+                .and_then(|segments| self.batches.groups.get(segments));
+            for term in entry.segment_terms() {
+                let answer = fetched.and_then(|fetched| fetched.answer_to(term, &eval_ctx));
+                memberships.extend(answer.map_or(['-', '-'], letters));
+            }
+        }
+        Some((generation, memberships))
+    }
+
+    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
+    /// the probes are answered meanwhile; the steps limit nothing.
+    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
+        let set = self.set;
+        let mut out = Vec::with_capacity(self.flag_count());
+        let mut spent = 0_usize;
+        // one for the request: the flags that compare one attribute fold it once
+        let mut folds = Folds::default();
+        for (key, entry) in self.chosen() {
+            if spent >= YIELD_STEPS {
+                spent = 0;
+                tokio::task::yield_now().await;
+            }
+            let steps = Cell::new(FLAG_STEPS);
+            let inputs = EvalInputs::new(clock, self.batches.lookup(set, entry)).counting(&steps);
+            let mut outcome = evaluate_folding(entry, key, self.ctx, inputs, &mut folds);
+            hold_nothing_dynamic(set, (key, entry), &mut outcome);
+            spent = spent.saturating_add(steps.get());
+            set.failures.note(&set.name, key, &outcome.rule_failures);
+            set.failures.note_cost(&set.name, key, outcome.costly_rule);
+            out.push((key.as_str(), outcome));
+        }
+        out
+    }
+}
+
+/// One letter for the membership and one for how it was had: an answer shows both.
+const fn letters(answer: SegmentAnswer) -> [char; 2] {
+    let state = match answer.state {
+        SegmentState::Unknown => 'u',
+        SegmentState::NotMember => 'n',
+        SegmentState::Member => 'm',
+    };
+    let status = match answer.status {
+        SegmentStatus::None => '-',
+        SegmentStatus::Healthy => 'h',
+        SegmentStatus::Stale => 's',
+        SegmentStatus::StoreError => 'e',
+        SegmentStatus::NotConfigured => 'c',
+    };
+    [state, status]
+}
+
+/// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order:
+/// [`BulkEvaluation::prepare`] and [`BulkEvaluation::evaluate`].
 pub async fn evaluate_many_in<'a>(
     set: &'a FlagSetState,
-    wanted: &std::collections::BTreeSet<String>,
+    wanted: &BTreeSet<String>,
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Vec<(&'a str, Outcome<'a>)> {
-    // a list is searched once, not the whole flag set walked; both are ordered by key
-    let listed: Vec<(&'a String, &'a FlagEntry)> = wanted
-        .iter()
-        .filter_map(|key| set.flags.get_key_value(key))
-        .collect();
-    let chosen = || {
-        let all = wanted.is_empty().then(|| set.flags.iter());
-        all.into_iter().flatten().chain(listed.iter().copied())
-    };
-    let entries = (!wanted.is_empty()).then(|| listed.iter().map(|(_, entry)| *entry));
-    let batches = Batches::gather(set, entries, ctx, span).await;
-    let mut out = Vec::with_capacity(if wanted.is_empty() {
-        set.flags.len()
-    } else {
-        wanted.len().min(set.flags.len())
-    });
-    let mut spent = 0_usize;
-    // one for the request: the flags that compare one attribute fold it once
-    let mut folds = Folds::default();
-    for (key, entry) in chosen() {
-        if spent >= YIELD_STEPS {
-            spent = 0;
-            tokio::task::yield_now().await;
-        }
-        let steps = Cell::new(FLAG_STEPS);
-        let inputs = EvalInputs::new(clock, batches.lookup(set, entry)).counting(&steps);
-        let mut outcome = evaluate_folding(entry, key, ctx, inputs, &mut folds);
-        hold_nothing_dynamic(set, (key, entry), &mut outcome);
-        spent = spent.saturating_add(steps.get());
-        set.failures.note(&set.name, key, &outcome.rule_failures);
-        set.failures.note_cost(&set.name, key, outcome.costly_rule);
-        out.push((key.as_str(), outcome));
-    }
-    out
+    let bulk = BulkEvaluation::prepare(set, wanted, ctx, span).await;
+    bulk.evaluate(clock).await
 }

@@ -5,6 +5,7 @@
 
 pub mod bucket;
 pub mod engine;
+mod metadata;
 mod prepared;
 pub mod queries;
 pub mod schedule;
@@ -14,6 +15,7 @@ pub use engine::{
     COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, NoKey, Outcome, Reason,
     RuleCost, RuleFailure, RuleKind, evaluate, evaluate_folding,
 };
+pub use metadata::AnswerMetadata;
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
 pub use semaffore_rules::{Folds, SegmentStatus};
