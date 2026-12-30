@@ -31,9 +31,9 @@ tasks:
     cmds:
       - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
   lint-fuzz:
-    desc: Clippy of the fuzz targets with warnings denied (CI job fuzz, step Lint the fuzz targets)
+    desc: Clippy of the fuzz targets with warnings denied (CI job fuzz, step Lint the fuzz targets; needs the nightly of fuzz/nightly-toolchain)
     cmds:
-      - cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
+      - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
   doc:
     desc: API docs with warnings denied (CI job doc)
     env:

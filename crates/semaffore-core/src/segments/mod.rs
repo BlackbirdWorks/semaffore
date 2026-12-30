@@ -571,6 +571,16 @@ impl SnapshotSegment {
 }
 
 /// Every segment of the relay.
+//
+// Lock order: a lock is taken only while the locks to its left are held, never one to its right.
+//   `ConnState::gate` (async) and `ConnStates::units`, `ConnStates::holders` are outermost.
+//   `units` > `conns`, `sharers`.
+//   `holders` > every lock below.
+//   `meta` > `SnapshotSegment::said` > `ConnState::said`; `meta` > `SaidCell`; `meta` > `seen_version`;
+//   `meta` > `hold_due`.
+//   `seen_version` > `generations`.  `hold_due` > the shards of the cache.  `probes` > `Probe`.
+// Every other lock is held alone. A guard made inside an expression lives to the end of the statement or of the
+// lazy operand around it: read it into a local before the next lock.
 pub struct Segments {
     /// What the segments files say of each segment, by name.
     definitions: NameMap<Definition>,

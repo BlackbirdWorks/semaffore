@@ -1121,9 +1121,10 @@ impl Segments {
         let class = *share.sets.get(&Arc::as_ptr(&snap.set).addr())?;
         let follows =
             matches!(snap.spec.version, SnapshotVersion::Always) && snap.spec.meta_key.is_some();
-        let own = follows
-            && (class.is_some()
-                || (lock(&snap.seen_version).is_some() && !lock(&self.meta).failed.contains(name)));
+        // in its own statement: the guard is gone before `meta` is taken (the lock order at `Segments`)
+        let versioned = lock(&snap.seen_version).is_some();
+        let own =
+            follows && (class.is_some() || (versioned && !lock(&self.meta).failed.contains(name)));
         (!own).then_some(Taken(class))
     }
 

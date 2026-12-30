@@ -233,15 +233,26 @@ mod rows {
         }
     }
 
-    /// The next text or the code of the close; pings are passed over.
-    async fn next(client: &mut Client) -> Result<String, Option<CloseCode>> {
+    /// How the messages of the relay ended.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Ended {
+        /// A close frame, with its code if it has one.
+        Close(Option<CloseCode>),
+        /// The end of the stream or a failed read, with no close frame.
+        Lost,
+    }
+
+    /// The next text or how the messages ended; pings are passed over.
+    async fn next(client: &mut Client) -> Result<String, Ended> {
         let read = async {
             loop {
                 match client.next().await {
                     Some(Ok(Message::Text(text))) => return Ok(text.as_str().to_owned()),
-                    Some(Ok(Message::Close(frame))) => return Err(frame.map(|frame| frame.code)),
+                    Some(Ok(Message::Close(frame))) => {
+                        return Err(Ended::Close(frame.map(|frame| frame.code)));
+                    }
                     Some(Ok(_)) => {}
-                    None | Some(Err(_)) => return Err(None),
+                    None | Some(Err(_)) => return Err(Ended::Lost),
                 }
             }
         };
@@ -261,14 +272,14 @@ mod rows {
         let flag = |value| {
             format!("{{\"variations\":{{\"v\":{value}}},\"defaultRule\":{{\"variation\":\"v\"}}}}")
         };
-        let want: Result<String, Option<CloseCode>> = Ok(format!(
+        let want: Result<String, Ended> = Ok(format!(
             "{{\"deleted\":{{\"f\":{}}},\"added\":{{\"g\":{}}},\"updated\":{{}}}}\n",
             flag(1),
             flag(2)
         ));
         assert_eq!(next(&mut a).await, want);
         rig.store(&["g"], 3, 1);
-        let want: Result<String, Option<CloseCode>> = Ok(format!(
+        let want: Result<String, Ended> = Ok(format!(
             "{{\"deleted\":{{}},\"added\":{{}},\"updated\":{{\"g\":{{\"old_value\":{},\"new_value\":{}}}}}}}\n",
             flag(2),
             flag(3)
@@ -282,7 +293,7 @@ mod rows {
         let mut a = rig.client(KEY_A_B64).await;
         let mut b = rig.client(KEY_B_B64).await;
         rig.store(&["f", "g<&"], 2, 1);
-        let want: Result<String, Option<CloseCode>> = Ok(
+        let want: Result<String, Ended> = Ok(
             "{\"deleted\":{},\"added\":{\"g\\u003c\\u0026\":{}},\"updated\":{\"f\":{}}}\n"
                 .to_owned(),
         );
@@ -409,12 +420,16 @@ mod rows {
         rig.registry.store(Snapshot::after(&previous, revoked));
         assert_eq!(
             next(&mut client).await,
-            Err(Some(CloseCode::Away)),
+            Err(Ended::Close(Some(CloseCode::Away))),
             "revoked"
         );
         let mut client = rig.client(KEY_B_B64).await;
         rig.limiter.end_all();
-        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)), "drain");
+        assert_eq!(
+            next(&mut client).await,
+            Err(Ended::Close(Some(CloseCode::Away))),
+            "drain"
+        );
     }
 
     /// The stop of the listener holds for an upgraded connection; `end_all`, as the signal task calls it, closes it.
@@ -437,7 +452,10 @@ mod rows {
         assert!(pong.is_ok(), "no pong");
         assert!(!rig.served.is_finished(), "a connection is open");
         rig.limiter.end_all();
-        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
+        assert_eq!(
+            next(&mut client).await,
+            Err(Ended::Close(Some(CloseCode::Away)))
+        );
         drop(client);
         let served = tokio::time::timeout(Duration::from_secs(60), rig.served).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
@@ -470,7 +488,10 @@ mod rows {
             let pong = client.send(Message::Pong("p".into())).await;
             assert!(pong.is_ok(), "{write} write: {pong:?}");
         }
-        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
+        assert_eq!(
+            next(&mut client).await,
+            Err(Ended::Close(Some(CloseCode::Away)))
+        );
         tokio::time::resume();
         rig.gone(0).await;
     }
@@ -488,7 +509,7 @@ mod rows {
             reason: "".into(),
         });
         client.close(frame).await.expect("close");
-        assert_eq!(next(&mut client).await, Err(code));
+        assert_eq!(next(&mut client).await, Err(Ended::Close(code)));
         rig.gone(0).await;
     }
 
@@ -509,7 +530,10 @@ mod rows {
             .send(Message::text("x".repeat(513)))
             .await
             .expect("send");
-        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Size)));
+        assert_eq!(
+            next(&mut client).await,
+            Err(Ended::Close(Some(CloseCode::Size)))
+        );
     }
 
     /// The publications run ahead of the task of the connection: nothing here yields between them.
@@ -520,7 +544,10 @@ mod rows {
         for _ in 0..=WS_QUEUE {
             rig.notice(None, &["g"]);
         }
-        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
+        assert_eq!(
+            next(&mut client).await,
+            Err(Ended::Close(Some(CloseCode::Away)))
+        );
         let want = Closed {
             queue_full: 1,
             ..Closed::default()
@@ -622,7 +649,7 @@ mod rows {
         client.close(None).await.expect("close");
         let first = next(&mut client).await.map(|text| text.len() > 1000);
         assert_eq!(first, Ok(true));
-        assert_eq!(next(&mut client).await, Err(None));
+        assert_eq!(next(&mut client).await, Err(Ended::Close(None)));
         rig.gone(0).await;
         assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
