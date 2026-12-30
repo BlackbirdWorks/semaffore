@@ -53,7 +53,7 @@ pub struct LaneEntry {
     /// The unknown fields of the files of this flag set.
     pub unknown: Vec<UnknownFields>,
     /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
-    pub objects: Vec<ServedObject>,
+    pub objects: Arc<[ServedObject]>,
     /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
     pub files: Vec<FileCopy>,
     /// Set while the lane has not kept the build that `state` shows: it is kept once a merge serves it.
@@ -102,7 +102,7 @@ impl LaneEntry {
             file: None,
             yields: false,
             unknown: Vec::new(),
-            objects: Vec::new(),
+            objects: Arc::default(),
             files: Vec::new(),
             unkept: None,
             unreadable: false,
@@ -149,7 +149,7 @@ impl LaneEntry {
         let carried = self.content == Content::Carried;
         if let Some(state) = self.state.take_if(|_| carried) {
             self.claim = state.api_keys;
-            self.objects.clear();
+            self.objects = Arc::default();
             self.files.clear();
             self.unknown.clear();
             self.content = Content::Own;
