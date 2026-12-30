@@ -10,7 +10,9 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Connection;
 use semaffore_core::{Command, Store};
-use semaffore_testhelpers::{ManualWaiter, capture_logs, free_port, test_timeout, wait_until};
+use semaffore_testhelpers::{
+    ManualWaiter, capture_logs, free_port, install_logs, test_timeout, wait_until,
+};
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -133,6 +135,9 @@ async fn cluster_store_waiting(
     connect: &str,
     retry_waiter: Option<RetryWaiter>,
 ) -> Arc<ValkeyStore> {
+    // before the first client of the binary: GLIDE installs a subscriber of its own when there is none, and the rows
+    // that read the log would then never see a line
+    install_logs();
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 1m, timeouts: {{connect: {connect}, io: 1m}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
