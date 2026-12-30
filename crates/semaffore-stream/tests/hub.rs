@@ -1,6 +1,7 @@
 //! The hub of the streams: the rows of semaphore `sse_newest_test.go`, `sse_window_test.go` and `sse_hub_test.go` that
 //! need no response.
 
+use semaffore_testhelpers::snapshot_of;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -133,13 +134,13 @@ async fn the_id_of_a_change_is_of_one_configuration() {
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(vec![set("2000-01-01T00:00:00Z")]));
+    registry.store(snapshot_of(vec![set("2000-01-01T00:00:00Z")]));
     let mut lane = feed.subscribe(Transport::Sse);
-    registry.store(Snapshot::new(vec![set("2001-01-01T00:00:00Z")]));
+    registry.store(snapshot_of(vec![set("2001-01-01T00:00:00Z")]));
     let change = lane.next().await.expect("a change");
     let now = Timestamp::from_second(2_000_000_000).expect("time");
     let want = config_of(&registry.load(), "a", now).expect("served");
-    registry.store(Snapshot::new(vec![set("2002-01-01T00:00:00Z")]));
+    registry.store(snapshot_of(vec![set("2002-01-01T00:00:00Z")]));
     assert_eq!(config_of_change(&change, now), want);
 }
 
@@ -167,9 +168,9 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(Vec::new()));
+    registry.store(snapshot_of(Vec::new()));
     let mut lane = feed.subscribe(Transport::Sse);
-    registry.store(Snapshot::new(vec![dated().expect("flags")]));
+    registry.store(snapshot_of(vec![dated().expect("flags")]));
     let change = lane.next().await.expect("a change");
     // between the two dates, and after both
     let (earlier, later) = (

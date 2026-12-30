@@ -8,6 +8,7 @@ use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use rstest::{fixture, rstest};
 use semaffore::streaming::tick_once;
 use semaffore_core::{
     BoxFuture, ChangeFeed, Command, Component, MetaRead, Object, ObjectInfo, Registry, Reply,
-    ScheduleTicks, SharedTracer, Snapshot, SourceError, SpanEnd, StoreError, Transport,
+    ScheduleTicks, SharedTracer, SourceError, SpanEnd, StoreError, Transport,
 };
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
@@ -291,7 +292,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .unwrap();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+    registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "set0".to_owned(),
         vec![semaffore_config::ApiKey::from(api_key.clone())],
         Default::default(),
@@ -654,8 +655,8 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
+    use semaffore_core::SegmentsHandle;
     use semaffore_core::{Due, Store};
-    use semaffore_core::{SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -693,7 +694,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set_state]));
+    registry.store(snapshot_of(vec![set_state]));
 
     run_one_meta_pass(registry, Arc::clone(&shared_tracer)).await;
     assert_eq!(refresh_held(&segments, Some(&shared_tracer)).await, 0);
@@ -1460,7 +1461,7 @@ async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let _lane = feed.subscribe(Transport::Sse);
     let mut schedule = ScheduleTicks::default();
     let mut tick = |at: &str| {

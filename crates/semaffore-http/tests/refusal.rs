@@ -6,6 +6,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,7 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
     use semaffore_core::{InProcess, UsageLedger};
-    use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
+    use semaffore_core::{Registry, SegmentsHandle, Status};
     use semaffore_eval::Queries;
     use semaffore_http::COLLECT;
     use semaffore_http::Refusal;
@@ -111,7 +112,7 @@ mod rows {
             Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         );
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
         let state = app_state(
             registry,
@@ -426,7 +427,7 @@ mod rows {
             admin.iter().map(|k| ApiKey::from(decoded(k))).collect(),
             Arc::clone(&status),
         ));
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         let app = router(AppState {
             registry: Arc::clone(&registry),
             status,
@@ -555,7 +556,7 @@ mod rows {
         let lines: [(&str, &[u8]); 1] = [("x-api-key", key.as_bytes())];
         let relay = relay();
         let pending = relay.app.clone().call(post(path, &lines));
-        relay.state.registry.store(Snapshot::new(Vec::new()));
+        relay.state.registry.store(snapshot_of(Vec::new()));
         let response = match pending.await {
             Ok(response) => response,
             Err(never) => match never {},

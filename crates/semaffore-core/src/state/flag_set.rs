@@ -310,7 +310,7 @@ impl FlagSetState {
     ///     )
     /// };
     /// assert!(set().counters().is_none());
-    /// registry.store(Snapshot::new(vec![set()]));
+    /// registry.store(Snapshot::after(&Snapshot::default(), vec![set()]));
     /// let public = registry.load().public();
     /// assert!(public.as_deref().and_then(FlagSetState::counters).is_some());
     /// ```

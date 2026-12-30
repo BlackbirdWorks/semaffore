@@ -1,6 +1,7 @@
 //! The queues of the change feed: the rows of semaphore `corehttp/streams_test.go` and `streams_pending_test.go`, and
 //! a property of the merged difference.
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -332,14 +333,14 @@ fn a_key_identifier_holds_for_the_publications_of_its_registry() {
     let registry = Registry::new();
     let id = registry.load().key_id(&key);
     let other = Registry::new();
-    other.store(Snapshot::new(sets()));
+    other.store(snapshot_of(sets()));
     for (name, snapshot) in [
-        ("made on its own", Snapshot::new(sets())),
+        ("made on its own", snapshot_of(sets())),
         (
             "made from the one before",
             Snapshot::after(&registry.load(), sets()),
         ),
-        ("made on its own again", Snapshot::new(sets())),
+        ("made on its own again", snapshot_of(sets())),
     ] {
         registry.store(snapshot);
         let published = registry.load();

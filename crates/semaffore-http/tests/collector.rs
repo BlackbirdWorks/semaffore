@@ -6,6 +6,7 @@
 pub mod common;
 
 use common::app_state;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::wait_until;
 use std::future::Future as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +27,7 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     ClientEvent, EventCounts, EventIntake, EventKind, EventSink, FlagSetState, InProcess, Registry,
-    Snapshot, UsageLedger,
+    UsageLedger,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{
@@ -177,7 +178,7 @@ fn relay(sink: Option<Arc<Recorder>>, limits: CollectLimits, keys: Vec<ApiKey>) 
             ..Settings::default()
         },
     ));
-    registry.store(Snapshot::new(vec![flag_set(keys)]));
+    registry.store(snapshot_of(vec![flag_set(keys)]));
     Relay {
         app,
         budget,
@@ -704,7 +705,7 @@ async fn a_key_revoked_during_the_body_is_refused(
             // the flag set still holds the key
             registry.set_admin_keys(vec![ApiKey::from(key())]);
         } else {
-            registry.store(Snapshot::new(Vec::new()));
+            registry.store(snapshot_of(Vec::new()));
         }
         Ok::<_, std::io::Error>(Bytes::from(body))
     });
@@ -961,7 +962,7 @@ async fn a_slow_caller_blocks_no_other_flag_set() {
     // one more set for each stalled caller, and one for the caller that comes last
     let keys: Vec<String> = (0..5).map(|n| format!("{key}{n}")).collect();
     let relay = relay(None, room(ROOM), Vec::new());
-    relay.registry.store(Snapshot::new(
+    relay.registry.store(snapshot_of(
         keys.iter()
             .enumerate()
             .map(|(n, key)| named_flag_set(&n.to_string(), vec![ApiKey::from(key.clone())]))
@@ -1087,7 +1088,7 @@ async fn a_body_waits_for_the_one_being_decoded() {
     let key = key();
     // two flag sets: one set cannot have two such bodies at once
     let keys = [format!("{key}0"), format!("{key}1")];
-    relay.registry.store(Snapshot::new(
+    relay.registry.store(snapshot_of(
         keys.iter()
             .enumerate()
             .map(|(n, key)| named_flag_set(&n.to_string(), vec![ApiKey::from(key.clone())]))
@@ -1768,7 +1769,7 @@ async fn shares_of_removed_flag_sets_do_not_add_up() {
             };
             named_flag_set(&format!("churn-{m}"), vec![ApiKey::from(key)])
         });
-        relay.registry.store(Snapshot::new(sets.collect()));
+        relay.registry.store(snapshot_of(sets.collect()));
         let got = answer(&relay, keyed(&key, Body::from(list(&[FEATURE])))).await;
         assert_eq!(got, (StatusCode::OK, ingested(0)), "set {n}");
         assert!(relay.budget.shares() <= SERVED, "set {n}");
@@ -1781,7 +1782,7 @@ async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
     let key = key();
     let keys = [format!("{key}a"), format!("{key}b")];
     let relay = relay(None, CollectLimits::default(), Vec::new());
-    relay.registry.store(Snapshot::new(vec![
+    relay.registry.store(snapshot_of(vec![
         named_flag_set("a", vec![ApiKey::from(keys[0].clone())]),
         named_flag_set("b", vec![ApiKey::from(keys[1].clone())]),
     ]));
@@ -1806,7 +1807,7 @@ async fn a_share_in_use_is_not_dropped() {
     };
     let relay = relay(None, limits, Vec::new());
     let serve = |name: &str| {
-        relay.registry.store(Snapshot::new(vec![named_flag_set(
+        relay.registry.store(snapshot_of(vec![named_flag_set(
             name,
             vec![ApiKey::from(key.clone())],
         )]));

@@ -7,6 +7,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
@@ -21,8 +22,8 @@ mod rows {
     use http_body_util::BodyExt;
     use rstest::rstest;
     use semaffore_config::ApiKey;
+    use semaffore_core::Registry;
     use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer};
-    use semaffore_core::{Registry, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};
@@ -71,7 +72,7 @@ mod rows {
             })
             .collect();
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(sets));
+        registry.store(snapshot_of(sets));
         app_state(registry, Settings::default())
     }
 

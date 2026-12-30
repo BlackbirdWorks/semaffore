@@ -1,6 +1,8 @@
 //! The schedule tick: the rows of semaphore `flagruntime/schedule_test.go`, and stamps recorded from Go's `stampOf`.
 
 use rstest::rstest;
+use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::stamp_at;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -58,7 +60,7 @@ fn set() -> Result<FlagSetState, Box<dyn std::error::Error>> {
 fn rig() -> Result<(Registry, Arc<ChangeFeed>, ChangeLane), Box<dyn std::error::Error>> {
     let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(vec![set()?]));
+    registry.store(snapshot_of(vec![set()?]));
     let lane = feed.subscribe(Transport::Sse);
     Ok((registry, feed, lane))
 }
@@ -142,7 +144,7 @@ fn the_stamp_names_the_latest_date_that_passed(
         Some(date) => Some(stamp_of(at(date)?.as_nanosecond())),
         None => None,
     };
-    assert_eq!(set.stamp(at(now)?), want);
+    assert_eq!(stamp_at(&set, at(now)?), want);
     Ok(())
 }
 
@@ -185,7 +187,7 @@ async fn every_flag_set_with_a_due_date_gets_one_change(
     #[case] want: Vec<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (registry, _feed, mut lane) = rig()?;
-    registry.store(Snapshot::new(vec![
+    registry.store(snapshot_of(vec![
         stepping("x", keys[0])?,
         stepping("y", keys[1])?,
     ]));
@@ -292,7 +294,7 @@ fn serve(
         .collect::<Result<Vec<_>, _>>()?;
     let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     let lane = feed.subscribe(Transport::WebSocket);
     Ok((registry, feed, lane))
 }
@@ -413,13 +415,13 @@ async fn two_ticks_keep_the_later_stamp(
     assert_eq!(schedule.tick(&registry, day("02T12:30:00")?), 1, "{year}");
     let change = the_change(&mut lane).await?;
     let served = change.served.ok_or("served")?;
-    let stamp = served.stamp(day("02T12:30:00")?);
+    let stamp = stamp_at(&served, day("02T12:30:00")?);
     assert_eq!(
         stamp,
         Some(stamp_of(day("02T12:00:00")?.as_nanosecond())),
         "{year}"
     );
-    assert_ne!(stamp, served.stamp(day("01T12:30:00")?), "{year}");
+    assert_ne!(stamp, stamp_at(&served, day("01T12:30:00")?), "{year}");
     Ok(())
 }
 
@@ -471,7 +473,7 @@ async fn a_new_definition_of_the_stepped_flag_is_one_change_with_the_step(
     );
     let served = change.served.ok_or("served")?;
     assert_eq!(
-        served.stamp(day("12:30:00")?),
+        stamp_at(&served, day("12:30:00")?),
         Some(stamp_of(day("12:00:00")?.as_nanosecond())),
         "{year}"
     );

@@ -4,6 +4,7 @@ mod body;
 mod config_forms;
 pub mod conformance;
 pub mod containers;
+mod core_forms;
 mod corpus;
 mod delay_proxy;
 mod encoded;
@@ -24,6 +25,7 @@ mod timeout;
 
 pub use body::read_json;
 pub use config_forms::{set_file_from_yaml, sound_entries};
+pub use core_forms::{evaluate_many_in, evaluate_one_in, snapshot_of, stamp_at};
 pub use corpus::{corpus_sample, corpus_sample_from, same_json};
 pub use delay_proxy::DelayProxy;
 pub use encoded::{decoded_corpus, sha256_hex, spread_encoded_lines};

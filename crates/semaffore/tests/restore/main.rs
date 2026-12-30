@@ -30,7 +30,7 @@ use semaffore_core::{
     BoxFuture, Child, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
     PollSettings, Readiness, Registry, ReloadedPlaces, Schedule, SegmentConflict, SegmentSetup,
     SegmentsHandle, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
-    Store, Trace, Version, Waiter, evaluate_one_in, run_lanes, set_id,
+    Store, Trace, Version, Waiter, run_lanes, set_id,
 };
 use semaffore_eval::Context;
 use semaffore_file::StateDir;

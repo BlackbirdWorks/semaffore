@@ -252,22 +252,10 @@ fn hold_nothing_dynamic(
     }
 }
 
-/// Evaluates one flag of a set; `None` when the set has no such flag.
+/// Evaluates a flag that the caller has found: `entry` is the entry of `key` in `set`.
 ///
 /// One segment prefetch for the flag. Under the span of the evaluation the segment lookups are its children and it gets
 /// the counts of the cache and the store.
-pub async fn evaluate_one_in<'a>(
-    set: &'a FlagSetState,
-    key: &str,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-    span: &mut Child,
-) -> Option<Outcome<'a>> {
-    let entry = set.flags.get(key)?;
-    Some(evaluate_entry_in(set, (key, entry), ctx, clock, span).await)
-}
-
-/// [`evaluate_one_in`] for a flag that the caller has found: `entry` is the entry of `key` in `set`.
 ///
 /// # Examples
 ///
@@ -469,17 +457,4 @@ const fn letters(answer: SegmentAnswer) -> [char; 2] {
         SegmentStatus::NotConfigured => 'c',
     };
     [state, status]
-}
-
-/// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order:
-/// [`BulkEvaluation::prepare`] and [`BulkEvaluation::evaluate`].
-pub async fn evaluate_many_in<'a>(
-    set: &'a FlagSetState,
-    wanted: &BTreeSet<String>,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-    span: &mut Child,
-) -> Vec<(&'a str, Outcome<'a>)> {
-    let bulk = BulkEvaluation::prepare(set, wanted, ctx, span).await;
-    bulk.evaluate(clock).await
 }

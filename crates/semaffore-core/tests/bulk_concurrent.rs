@@ -1,6 +1,9 @@
 //! A bulk over several keyless flag sets with segments of their own waits for their stores at once, and the failure of
 //! one store is that set's alone.
 
+use semaffore_testhelpers::evaluate_many_in;
+use semaffore_testhelpers::evaluate_one_in;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -10,8 +13,7 @@ use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
     BoxFuture, BreakerTuning, CallBound, Child, Command, FileId, FlagSetState, Reply, SegmentSetup,
-    Segments, SegmentsHandle, Snapshot, Store, StoreError, Ticker, Waiter, default_key,
-    evaluate_many_in, evaluate_one_in,
+    Segments, SegmentsHandle, Store, StoreError, Ticker, Waiter, default_key,
 };
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, lookup_spec};
@@ -120,7 +122,7 @@ async fn the_lookups_of_several_keyless_sets_are_waited_for_at_once(
 ) {
     let all = Arc::new(Barrier::new(SETS.len()));
     let sets = SETS.map(|name| set(name, &all, name == failing));
-    let public = Snapshot::new(sets.into()).public().unwrap();
+    let public = snapshot_of(sets.into()).public().unwrap();
     let wanted: BTreeSet<String> = wanted.iter().map(|&key| key.to_owned()).collect();
     let context = Context {
         key: "alice".to_owned(),
@@ -151,7 +153,7 @@ async fn a_flag_of_the_public_set_asks_the_segments_of_its_own_set(#[case] names
             set_over(name, Arc::new(store), CallBound::default())
         })
         .collect();
-    let public = Snapshot::new(sets).public().unwrap();
+    let public = snapshot_of(sets).public().unwrap();
     let context = Context {
         key: "alice".to_owned(),
         ..Context::default()
@@ -229,7 +231,7 @@ async fn a_slow_store_of_one_set_leaves_the_answers_of_the_others(
         let call = CallBound::new(None, waiter);
         set_over(name, Arc::new(gate), call)
     });
-    let public = Snapshot::new(sets.into()).public().unwrap();
+    let public = snapshot_of(sets.into()).public().unwrap();
     let wanted = BTreeSet::new();
     let context = Context {
         key: "alice".to_owned(),
@@ -325,7 +327,7 @@ async fn sets_that_share_a_lookup_segment_wait_for_its_probe() {
         let segments = setup.build(&file.segments).checked_by_object(&setup, &read);
         asking(name, &format!("{attribute} in segment(\"x\")"), segments)
     });
-    let public = Snapshot::new(sets.into()).public().unwrap();
+    let public = snapshot_of(sets.into()).public().unwrap();
     let context = Context {
         key: "alice".to_owned(),
         attributes: std::iter::once(("email".to_owned(), "alice@example.com".into())).collect(),

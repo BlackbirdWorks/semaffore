@@ -1,6 +1,7 @@
 //! The bulk answers that are 304 from the memo (semaphore `handler/ofrep/bulk_tag_test.go`). The memo counts the
 //! requests it answers with no flag evaluated.
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -113,7 +114,7 @@ fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetSta
 }
 
 fn served(yaml: &str, members: &str) -> Snapshot {
-    Snapshot::new(vec![
+    snapshot_of(vec![
         set("tenant", &[KEY_ONE, KEY_TWO], yaml, members),
         set("other", &[KEY_THREE], yaml, members),
     ])
@@ -249,7 +250,7 @@ async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
         set("tenant", &[KEY_ONE, KEY_TWO], FLAGS, "user-9"),
         set("other", &[KEY_THREE], SECOND, "user-9"),
     ];
-    relay.state.registry.store(Snapshot::new(content));
+    relay.state.registry.store(snapshot_of(content));
     let issued = relay.send(ask(VIP), None).await;
     // the second time from the memo, when the first asked for it
     for _ in 0..2 {
@@ -300,7 +301,7 @@ async fn the_answers_of_the_segment_store_are_part_of_the_key(
     );
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let first = relay.send(ask(body), None).await;
     match then {
         Then::Holds(members) => store.put_set(&name, members),
@@ -909,7 +910,7 @@ fn relay_that(asks: Asks) -> Relay {
             );
             let relay = relay();
             let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-            relay.state.registry.store(Snapshot::new(vec![held]));
+            relay.state.registry.store(snapshot_of(vec![held]));
             relay
         }
     }
@@ -993,7 +994,7 @@ async fn a_stale_snapshot_is_not_answered_from_the_memo() {
     assert_eq!(segments.refresh().await, 0);
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let first = relay.send(ask(VIP), None).await;
     let fresh = relay.send(ask(VIP), Some(&first.tag)).await;
     assert_eq!((fresh.status, fresh.remembered), HIT);
