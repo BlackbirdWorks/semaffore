@@ -161,7 +161,11 @@ impl Loader {
     /// A listing of an entry that the store refused is a problem of its flag set, not of the store (semaphore
     /// `troubleOf`): it delays no pass. Unless the read of its key found the store failing: that is counted as the
     /// failure of the listing.
-    pub(super) fn note_refused_entry(&mut self, err: &SourceError, probe: Option<&SourceError>) {
+    pub(super) const fn note_refused_entry(
+        &mut self,
+        err: &SourceError,
+        probe: Option<&SourceError>,
+    ) {
         let store_fails = matches!(
             probe,
             Some(
