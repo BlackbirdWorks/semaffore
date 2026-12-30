@@ -92,8 +92,9 @@ cat >"$stubs/go" <<'STUB'
 echo "go trusts ${SSL_CERT_FILE##*/}"
 STUB
 chmod +x "$stubs/go"
-: >"$stubs/extra.pem"
-: >"$stubs/own.pem"
+# a PEM line is enough where no tool reads the bundle
+printf '%s\n' '-----BEGIN CERTIFICATE-----' >"$stubs/extra.pem"
+printf '%s\n' '-----BEGIN CERTIFICATE-----' >"$stubs/own.pem"
 
 # trusted <file name> <what> [NAME=value]...
 trusted() {
@@ -104,6 +105,44 @@ trusted() {
 }
 trusted extra.pem 'EXTRA_CA_BUNDLE alone' "EXTRA_CA_BUNDLE=$stubs/extra.pem"
 trusted own.pem 'SSL_CERT_FILE of your own stays' "EXTRA_CA_BUNDLE=$stubs/extra.pem" "SSL_CERT_FILE=$stubs/own.pem"
+
+# bad_bundle <NAME> <path> <what>: the run stops before any tool and names the variable, not its value
+bad_bundle() {
+  local got
+  if got=$(env -i PATH="$stubs" RELAY_BIN=unused "$1=$2" bash "$here/run.sh" 2>&1); then
+    fail "$3 in $1: run.sh passed"
+  fi
+  has "$got" "^$1: " "$3 in $1"
+  lacks "$got" "$mark|trusts|null byte" "$3 in $1"
+}
+mkdir "$stubs/$mark.dir"
+printf '0\202\000%s' "$mark" >"$stubs/$mark.der"
+for name in EXTRA_CA_BUNDLE SSL_CERT_FILE; do
+  bad_bundle "$name" "$stubs/$mark.missing" 'a missing bundle'
+  bad_bundle "$name" "$stubs/$mark.dir" 'a folder as bundle'
+  bad_bundle "$name" "$stubs/$mark.der" 'a bundle that is not PEM'
+done
+
+# skipped <what> <NO_PROXY the tool gets> [NAME=value]...: what a tool is told not to send through the proxy
+cat >"$stubs/go" <<'STUB'
+#!/usr/bin/env bash
+echo "go skips <${NO_PROXY-unset}> <${no_proxy-unset}>"
+STUB
+skipped() {
+  local what=$1 want=$2 got
+  shift 2
+  got=$(env -i PATH="$stubs" RELAY_BIN=unused HTTPS_PROXY=http://proxy.example:3128 "$@" bash "$here/run.sh" 2>&1) ||
+    fail "$what: run.sh failed"
+  grep -qxF -e "go skips <$want> <$want>" <<<"$got" || fail "$what: another NO_PROXY"
+}
+loopback=localhost,127.0.0.1,::1
+ln -s "$(command -v grep)" "$stubs/grep"
+skipped 'NO_PROXY=*' '*' 'NO_PROXY=*'
+skipped 'no_proxy=*' '*' 'no_proxy=*'
+skipped '* as one entry' 'a.example, *' 'NO_PROXY=a.example, *'
+skipped 'an empty NO_PROXY' "$loopback" NO_PROXY=
+skipped 'NO_PROXY with loopback' "$loopback,$loopback" "NO_PROXY=$loopback"
+skipped 'a *. domain is no *' "*.a.example,$loopback" 'NO_PROXY=*.a.example'
 
 # the Maven settings are written by a real run only: a mvn stub keeps the file it was handed and what it names
 for tool in cp find sed; do
@@ -126,6 +165,7 @@ for kind in HTTPS HTTP; do
     echo "$kind host=${!host} user=${!user:-} word=${!word:-}"
   fi
 done >"$here/named"
+echo "${SEMAFFORE_PROXY_SKIP:-}" >"$here/skip"
 STUB
 chmod +x "$stubs/java" "$stubs/mvn"
 mkdir "$stubs/tmp"
@@ -176,7 +216,6 @@ written HTTPS_PROXY "http://$host:3128/" 3128 "$host" '' ''
 written HTTPS_PROXY "$host:3128" 3128 "$host" '' ''
 # no port: the one of the scheme of the URL
 written HTTPS_PROXY "http://$host" 80 "$host" '' ''
-written HTTP_PROXY "https://$host/" 443 "$host" '' ''
 written HTTPS_PROXY "$host:" 80 "$host" '' ''
 # @, : , / and % of a user or password are percent-encoded
 written HTTPS_PROXY "http://$user%40corp:$word%40%3A%2F%25@$host:8080" 8080 "$host" "$user@corp" "$word@:/%"
@@ -195,6 +234,9 @@ refused() {
   cleared "$what"
 }
 
+# Maven speaks plain HTTP to a proxy
+refused "https://$host/" 'Maven cannot reach a proxy over TLS'
+refused "HTTPS://$user:$word@$host:3128" 'Maven cannot reach a proxy over TLS'
 refused "http://$host:$word" 'the port is not a number'
 refused "http://$host:65536" 'the port is not a number'
 refused "http://$host:0" 'the port is not a number'
@@ -203,6 +245,41 @@ refused "http://[$host:3128" 'an IPv6 host needs brackets'
 refused "http://$user:$word@:3128" 'no host'
 refused "http://$user:12/$word@$host:3128" 'a / in a user or password is written %2F'
 refused "http://$user:$word%zz@$host:3128" 'a % is followed by two hex digits'
+
+# non_proxy <NO_PROXY> <nonProxyHosts>: Maven matches a whole host name, the other tools a domain and what is below it
+local_hosts='localhost|*.localhost|127.0.0.1|::1'
+non_proxy() {
+  local got
+  got=$(maven HTTPS_PROXY=http://proxy.example:3128 "NO_PROXY=$1") || fail "nonProxyHosts of $1: run.sh failed: $got"
+  [ "$(<"$stubs/skip")" = "$2" ] || fail "nonProxyHosts of $1 are $(<"$stubs/skip")"
+}
+non_proxy '' "$local_hosts"
+non_proxy 'googleapis.com' "googleapis.com|*.googleapis.com|$local_hosts"
+non_proxy '.a.example, *.b.example,,10.1.2.3,10.0.0.0/8,[::2],c.example:80' \
+  "*.a.example|*.b.example|10.1.2.3|10.0.0.0/8|[::2]|c.example:80|$local_hosts"
+non_proxy '*' '*'
+
+# Java takes the certificates through keytool: a refusal of keytool is shown, with the variable
+mkdir -p "$stubs/jdk/lib/security"
+: >"$stubs/jdk/lib/security/cacerts"
+cat >"$stubs/java" <<STUB
+#!/usr/bin/env bash
+echo '    java.home = $stubs/jdk' >&2
+STUB
+cat >"$stubs/keytool" <<'STUB'
+#!/usr/bin/env bash
+echo 'keytool error: not a certificate'
+exit 1
+STUB
+chmod +x "$stubs/keytool"
+for tool in awk base64 basename chmod; do
+  ln -s "$(command -v "$tool")" "$stubs/$tool"
+done
+if got=$(maven "EXTRA_CA_BUNDLE=$stubs/extra.pem"); then
+  fail 'keytool refuses a certificate: run.sh passed'
+fi
+has "$got" '^EXTRA_CA_BUNDLE: ' 'keytool refuses a certificate'
+has "$got" '^keytool error: not a certificate$' 'what keytool said'
 
 # DRY_RUN=1 is the other spelling
 got=$(env -i PATH="$PATH" DRY_RUN=1 bash "$here/run.sh")

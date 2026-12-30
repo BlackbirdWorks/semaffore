@@ -26,6 +26,7 @@ fn encoded(text: &str) -> String {
 #[case::a_row_per_line_of_57_bytes(&format!("{}\n", "y".repeat(56)).repeat(9), 9)]
 #[case::characters_cut_between_lines(&format!("{}\n", "é".repeat(100)).repeat(7), 5)]
 fn spread_encoded_lines_takes_the_rows_of_spread_lines(#[case] text: &str, #[case] rows: usize) {
-    let got = spread_encoded_lines(&encoded(text), rows).unwrap_or_default();
-    assert_eq!(got, spread_lines(text, rows));
+    let got = spread_encoded_lines(&encoded(text), rows);
+    let want = spread_lines(text, rows).into_iter().map(str::to_owned);
+    assert_eq!(got, Some(want.collect()));
 }

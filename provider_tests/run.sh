@@ -47,9 +47,19 @@ done
 # one bundle, trusted by every toolchain; what a toolchain's own variable already names stays
 ca_bundle=${EXTRA_CA_BUNDLE:-${SSL_CERT_FILE:-}}
 if [ -n "$ca_bundle" ]; then
-  if [ -z "$dry" ] && [ ! -r "$ca_bundle" ]; then
-    echo "EXTRA_CA_BUNDLE (or SSL_CERT_FILE) names no readable file" >&2
-    exit 1
+  ca_name=EXTRA_CA_BUNDLE
+  [ -n "${EXTRA_CA_BUNDLE:-}" ] || ca_name=SSL_CERT_FILE
+  if [ -z "$dry" ]; then
+    if [ ! -f "$ca_bundle" ] || [ ! -r "$ca_bundle" ]; then
+      echo "$ca_name: no readable file" >&2
+      exit 1
+    fi
+    # a binary file makes bash warn of its null bytes
+    { text=$(<"$ca_bundle"); } 2>/dev/null
+    if [[ $text != *'-----BEGIN CERTIFICATE-----'* ]]; then
+      echo "$ca_name: no PEM certificate in the file (no BEGIN CERTIFICATE line)" >&2
+      exit 1
+    fi
   fi
   export SSL_CERT_FILE=${SSL_CERT_FILE:-$ca_bundle}
   export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-$ca_bundle}
@@ -62,8 +72,11 @@ https_proxy_url=${HTTPS_PROXY:-${https_proxy:-}}
 # the suites talk to relays on this machine: those requests never go through a proxy
 if [ -n "$http_proxy_url$https_proxy_url" ]; then
   skip=${NO_PROXY:-${no_proxy:-}}
-  export NO_PROXY=${skip:+$skip,}localhost,127.0.0.1,::1
-  export no_proxy=$NO_PROXY
+  # * means "no host goes through a proxy": curl and Python take it only as the whole value
+  if [[ ,${skip// /}, != *,'*',* ]]; then
+    skip=${skip:+$skip,}localhost,127.0.0.1,::1
+  fi
+  export NO_PROXY=$skip no_proxy=$skip
 fi
 
 cd "$root"
@@ -201,7 +214,7 @@ fi
 
 # Java reads no PEM bundle: a copy of its own trust store takes each certificate of the bundle
 java_trust() {
-  local home store cert
+  local home store cert said
   # the public default password of the Java trust store, kept in base64 like every value of that shape
   local word
   word=$(printf 'Y2hhbmdlaXQ=' | base64 -d)
@@ -213,8 +226,13 @@ java_trust() {
     out { print >out }
     /-----END CERTIFICATE-----/ { close(out); out = "" }' "$ca_bundle"
   for cert in "$work"/ca-*.pem; do
-    keytool -importcert -noprompt -keystore "$store" -storepass "$word" -alias "extra-$(basename "$cert" .pem)" \
-      -file "$cert" >/dev/null
+    # keytool prints its errors to standard output
+    if ! said=$(keytool -importcert -noprompt -keystore "$store" -storepass "$word" \
+      -alias "extra-$(basename "$cert" .pem)" -file "$cert" 2>&1); then
+      echo "$ca_name: keytool cannot import a certificate of the file" >&2
+      echo "$said" >&2
+      exit 1
+    fi
   done
   export MAVEN_OPTS="${MAVEN_OPTS:-} -Djavax.net.ssl.trustStore=$store -Djavax.net.ssl.trustStorePassword=$word"
 }
@@ -236,12 +254,11 @@ proxy_refused() {
 # it fills in a variable, and it is no secret.
 # proxy_entry <http|https> <variable that holds the URL>
 proxy_entry() {
-  local kind=$1 name=$2 url rest default=80 user='' word='' host port='' prefix
+  local kind=$1 name=$2 url rest user='' word='' host port='' prefix
   local broken='%($|[^0-9A-Fa-f]|[0-9A-Fa-f]($|[^0-9A-Fa-f]))'
   url=${!name}
-  # without a port: the default of the scheme of the URL, as Go, npm and pip take it
-  if [[ $url == https://* ]]; then
-    default=443
+  if [[ ${url,,} == https://* ]]; then
+    proxy_refused "$name" 'Maven cannot reach a proxy over TLS: use an http:// URL, or your own MAVEN_SETTINGS'
   fi
   rest=${url#*://}
   if [[ $rest == */*@* ]]; then
@@ -273,7 +290,7 @@ proxy_entry() {
   if [ -z "$host" ]; then
     proxy_refused "$name" 'no host'
   fi
-  port=${port:-$default}
+  port=${port:-80}
   if ! [[ $port =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
     proxy_refused "$name" 'the port is not a number from 1 to 65535'
   fi
@@ -289,10 +306,21 @@ proxy_entry() {
 
 # the settings of the repository with the proxies of the environment
 maven_proxy_settings() {
-  local skip=${NO_PROXY//,/|}
-  # Maven writes "every host below" as *.domain
-  skip=${skip//|./|*.}
-  export SEMAFFORE_PROXY_SKIP=${skip/#./*.}
+  local entry skip=''
+  local -a entries
+  # Maven matches a whole host name, and writes "every host below" as *.domain; the other tools take a domain for
+  # itself and what is below it
+  IFS=', ' read -ra entries <<<"$NO_PROXY"
+  for entry in "${entries[@]}"; do
+    case $entry in
+      '') continue ;;
+      .*) entry="*$entry" ;;
+      *'*'* | *:*) ;;                        # a pattern, an IPv6 address or a host with a port
+      *[!0-9./]*) entry="$entry|*.$entry" ;; # a name, not an IPv4 address
+    esac
+    skip+=${skip:+|}$entry
+  done
+  export SEMAFFORE_PROXY_SKIP=$skip
   local https_name=HTTPS_PROXY http_name=HTTP_PROXY mask
   [ -n "${HTTPS_PROXY:-}" ] || https_name=https_proxy
   [ -n "${HTTP_PROXY:-}" ] || http_name=http_proxy

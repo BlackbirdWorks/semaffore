@@ -1,4 +1,5 @@
-// Command bootstrap writes the rows of crates/semaffore-config/tests/golden/bootstrap_rows.jsonl: for each document,
+// Command bootstrap writes the rows of crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 (refresh.sh stores
+// them as base64): for each document,
 // whether semaphore's own loader (bootstrap.Parse plus the flag source check of Load) accepts it and, when it refuses,
 // the dotted paths of its errors.
 //

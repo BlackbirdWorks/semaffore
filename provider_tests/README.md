@@ -83,8 +83,9 @@ MAVEN_SETTINGS=/path/to/settings.xml provider_tests/run.sh
 
 Without `MAVEN_SETTINGS`, a proxy of the environment is written into a temporary copy of `maven-settings.xml`,
 removed at the end. That copy holds the port as a number (Maven takes no variable there) and names environment
-variables for the host, the user and the password, so no credential is written to disk. A URL without a port means 443
-for `https://` and 80 otherwise. In a user or password, `@`, `:`, `/` and `%` are written percent-encoded, and an IPv6
+variables for the host, the user and the password, so no credential is written to disk. Maven speaks plain HTTP to a
+proxy: an `https://` proxy URL stops the run before Maven. A URL without a port means 80. A domain of `NO_PROXY` also
+covers the hosts below it. In a user or password, `@`, `:`, `/` and `%` are written percent-encoded, and an IPv6
 host stands in brackets; a URL that cannot be read stops the run before Maven. With your own file, put the proxy into
 that file.
 

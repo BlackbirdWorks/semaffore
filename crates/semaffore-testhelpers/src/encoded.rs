@@ -26,8 +26,8 @@ pub fn decoded_corpus(encoded: &str) -> Option<String> {
 
 /// The rows that [`crate::spread_lines`] takes from the text of an encoded corpus.
 ///
-/// Only the lines that hold them are decoded: under Miri, decoding a corpus of megabytes alone takes minutes. `None`
-/// when a line read is not base64 of UTF-8. The corpus is wrapped at 76 columns.
+/// Only the lines that hold them are decoded: under Miri, decoding a corpus of megabytes alone takes minutes. An empty
+/// corpus has no rows. `None` when a line read is not base64 of UTF-8. The corpus is wrapped at 76 columns.
 ///
 /// ```
 /// let rows = semaffore_testhelpers::spread_encoded_lines("YQpiCmMKZAo=\n", 2);
@@ -36,7 +36,9 @@ pub fn decoded_corpus(encoded: &str) -> Option<String> {
 #[must_use]
 pub fn spread_encoded_lines(encoded: &str, rows: usize) -> Option<Vec<String>> {
     let lines = encoded.as_bytes().chunks(ENCODED);
-    let before = lines.len().checked_sub(1)?;
+    let Some(before) = lines.len().checked_sub(1) else {
+        return Some(Vec::new());
+    };
     let last = decoded_line(lines.clone().nth(before)?)?;
     let length = before.saturating_mul(DECODED).saturating_add(last.len());
     let gap = length.div_ceil(rows.max(1)).max(1);
