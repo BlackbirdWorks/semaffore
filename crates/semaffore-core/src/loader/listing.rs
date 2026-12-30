@@ -140,42 +140,72 @@ impl Loader {
         let part = entry.key.as_deref().or(entry.prefix.as_deref());
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let first = held.first().filter(|_| entry.key.is_some());
-        if self.key_reads(connection, first, false).await {
+        match self.key_reads(connection, first, false).await {
+            Ok(()) => self.note_readable_entry(err),
+            Err(probe) => {
+                let prefix_of = entry.prefix.as_ref().map(|_| err);
+                self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
+                self.note_refused_entry(err, probe.as_ref());
+            }
+        }
+    }
+
+    /// The listing of a key that still reads delays no pass. One that the request limit cut is taken off with the
+    /// other cut requests (see `Loader::failed`), not a second time here.
+    pub(super) fn note_readable_entry(&mut self, err: &SourceError) {
+        if *err != SourceError::Throttled {
             self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
-        } else {
-            let prefix_of = entry.prefix.as_ref().map(|_| err);
-            self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
+        }
+    }
+
+    /// A listing of an entry that the store refused is a problem of its flag set, not of the store (semaphore
+    /// `troubleOf`): it delays no pass. Unless the read of its key found the store failing: that is counted as the
+    /// failure of the listing.
+    pub(super) fn note_refused_entry(&mut self, err: &SourceError, probe: Option<&SourceError>) {
+        let store_fails = matches!(
+            probe,
+            Some(SourceError::Failed { .. } | SourceError::StillRunning(_) | SourceError::StartCut)
+        );
+        if *err == SourceError::Denied && !store_fails {
+            self.pass.refused_listings = self.pass.refused_listings.saturating_add(1);
         }
     }
 
     /// Whether a key that cannot be listed, and was listed before, can still be read: it is read once in a round, to
-    /// judge it only, and what is read is not served. False with nothing listed before.
+    /// judge it only, and what is read is not served.
+    ///
+    /// # Errors
+    ///
+    /// Why the key could not be read; `None` with nothing listed before or nothing asked.
     pub(super) async fn key_reads(
         &mut self,
         connection: &str,
         info: Option<&ObjectInfo>,
         segments: bool,
-    ) -> bool {
+    ) -> Result<(), Option<SourceError>> {
         let Some(info) = info else {
-            return false;
+            return Err(None);
         };
         if self.round.read_in_place(connection, &info.key) {
-            return true;
+            return Ok(());
         }
         if self
             .reads
             .answered(&(connection.to_owned(), info.key.clone()))
         {
-            return true;
+            return Ok(());
         }
         let read = self
             .fetch(connection, info, MAX_OBJECT_BYTES, (segments, true))
             .await;
-        let given = matches!(read, Some((Ok(_), _)));
-        if given {
-            self.round.keep_read_in_place(connection, &info.key);
+        match read {
+            Some((Ok(_), _)) => {
+                self.round.keep_read_in_place(connection, &info.key);
+                Ok(())
+            }
+            Some((Err(error), _)) => Err(Some(error)),
+            None => Err(None),
         }
-        given
     }
 
     /// semaphore `listFactor`: a place of flag set files holds at most twice as many keys as flag set files.

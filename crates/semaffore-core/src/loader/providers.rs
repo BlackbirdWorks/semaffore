@@ -11,6 +11,7 @@ use crate::{
     segments::SegmentSetup,
 };
 
+use super::files::refuses_object;
 use crate::{
     source::MAX_OBJECT_BYTES, source::ObjectInfo, source::SourceError, state::SegmentsHandle,
 };
@@ -92,7 +93,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if matches!(err, SourceError::TooLarge) || err.is_denied() {
+                if refuses_object(&err) {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
@@ -484,12 +485,14 @@ impl Loader {
         self.note_listing_failure(connection, part.unwrap_or_default(), err, true);
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
-        if self.key_reads(connection, read.as_ref(), true).await {
-            self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
-        } else {
-            let kept = self.held_of(def).is_some();
-            let prefix_of = entry.prefix.as_ref().map(|_| err);
-            self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
+        match self.key_reads(connection, read.as_ref(), true).await {
+            Ok(()) => self.note_readable_entry(err),
+            Err(probe) => {
+                let kept = self.held_of(def).is_some();
+                let prefix_of = entry.prefix.as_ref().map(|_| err);
+                self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
+                self.note_refused_entry(err, probe.as_ref());
+            }
         }
         build.partial = true;
         if entry.prefix.is_some() {

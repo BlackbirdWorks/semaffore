@@ -6,13 +6,13 @@
 
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::watch_pass;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Due, MetaRead, Reply, SegmentSetup, Segments, Store,
+    BoxFuture, Command, ConnStates, Due, Members, MetaRead, Reply, SegmentSetup, Segments, Store,
     StoreError, Ticker, Trace,
 };
 use semaffore_rules::SegmentLookup;
@@ -163,10 +163,7 @@ impl Store for SlowMeta {
         self.inner.round_trip(commands)
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.inner.members(key)
     }
 
@@ -239,10 +236,7 @@ impl Store for Slow {
         self.inner.round_trip(commands)
     }
 
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         self.clock.advance(Duration::from_secs(4));
         self.inner.members(key)
     }

@@ -146,6 +146,11 @@ impl Server {
 
 /// The commands of lookups the nodes were sent so far, the ones they refused (`CLUSTERDOWN`) included.
 async fn lookups_sent(nodes: &[Server]) -> u64 {
+    calls_of(nodes, &["multi", "smismember", "exists"]).await
+}
+
+/// The calls of these commands that the nodes have counted so far, the refused ones included.
+async fn calls_of(nodes: &[Server], commands: &[&str]) -> u64 {
     let mut sent = 0_u64;
     for node in nodes {
         let info = node.cli(&["INFO", "commandstats"]).await;
@@ -156,7 +161,7 @@ async fn lookups_sent(nodes: &[Server]) -> u64 {
             else {
                 continue;
             };
-            if !["multi", "smismember", "exists"].contains(&name) {
+            if !commands.contains(&name) {
                 continue;
             }
             for count in counts.trim().split(',') {
@@ -608,6 +613,12 @@ fn member_key(name: &str) -> String {
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
 /// cached, so each request reads the store. Every timeout of a lookup is a minute, the longest there is, and the answer
 /// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
+///
+/// Semaffore, unlike semaphore, also reconnects on `CLUSTERDOWN`, and asks each node that lookups failed at with a
+/// command of the lookup's name. A node refuses such a command before it runs it, so only its name is counted and no
+/// monitor or slow log shows its arguments: a probe cannot be told from a lookup sent again. A probe never opens a
+/// transaction, so the transactions are what is counted, on both nodes. That a plain lookup is not sent again is held
+/// by the scripted node of the adapter's `revival` rows, which sees every argument.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     // the nodes call a stopped one failed after this; the default of 15 s is all wait
@@ -643,12 +654,15 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     let relay = Relay::with_documents(&connection, "tenant", more, [flags, segments]).await;
     let mut up = Vec::new();
     for name in &names {
-        let before = lookups_sent(&nodes).await;
+        let before = (
+            lookups_sent(&nodes).await,
+            calls_of(&nodes, &["multi"]).await,
+        );
         let value = relay.values(&format!("/{name}")).await;
         assert_eq!(value, format!("{name}=A"), "up");
-        let sent = lookups_sent(&nodes).await.saturating_sub(before);
+        let sent = lookups_sent(&nodes).await.saturating_sub(before.0);
         assert!(sent > 0, "{name}: no command of a lookup was counted");
-        up.push(sent);
+        up.push(calls_of(&nodes, &["multi"]).await.saturating_sub(before.1));
     }
     docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
@@ -660,17 +674,17 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         .await;
         assert!(down, "cluster not down");
     }
-    let alive = nodes.get(..2).unwrap();
+    let counted = nodes.get(..2).unwrap();
     for (name, up) in names.iter().zip(up) {
-        let before = lookups_sent(alive).await;
+        let before = calls_of(counted, &["multi"]).await;
         let path = format!("/{name}");
         let body = tokio::time::timeout(Duration::from_secs(30), relay.evaluate(&path))
             .await
             .unwrap_or_else(|_| panic!("{name}: the answer waited for a timeout"));
-        let sent = lookups_sent(alive).await.saturating_sub(before);
+        let sent = calls_of(counted, &["multi"]).await.saturating_sub(before);
         assert!(
             sent <= up,
-            "{name}: {sent} commands, {up} before the outage"
+            "{name}: {sent} transactions, {up} before the outage"
         );
         assert_eq!(
             (body["value"].as_str(), body["reason"].as_str()),

@@ -4,7 +4,7 @@
 
 use rstest::{fixture, rstest};
 use semaffore_testhelpers::count;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -14,8 +14,8 @@ use semaffore::app::{
     stop_tasks,
 };
 use semaffore_core::{
-    Awaited, BoxFuture, CallBound, Check, Command, ConnStates, FlushSettings, Flusher, Reply,
-    SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
+    Awaited, BoxFuture, CallBound, Check, Command, ConnStates, FlushSettings, Flusher, Members,
+    Reply, SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
     UsageRecord, UsageSink, Waiter,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
@@ -410,10 +410,7 @@ impl Store for OrderStore {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 

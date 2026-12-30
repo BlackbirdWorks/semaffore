@@ -297,7 +297,7 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 // semaphore: a refused file is not counted as store trouble; `/readyz` says `degraded` for its problem
-                if err.is_denied() {
+                if refuses_object(&err) {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
@@ -543,7 +543,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if matches!(err, SourceError::TooLarge) || err.is_denied() {
+                if refuses_object(&err) {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
@@ -655,4 +655,9 @@ impl Loader {
         }
         Some(restored?.unread(file))
     }
+}
+
+/// Whether `err` is about the object alone: the store answered, and the next pass comes after the interval.
+pub(super) const fn refuses_object(err: &SourceError) -> bool {
+    err.is_denied() || matches!(err, SourceError::TooLarge | SourceError::BadKey)
 }
