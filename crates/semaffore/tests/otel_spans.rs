@@ -21,6 +21,7 @@ use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use rstest::{fixture, rstest};
 use semaffore::streaming::tick_once;
 use semaffore_core::{
     BoxFuture, ChangeFeed, Command, Component, MetaRead, Object, ObjectInfo, Registry, Reply,
@@ -97,123 +98,124 @@ fn attr(span: &SpanData, key: &str) -> Option<String> {
         .map(|kv| kv.value.to_string())
 }
 
-#[tokio::test]
-async fn server_span_name_kind_attributes_and_status() {
-    struct Row {
-        method: &'static str,
-        uri: &'static str,
-        name: &'static str,
-        route: Option<&'static str>,
-        status: &'static str,
-        error: bool,
-    }
-    let rows = [
-        Row {
-            method: "POST",
-            uri: "/ofrep/v1/evaluate/flags/abc",
-            name: "POST /ofrep/v1/evaluate/flags/{flagKey}",
-            route: Some("/ofrep/v1/evaluate/flags/{flagKey}"),
-            status: "200",
-            error: false,
-        },
-        Row {
-            method: "GET",
-            uri: "/boom",
-            name: "GET",
-            route: None,
-            status: "500",
-            error: true,
-        },
-        Row {
-            method: "POST",
-            uri: "/nothing",
-            name: "POST",
-            route: None,
-            status: "404",
-            error: false,
-        },
-    ];
-    for row in rows {
-        let (app, exporter, _tracer) = app(false, &[]);
-        call(&app, row.method, row.uri, &[("user-agent", "agent/1")]).await;
-        let spans = exporter.get_finished_spans().unwrap();
-        assert_eq!(spans.len(), 1, "{}", row.uri);
-        let span = &spans[0];
-        assert_eq!(span.name, row.name);
-        assert_eq!(span.span_kind, SpanKind::Server);
-        assert_eq!(attr(span, "http.route").as_deref(), row.route);
-        assert_eq!(attr(span, "semaphore.work").as_deref(), Some("request"));
-        assert_eq!(
-            attr(span, "http.response.status_code").as_deref(),
-            Some(row.status)
-        );
-        assert_eq!(
-            attr(span, "http.request.method").as_deref(),
-            Some(row.method)
-        );
-        assert_eq!(
-            attr(span, "user_agent.original").as_deref(),
-            Some("agent/1")
-        );
-        assert_eq!(attr(span, "server.address").as_deref(), Some("relay.local"));
-        assert_eq!(
-            matches!(span.status, Status::Error { .. }),
-            row.error,
-            "{}",
-            row.uri
-        );
-    }
+/// An exporter and the tracer that writes to it, with the default settings.
+#[fixture]
+fn traced() -> (InMemorySpanExporter, SharedTracer) {
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    (exporter, tracer)
 }
 
+#[rstest]
+#[case::a_routed_request(
+    "POST",
+    "/ofrep/v1/evaluate/flags/abc",
+    (
+        "POST /ofrep/v1/evaluate/flags/{flagKey}",
+        Some("/ofrep/v1/evaluate/flags/{flagKey}"),
+        "200",
+        false
+    )
+)]
+#[case::a_server_error_with_no_route("GET", "/boom", ("GET", None, "500", true))]
+#[case::an_unknown_path("POST", "/nothing", ("POST", None, "404", false))]
 #[tokio::test]
-async fn health_probes_and_skipped_paths_start_no_span() {
-    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
-    for uri in ["/health", "/internal/x"] {
-        call(
-            &app,
-            "GET",
-            uri,
-            &[("traceparent", &format!("00-{TRACE}-{PARENT}-01"))],
-        )
-        .await;
-    }
-    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
+async fn server_span_name_kind_attributes_and_status(
+    #[case] method: &str,
+    #[case] uri: &str,
+    #[case] (name, route, status, error): (&str, Option<&str>, &str, bool),
+) {
+    let (app, exporter, _tracer) = app(false, &[]);
+    call(&app, method, uri, &[("user-agent", "agent/1")]).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    let span = &spans[0];
+    assert_eq!(span.name, name);
+    assert_eq!(span.span_kind, SpanKind::Server);
+    assert_eq!(attr(span, "http.route").as_deref(), route);
+    assert_eq!(attr(span, "semaphore.work").as_deref(), Some("request"));
+    assert_eq!(
+        attr(span, "http.response.status_code").as_deref(),
+        Some(status)
+    );
+    assert_eq!(attr(span, "http.request.method").as_deref(), Some(method));
+    assert_eq!(
+        attr(span, "user_agent.original").as_deref(),
+        Some("agent/1")
+    );
+    assert_eq!(attr(span, "server.address").as_deref(), Some("relay.local"));
+    assert_eq!(matches!(span.status, Status::Error { .. }), error);
 }
 
+/// Probes and skipped paths are known by their cleaned path; an escape is `%` and two hex digits (Go
+/// `url.PathUnescape`), so `%+5` is none and the text stays.
+#[rstest]
+#[case::a_health_probe(&["/internal/*"], "/health", 0)]
+#[case::a_skipped_path(&["/internal/*"], "/internal/x", 0)]
+#[case::a_double_slash(&["/internal/*"], "//health", 0)]
+#[case::an_escaped_probe(&["/internal/*"], "/%68ealth", 0)]
+#[case::a_parent_segment(&["/internal/*"], "/a/../health", 0)]
+#[case::a_dot_segment(&["/internal/*"], "/internal/./x", 0)]
+#[case::double_slashes_in_a_skipped_path(&["/internal/*"], "//internal//x", 0)]
+#[case::a_trailing_slash_is_another_path(&["/internal/*"], "/health/", 1)]
+#[case::two_hex_digits(&["/internal/x"], "/%69nternal/x", 0)]
+#[case::a_sign_is_no_hex_digit(&["/%+5x"], "/%+5x", 0)]
+#[case::a_cut_escape(&["/x%2"], "/x%2", 0)]
 #[tokio::test]
-async fn trusted_caller_decides_what_a_traceparent_does() {
+async fn health_probes_and_skipped_paths_start_no_span(
+    #[case] skip: &[&str],
+    #[case] uri: &str,
+    #[case] spans: usize,
+) {
+    let (app, exporter, _tracer) = app(false, skip);
+    let parent = format!("00-{TRACE}-{PARENT}-01");
+    call(&app, "GET", uri, &[("traceparent", &parent)]).await;
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), spans);
+}
+
+/// A trusted caller's `traceparent` is the parent of the span; else it is a link and the client address of the header
+/// is not taken.
+#[rstest]
+#[case::untrusted(false)]
+#[case::trusted(true)]
+#[tokio::test]
+async fn trusted_caller_decides_what_a_traceparent_does(#[case] trusted: bool) {
     let header = format!("00-{TRACE}-{PARENT}-01");
-    for trusted in [false, true] {
-        let (app, exporter, _tracer) = app(trusted, &[]);
-        call(
-            &app,
-            "POST",
-            "/ofrep/v1/evaluate/flags/k",
-            &[
-                ("traceparent", &header),
-                ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
-            ],
-        )
-        .await;
-        let spans = exporter.get_finished_spans().unwrap();
-        let span = &spans[0];
-        let trace = span.span_context.trace_id().to_string();
-        if trusted {
-            assert_eq!(trace, TRACE);
-            assert_eq!(span.parent_span_id.to_string(), PARENT);
-            assert_eq!(span.links.links.len(), 0);
-            assert_eq!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
-        } else {
-            assert_ne!(trace, TRACE);
-            assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
-            assert_eq!(span.links.links.len(), 1);
-            assert_eq!(
-                span.links.links[0].span_context.trace_id().to_string(),
-                TRACE
-            );
-            assert_ne!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
-        }
-    }
+    let (app, exporter, _tracer) = app(trusted, &[]);
+    call(
+        &app,
+        "POST",
+        "/ofrep/v1/evaluate/flags/k",
+        &[
+            ("traceparent", &header),
+            ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
+        ],
+    )
+    .await;
+    let spans = exporter.get_finished_spans().unwrap();
+    let span = &spans[0];
+    let parent = span.parent_span_id;
+    let links: Vec<String> = span
+        .links
+        .links
+        .iter()
+        .map(|link| link.span_context.trace_id().to_string())
+        .collect();
+    let got = (
+        span.span_context.trace_id().to_string() == TRACE,
+        (parent != opentelemetry::trace::SpanId::INVALID).then(|| parent.to_string()),
+        links,
+        attr(span, "client.address").as_deref() == Some("203.0.113.7"),
+    );
+    let want = if trusted {
+        (true, Some(PARENT.to_owned()), Vec::new(), true)
+    } else {
+        (false, None, vec![TRACE.to_owned()], false)
+    };
+    assert_eq!(got, want);
 }
 
 #[tokio::test]
@@ -342,94 +344,78 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     assert!(matches!(span.status, Status::Error { .. }));
 }
 
+/// The remote "sampled" flag does not force a span when the sampler says off, and "not sampled" does not drop one when
+/// the sampler says on.
+#[rstest]
+#[case::sampled_by_the_caller_with_the_sampler_off(
+    semaffore_config::Sampler::ParentbasedAlwaysOff,
+    "01",
+    0
+)]
+#[case::not_sampled_by_the_caller_with_the_sampler_on(
+    semaffore_config::Sampler::ParentbasedAlwaysOn,
+    "00",
+    1
+)]
 #[tokio::test]
-async fn an_untrusted_caller_cannot_steer_sampling() {
-    use semaffore_config::Sampler;
-    struct Row {
-        sampler: Sampler,
-        flags: &'static str,
-        want_spans: usize,
-    }
-    let rows = [
-        // the remote "sampled" flag does not force a span when the sampler says off
-        Row {
-            sampler: Sampler::ParentbasedAlwaysOff,
-            flags: "01",
-            want_spans: 0,
-        },
-        // the remote "not sampled" flag does not drop a span when the sampler says on
-        Row {
-            sampler: Sampler::ParentbasedAlwaysOn,
-            flags: "00",
-            want_spans: 1,
-        },
-    ];
-    for row in rows {
-        let exporter = InMemorySpanExporter::default();
-        let mut set = settings(false, &[]);
-        set.sampler = Some(row.sampler);
-        let tracer = Arc::new(OtelTracer::with_simple_exporter(&set, exporter.clone()));
-        let shared: SharedTracer = tracer;
-        let routes = Router::new().route(
-            "/ofrep/v1/evaluate/flags/{flagKey}",
-            post(|| async { StatusCode::OK }),
-        );
-        let app = Traced::new(routes, shared);
-        let header = format!("00-{TRACE}-{PARENT}-{}", row.flags);
-        call(
-            &app,
-            "POST",
-            "/ofrep/v1/evaluate/flags/k",
-            &[("traceparent", &header)],
-        )
-        .await;
-        assert_eq!(
-            exporter.get_finished_spans().unwrap().len(),
-            row.want_spans,
-            "{}",
-            row.flags
-        );
-    }
+async fn an_untrusted_caller_cannot_steer_sampling(
+    #[case] sampler: semaffore_config::Sampler,
+    #[case] flags: &str,
+    #[case] want_spans: usize,
+) {
+    let exporter = InMemorySpanExporter::default();
+    let mut set = settings(false, &[]);
+    set.sampler = Some(sampler);
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(&set, exporter.clone()));
+    let shared: SharedTracer = tracer;
+    let routes = Router::new().route(
+        "/ofrep/v1/evaluate/flags/{flagKey}",
+        post(|| async { StatusCode::OK }),
+    );
+    let app = Traced::new(routes, shared);
+    let header = format!("00-{TRACE}-{PARENT}-{flags}");
+    call(
+        &app,
+        "POST",
+        "/ofrep/v1/evaluate/flags/k",
+        &[("traceparent", &header)],
+    )
+    .await;
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), want_spans);
 }
 
+#[rstest]
+#[case::garbage("garbage", String::new())]
+#[case::zero_trace_id(
+    "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+    String::new()
+)]
+#[case::version_ff(
+    "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    String::new()
+)]
+#[case::no_flags("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7", "a=b".to_owned())]
+#[case::a_long_tracestate_alone("", "a".repeat(5000))]
 #[tokio::test]
-async fn malformed_trace_headers_are_no_parent_and_no_link() {
-    let long = "a".repeat(5000);
-    let rows: [(&str, &str); 5] = [
-        ("garbage", ""),
-        (
-            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
-            "",
-        ),
-        (
-            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-            "",
-        ),
-        (
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
-            "a=b",
-        ),
-        ("", long.as_str()),
-    ];
-    for trusted in [false, true] {
-        for (traceparent, tracestate) in rows {
-            let (app, exporter, _tracer) = app(trusted, &[]);
-            let mut headers = vec![("tracestate", tracestate)];
-            if !traceparent.is_empty() {
-                headers.push(("traceparent", traceparent));
-            }
-            let status = call(&app, "POST", "/ofrep/v1/evaluate/flags/k", &headers).await;
-            assert_eq!(status, StatusCode::OK);
-            let spans = exporter.get_finished_spans().unwrap();
-            assert_eq!(spans.len(), 1, "{traceparent}");
-            assert_eq!(spans[0].links.links.len(), 0, "{traceparent}");
-            assert_eq!(
-                spans[0].parent_span_id,
-                opentelemetry::trace::SpanId::INVALID,
-                "{traceparent}"
-            );
-        }
+async fn malformed_trace_headers_are_no_parent_and_no_link(
+    #[values(false, true)] trusted: bool,
+    #[case] traceparent: &str,
+    #[case] tracestate: String,
+) {
+    let (app, exporter, _tracer) = app(trusted, &[]);
+    let mut headers = vec![("tracestate", tracestate.as_str())];
+    if !traceparent.is_empty() {
+        headers.push(("traceparent", traceparent));
     }
+    let status = call(&app, "POST", "/ofrep/v1/evaluate/flags/k", &headers).await;
+    assert_eq!(status, StatusCode::OK);
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].links.links.len(), 0);
+    assert_eq!(
+        spans[0].parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
 }
 
 #[tokio::test]
@@ -529,23 +515,18 @@ async fn health_and_skip_decisions_use_the_cleaned_path() {
     assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
 }
 
-// Go `url.PathUnescape`: an escape is `%` and two hex digits; `%+5` is none, so the text stays
+#[rstest]
+#[case::ipv6("2001:db8::1".to_owned(), Some("2001:db8::1"))]
+#[case::ipv6_in_brackets("[2001:db8::1]".to_owned(), Some("2001:db8::1"))]
+#[case::ipv6_with_a_port("[2001:db8::1]:443".to_owned(), Some("2001:db8::1"))]
+#[case::ipv4_with_a_port("203.0.113.7:8080".to_owned(), Some("203.0.113.7"))]
+#[case::not_an_address("not-an-address".to_owned(), None)]
+#[case::too_long("1".repeat(300), None)]
 #[tokio::test]
-async fn an_escape_of_the_path_is_two_hex_digits() {
-    for (name, uri, skipped) in [
-        ("two hex digits", "/%69nternal/x", "/internal/x"),
-        ("a sign is no hex digit", "/%+5x", "/%+5x"),
-        ("a cut escape", "/x%2", "/x%2"),
-    ] {
-        let (app, exporter, _tracer) = app(false, &[skipped]);
-        call(&app, "GET", uri, &[]).await;
-        assert_eq!(exporter.get_finished_spans().unwrap().len(), 0, "{name}");
-    }
-}
-
-#[tokio::test]
-async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_them() {
-    let long = "1".repeat(300);
+async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_them(
+    #[case] entry: String,
+    #[case] want: Option<&str>,
+) {
     // base64 of a secret-shaped agent text: Go records the agent as the client sent it, and so does this relay
     let agent = String::from_utf8(
         base64::engine::general_purpose::STANDARD
@@ -553,59 +534,39 @@ async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_the
             .unwrap(),
     )
     .unwrap();
-    for (entry, want) in [
-        ("2001:db8::1", Some("2001:db8::1")),
-        ("[2001:db8::1]", Some("2001:db8::1")),
-        ("[2001:db8::1]:443", Some("2001:db8::1")),
-        ("203.0.113.7:8080", Some("203.0.113.7")),
-        ("not-an-address", None),
-        (long.as_str(), None),
-    ] {
-        let (app, exporter, _tracer) = app(true, &[]);
-        call(
-            &app,
-            "GET",
-            "/boom",
-            &[("x-forwarded-for", entry), ("user-agent", &agent)],
-        )
-        .await;
-        let spans = exporter.get_finished_spans().unwrap();
-        assert_eq!(
-            attr(&spans[0], "client.address").as_deref(),
-            want,
-            "{entry}"
-        );
-        assert_eq!(
-            attr(&spans[0], "user_agent.original").as_deref(),
-            Some(agent.as_str())
-        );
-    }
+    let (app, exporter, _tracer) = app(true, &[]);
+    call(
+        &app,
+        "GET",
+        "/boom",
+        &[("x-forwarded-for", &entry), ("user-agent", &agent)],
+    )
+    .await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(attr(&spans[0], "client.address").as_deref(), want);
+    assert_eq!(
+        attr(&spans[0], "user_agent.original").as_deref(),
+        Some(agent.as_str())
+    );
 }
 
+#[rstest]
+#[case::ipv6_with_a_port("[::1]:8080", "::1", Some("8080"))]
+#[case::ipv6("[::1]", "::1", None)]
+#[case::name_with_a_port("relay.local:8080", "relay.local", Some("8080"))]
+#[case::name("relay.local", "relay.local", None)]
 #[tokio::test]
-async fn the_host_header_is_split_without_brackets() {
-    let rows = [
-        ("[::1]:8080", "::1", Some("8080")),
-        ("[::1]", "::1", None),
-        ("relay.local:8080", "relay.local", Some("8080")),
-        ("relay.local", "relay.local", None),
-    ];
-    for (host, want_address, want_port) in rows {
-        let (app, exporter, _tracer) = app(false, &[]);
-        call(&app, "POST", "/echo", &[("host", host)]).await;
-        let spans = exporter.get_finished_spans().unwrap();
-        assert_eq!(spans.len(), 1, "{host}");
-        assert_eq!(
-            attr(&spans[0], "server.address").as_deref(),
-            Some(want_address),
-            "{host}"
-        );
-        assert_eq!(
-            attr(&spans[0], "server.port").as_deref(),
-            want_port,
-            "{host}"
-        );
-    }
+async fn the_host_header_is_split_without_brackets(
+    #[case] host: &str,
+    #[case] address: &str,
+    #[case] port: Option<&str>,
+) {
+    let (app, exporter, _tracer) = app(false, &[]);
+    call(&app, "POST", "/echo", &[("host", host)]).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(&spans[0], "server.address").as_deref(), Some(address));
+    assert_eq!(attr(&spans[0], "server.port").as_deref(), port);
 }
 
 struct HangingSegmentStore;
@@ -711,7 +672,7 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
-    use semaffore_core::{ConnStates, Due, SegmentSetup, Store};
+    use semaffore_core::{Due, Store};
     use semaffore_core::{SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -732,15 +693,9 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     store.put_set("semaphore:segment:{secret-seg}", &["alice-member-id"]);
     let clock = Arc::new(ManualTicker::default());
     let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
-        prefixes: BTreeMap::new(),
+    let setup = semaffore_core::SegmentSetup {
         clock: Arc::<ManualTicker>::clone(&clock),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..on_audiences(shared_store)
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n\
          - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n\
@@ -783,28 +738,16 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
 }
 
 /// Port of Go `TestRunVersions_BackgroundSpans_CutIsNoError`: dropping an in-flight segment refresh ends without error.
+#[rstest]
 #[tokio::test]
-async fn segment_background_span_cut_by_shutdown_is_no_error() {
-    use semaffore_core::{ConnStates, Due, SegmentSetup, Store};
-    use semaffore_testhelpers::ManualTicker;
-    use std::collections::BTreeMap;
+async fn segment_background_span_cut_by_shutdown_is_no_error(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
+    use semaffore_core::{Due, Store};
 
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let hung: Arc<dyn Store> = Arc::new(HangingSegmentStore);
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("audiences".to_owned(), hung)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-    };
+    let setup = on_audiences(hung);
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
@@ -824,30 +767,19 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
 
 /// A lookup segment whose convention metadata read is denied emits one span for the pass that discovered the denial,
 /// and no phantom `segments version check` span while backed off.
+#[rstest]
 #[tokio::test]
-async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off() {
-    use semaffore_core::{ConnStates, Due, MetaRead, SegmentSetup, Store, meta_key};
-    use semaffore_testhelpers::{ManualTicker, MemoryStore};
-    use std::collections::BTreeMap;
+async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
+    use semaffore_core::{Due, MetaRead, Store, meta_key};
+    use semaffore_testhelpers::MemoryStore;
 
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&meta_key("", "secret-look"), MetaRead::Denied);
     let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-    };
+    let setup = on_audiences(shared_store);
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
@@ -862,6 +794,20 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 1);
     assert_segment_span(&spans[0], "segments version check", false);
+}
+
+/// The setup of one `audiences` connection on `store`, with a clock that stands still.
+fn on_audiences(store: Arc<dyn semaffore_core::Store>) -> semaffore_core::SegmentSetup {
+    semaffore_core::SegmentSetup {
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        stores: std::collections::BTreeMap::from([("audiences".to_owned(), store)]),
+        prefixes: std::collections::BTreeMap::new(),
+        clock: Arc::new(semaffore_testhelpers::ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::Normalize::None,
+    }
 }
 
 /// A segment store whose lookups never answer.
@@ -911,21 +857,14 @@ impl semaffore_core::Waiter for Elapsed {
 
 #[tokio::test]
 async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
-    use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
-    use semaffore_testhelpers::ManualTicker;
+    use semaffore_core::{CallBound, Store};
 
     let (_app, exporter, tracer) = app(false, &[]);
     let tracer: SharedTracer = tracer;
     let store: Arc<dyn Store> = Arc::new(SilentStore);
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
+    let setup = semaffore_core::SegmentSetup {
         call: CallBound::new(None, Arc::new(Elapsed)),
-        stores: std::collections::BTreeMap::from([("audiences".to_owned(), store)]),
-        prefixes: std::collections::BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
+        ..on_audiences(store)
     };
     let document = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
@@ -1116,19 +1055,18 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
 
 /// A request that goes away (its client closed the connection) is not the bound of the check: semaphore runs the check
 /// apart from its requests, so their leaving is no failure of it.
+#[rstest]
 #[tokio::test]
-async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
+async fn a_check_whose_request_goes_away_is_not_a_failed_span(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
     use semaffore_core::Waiter;
     use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let waiter: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
     let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
@@ -1170,17 +1108,15 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
 }
 
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
+#[rstest]
 #[tokio::test]
-async fn the_store_check_has_a_root_span_until_it_passes() {
-    use semaffore_core::{ConnStates, InitError, SegmentSetup, Store};
-    use semaffore_testhelpers::{ManualTicker, MemoryStore};
-    use std::collections::BTreeMap;
+async fn the_store_check_has_a_root_span_until_it_passes(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
+    use semaffore_core::{InitError, Store};
+    use semaffore_testhelpers::MemoryStore;
 
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let store = Arc::new(MemoryStore::new());
     // not connected, then refused, then passed
     store.script_init([
@@ -1189,16 +1125,7 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
         Some(Ok(())),
     ]);
     let shared: Arc<dyn Store> = store;
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("audiences".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::Normalize::None,
-    };
+    let setup = on_audiences(shared);
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
     ))
@@ -1217,19 +1144,16 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
 
 /// Semaphore `Gate.check`: one span for each round, failed when the check reaches its own bound, whether or not a
 /// request still waits for it.
+#[rstest]
 #[tokio::test]
-async fn a_check_that_is_cut_is_one_failed_span() {
+async fn a_check_that_is_cut_is_one_failed_span(traced: (InMemorySpanExporter, SharedTracer)) {
     use semaffore_core::Waiter;
     use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let places_wait: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
     // no lane runs the place, so a check never ends by itself
@@ -1245,7 +1169,7 @@ async fn a_check_that_is_cut_is_one_failed_span() {
     )
     .with_tracer(Some(tracer));
     let names = ["a".to_owned()];
-    let until = async |ready: &dyn Fn() -> bool| {
+    let until = async |ready: &(dyn Fn() -> bool + Sync)| {
         let ready = async || ready();
         assert!(wait_until(Duration::from_millis(1), ready).await);
     };
@@ -1272,8 +1196,11 @@ async fn a_check_that_is_cut_is_one_failed_span() {
 
 /// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
 /// request, and the pass it asks for is a root span linked to the check.
+#[rstest]
 #[tokio::test]
-async fn a_check_links_its_request_and_the_pass_links_the_check() {
+async fn a_check_links_its_request_and_the_pass_links_the_check(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
     use semaffore_core::SpanLink;
     use semaffore_core::Waiter;
     use semaffore_core::{BoundedCheck, ConfigCheck, Places};
@@ -1283,11 +1210,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let waiter = Arc::new(ManualWaiter::new());
     let loader = one_set_loader(dir.path())
@@ -1362,8 +1285,11 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
 
 /// Semaphore `source.askPlace`: the check is kept with the ask, so a scheduled pass that begins while the check waits
 /// for the end of the place's interval links nothing, and the pass the check asks for links it.
+#[rstest]
 #[tokio::test]
-async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn() {
+async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn(
+    traced: (InMemorySpanExporter, SharedTracer),
+) {
     use semaffore_core::SpanLink;
     use semaffore_core::Waiter;
     use semaffore_core::{BoundedCheck, ConfigCheck, Places};
@@ -1373,11 +1299,7 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let exporter = InMemorySpanExporter::default();
-    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    ));
+    let (exporter, tracer) = traced;
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let waiter = Arc::new(ManualWaiter::new());
     let turns = Arc::new(ManualWaiter::new());
@@ -1454,102 +1376,87 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
 /// A request that meets a time limit has a status in the duration metric, as in semaphore: the 400 it is answered with
 /// when its body did not arrive, else the 200 the writer of semaphore starts with. A request that is dropped without an
 /// answer has the 400 when its body was not read to the end.
+#[rstest]
+#[case::the_body_does_not_arrive_within_the_read_limit(
+    "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+    "HTTP/1.1 400 Bad Request",
+    "400"
+)]
+#[case::the_answer_is_not_written_within_the_write_limit(
+    "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+    "",
+    "200"
+)]
+#[case::cut_before_the_body_was_read_with_no_answer(
+    "POST /unread HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+    "",
+    "400"
+)]
 #[tokio::test(start_paused = true)]
-async fn a_cut_request_has_a_status_in_the_duration_metric() {
-    struct Case {
-        name: &'static str,
-        request: &'static str,
-        answer: &'static str,
-        want: (u64, &'static str),
-    }
-    let cases = [
-        Case {
-            name: "the body does not arrive within the read limit",
-            request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
-            answer: "HTTP/1.1 400 Bad Request",
-            want: (1, "400"),
-        },
-        Case {
-            name: "the answer is not written within the write limit",
-            request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
-            answer: "",
-            want: (1, "200"),
-        },
-        Case {
-            name: "cut before the body was read, with no answer",
-            request: "POST /unread HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
-            answer: "",
-            want: (1, "400"),
-        },
-    ];
-    for case in cases {
-        let metrics = InMemoryMetricExporter::default();
-        let provider = SdkMeterProvider::builder()
-            .with_reader(PeriodicReader::builder(metrics.clone()).build())
-            .build();
-        let tracer = OtelTracer::with_simple_exporter(
-            &Settings::from_bootstrap(None, "v1", Variables::default()),
-            InMemorySpanExporter::default(),
+async fn a_cut_request_has_a_status_in_the_duration_metric(
+    #[case] request: &str,
+    #[case] status_line: &str,
+    #[case] status: &str,
+) {
+    let metrics = InMemoryMetricExporter::default();
+    let provider = SdkMeterProvider::builder()
+        .with_reader(PeriodicReader::builder(metrics.clone()).build())
+        .build();
+    let tracer = OtelTracer::with_simple_exporter(
+        &Settings::from_bootstrap(None, "v1", Variables::default()),
+        InMemorySpanExporter::default(),
+    )
+    .with_meter_provider(&provider);
+    let shared: SharedTracer = Arc::new(tracer);
+    let routes = Router::new()
+        .route(
+            "/stuck",
+            post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
         )
-        .with_meter_provider(&provider);
-        let shared: SharedTracer = Arc::new(tracer);
-        let routes = Router::new()
-            .route(
-                "/stuck",
-                post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
-            )
-            .route(
-                "/unread",
-                post(|| async { std::future::pending::<()>().await }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve_any(
-            listener,
-            Traced::new(routes, shared),
-            None,
-            ListenLimits::api(false, DEFAULT_DRAIN),
-            async {
-                let _ = stopped.await;
-            },
-        ));
-        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
-        client.write_all(case.request.as_bytes()).await.unwrap();
-        let mut answer = Vec::new();
-        let _ = client.read_to_end(&mut answer).await;
-        let answer = String::from_utf8_lossy(&answer);
-        assert_eq!(
-            answer.split("\r\n").next(),
-            Some(case.answer),
-            "{}",
-            case.name
+        .route(
+            "/unread",
+            post(|| async { std::future::pending::<()>().await }),
         );
-        drop(stop);
-        server.await.unwrap().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_any(
+        listener,
+        Traced::new(routes, shared),
+        None,
+        ListenLimits::api(false, DEFAULT_DRAIN),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = client.read_to_end(&mut answer).await;
+    let answer = String::from_utf8_lossy(&answer);
+    assert_eq!(answer.split("\r\n").next(), Some(status_line));
+    drop(stop);
+    server.await.unwrap().unwrap();
 
-        provider.force_flush().unwrap();
-        let mut got = Vec::new();
-        for batch in metrics.get_finished_metrics().unwrap() {
-            for scope in batch.scope_metrics() {
-                for metric in scope.metrics() {
-                    let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data()
-                    else {
-                        panic!("{}: not a histogram", case.name);
-                    };
-                    for point in histogram.data_points() {
-                        let status = point
-                            .attributes()
-                            .find(|kv| kv.key.as_str() == "http.response.status_code")
-                            .map(|kv| kv.value.to_string());
-                        got.push((point.count(), status));
-                    }
+    provider.force_flush().unwrap();
+    let mut got = Vec::new();
+    for batch in metrics.get_finished_metrics().unwrap() {
+        for scope in batch.scope_metrics() {
+            for metric in scope.metrics() {
+                let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+                    panic!("not a histogram");
+                };
+                for point in histogram.data_points() {
+                    let status = point
+                        .attributes()
+                        .find(|kv| kv.key.as_str() == "http.response.status_code")
+                        .map(|kv| kv.value.to_string());
+                    got.push((point.count(), status));
                 }
             }
         }
-        let want = (case.want.0, Some(case.want.1.to_owned()));
-        assert_eq!(got, vec![want], "{}", case.name);
     }
+    assert_eq!(got, vec![(1, Some(status.to_owned()))]);
 }
 
 /// Semaphore `runSchedule`: a tick that found a change has its own root span, a tick without has none.
