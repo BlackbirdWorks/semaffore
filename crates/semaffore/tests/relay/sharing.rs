@@ -577,12 +577,22 @@ async fn the_flag_sets_that_left_are_listed_up_to_256() {
 }
 
 /// One segments file that names one snapshot segment, used by every flag set of `names`: the set is read from the store
-/// once, `/info` counts one entry for it, and each of the flag sets shows that it refers to it.
+/// once, `/info` counts one entry for it, and each of the flag sets shows that it refers to it. So also when the segments
+/// file changes and `kept` moves to a flag file that does not parse: it keeps what it serves, and so the earlier content
+/// of the segments file, which shares the set with the new one.
 #[rstest]
-#[case::one_flag_set_refers_to_it(&["one"])]
-#[case::two_flag_sets_share_it(&["one", "two"])]
+#[case::one_flag_set_refers_to_it(&["one"], None, &[0], 1)]
+#[case::two_flag_sets_share_it(&["one", "two"], None, &[0, 0], 1)]
+#[case::one_of_two_keeps_the_earlier_segments_file(&["one", "two"], Some("two"), &[1, 0], 2)]
 #[tokio::test]
-async fn info_counts_a_shared_segment_set_once(#[case] names: &[&str]) {
+async fn info_counts_a_shared_segment_set_once(
+    #[case] names: &[&str],
+    #[case] kept: Option<&str>,
+    // the segments written in the file that each flag set holds: the earlier content has none
+    #[case] written: &[u64],
+    // the bindings: one for each content of the segments file that is served
+    #[case] live: u64,
+) {
     let store = Arc::new(MemoryStore::new());
     store.put_set(
         &default_key("", "beta", semaffore_config::Layout::Set),
@@ -625,6 +635,19 @@ async fn info_counts_a_shared_segment_set_once(#[case] names: &[&str]) {
         })
     });
     relay.loader.pass().await;
+    if let Some(name) = kept {
+        let dir = relay.dir.path();
+        let set_file = dir.join(format!("flagsets/{name}.yaml"));
+        let moved = std::fs::read_to_string(&set_file)
+            .unwrap()
+            .replace(&format!("key: {name}.yaml"), "key: broken.yaml");
+        std::fs::write(set_file, moved).unwrap();
+        std::fs::write(dir.join("broken.yaml"), "f: [").unwrap();
+        let mut segments = std::fs::read_to_string(dir.join("segs.yaml")).unwrap();
+        segments.push_str("  - {name: other, members: [zed]}\n");
+        std::fs::write(dir.join("segs.yaml"), segments).unwrap();
+        relay.loader.pass().await;
+    }
     assert_eq!(store.set_reads(), 1, "read once");
 
     let request = http::Request::get("/info")
@@ -647,7 +670,7 @@ async fn info_counts_a_shared_segment_set_once(#[case] names: &[&str]) {
                 "neverLoaded": 0,
                 "members": 2
             }],
-            "live": 1,
+            "live": live,
             // counted once, not once for each flag set
             "heldMembers": 2
         })
@@ -658,20 +681,23 @@ async fn info_counts_a_shared_segment_set_once(#[case] names: &[&str]) {
         .iter()
         .map(|set| (set["name"].clone(), set["segments"].clone()))
         .collect();
-    let shared = json!({
-        "static": 0,
-        "dynamic": 1,
-        "dynamicStates": {
-            "snapshots": [{"name": "beta"}],
-            "valid": 1,
-            "rejected": 0,
-            "storeError": 0,
-            "healthy": 1
-        }
-    });
     let want: Vec<(Value, Value)> = names
         .iter()
-        .map(|name| (json!(name), shared.clone()))
+        .zip(written)
+        .map(|(name, written)| {
+            let segments = json!({
+                "static": written,
+                "dynamic": 1,
+                "dynamicStates": {
+                    "snapshots": [{"name": "beta"}],
+                    "valid": 1,
+                    "rejected": 0,
+                    "storeError": 0,
+                    "healthy": 1
+                }
+            });
+            (json!(name), segments)
+        })
         .collect();
     assert_eq!(referrers, want);
 }

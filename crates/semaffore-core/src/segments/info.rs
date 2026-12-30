@@ -116,7 +116,8 @@ pub struct LookupEntries {
 #[derive(Debug, Default)]
 pub struct Bindings {
     live: HashSet<(Option<FileId>, String)>,
-    counted: HashSet<(Option<FileId>, String)>,
+    /// The snapshot sets that are in `snapshots`, by address.
+    counted: HashSet<usize>,
     snapshots: BTreeMap<String, HeldSets>,
     /// What was already counted, by address. A lookup set and a snapshot that flag sets share is one segment, whatever
     /// it holds by now; the members of a snapshot are also one set for the contents of a file that share them.
@@ -175,9 +176,9 @@ impl Bindings {
                 }
             }
         }
-        for (name, snap) in &segments.snapshots {
-            // the file that defines it, not the files of the flag set: another set may name more of them
-            if self.counted.insert((snap.file.clone(), name.clone())) {
+        for snap in segments.snapshots.values() {
+            // by the set held: the bindings of an earlier and a new content of a file share one (semaphore `Bindings`)
+            if self.counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
             }
