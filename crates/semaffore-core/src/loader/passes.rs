@@ -156,7 +156,8 @@ impl UnreadConnections {
                 | SourceError::BadKey
                 | SourceError::TooLarge
                 | SourceError::Empty
-                | SourceError::Denied,
+                | SourceError::Denied
+                | SourceError::ListingDenied { .. },
             ) => {
                 self.answered.insert(connection.to_owned());
             }

@@ -200,6 +200,11 @@ impl Loader {
         };
         self.pass.listing = Listing::Failed;
         (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
+        let reason = if keys > max_keys {
+            format!("more than {max_keys} keys under the prefix")
+        } else {
+            format!("{files} flag set files, the limit is {}", self.max_objects)
+        };
         self.pass.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -208,12 +213,8 @@ impl Loader {
             } else {
                 "over-budget"
             },
+            detail: reason.clone(),
         });
-        let reason = if keys > max_keys {
-            format!("more than {max_keys} keys under the prefix")
-        } else {
-            format!("{files} flag set files, the limit is {}", self.max_objects)
-        };
         self.pass.listing_failures.push((connection, reason));
         true
     }
@@ -230,7 +231,7 @@ impl Loader {
         }
         if let Some(error) = self.round.failure(connection, prefix, exact) {
             // asked for already: the same answer, with no request
-            let replayed_refusal = matches!(error, SourceError::Denied);
+            let replayed_refusal = error.is_denied();
             let outcome = Err(error);
             // a refusal of the store was paid for by the pass that asked
             if !replayed_refusal {

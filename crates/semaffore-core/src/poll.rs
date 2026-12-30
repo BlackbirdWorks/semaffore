@@ -252,6 +252,8 @@ pub enum Class {
     Auth,
     /// The identity may not run a command of the check.
     Permission,
+    /// What the check asks for does not exist: a bucket, or one of another region.
+    NotFound,
     /// Any other failure.
     Other,
     /// No segment uses the connection (yet): the check waits for a use, and ends as passed when its bound ends
@@ -274,6 +276,9 @@ impl Class {
             Self::Tls(fault) => fault.cause(),
             Self::Auth => "the credentials were refused: check the user, the password or the key",
             Self::Permission => "the identity may not run the check: check the ACL or the policy",
+            Self::NotFound => {
+                "the bucket, table or database does not exist: check its name and the region"
+            }
             Self::Other => "the check failed",
             Self::NotUsed => "nothing uses the connection",
         }
@@ -289,6 +294,7 @@ impl Class {
             Self::Tls(_) => "tls",
             Self::Auth => "auth",
             Self::Permission => "permission",
+            Self::NotFound => "not_found",
             Self::Other => "other",
             Self::NotUsed => "not_used",
         }

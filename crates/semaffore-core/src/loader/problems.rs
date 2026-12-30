@@ -543,7 +543,9 @@ impl Loader {
     ) {
         let reason = match prefix {
             // semaphore `failPrefix`
-            Some(SourceError::Denied) => "the store refuses to list a prefix (denied)".to_owned(),
+            Some(SourceError::Denied | SourceError::ListingDenied { .. }) => {
+                "the store refuses to list a prefix (denied)".to_owned()
+            }
             Some(SourceError::Throttled) => self.limit_reached(&id.0),
             Some(_) => "the store cannot list a prefix now (error)".to_owned(),
             None if self.starting.cut_key(&id.0, &id.1) => SourceError::StartCut.to_string(),
@@ -636,6 +638,7 @@ impl Loader {
             | SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
+            | SourceError::ListingDenied { .. }
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
@@ -646,6 +649,8 @@ impl Loader {
         // semaphore: `the object is over N bytes`
         let reason = match err {
             SourceError::TooLarge => format!("the object is over {limit} bytes"),
+            // semaphore's words of a problem; the answer's code and message are told by the listing's own line
+            SourceError::ListingDenied { .. } => SourceError::Denied.to_string(),
             SourceError::NotFound
             | SourceError::BadKey
             | SourceError::Empty
@@ -701,12 +706,14 @@ impl Loader {
             | SourceError::StartCut
             | SourceError::RootUnavailable
             | SourceError::Denied
+            | SourceError::ListingDenied { .. }
             | SourceError::Empty
             | SourceError::TooLarge => "unavailable",
         };
         let place = IncompleteSource {
             source: format!("{connection}/{part}"),
             code,
+            detail: err.to_string(),
         };
         if entry {
             self.pass.unlisted_entries.push(place.clone());

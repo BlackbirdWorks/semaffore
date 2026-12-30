@@ -376,6 +376,7 @@ async fn class_of(dial: Option<&Dial>, err: &GlideError) -> Class {
         | Class::Tls(_)
         | Class::Auth
         | Class::Permission
+        | Class::NotFound
         | Class::Other
         | Class::NotUsed) => class,
     }

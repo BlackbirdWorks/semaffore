@@ -149,6 +149,7 @@ fn unread(error: &SourceError) -> String {
         | SourceError::StartCut
         | SourceError::StillRunning(_)
         | SourceError::Denied
+        | SourceError::ListingDenied { .. }
         | SourceError::RootUnavailable
         | SourceError::BadKey => format!("cannot be read: {error}"),
     }

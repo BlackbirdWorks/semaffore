@@ -168,9 +168,19 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure(
     let body = format!("<Error><Code>{code}</Code></Error>");
     // one answer for each attempt of the SDK
     let steps = [(status, body.as_str()); 3];
+    // a refused listing is told as `denied()` when it names the code of the answer
+    let plain = |error: SourceError| match error {
+        SourceError::ListingDenied { answer } if answer == code => denied(),
+        other => other,
+    };
     let got = (
         source(&steps).await.read("hidden-key").await.err(),
-        source(&steps).await.list("hidden-prefix").await.err(),
+        source(&steps)
+            .await
+            .list("hidden-prefix")
+            .await
+            .err()
+            .map(plain),
     );
     assert_eq!(got, (Some(read), Some(list)));
 }

@@ -92,7 +92,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if matches!(err, SourceError::TooLarge | SourceError::Denied) {
+                if matches!(err, SourceError::TooLarge) || err.is_denied() {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);

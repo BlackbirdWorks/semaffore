@@ -479,6 +479,7 @@ impl Reads {
                         | SourceError::Empty
                         | SourceError::RootUnavailable
                         | SourceError::Denied
+                        | SourceError::ListingDenied { .. }
                         | SourceError::Unseen { .. }
                         | SourceError::Failed { .. }
                         | SourceError::StillRunning(_)

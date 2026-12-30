@@ -234,7 +234,7 @@ impl Loader {
     /// semaphore `unreadOf`: what a flag set file that could not be read tells.
     pub(super) fn unread_reason(err: &SourceError) -> UnreadFiles {
         let code = match err {
-            SourceError::Denied => "refused",
+            SourceError::Denied | SourceError::ListingDenied { .. } => "refused",
             SourceError::BadKey => "unresolved",
             SourceError::NotFound
             | SourceError::Empty
@@ -296,12 +296,12 @@ impl Loader {
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 // semaphore: a refused file is not counted as store trouble; `/readyz` says `degraded` for its problem
-                if err == SourceError::Denied {
+                if err.is_denied() {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
-                let refusal_drops = err == SourceError::Denied;
+                let refusal_drops = err.is_denied();
                 if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
                     self.note_set(&id, kind, reason, false);
                     return SetAnswer::new(Some(claimed), SetRead::BadKeys);
@@ -542,7 +542,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if matches!(err, SourceError::TooLarge | SourceError::Denied) {
+                if matches!(err, SourceError::TooLarge) || err.is_denied() {
                     self.pass.refusal_failures = self.pass.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);

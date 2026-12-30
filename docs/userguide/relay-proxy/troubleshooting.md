@@ -22,6 +22,8 @@ Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `/readyz` stays `503` | Waiting for initial flag source reads or `startup: wait` / `waitForStores` Valkey connection. | Check `config.flagSources` and `config.segmentStores` in `/info` and check IAM/network reachability. |
+| `connection check failed` for an S3 connection | `not_found`: wrong bucket name or region. `permission`: the identity may not list the bucket, or the access key is unknown. `auth`: the credentials were refused. | Check `bucket`, `region`, `endpoint` and the credentials. |
+| `the store refuses the listing (denied): <code>: <message>` | S3 refused to list the bucket. The code and message are the ones S3 answered. | For `NoSuchBucket` or `PermanentRedirect` check `bucket` and `region`; for `AccessDenied` grant `s3:ListBucket`; for `InvalidAccessKeyId` or `SignatureDoesNotMatch` check the keys. |
 | `/readyz` returns `200` with `degraded` | A flag set file is invalid, missing `apiKeys` / `public: true`, or conflicts on name/key/flag. | Inspect `config.flagSets[].problems` and `invalidCount` in `/info`. Remember `degraded` stays HTTP `200`. |
 | A flag set file without API keys is not served | Flag set file omits `public: true`. | Add `public: true` explicitly to public flag set files (or assign `apiKeys`). |
 | `slowReads` climbs in `/info` | S3 reads exceeded the per-file read bound (`pollInterval`, clamped to 5s–30s). | Check S3 latency, object sizes, and rate limits. Up to 8 slow reads may run concurrently before new reads pause. |

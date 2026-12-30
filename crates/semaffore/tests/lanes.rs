@@ -2891,6 +2891,7 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told(#[case] case: SegmentsP
         [IncompleteSource {
             source: "c0/seg/".to_owned(),
             code: "unavailable",
+            detail: "the store refuses the object (denied)".to_owned(),
         }],
         "/info"
     );

@@ -99,6 +99,12 @@ pub enum SourceError {
     /// (semaphore `ReasonDenied`).
     #[error("the store refuses the object (denied)")]
     Denied,
+    /// The store refuses a listing: [`SourceError::Denied`] with the store's code and message.
+    #[error("the store refuses the listing (denied): {answer}")]
+    ListingDenied {
+        /// The code and message of the answer, without addresses, identities and keys.
+        answer: String,
+    },
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
     #[error("source failed: {reason}", reason = crate::REFUSED)]
     Throttled,
@@ -127,6 +133,12 @@ pub enum SourceError {
 }
 
 impl SourceError {
+    /// Whether the store refuses, with or without words of its own.
+    #[must_use]
+    pub const fn is_denied(&self) -> bool {
+        matches!(self, Self::Denied | Self::ListingDenied { .. })
+    }
+
     /// A failure of the store.
     ///
     /// # Examples
