@@ -27,7 +27,7 @@ percentage-flag:
 - The same `targetingKey` (or `bucketingKey`) always lands in the same bucket while weights remain unchanged.
 - Different flags hash users independently.
 - Weights must be finite, non-negative, and not all zero.
-- If `bucketingKey` is unset and `targetingKey` is missing/empty — or if `bucketingKey` is set (non-empty) and that attribute path is missing/empty (there is no fallback to `targetingKey`) — Semaffore returns `400 TARGETING_KEY_MISSING` on single-flag calls (or embeds that `errorCode` per flag inside a `200` bulk response).
+- If `bucketingKey` is unset (or `""`) and `targetingKey` is missing/empty — or if `bucketingKey` is set (non-empty) and that attribute path is missing/empty (there is no fallback to `targetingKey`) — Semaffore returns `400 TARGETING_KEY_MISSING` on single-flag calls (or embeds that `errorCode` per flag inside a `200` bulk response).
 
 ## Custom bucketing (`bucketingKey`)
 
