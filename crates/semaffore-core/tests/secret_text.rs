@@ -1,5 +1,7 @@
 //! The reading of a secret: semaphore `decodeBase64` and the trim of `fromFile` (only trailing CR and LF).
 
+use std::path::Path;
+
 use rstest::rstest;
 use semaffore_config::Secret;
 use semaffore_core::{Unresolved, decode_base64, resolve_secret_with};
@@ -81,57 +83,38 @@ async fn a_file_loses_only_its_trailing_line_break(#[case] content: &str, #[case
     );
 }
 
-#[tokio::test]
-async fn a_reference_that_cannot_be_read_is_an_error_and_an_absent_key_is_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("missing").display().to_string();
-    let directory = dir.path().display().to_string();
-    let rows = [
-        (
-            "file missing",
-            Secret {
-                from_env: None,
-                from_env_b64: None,
-                from_file: Some(missing),
-            },
-        ),
-        (
-            "file is a directory",
-            Secret {
-                from_env: None,
-                from_env_b64: None,
-                from_file: Some(directory),
-            },
-        ),
-        (
-            "variable not set",
-            Secret {
-                from_env: Some("SEMAFFORE_TEST_NEVER_SET".to_owned()),
-                from_env_b64: None,
-                from_file: None,
-            },
-        ),
-        (
-            "base64 variable not set",
-            Secret {
-                from_env: None,
-                from_env_b64: Some("SEMAFFORE_TEST_NEVER_SET".to_owned()),
-                from_file: None,
-            },
-        ),
-    ];
-    for (name, secret) in rows {
-        assert_eq!(
-            resolve_secret_with(Some(&secret), |_| None).await,
-            Err(Unresolved),
-            "{name}"
-        );
+/// A reference to nothing that can be read; `dir` holds no file.
+fn unreadable(from_env: Option<&str>, from_env_b64: Option<&str>, file: Option<&Path>) -> Secret {
+    Secret {
+        from_env: from_env.map(str::to_owned),
+        from_env_b64: from_env_b64.map(str::to_owned),
+        from_file: file.map(|path| path.display().to_string()),
     }
+}
+
+#[rstest]
+#[case::file_missing(None, None, Some("missing"))]
+#[case::file_is_a_directory(None, None, Some(""))]
+#[case::variable_not_set(Some("SEMAFFORE_TEST_NEVER_SET"), None, None)]
+#[case::base64_variable_not_set(None, Some("SEMAFFORE_TEST_NEVER_SET"), None)]
+#[tokio::test]
+async fn a_reference_that_cannot_be_read_is_an_error(
+    #[case] from_env: Option<&str>,
+    #[case] from_env_b64: Option<&str>,
+    #[case] in_dir: Option<&str>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = in_dir.map(|name| dir.path().join(name));
+    let secret = unreadable(from_env, from_env_b64, file.as_deref());
     assert_eq!(
-        resolve_secret_with(None, |_| None).await,
-        Ok(None),
-        "key absent"
+        resolve_secret_with(Some(&secret), |_| None).await,
+        Err(Unresolved)
     );
+}
+
+#[tokio::test]
+async fn an_absent_key_is_not_an_error() {
+    assert_eq!(resolve_secret_with(None, |_| None).await, Ok(None));
 }
 
 struct AVariableIsReadThroughTheCase {
