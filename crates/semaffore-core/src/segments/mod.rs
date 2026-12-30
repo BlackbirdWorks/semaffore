@@ -574,7 +574,7 @@ impl SnapshotSegment {
 //
 // Lock order: a lock is taken only while the locks to its left are held, never one to its right.
 //   `ConnState::gate` (async) and `ConnStates::units`, `ConnStates::holders` are outermost.
-//   `units` > `conns`, `sharers`.
+//   `units` > `conns`, `sharers`, `watch` (a reload keeps a set's last failure while `units` is held).
 //   `holders` > every lock below.
 //   `meta` > `SnapshotSegment::said` > `ConnState::said`; `meta` > `SaidCell`; `meta` > `seen_version`;
 //   `meta` > `hold_due`.
