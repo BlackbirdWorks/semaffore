@@ -2,7 +2,7 @@
 //! its budget, and the budget is charged for what is done. Asserted on what the engine reports, never on time or on
 //! the allocator.
 
-use proptest::prelude::*;
+use proptest::prelude::{any, prop, proptest};
 use rstest::rstest;
 use semaffore_rules::jsonlogic::{
     BYTES_PER_STEP, MAX_JSON_DEPTH, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES,

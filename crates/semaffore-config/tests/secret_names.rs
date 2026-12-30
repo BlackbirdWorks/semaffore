@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use proptest::prelude::*;
+use proptest::prelude::{prop_assert, prop_assume, proptest};
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, Place, SetFile, SoundEntry, Told, valid_name};
 

@@ -10,7 +10,7 @@ pub mod secrets;
 use rstest::rstest;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Strategy, any, prop, proptest};
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 

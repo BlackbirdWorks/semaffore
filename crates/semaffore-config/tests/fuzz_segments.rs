@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);

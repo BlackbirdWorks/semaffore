@@ -6,7 +6,7 @@ use rstest::rstest;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Strategy, any, prop, prop_assert, prop_assert_eq, proptest};
 use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile, valid_name};
 use semaffore_testhelpers::gofuzz;
 

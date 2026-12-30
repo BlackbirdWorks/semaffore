@@ -5,7 +5,7 @@
 use rstest::rstest;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
 use semaffore_config::ConfigError;
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;

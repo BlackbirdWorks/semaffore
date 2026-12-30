@@ -5,7 +5,10 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{
+    Just, ProptestConfig, Strategy, TestCaseError, any, prop, prop_assert, prop_assert_eq,
+    prop_oneof, proptest,
+};
 use semaffore_http::Target;
 use semaffore_http::decode_context;
 use semaffore_testhelpers::gofuzz;

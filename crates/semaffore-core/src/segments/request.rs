@@ -1036,10 +1036,15 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::*;
+    use super::{
+        BreakerState, Command, Miss, Normalize, Part, Prefetched, Reply, StoreError, Told,
+        UnknownReason, Why, breaker,
+    };
+    use crate::trace::{Attr, SpanKind, Trace};
     use crate::{
         BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,
     };
+    use semaffore_rules::SegmentState;
 
     struct Silent;
 

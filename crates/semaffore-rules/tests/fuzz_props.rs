@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use proptest::prelude::*;
+use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
 use semaffore_rules::{EvalContext, Query};
 use semaffore_testhelpers::gofuzz;
 use serde_json::{Map, Value};

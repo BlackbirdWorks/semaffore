@@ -14,7 +14,10 @@ mod rows {
     use axum::extract::Request;
     use axum::http::{HeaderName, HeaderValue, StatusCode, header};
     use http_body_util::BodyExt;
-    use proptest::prelude::*;
+    use proptest::prelude::{
+        Just, ProptestConfig, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof,
+        proptest,
+    };
     use semaffore_core::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Target;
