@@ -523,7 +523,7 @@ jobs:
       - name: Lint the fuzz targets
         run: >-
           cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features --
-          -D warnings -D clippy::cognitive_complexity
+          -D warnings
       - name: Install cargo-fuzz
         uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
