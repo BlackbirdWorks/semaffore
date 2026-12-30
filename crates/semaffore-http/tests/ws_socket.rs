@@ -30,8 +30,11 @@ mod rows {
     use semaffore_http::{MainService, Settings};
     use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
+    use semaffore_testhelpers::within_test_timeout;
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
+    use tokio_tungstenite::tungstenite;
+    use tokio_tungstenite::tungstenite::error::CapacityError;
     use tower::ServiceExt as _;
 
     const KEY_B64: &str = "a2V5LW9mLWE=";
@@ -68,7 +71,7 @@ mod rows {
         revokes: Option<Arc<Registry>>,
         /// The code of the close frame the socket took.
         closed_with: Arc<OnceLock<u16>>,
-        heard: mpsc::UnboundedReceiver<Message>,
+        heard: mpsc::UnboundedReceiver<Result<Message, axum::Error>>,
     }
 
     impl Drop for Socket {
@@ -85,7 +88,7 @@ mod rows {
             context: &mut Context<'_>,
         ) -> Poll<Option<Self::Item>> {
             match self.heard.poll_recv(context) {
-                Poll::Ready(Some(message)) => Poll::Ready(Some(Ok(message))),
+                Poll::Ready(Some(heard)) => Poll::Ready(Some(heard)),
                 // a client that says nothing, not one that left
                 Poll::Ready(None) | Poll::Pending => Poll::Pending,
             }
@@ -161,7 +164,7 @@ mod rows {
         texts: mpsc::UnboundedReceiver<String>,
         dropped: Arc<AtomicBool>,
         closed_with: Arc<OnceLock<u16>>,
-        says: mpsc::UnboundedSender<Message>,
+        says: mpsc::UnboundedSender<Result<Message, axum::Error>>,
     }
 
     fn set(keys: Vec<ApiKey>) -> FlagSetState {
@@ -176,10 +179,19 @@ mod rows {
 
     impl Rig {
         fn new() -> Self {
+            Self::with_places(8)
+        }
+
+        fn with_places(places: u64) -> Self {
             let registry = Arc::new(Registry::new());
             registry.store(Snapshot::new(vec![set(vec![ApiKey::from(key())])]));
+            // one place: a second stream is admitted only once the first gave it up
+            let caps = Caps {
+                max: Some(places),
+                ..Caps::default()
+            };
             let limiter = Arc::new(Limiter::new(
-                Caps::default(),
+                caps,
                 Arc::new(Monotonic::start()),
                 Box::new(|| 0.0),
             ));
@@ -190,8 +202,8 @@ mod rows {
             }
         }
 
-        /// Pass the gate of the stream and run the task of a connection over a socket of `mode`.
-        async fn client(&self, mode: Mode) -> Client {
+        /// Pass the gate of the stream: the request is admitted and holds its place.
+        async fn admitted(&self) -> OpenStream {
             let state = app_state(Arc::clone(&self.registry), Settings::default());
             let (admitted, mut streams) = mpsc::unbounded_channel();
             let routes = Router::new().route(
@@ -211,8 +223,11 @@ mod rows {
                 .body(Body::empty())
                 .expect("request");
             let _ = service.oneshot(request).await.expect("answered");
-            let stream = streams.recv().await.expect("a stream");
+            streams.recv().await.expect("a stream")
+        }
 
+        /// Run the task of the connection of `stream` over a socket of `mode`.
+        fn run(&self, mode: Mode, stream: OpenStream) -> Client {
             let (sender, texts) = mpsc::unbounded_channel();
             let dropped = Arc::new(AtomicBool::new(false));
             let closed_with = Arc::new(OnceLock::new());
@@ -229,21 +244,12 @@ mod rows {
                 texts: sender,
                 dropped: Arc::clone(&dropped),
             };
-            let before = self.broadcaster.clients();
             let task = tokio::spawn(serve_socket(
                 socket,
                 Arc::clone(&self.broadcaster),
                 Arc::clone(&self.registry),
                 stream,
             ));
-            let subscribed = async {
-                while self.broadcaster.clients() == before {
-                    tokio::task::yield_now().await;
-                }
-            };
-            let bound = Duration::from_secs(60);
-            let subscribed = tokio::time::timeout(bound, subscribed).await;
-            assert!(subscribed.is_ok(), "the connection subscribed");
             Client {
                 task,
                 texts,
@@ -251,6 +257,22 @@ mod rows {
                 closed_with,
                 says,
             }
+        }
+
+        /// Pass the gate of the stream and run the task of a connection over a socket of `mode`, until it subscribed.
+        async fn client(&self, mode: Mode) -> Client {
+            let stream = self.admitted().await;
+            let before = self.broadcaster.clients();
+            let client = self.run(mode, stream);
+            let subscribed = async {
+                while self.broadcaster.clients() == before {
+                    tokio::task::yield_now().await;
+                }
+            };
+            within_test_timeout("the connection subscribed", subscribed)
+                .await
+                .unwrap();
+            client
         }
 
         fn change(&self) {
@@ -371,37 +393,100 @@ mod rows {
         assert_eq!(rig.broadcaster.writes(), 0);
     }
 
-    /// A socket that is dropped with the client's pong or close still to come is reset, and the client's write then
-    /// fails ahead of its read of the close frame: the relay holds the socket for the answer, for a bounded time.
+    /// What ends a connection with a close frame of the relay.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ending {
+        Stop,
+        Revocation,
+        /// The key is taken away between the gate and the task of the connection.
+        RevokedBeforeTheTask,
+        MessageTooLong,
+    }
+
+    impl Rig {
+        fn revoke(&self) {
+            self.registry.store(Snapshot::new(vec![set(Vec::new())]));
+        }
+
+        /// A connection that `ending` ends.
+        async fn ended_by(&self, ending: Ending) -> Client {
+            if ending == Ending::RevokedBeforeTheTask {
+                let stream = self.admitted().await;
+                self.revoke();
+                return self.run(Mode::Healthy, stream);
+            }
+            let client = self.client(Mode::Healthy).await;
+            match ending {
+                Ending::Stop => self.limiter.end_all(),
+                Ending::Revocation => self.revoke(),
+                Ending::MessageTooLong => {
+                    let too_long = tungstenite::Error::Capacity(CapacityError::MessageTooLong {
+                        size: 513,
+                        max_size: 512,
+                    });
+                    let failed = Err(axum::Error::new(too_long));
+                    client.says.send(failed).expect("open");
+                }
+                Ending::RevokedBeforeTheTask => {}
+            }
+            client
+        }
+    }
+
+    async fn told(client: &Client) {
+        let told = async {
+            // a task that ended without one ends the wait too: the clock is paused, so no bound passes while this spins
+            while client.closed_with.get().is_none() && !client.task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        };
+        within_test_timeout("the close frame", told).await.unwrap();
+    }
+
+    /// The close frame, then the hold: the place and the registration are given up ahead of it, as semaphore does
+    /// (`WithCloseBounds` and `newConn`). A socket that is dropped with the client's pong or close still to come is
+    /// reset, and the client's write then fails ahead of its read of the close frame.
     #[rstest]
-    #[case::answers(true, Duration::ZERO)]
-    #[case::says_nothing(false, Duration::from_millis(500))]
+    #[case::a_stop(Ending::Stop, 1001)]
+    #[case::a_revocation(Ending::Revocation, 1001)]
+    #[case::revoked_before_the_task(Ending::RevokedBeforeTheTask, 1001)]
+    #[case::a_message_too_long(Ending::MessageTooLong, 1009)]
     #[tokio::test(start_paused = true)]
-    async fn a_client_ended_by_a_stop_is_held_until_it_answers(
+    async fn an_ended_client_is_held_with_nothing_registered(
+        #[case] ending: Ending,
+        #[case] code: u16,
+    ) {
+        let rig = Rig::with_places(1);
+        let client = rig.ended_by(ending).await;
+        told(&client).await;
+        assert_eq!(client.closed_with.get(), Some(&code));
+        assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
+        assert_eq!((rig.broadcaster.clients(), rig.limiter.open()), (0, 0));
+        ends(client, "held").await;
+    }
+
+    /// The hold ends with the close of the client, or with its bound; after an over-long message nothing more is read,
+    /// so it lasts its bound.
+    #[rstest]
+    #[case::answers(Ending::Stop, true, Duration::ZERO)]
+    #[case::says_nothing(Ending::Stop, false, Duration::from_millis(500))]
+    #[case::too_long(Ending::MessageTooLong, true, Duration::from_millis(500))]
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_lasts_until_the_client_answers_or_its_bound(
+        #[case] ending: Ending,
         #[case] answers: bool,
         #[case] held: Duration,
     ) {
         let rig = Rig::new();
-        let client = rig.client(Mode::Healthy).await;
         let start = tokio::time::Instant::now();
-        rig.limiter.end_all();
-        let told = async {
-            while client.closed_with.get().is_none() {
-                tokio::task::yield_now().await;
-            }
-        };
-        semaffore_testhelpers::within_test_timeout("the close frame", told)
-            .await
-            .unwrap();
-        assert_eq!(client.closed_with.get(), Some(&1001));
-        assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
-        assert_eq!(rig.limiter.open(), 0, "its place is free for another");
+        let client = rig.ended_by(ending).await;
+        told(&client).await;
         if answers {
             let pong = Message::Pong(axum::body::Bytes::new());
-            client.says.send(pong).expect("held");
+            client.says.send(Ok(pong)).expect("held");
             tokio::task::yield_now().await;
             assert!(!client.dropped.load(Ordering::Acquire), "no answer yet");
-            client.says.send(Message::Close(None)).expect("held");
+            client.says.send(Ok(Message::Close(None))).expect("held");
         }
         ends(client, "stopped").await;
         assert_eq!(start.elapsed(), held);

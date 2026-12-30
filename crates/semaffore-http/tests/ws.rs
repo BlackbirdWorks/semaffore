@@ -34,6 +34,7 @@ mod rows {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::{Error, Message};
 
@@ -474,19 +475,20 @@ mod rows {
         rig.gone(0).await;
     }
 
-    /// gorilla's close handler sends the close back; without it the client sees 1006.
+    /// gorilla's close handler sends the close back with the code of the client; without it the client sees 1006.
+    #[rstest]
+    #[case::with_a_code(Some(CloseCode::Normal))]
+    #[case::without_one(None)]
     #[tokio::test]
-    async fn a_close_of_the_client_is_answered() {
+    async fn a_close_of_the_client_is_answered(#[case] code: Option<CloseCode>) {
         let rig = Rig::new();
         let mut client = rig.client(KEY_A_B64).await;
-        client.close(None).await.expect("close");
-        assert!(
-            matches!(
-                tokio::time::timeout(Duration::from_secs(60), client.next()).await,
-                Ok(Some(Ok(Message::Close(_))))
-            ),
-            "no close came back"
-        );
+        let frame = code.map(|code| CloseFrame {
+            code,
+            reason: "".into(),
+        });
+        client.close(frame).await.expect("close");
+        assert_eq!(next(&mut client).await, Err(code));
         rig.gone(0).await;
     }
 
@@ -518,7 +520,7 @@ mod rows {
         for _ in 0..=WS_QUEUE {
             rig.notice(None, &["g"]);
         }
-        assert_eq!(next(&mut client).await, Err(None));
+        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
         let want = Closed {
             queue_full: 1,
             ..Closed::default()

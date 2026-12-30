@@ -453,6 +453,15 @@ enum End {
     TooBig,
 }
 
+/// How a socket is held after the close frame of the relay.
+#[derive(Debug, Clone, Copy)]
+enum Hold {
+    /// Until the close of the client.
+    Answer,
+    /// For the whole time: the frames of the client cannot be read.
+    Time,
+}
+
 /// What one connection holds.
 struct Connection<S> {
     socket: S,
@@ -507,29 +516,41 @@ pub async fn serve_socket<S: Socket>(
     let mut notices = broadcaster.subscribe(&name);
     let snapshot = registry.load();
     let floor = snapshot.number();
-    if stream.is_allowed(&snapshot) {
-        drop(snapshot);
-        let slot = stream.slot();
-        let mut connection = Connection {
-            socket,
-            broadcaster: Arc::clone(&broadcaster),
-            publications,
-            registry,
-            stream,
-            slot,
+    // as semaphore `turnAway`: a client whose access ended while it was set up is told all the same
+    let allowed = stream.is_allowed(&snapshot);
+    drop(snapshot);
+    let slot = stream.slot();
+    let mut connection = Connection {
+        socket,
+        broadcaster: Arc::clone(&broadcaster),
+        publications,
+        registry,
+        stream,
+        slot,
+    };
+    // a panic is logged, and the client leaves the broadcaster all the same
+    let ran = guarded("websocket connection", async {
+        let end = if allowed {
+            connection.run(&mut notices, floor).await
+        } else {
+            End::Away
         };
-        // a panic is logged, and the client leaves the broadcaster all the same
-        let ran = guarded("websocket connection", async {
-            let end = connection.run(&mut notices, floor).await;
-            connection.close(end).await;
-        })
-        .await;
+        connection.close(end).await
+    })
+    .await;
+    // the registration and the place are given up ahead of the hold, as semaphore releases them
+    broadcaster.leave(&name, notices);
+    match ran {
         // as semaphore, whose writer counts a write that panics as a failed one
-        if ran.is_none() {
+        None => {
             broadcaster.write_errors.fetch_add(1, Ordering::Relaxed);
         }
+        Some(Some(hold)) => {
+            connection.slot.release();
+            guarded("websocket close", connection.hold(hold)).await;
+        }
+        Some(None) => {}
     }
-    broadcaster.leave(&name, notices);
 }
 
 impl<S: Socket> Connection<S> {
@@ -597,7 +618,8 @@ impl<S: Socket> Connection<S> {
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 self.broadcaster.queue_full.fetch_add(1, Ordering::Relaxed);
-                Some(End::Gone)
+                // semaphore `dropClient` closes it, with a close frame where the socket takes one
+                Some(End::Away)
             }
             Err(broadcast::error::RecvError::Closed) => Some(End::Away),
         }
@@ -644,17 +666,18 @@ impl<S: Socket> Connection<S> {
         Some(End::Gone)
     }
 
-    /// Tell the client why, where it can be told; the socket is closed by the drop.
-    async fn close(mut self, end: End) {
-        let code = match end {
-            End::Gone => return,
+    /// Tell the client why, where it can be told; the socket is closed by the drop. What the socket is still to be
+    /// held for, after a close frame of the relay.
+    async fn close(&mut self, end: End) -> Option<Hold> {
+        let (code, hold) = match end {
+            End::Gone => return None,
             End::Closed => {
                 // the next read writes the close that the library holds back, as gorilla's close handler answers
                 let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.socket.next()).await;
-                return;
+                return None;
             }
-            End::Away => close_code::AWAY,
-            End::TooBig => close_code::SIZE,
+            End::Away => (close_code::AWAY, Hold::Answer),
+            End::TooBig => (close_code::SIZE, Hold::Time),
         };
         let frame = CloseFrame {
             code,
@@ -662,25 +685,27 @@ impl<S: Socket> Connection<S> {
         };
         let told = self.socket.send(Message::Close(Some(frame)));
         let told = tokio::time::timeout(CLOSE_TIMEOUT, told).await;
-        // after an over-long message the rest of the frames cannot be read
-        if matches!(end, End::Away) && matches!(told, Ok(Ok(()))) {
-            // the place is free for another stream, such as this client's next, while the socket is held
-            self.slot.release();
-            self.answered().await;
-        }
+        matches!(told, Ok(Ok(()))).then_some(hold)
     }
 
-    /// Wait, for a bounded time, for the client's close. A socket dropped with a pong or a close of the client still to
-    /// come is reset: the client's write then fails ahead of its read of the close frame.
-    async fn answered(&mut self) {
-        let answer = async {
-            while let Some(Ok(message)) = self.socket.next().await {
-                if matches!(message, Message::Close(_)) {
-                    break;
-                }
+    /// Keep the socket, for a bounded time, so that the client reads the close frame: a socket dropped with a frame of
+    /// the client still to come is reset, and the client's write then fails ahead of its read.
+    async fn hold(&mut self, hold: Hold) {
+        match hold {
+            Hold::Answer => {
+                let answer = async {
+                    while let Some(Ok(message)) = self.socket.next().await {
+                        if matches!(message, Message::Close(_)) {
+                            break;
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, answer).await;
             }
-        };
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, answer).await;
+            // after an over-long message the frames cannot be read: the whole time, where semaphore reads the bytes
+            // and drops them until the client ends the connection
+            Hold::Time => tokio::time::sleep(CLOSE_TIMEOUT).await,
+        }
     }
 }
 
