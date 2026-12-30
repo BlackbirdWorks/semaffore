@@ -274,8 +274,7 @@ compare_tree() {
 # rows and files that need a running relay, or the readers of semaphore: the recorded files give the cases
 if [[ -x $work/relay ]]; then
   fixtures="$root/crates/semaffore-config/tests/fixtures"
-  python3 -I -B "$tools/flag_rows/flag_rows.py" "$work/relay" "$work/flag_rows" "$fixtures" "$new/flag_rows" ||
-    { fail "tools/golden/flag_rows did not run"; rm -rf "$new/flag_rows"; }
+  live_tool flag_rows "$work/flag_rows" "$fixtures" "$new/flag_rows" || rm -rf "$new/flag_rows"
   for file in flag_file_rows.jsonl variation_rows.jsonl flag_file_faults.jsonl; do
     compare "$fixtures/$file" "$new/flag_rows/$file"
   done

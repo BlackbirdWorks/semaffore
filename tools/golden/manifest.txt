@@ -43,9 +43,9 @@ recorded crates/semaffore/tests/fixtures/auth_states.jsonl http/http_parity.py
 recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
 recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
 recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
-recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl flag_rows/flag_rows.py
-recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl flag_rows/flag_rows.py
-recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl flag_rows/flag_rows.py
+recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl live/flag_rows/main.go
+recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl live/flag_rows/main.go
+recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl live/flag_rows/main.go
 recorded crates/semaffore-config/tests/golden/after_document_rows.jsonl after_document/main.go
 recorded crates/semaffore/tests/fixtures/info_config/*.json info_config/info_config.py
 recorded crates/semaffore/tests/fixtures/info_otel_*.json info_config/info_config.py

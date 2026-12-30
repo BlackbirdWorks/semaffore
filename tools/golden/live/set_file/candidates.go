@@ -102,7 +102,7 @@ func numberReadings(text string) []string {
 
 		near, _ := new(big.Float).SetInt(whole).Float64()
 
-		return []string{whole.String(), whole.String(), decimal(near), short(near), whole.String()}
+		return []string{whole.String(), whole.String(), pyjson.Float(near), short(near), whole.String()}
 	}
 
 	// out of range gives an infinity, which is the reading
@@ -115,7 +115,7 @@ func numberReadings(text string) []string {
 		return []string{"-Infinity"}
 	}
 
-	out := []string{decimal(number), decimal(number), decimal(number), short(number)}
+	out := []string{pyjson.Float(number), pyjson.Float(number), pyjson.Float(number), short(number)}
 
 	if number == math.Trunc(number) {
 		whole, _ := big.NewFloat(number).Int(nil)
@@ -123,20 +123,6 @@ func numberReadings(text string) []string {
 	}
 
 	return out
-}
-
-// decimal is the shortest text of a float that keeps a point or an exponent.
-func decimal(number float64) string {
-	if size := math.Abs(number); size != 0 && (size < 1e-4 || size >= 1e16) {
-		return strconv.FormatFloat(number, 'e', -1, 64)
-	}
-
-	text := strconv.FormatFloat(number, 'f', -1, 64)
-	if !strings.Contains(text, ".") {
-		text += ".0"
-	}
-
-	return text
 }
 
 // short is the float with six digits, as %g writes it.
