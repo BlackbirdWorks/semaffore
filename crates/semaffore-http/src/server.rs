@@ -651,9 +651,14 @@ where
         let routed = match &cors {
             cors::Request::Preflight(answer) => {
                 let response = answer.respond();
-                // a refused preflight is a warning
-                if detailed || response.status().is_client_error() {
-                    line = Some(Line::of(&request, started(), port));
+                // every line of a preflight is a debug line, so none is built with debug off
+                if detailed {
+                    let of = Line::of(&request, started(), port);
+                    line = Some(if response.status().is_client_error() {
+                        of.of_refused_preflight()
+                    } else {
+                        of
+                    });
                 }
                 Routed::Answered(response)
             }
