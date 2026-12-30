@@ -787,6 +787,28 @@ mod rows {
     /// How often the raw client pings.
     const CLIENT_PING: Duration = Duration::from_millis(100);
 
+    /// Take the whole frames off `seen` and put the acknowledgements they ask for in `reply`; true when one of them is a
+    /// GOAWAY.
+    fn answer_frames(seen: &mut Vec<u8>, reply: &mut Vec<u8>) -> bool {
+        let mut goaway = false;
+        while let Some(&[a, b, c, kind, flags]) = seen.first_chunk::<5>() {
+            let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+            let end = length.saturating_add(9);
+            if seen.len() < end {
+                break;
+            }
+            if kind == SETTINGS && flags & ACK == 0 {
+                reply.extend(frame(SETTINGS, ACK, 0, &[]));
+            } else if kind == PING && flags & ACK == 0 {
+                reply.extend(frame(PING, ACK, 0, &seen[9..end]));
+            } else if kind == GOAWAY {
+                goaway = true;
+            }
+            seen.drain(..end);
+        }
+        goaway
+    }
+
     /// A raw HTTP/2 client that pings and answers until the server closes. It sends one request once `ask_after` has
     /// passed. When it was sent, and when the first GOAWAY arrived.
     async fn idle_h2(
@@ -821,20 +843,8 @@ mod rows {
                     Ok(count) => seen.extend_from_slice(&chunk[..count]),
                 },
             }
-            while let Some(&[a, b, c, kind, flags]) = seen.first_chunk::<5>() {
-                let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
-                let end = length.saturating_add(9);
-                if seen.len() < end {
-                    break;
-                }
-                if kind == SETTINGS && flags & ACK == 0 {
-                    reply.extend(frame(SETTINGS, ACK, 0, &[]));
-                } else if kind == PING && flags & ACK == 0 {
-                    reply.extend(frame(PING, ACK, 0, &seen[9..end]));
-                } else if kind == GOAWAY {
-                    goaway.get_or_insert_with(|| began.elapsed());
-                }
-                seen.drain(..end);
+            if answer_frames(&mut seen, &mut reply) {
+                goaway.get_or_insert_with(|| began.elapsed());
             }
             if !reply.is_empty() && client.write_all(&reply).await.is_err() {
                 return (asked, goaway);
