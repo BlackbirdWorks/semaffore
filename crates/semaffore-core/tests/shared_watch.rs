@@ -254,7 +254,14 @@ async fn a_change_of_a_shared_snapshot_is_pulled_once(
     #[case] frozen_first: bool,
 ) {
     let beside = Beside::start(definition, frozen_first).await;
-    beside.run.advance(100).await;
+    // past three intervals: neither binding finds the set overdue
+    beside.run.advance(200).await;
+    for segments in [&beside.frozen, &beside.live] {
+        assert_eq!(
+            ask(segments, "alice").await,
+            (Member, SegmentStatus::Healthy)
+        );
+    }
     let from = beside.rig.store.set_reads();
     beside.rig.store.put_set(SET, &["alice", "bob"]);
     beside.rig.store.put_version(VERSION, "2");
@@ -263,6 +270,22 @@ async fn a_change_of_a_shared_snapshot_is_pulled_once(
     assert_eq!(beside.rig.store.set_reads().saturating_sub(from), 1);
     for segments in [&beside.frozen, &beside.live] {
         assert_eq!(ask(segments, "bob").await, (Member, SegmentStatus::Healthy));
+    }
+    beside.run.end().await;
+}
+
+/// A pull that failed is not taken over: the other binding tries it too (semaphore `takeRefresh`).
+#[tokio::test]
+async fn a_failed_pull_of_a_set_with_no_version_is_tried_by_each_binding() {
+    let beside = Beside::start(FOLLOWS_META, true).await;
+    beside.run.advance(100).await;
+    let from = beside.rig.store.set_reads();
+    beside.rig.store.set_wrong_type(true);
+    beside.rig.store.put_meta(META, announced(2));
+    beside.run.advance(50).await;
+    assert_eq!(beside.rig.store.set_reads().saturating_sub(from), 2);
+    for segments in [&beside.frozen, &beside.live] {
+        assert_eq!(ask(segments, "alice").await, (Member, SegmentStatus::Stale));
     }
     beside.run.end().await;
 }
