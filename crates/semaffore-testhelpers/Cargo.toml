@@ -34,6 +34,8 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
+# the paused clock of the rows of the doubles
+tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
 rstest.workspace = true
 
 [lints]

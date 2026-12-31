@@ -170,3 +170,22 @@ pub fn lookup_spec(key: String) -> LookupSpec {
         interval: DEFAULT_VERSION_INTERVAL,
     }
 }
+
+/// Yields to the other tasks until `done` holds; false when the test guard is over first. It runs no timer between two
+/// looks, so it also serves a test under a paused clock.
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+/// assert!(semaffore_testhelpers::yield_until("at once", || true).await);
+/// # });
+/// ```
+#[must_use]
+pub async fn yield_until(what: &str, mut done: impl FnMut() -> bool) -> bool {
+    crate::within_test_timeout(what, async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .is_ok()
+}
