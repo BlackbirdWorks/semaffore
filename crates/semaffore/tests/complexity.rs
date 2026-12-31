@@ -12,7 +12,7 @@ use semaffore_testhelpers::complexity::complexity_of;
 
 const LIMIT: u32 = 15;
 /// Lower this with every split.
-const CEILING: usize = 72;
+const CEILING: usize = 45;
 
 /// The Rust files under `directory`.
 fn sources(directory: &Path) -> Vec<PathBuf> {
