@@ -215,17 +215,21 @@ f:
         .collect(),
         ..context()
     };
-    // length of the lists, failures counted after the request
-    for (length, want) in [(3, 0), (1_000, 1), (3, 1)] {
+    // the step, the length of the lists, failures counted after the request
+    for (step, length, want) in [
+        ("a short list is within the budget", 3, 0),
+        ("a long list is over it", 1_000, 1),
+        ("a short list again counts nothing more", 3, 1),
+    ] {
         let got = evaluate_one_in(&set, "f", &with(length), &Fixed, &mut Child::default())
             .await
             .unwrap();
         assert_eq!(
             (got.variation.as_ref(), got.reason),
             ("off", Reason::Default),
-            "{length}"
+            "{step}"
         );
-        assert_eq!(failures.stats().failures, want, "{length}");
+        assert_eq!(failures.stats().failures, want, "{step}");
     }
     let told = log.text();
     assert_eq!(

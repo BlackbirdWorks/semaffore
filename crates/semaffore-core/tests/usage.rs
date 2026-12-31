@@ -166,7 +166,11 @@ fn a_clock_that_was_ahead_does_not_date_the_later_windows(
             }
         }
         let count = i64::try_from(requests.len()).unwrap();
-        assert_eq!(ledger.drain_at(now), [record("s", "f", count, last)]);
+        assert_eq!(
+            ledger.drain_at(now),
+            [record("s", "f", count, last)],
+            "the window drained at {now}"
+        );
     }
 }
 

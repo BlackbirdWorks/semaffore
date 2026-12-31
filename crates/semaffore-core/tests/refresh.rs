@@ -384,8 +384,12 @@ async fn a_failing_place_fails_only_its_own_asks() {
         begin_place(&places, place);
         end_place(&places, place, &failures);
     }
-    assert_eq!(first.await.unwrap(), Err(RefreshError::Pass));
-    assert_eq!(second.await.unwrap(), Ok(()));
+    assert_eq!(
+        first.await.unwrap(),
+        Err(RefreshError::Pass),
+        "the ask of the failing place"
+    );
+    assert_eq!(second.await.unwrap(), Ok(()), "the ask of the other place");
 }
 
 #[rstest]
