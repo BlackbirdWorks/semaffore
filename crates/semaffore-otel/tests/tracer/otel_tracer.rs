@@ -10,7 +10,7 @@ use opentelemetry::Key;
 use opentelemetry::trace::{SpanId, SpanKind, Status};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData, SpanExporter};
 use semaffore_config::Sampler;
@@ -191,29 +191,34 @@ fn collect_duration_points(
     for batch in &batches {
         for scope_metrics in batch.scope_metrics() {
             for metric in scope_metrics.metrics() {
-                if metric.name() != "http.server.request.duration" {
-                    continue;
-                }
-                let AggregatedMetrics::F64(MetricData::Histogram(hist)) = metric.data() else {
-                    panic!("expected f64 histogram");
-                };
-                for point in hist.data_points() {
-                    let attrs = attr_map(
-                        point
-                            .attributes()
-                            .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string())),
-                    );
-                    found.push((
-                        scope_metrics.scope().name().to_owned(),
-                        point.count(),
-                        point.sum(),
-                        attrs,
-                    ));
-                }
+                push_duration_points(scope_metrics.scope().name(), metric, &mut found);
             }
         }
     }
     found
+}
+
+#[cfg(test)]
+/// Adds the points of `metric` to `found`, when it is the request duration.
+fn push_duration_points(
+    scope: &str,
+    metric: &Metric,
+    found: &mut Vec<(String, u64, f64, BTreeMap<String, String>)>,
+) {
+    if metric.name() != "http.server.request.duration" {
+        return;
+    }
+    let AggregatedMetrics::F64(MetricData::Histogram(hist)) = metric.data() else {
+        panic!("expected f64 histogram");
+    };
+    for point in hist.data_points() {
+        let attrs = attr_map(
+            point
+                .attributes()
+                .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string())),
+        );
+        found.push((scope.to_owned(), point.count(), point.sum(), attrs));
+    }
 }
 
 #[rstest]
