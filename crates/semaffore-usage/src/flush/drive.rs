@@ -96,7 +96,7 @@ impl Flusher {
         }
     }
 
-    /// The clock of the flusher: it bounds the last use of the flags at a drain (see [`UsageLedger::drain_at`]) and
+    /// The clock of the flusher: it bounds the last use of the flags at a drain (see [`UsageLedger::drain_at`](crate::UsageLedger::drain_at)) and
     /// dates what `/info` says of a failure; without one there is no bound and no time is reported.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {

@@ -338,7 +338,7 @@ pub struct Ghost {
     pub modified: Option<jiff::Timestamp>,
     /// Connection of its flag set file.
     pub connection: String,
-    /// Identifies its flag set file ([`set_id`]).
+    /// Identifies its flag set file ([`semaffore_core::set_id`]).
     pub id: String,
 }
 
