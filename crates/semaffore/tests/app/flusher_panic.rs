@@ -12,35 +12,8 @@ use semaffore_core::{
     UsageRecord, UsageSink, Waiter,
 };
 use semaffore_http::config_info;
-use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout};
+use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs, test_timeout};
 use tokio::sync::watch;
-
-/// Panics in its first write, takes the next ones and keeps the flags of what it took.
-#[derive(Default)]
-struct PanickingSink {
-    calls: AtomicU64,
-    written: Mutex<Vec<String>>,
-}
-
-impl UsageSink for PanickingSink {
-    fn kind(&self) -> &'static str {
-        "valkey"
-    }
-
-    fn export<'a>(
-        &'a self,
-        records: &'a [UsageRecord],
-        _: usize,
-    ) -> BoxFuture<'a, Result<(), UsageError>> {
-        let before = self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            assert!(before != 0, "the sink double panics on a flush");
-            let flags = records.iter().map(|record| record.flag.clone());
-            self.written.lock().unwrap().extend(flags);
-            Ok(())
-        })
-    }
-}
 
 /// What `/info` says of the exporters.
 fn info(status: &Status) -> serde_json::Value {
@@ -88,12 +61,13 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 async fn a_flusher_writes_again_after_a_panic() {
     let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
-    let sink = Arc::new(PanickingSink::default());
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.panic_next(1);
     let flusher = Arc::new(
         Flusher::new(
             "usage",
             Arc::clone(&ledger),
-            Arc::<PanickingSink>::clone(&sink),
+            Arc::<MemoryUsageSink>::clone(&sink),
             FlushSettings::default(),
         )
         .with_clock(Arc::new(semaffore_testhelpers::FixedClock(
@@ -127,7 +101,11 @@ async fn a_flusher_writes_again_after_a_panic() {
     );
     assert_eq!(
         (
-            *sink.written.lock().unwrap() == ["b"],
+            sink.written()
+                .iter()
+                .map(|record| record.flag.as_str())
+                .collect::<Vec<_>>()
+                == ["b"],
             flusher.state().usage_dropped
         ),
         (true, 1),
