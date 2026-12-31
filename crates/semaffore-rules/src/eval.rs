@@ -463,7 +463,7 @@ pub fn subject_ref<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Option<Subject
     }
 }
 
-/// The value of one attribute path, as [`Query::subjects`] gives it for a term.
+/// The value of one attribute path: what the lookup of a `segment()` term is asked about.
 ///
 /// # Examples
 ///
@@ -598,16 +598,6 @@ const fn looked_through(left: Operand<'_>, right: &Literal) -> usize {
 }
 
 impl Query {
-    /// The value of the attribute that each `segment()` term looks up, in the order of [`Query::terms`]; `None` for an
-    /// attribute that is missing (or whose path fails).
-    #[must_use]
-    pub fn subjects(&self, ctx: &EvalContext<'_>) -> Vec<Option<Value>> {
-        self.terms
-            .iter()
-            .map(|term| subject_of(ctx, &term.path))
-            .collect()
-    }
-
     /// Evaluate with the answers of `segments` for the `segment()` terms.
     ///
     /// # Errors

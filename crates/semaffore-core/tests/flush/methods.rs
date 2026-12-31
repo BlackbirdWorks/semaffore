@@ -5,8 +5,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_core::{FLAGS_PER_CHUNK, FlushSettings, Flusher, UsageError, UsageLedger, UsageSink};
-use semaffore_testhelpers::{FixedClock, ManualWaiter, MemoryUsageSink, count};
+use semaffore_core::{
+    FLAGS_PER_CHUNK, FlushSettings, Flusher, RetrySettings, UsageError, UsageLedger, UsageSink,
+};
+use semaffore_testhelpers::{
+    FixedClock, ManualWaiter, MemoryUsageSink, count, test_timeout, wait_until,
+};
+use tokio::sync::watch;
 
 /// A flusher on a sink that answers its writes as scripted and takes them after that.
 fn scripted(script: &[UsageError]) -> (Arc<UsageLedger>, Flusher) {
@@ -218,4 +223,140 @@ async fn with_clock(
     used(&ledger, "s", "a", 1);
     flusher.flush(&ManualWaiter::new()).await;
     assert_eq!(flusher.state().last_error_at, want);
+}
+
+#[rstest]
+#[case::usage("usage")]
+#[case::audit("audit")]
+fn new(#[case] name: &str) {
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher = Flusher::new(
+        name,
+        Arc::new(UsageLedger::new()),
+        sink,
+        FlushSettings::default(),
+    );
+    let state = flusher.state();
+    assert_eq!((state.name.as_str(), state.queued), (name, 0));
+    assert_eq!(
+        format!("{flusher:?}"),
+        format!("Flusher {{ name: {name:?}, .. }}")
+    );
+}
+
+/// One use is counted before each tick and one before the stop: how many flushes ran and what reached the sink.
+#[rstest]
+#[case::the_stop_alone(0, (1, 1))]
+#[case::one_tick_and_the_stop(1, (2, 2))]
+#[case::two_ticks_and_the_stop(2, (3, 3))]
+#[tokio::test]
+async fn run(#[case] ticks: u64, #[case] want: (u64, i64)) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<MemoryUsageSink>::clone(&sink),
+        FlushSettings::default(),
+    ));
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
+        async move { flusher.run(&*waiter, stopped).await }
+    });
+    for tick in 1..=ticks {
+        used(&ledger, "s", "a", 1);
+        waiter.tick();
+        let ran = wait_until(Duration::from_millis(1), async || {
+            flusher.stats().flushes() == tick
+        })
+        .await;
+        assert!(ran, "the tick flushes");
+    }
+    used(&ledger, "s", "a", 1);
+    stop.send(true).unwrap();
+    tokio::time::timeout(test_timeout(), task)
+        .await
+        .expect("the stop ends the run")
+        .unwrap();
+    assert_eq!((flusher.stats().flushes(), flusher.stats().written()), want);
+}
+
+/// What one or two flushes of three uses leave: the uses in the sink, and those still owed.
+#[rstest]
+#[case::one_delivers(&[], 1, (3, 0))]
+#[case::a_read_only_endpoint_leaves_them_owed(&[UsageError::ReadOnly], 1, (0, 3))]
+#[case::the_next_sends_what_is_owed(&[UsageError::ReadOnly], 2, (3, 0))]
+#[tokio::test]
+async fn flush(#[case] script: &[UsageError], #[case] calls: u32, #[case] want: (i64, i64)) {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.script(script.iter().map(|error| Err(*error)));
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<MemoryUsageSink>::clone(&sink),
+        FlushSettings::default(),
+    );
+    used(&ledger, "s", "a", 3);
+    for _ in 0..calls {
+        flusher.flush(&ManualWaiter::new()).await;
+    }
+    let delivered = sink
+        .totals()
+        .get(&("s".to_owned(), "a".to_owned()))
+        .copied()
+        .unwrap_or(0);
+    assert_eq!((delivered, flusher.owed_count()), want);
+}
+
+/// The counters are those of one flusher: a flush of one of two on a ledger does not count for the other, and a handle
+/// taken before the flush sees it.
+#[rstest]
+#[case::the_first_flushes_twice(2, 0, (2, 0))]
+#[case::the_other_flushes_once(0, 1, (0, 1))]
+#[case::each_flushes(1, 3, (1, 3))]
+#[tokio::test]
+async fn stats(#[case] firsts: u32, #[case] seconds: u32, #[case] want: (u64, u64)) {
+    let (_ledger, first) = scripted(&[]);
+    let sink = Arc::new(MemoryUsageSink::new());
+    let second = first.another("b", sink, FlushSettings::default());
+    let handles = (first.stats(), second.stats());
+    for _ in 0..firsts {
+        first.flush(&ManualWaiter::new()).await;
+    }
+    for _ in 0..seconds {
+        second.flush(&ManualWaiter::new()).await;
+    }
+    assert_eq!((handles.0.flushes(), handles.1.flushes()), want);
+}
+
+/// The settings are those the flusher was built with: the interval, the attempts and the drain window.
+#[rstest]
+#[case::the_defaults(FlushSettings::default(), (60, 5, 10))]
+#[case::a_shorter_interval(
+    FlushSettings { interval: Duration::from_secs(7), ..FlushSettings::default() },
+    (7, 5, 10)
+)]
+#[case::more_attempts_and_a_longer_drain(
+    FlushSettings {
+        retry: RetrySettings { max_attempts: 9, ..RetrySettings::default() },
+        drain_timeout: Duration::from_secs(25),
+        ..FlushSettings::default()
+    },
+    (60, 9, 25)
+)]
+fn settings(#[case] given: FlushSettings, #[case] want: (u64, u32, u64)) {
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher = Flusher::new("usage", Arc::new(UsageLedger::new()), sink, given);
+    let kept = flusher.settings();
+    assert_eq!(
+        (
+            kept.interval.as_secs(),
+            kept.retry.max_attempts,
+            kept.drain_timeout.as_secs()
+        ),
+        want
+    );
 }

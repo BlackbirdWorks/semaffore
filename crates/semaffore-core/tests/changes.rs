@@ -278,11 +278,11 @@ async fn next() {
     .await
     .expect("the reader is woken by the end");
     assert_eq!(end, None);
-    assert_eq!(
-        rig.feed.subscribe(Transport::Sse).next().await,
-        None,
-        "a lane of a closed feed ends at once"
-    );
+    let mut late = rig.feed.subscribe(Transport::Sse);
+    let at_once = tokio::time::timeout(test_timeout(), late.next())
+        .await
+        .expect("a lane of a closed feed does not wait");
+    assert_eq!(at_once, None, "a lane of a closed feed ends at once");
 }
 
 /// How many changes wait for a reader after these publications: one for each flag set that changed.
@@ -485,4 +485,42 @@ async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused(
         text.contains("semaphore_in_process_refused")
     });
     assert_eq!(shown, refused);
+}
+
+/// A feed that was just made is open: its lane waits for a change, and ends only with the close.
+#[rstest]
+#[tokio::test]
+async fn new() {
+    let feed = ChangeFeed::new();
+    let mut lane = feed.subscribe(Transport::Sse);
+    let told = tokio::select! {
+        biased;
+        told = lane.next() => Some(told),
+        () = std::future::ready(()) => None,
+    };
+    assert_eq!(told, None, "nothing to tell and not ended");
+    feed.close();
+    let end = tokio::time::timeout(test_timeout(), lane.next())
+        .await
+        .expect("the close ends the lane");
+    assert_eq!(end, None);
+}
+
+/// A lane gets the changes from the time it is made, not those before.
+#[rstest]
+#[case::before_both_changes(0, 2)]
+#[case::between_the_changes(1, 1)]
+#[case::after_both_changes(2, 0)]
+#[tokio::test]
+async fn subscribe(#[case] after: usize, #[case] want: usize) {
+    let rig = Rig::new();
+    // a lane that listens all along, so that both publications are compared
+    let _first = rig.feed.subscribe(Transport::Sse);
+    let subscribed = |at: usize| (at == after).then(|| rig.feed.subscribe(Transport::WebSocket));
+    let lane = subscribed(0);
+    rig.serve(&[("x", &[("k", ONE)])]);
+    let lane = lane.or_else(|| subscribed(1));
+    rig.serve(&[("x", &[("k", ONE)]), ("y", &[("k", ONE)])]);
+    let lane = lane.or_else(|| subscribed(2));
+    assert_eq!(lane.map(|lane| lane.waiting()), Some(want));
 }

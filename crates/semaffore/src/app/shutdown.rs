@@ -460,27 +460,6 @@ async fn join_stages(
     all
 }
 
-/// Wait for `task` at most `bound`; a task still running then is aborted and awaited, so it does not run on.
-///
-/// Returns whether the task ended by itself.
-///
-/// ```
-/// use std::time::Duration;
-///
-/// use semaffore::app::join_bounded;
-///
-/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-/// # runtime.block_on(async {
-/// let ends = tokio::spawn(async {});
-/// assert!(join_bounded(ends, Duration::from_secs(1)).await);
-/// let stuck = tokio::spawn(std::future::pending::<()>());
-/// assert!(!join_bounded(stuck, Duration::from_millis(10)).await);
-/// # });
-/// ```
-pub async fn join_bounded(task: JoinHandle<()>, bound: Duration) -> bool {
-    join_until(task, deadline_in(bound)).await
-}
-
 fn deadline_in(bound: Duration) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();
     now.checked_add(bound).unwrap_or(now)

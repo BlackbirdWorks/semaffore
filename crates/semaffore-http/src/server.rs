@@ -986,7 +986,16 @@ impl MainRoute {
         Self::Startupz,
     ];
 
-    /// The path the router matches.
+    /// The path the router matches. A caller names the routes of the main port with it: in the rules of a proxy, or for
+    /// a layer of its own on some of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_http::MainRoute;
+    ///
+    /// assert_eq!(MainRoute::Livez.path(), "/livez");
+    /// ```
     #[must_use]
     pub const fn path(self) -> &'static str {
         match self {

@@ -60,7 +60,9 @@ pub const QUEUED_LINES: usize = 16_384;
 ///
 /// let output = semaffore::logs::Output::new(std::io::sink(), 16);
 /// assert!(output.writer().write_all(b"a line\n").is_ok());
-/// assert_eq!(output.dropped(), 0);
+/// let status = semaffore_core::Status::new();
+/// status.set_line_drops(output.drops());
+/// assert_eq!(status.dropped_log_lines(), Some(0));
 /// ```
 pub struct Output {
     writer: NonBlocking,
@@ -161,13 +163,7 @@ impl Output {
         self.writer.clone()
     }
 
-    /// The lines that found the queue full.
-    #[must_use]
-    pub fn dropped(&self) -> u64 {
-        u64::try_from(self.drops.dropped_lines()).unwrap_or(u64::MAX)
-    }
-
-    /// [`Self::dropped`] as `/info` and the metrics read it.
+    /// The count of the lines that found the queue full, as `/info` and the metrics read it.
     #[must_use]
     pub fn drops(&self) -> LineDrops {
         let drops = self.drops.clone();

@@ -266,7 +266,28 @@ impl OtelTracer {
         Self::from_provider(builder.build(), settings)
     }
 
-    /// The tracer on a provider that exports at once (a test reads the spans right after the request).
+    /// The tracer on a provider that exports each span as it ends, on the thread that ends it, with no queue. For a
+    /// caller whose exporter is cheap and local (standard output, memory) and that reads or ships the spans without a
+    /// shutdown; an exporter that sends over a network belongs in [`Self::with_exporter`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let _tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
+    /// ```
     #[must_use]
     pub fn with_simple_exporter<E: SpanExporter + 'static>(
         settings: &Settings,
@@ -336,7 +357,8 @@ impl OtelTracer {
         self
     }
 
-    /// Override the monotonic clock used to measure HTTP server request durations.
+    /// Override the monotonic clock used to measure HTTP server request durations: for a caller that keeps one time
+    /// source for its whole process, or that drives time itself.
     ///
     /// # Examples
     ///
@@ -365,7 +387,8 @@ impl OtelTracer {
         self
     }
 
-    /// The export timeout configured on the tracer's OTLP client and exporter.
+    /// The export timeout configured on the tracer's OTLP client and exporter, from the `OTEL_EXPORTER_OTLP_*TIMEOUT`
+    /// variables. A caller reads it to give [`Self::shutdown`] a bound that lets one last export end.
     ///
     /// ```
     /// use opentelemetry_sdk::trace::InMemorySpanExporter;
