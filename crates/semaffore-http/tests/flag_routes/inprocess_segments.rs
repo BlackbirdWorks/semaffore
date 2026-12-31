@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use crate::common::sample_value;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -31,7 +30,7 @@ use tower::ServiceExt as _;
 
 const VECTORS: &str = include_str!("../flag_routes_vectors/inprocess_segments.jsonl");
 /// The key of the flag set.
-const KEY: &str = "aW5wcm9jZXNzLXNlZ21lbnRzLWtleQ==";
+const KEY: &str = "segments";
 const START: Duration = Duration::from_secs(30);
 const FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: off}\n";
 const SNAPSHOT: &str = "  - {name: s, connection: audiences, mode: snapshot}\n";
@@ -40,10 +39,6 @@ const VERSIONED: &str =
     "  - {name: s, connection: audiences, mode: snapshot, version: {key: ver}}\n";
 const STATIC: &str = "  - {name: s, members: [alice]}\n";
 const WAITING: &str = "waiting-for-snapshot-segments";
-
-fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("text")
-}
 
 /// One recorded flag set. A bound of zero is the default.
 #[derive(Debug, Default, Deserialize)]
@@ -189,7 +184,7 @@ impl Relay {
             if public {
                 request
             } else {
-                request.header("x-api-key", key())
+                request.header("x-api-key", sample_value(KEY))
             }
         };
         let (_, tag, body) = self.send(keyed(Request::post(FLAG_CONFIGURATION))).await;
@@ -219,7 +214,7 @@ fn flag_set(case: &Case, segments: &Arc<Segments>) -> FlagSetState {
         .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
         .filter(|(_, terms)| !terms.is_empty())
         .collect();
-    let keys = (!case.public).then(|| ApiKey::from(key()));
+    let keys = (!case.public).then(|| ApiKey::from(sample_value(KEY)));
     semaffore_testhelpers::flag_set(
         "a".to_owned(),
         keys.into_iter().collect(),
@@ -469,7 +464,7 @@ async fn evaluated(relay: &Relay, flag: &str, contexts: &[Value]) -> Vec<(Value,
     let mut answers = Vec::with_capacity(contexts.len());
     for context in contexts {
         let request = Request::post(format!("/ofrep/v1/evaluate/flags/{flag}"))
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(json!({ "context": context }).to_string()))
             .expect("request");
@@ -812,11 +807,12 @@ async fn nothing_is_written_while_in_process_evaluation_is_off(
 ) {
     let relay = Relay::new(&Case::of(segments), on.then(InProcess::default));
     relay.put("s", &["alice"]);
-    assert_eq!(relay.unready().await.is_some(), on && segments == SNAPSHOT);
+    let waits = (on && segments == SNAPSHOT).then_some(WAITING);
+    assert_eq!(relay.unready().await.as_deref(), waits);
     relay.load().await;
     let _ = relay.answers(false).await;
     let request = Request::post("/ofrep/v1/evaluate/flags/f")
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json");
     let (status, _, _) = relay.send(request).await;
     assert_ne!(status, StatusCode::NOT_FOUND, "the evaluation route");
