@@ -114,7 +114,7 @@ impl Default for FlushSettings {
 ///
 /// ```
 /// use semaffore_usage::ExporterSettingError;
-/// 
+///
 /// let error = ExporterSettingError::MaxAttempts;
 /// assert_eq!(error.to_string(), error.reason());
 /// ```

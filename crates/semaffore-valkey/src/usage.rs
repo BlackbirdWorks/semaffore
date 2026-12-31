@@ -145,7 +145,7 @@ impl Default for Retention {
 ///
 /// ```
 /// use semaffore_valkey::NoBuckets;
-/// 
+///
 /// assert_eq!(NoBuckets.to_string(), NoBuckets::REASON);
 /// ```
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
