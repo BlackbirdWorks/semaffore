@@ -170,3 +170,44 @@ pub fn lookup_spec(key: String) -> LookupSpec {
         interval: DEFAULT_VERSION_INTERVAL,
     }
 }
+
+/// Yields to the other tasks until `done` holds; false when the test guard is over first. It runs no timer between two
+/// looks, so it also serves a test under a paused clock.
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+/// assert!(semaffore_testhelpers::yield_until("at once", || true).await);
+/// # });
+/// ```
+#[must_use]
+pub async fn yield_until(what: &str, mut done: impl FnMut() -> bool) -> bool {
+    crate::within_test_timeout(what, async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// Makes a fifo at `path`; whether one was made. No `mkfifo` command: a child of the test process holds a copy of every
+/// open lock until its exec, and rows that run at once open and drop such locks.
+///
+/// ```
+/// assert!(!semaffore_testhelpers::make_fifo(std::path::Path::new("/nowhere/at/all")));
+/// ```
+#[must_use]
+pub fn make_fifo(path: &Path) -> bool {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
+}
+
+/// Makes a unix socket file at `path`; whether one was made.
+///
+/// ```
+/// assert!(!semaffore_testhelpers::make_socket(std::path::Path::new("/nowhere/at/all")));
+/// ```
+#[must_use]
+pub fn make_socket(path: &Path) -> bool {
+    std::os::unix::net::UnixListener::bind(path).is_ok()
+}

@@ -742,3 +742,51 @@ fn cut(#[case] source: &str) {
         (source, "timeout", semaffore_core::START_CUT)
     );
 }
+
+/// A schedule that never comes due.
+struct Never;
+
+impl semaffore_core::Waiter for Never {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The lanes of a run that is given no count of its own are counted on the status of its loader.
+#[rstest]
+#[case::one_lane(1)]
+#[case::three_lanes(3)]
+#[tokio::test]
+async fn lanes(#[case] places: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let status = Arc::new(Status::new());
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: (0..places)
+            .map(|place| SetSource {
+                connection: "c".to_owned(),
+                prefix: format!("{place}/"),
+            })
+            .collect(),
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::new(Held { hangs: false });
+    let sources = BTreeMap::from([("c".to_owned(), source)]);
+    let registry = Arc::new(Registry::default());
+    let loader = Loader::new(config, sources, registry, Arc::clone(&status));
+    let schedule = Schedule {
+        settings: PollSettings::default(),
+        waits: (Arc::new(Never), Arc::new(Never)),
+        spread: Spread::new(1),
+    };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(semaffore_core::run_lanes(
+        loader, schedule, stopped, None, None,
+    ));
+    let every = Duration::from_millis(1);
+    assert!(wait_until(every, async || status.flag_sources_read()).await);
+    assert_eq!(status.lanes().live(), places);
+    stop.send(true)?;
+    within_test_timeout("the lanes", task).await??;
+    assert_eq!(status.lanes().live(), 0);
+    Ok(())
+}

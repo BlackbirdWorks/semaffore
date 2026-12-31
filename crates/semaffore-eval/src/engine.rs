@@ -891,6 +891,121 @@ fn never_changes(flag: &PreparedFlag) -> bool {
     flag.experimentation.is_none() && flag.scheduled_rollout.as_ref().is_none_or(Vec::is_empty)
 }
 
+/// Whether the date `now` is outside the experimentation window of the flag.
+fn experiment_over(flag: &Flag, now: Option<i128>) -> bool {
+    flag.experimentation.zip(now).is_some_and(|(e, now)| {
+        e.start.is_some_and(|s| now < s.unix_nanos())
+            || e.end.is_some_and(|end| now > end.unix_nanos())
+    })
+}
+
+/// The variation a flag serves and why, before the answer is made of it.
+#[derive(Clone, Copy)]
+struct Chosen<'a> {
+    variation: &'a str,
+    reason: Reason,
+    /// The targeting rule that answered; `None` for the default rule.
+    rule_index: Option<usize>,
+    cacheable: bool,
+}
+
+/// A rule that has to answer cannot: the flag is misconfigured.
+struct Unservable;
+
+/// The choice of the first targeting rule that matches; `None` when none does.
+fn targeted<'a, 'c>(
+    stage: &'a Stage,
+    (flag_key, key, static_flag): (&str, &str, bool),
+    (ctx, now, folds): (&'c Context, Option<i128>, &mut Folds<'c>),
+    inputs: EvalInputs<'_>,
+    tally: &mut Tally,
+) -> Result<Option<Chosen<'a>>, Unservable> {
+    let rules = stage.flag.targeting.as_deref().unwrap_or(&[]);
+    for (rule_index, rule) in rules.iter().enumerate() {
+        if key.is_empty() && rule_requires_bucketing(rule) {
+            return Err(Unservable);
+        }
+        if rule.disable.unwrap_or(false)
+            || !rule_matches(stage, (rule_index, rule), (ctx, &mut *folds), inputs, tally)
+        {
+            continue;
+        }
+        let Some(variation) = rule_variation((rule, stage.plan(rule_index)), flag_key, key, now)
+        else {
+            return Err(Unservable);
+        };
+        let reason = if is_dynamic(rule) {
+            Reason::TargetingMatchSplit
+        } else {
+            Reason::TargetingMatch
+        };
+        return Ok(Some(Chosen {
+            variation,
+            reason,
+            rule_index: Some(rule_index),
+            cacheable: rule.progressive_rollout.is_none() && static_flag,
+        }));
+    }
+    Ok(None)
+}
+
+/// The choice of the default rule.
+fn by_default<'a>(
+    stage: &'a Stage,
+    (flag_key, key, static_flag): (&str, &str, bool),
+    now: Option<i128>,
+) -> Result<Chosen<'a>, Unservable> {
+    let Some(default) = stage.flag.default_rule.as_ref() else {
+        return Err(Unservable);
+    };
+    if key.is_empty() && rule_requires_bucketing(default) {
+        return Err(Unservable);
+    }
+    let Some(variation) =
+        rule_variation((default, stage.default_plan.as_ref()), flag_key, key, now)
+    else {
+        return Err(Unservable);
+    };
+    let reason = if is_dynamic(default) {
+        Reason::Split
+    } else if stage.flag.targeting.as_ref().is_none_or(Vec::is_empty) {
+        Reason::Static
+    } else {
+        Reason::Default
+    };
+    Ok(Chosen {
+        variation,
+        reason,
+        rule_index: None,
+        cacheable: default.progressive_rollout.is_none() && static_flag,
+    })
+}
+
+/// The answer that serves `chosen`, with what the rules told.
+fn served<'a>(stage: &'a Stage, chosen: Chosen<'a>, tally: Tally) -> Outcome<'a> {
+    let flag = &stage.flag;
+    Outcome {
+        rule_failures: tally.failures,
+        costly_rule: tally.costly,
+        segment_status: tally.status,
+        value: stage.value(chosen.variation),
+        variation: Cow::Borrowed(chosen.variation),
+        reason: chosen.reason,
+        error_code: None,
+        no_key: None,
+        cacheable: chosen.cacheable && tally.status == SegmentStatus::None,
+        dynamic_segment: false,
+        metadata: stage.metadata(),
+        rule_name: chosen
+            .rule_index
+            .and_then(|at| flag.targeting.as_deref()?.get(at))
+            .and_then(|rule| rule.name.as_deref())
+            .map(Cow::Borrowed),
+        track_events: flag.track_events.unwrap_or(true),
+        version: flag.version.as_deref().map(Cow::Borrowed),
+    }
+}
+
 /// The answer of the flag as `stage` has it, at the date `now`; no date for a flag that compares none.
 fn on_stage<'a, 'c>(
     original: &PreparedFlag,
@@ -904,97 +1019,22 @@ fn on_stage<'a, 'c>(
         Ok(key) => key,
         Err(why) => return unkeyed(stage, why),
     };
-    let experiment_over = flag.experimentation.zip(now).is_some_and(|(e, now)| {
-        e.start.is_some_and(|s| now < s.unix_nanos())
-            || e.end.is_some_and(|end| now > end.unix_nanos())
-    });
     let static_flag = never_changes(original);
-    if flag.disable.unwrap_or(false) || experiment_over {
+    if flag.disable.unwrap_or(false) || experiment_over(flag, now) {
         return Outcome {
             cacheable: static_flag,
             ..unserved(stage, Reason::Disabled)
         };
     }
-    let rules = flag.targeting.as_deref().unwrap_or(&[]);
     let mut tally = Tally::default();
-    let mut chosen = None;
-    for (rule_index, rule) in rules.iter().enumerate() {
-        if key.is_empty() && rule_requires_bucketing(rule) {
-            return failed(stage, ErrorCode::FlagConfig, tally);
-        }
-        if rule.disable.unwrap_or(false)
-            || !rule_matches(
-                stage,
-                (rule_index, rule),
-                (ctx, &mut *folds),
-                inputs,
-                &mut tally,
-            )
-        {
-            continue;
-        }
-        let Some(variation) = rule_variation((rule, stage.plan(rule_index)), flag_key, key, now)
-        else {
-            return failed(stage, ErrorCode::FlagConfig, tally);
-        };
-        let reason = if is_dynamic(rule) {
-            Reason::TargetingMatchSplit
-        } else {
-            Reason::TargetingMatch
-        };
-        chosen = Some((
-            variation,
-            reason,
-            Some(rule_index),
-            rule.progressive_rollout.is_none() && static_flag,
-        ));
-        break;
-    }
-    let (variation, reason, rule_index, cacheable) = if let Some(found) = chosen {
-        found
-    } else {
-        let Some(default) = flag.default_rule.as_ref() else {
-            return failed(stage, ErrorCode::FlagConfig, tally);
-        };
-        if key.is_empty() && rule_requires_bucketing(default) {
-            return failed(stage, ErrorCode::FlagConfig, tally);
-        }
-        let Some(variation) =
-            rule_variation((default, stage.default_plan.as_ref()), flag_key, key, now)
-        else {
-            return failed(stage, ErrorCode::FlagConfig, tally);
-        };
-        let reason = if is_dynamic(default) {
-            Reason::Split
-        } else if rules.is_empty() {
-            Reason::Static
-        } else {
-            Reason::Default
-        };
-        (
-            variation,
-            reason,
-            None,
-            default.progressive_rollout.is_none() && static_flag,
-        )
+    let keys = (flag_key, key, static_flag);
+    let chosen = match targeted(stage, keys, (ctx, now, folds), inputs, &mut tally) {
+        Ok(Some(chosen)) => Ok(chosen),
+        Ok(None) => by_default(stage, keys, now),
+        Err(unservable) => Err(unservable),
     };
-    Outcome {
-        rule_failures: tally.failures,
-        costly_rule: tally.costly,
-        segment_status: tally.status,
-        value: stage.value(variation),
-        variation: Cow::Borrowed(variation),
-        reason,
-        error_code: None,
-        no_key: None,
-        cacheable: cacheable && tally.status == SegmentStatus::None,
-        dynamic_segment: false,
-        metadata: stage.metadata(),
-        rule_name: rule_index
-            .and_then(|at| rules.get(at))
-            .and_then(|rule| rule.name.as_deref())
-            .map(Cow::Borrowed),
-        track_events: flag.track_events.unwrap_or(true),
-        version: flag.version.as_deref().map(Cow::Borrowed),
+    match chosen {
+        Ok(chosen) => served(stage, chosen, tally),
+        Err(Unservable) => failed(stage, ErrorCode::FlagConfig, tally),
     }
 }

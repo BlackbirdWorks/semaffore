@@ -132,12 +132,47 @@ fn underscores_ok(text: &str) -> bool {
 fn parse_hex(text: &str) -> Option<f64> {
     let (mantissa, exponent) = text.split_once('p')?;
     let exponent = binary_exponent(exponent)?;
-    let mut value: u128 = 0;
-    let mut sticky = false;
-    let mut shift: i64 = 0;
+    let (value, shift) = hex_mantissa(mantissa)?;
+    if value == 0 {
+        return Some(0.0);
+    }
+    Some(scale(value, exponent.checked_add(shift)?))
+}
+
+/// The bits of a hexadecimal mantissa as they are read.
+#[derive(Default)]
+struct Mantissa {
+    value: u128,
+    /// A digit that did not fit was not zero.
+    sticky: bool,
+    /// The power of two the value is off by.
+    shift: i64,
+}
+
+impl Mantissa {
+    fn push(&mut self, digit: u128, after_point: bool) -> Option<()> {
+        if self.value >> 120 == 0 {
+            self.value = (self.value << 4) | digit;
+            if after_point {
+                self.shift = self.shift.checked_sub(4)?;
+            }
+        } else {
+            // more digits than fit: only whether any is non-zero still matters
+            self.sticky |= digit != 0;
+            if !after_point {
+                self.shift = self.shift.checked_add(4)?;
+            }
+        }
+        Some(())
+    }
+}
+
+/// The value and the binary shift of hexadecimal digits with at most one point.
+fn hex_mantissa(text: &str) -> Option<(u128, i64)> {
+    let mut mantissa = Mantissa::default();
     let mut seen_point = false;
     let mut digits = 0_usize;
-    for c in mantissa.chars() {
+    for c in text.chars() {
         if c == '.' {
             if seen_point {
                 return None;
@@ -147,29 +182,13 @@ fn parse_hex(text: &str) -> Option<f64> {
         }
         let digit = u128::from(c.to_digit(16)?);
         digits = digits.saturating_add(1);
-        if value >> 120 == 0 {
-            value = (value << 4) | digit;
-            if seen_point {
-                shift = shift.checked_sub(4)?;
-            }
-        } else {
-            // more digits than fit: only whether any is non-zero still matters
-            sticky |= digit != 0;
-            if !seen_point {
-                shift = shift.checked_add(4)?;
-            }
-        }
+        mantissa.push(digit, seen_point)?;
     }
     if digits == 0 {
         return None;
     }
-    if value == 0 {
-        return Some(0.0);
-    }
-    if sticky {
-        value |= 1;
-    }
-    Some(scale(value, exponent.checked_add(shift)?))
+    let value = mantissa.value | u128::from(mantissa.sticky);
+    Some((value, mantissa.shift))
 }
 
 /// The signed decimal exponent after `p`.

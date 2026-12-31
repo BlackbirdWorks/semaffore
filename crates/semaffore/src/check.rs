@@ -168,7 +168,12 @@ pub fn command(
     let bootstrap = arguments.bootstrap.display().to_string();
     let mut findings = findings;
     name_the_files(&mut findings, &bootstrap);
-    for finding in &findings {
+    tell(&findings, wrong_arguments)
+}
+
+/// Print the findings, or that there is none, and give the exit code of the check.
+fn tell(findings: &[Finding], wrong_arguments: bool) -> ExitCode {
+    for finding in findings {
         let level = match finding.severity {
             Severity::Problem => "error",
             Severity::Warning => "warning",

@@ -2,80 +2,19 @@
 //! passes of each source.
 
 use rstest::rstest;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use semaffore_core::{
-    Attr, BoxFuture, Component, InProcess, LaneKey, Loader, LoaderConfig, Object, ObjectInfo,
-    Registry, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, SpanLink, Status, Trace,
-    Tracer, Version,
+    Attr, Component, InProcess, LaneKey, Loader, LoaderConfig, Registry, ServerStart, SetSource,
+    Source, SourceError, Span, SpanEnd, SpanLink, Status, Trace, Tracer,
 };
-use semaffore_testhelpers::{FixedClock, Steps, capture_logs};
+use semaffore_testhelpers::{FixedClock, ScriptedSource, Steps, capture_logs};
 
 const FLAG: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const OFF: &str = "off:\n  variations: {a: 2}\n  defaultRule: {variation: a}\n";
 const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
-
-/// Files by key; a `down` store answers nothing.
-#[derive(Default)]
-struct Files {
-    held: Mutex<BTreeMap<String, String>>,
-    down: AtomicBool,
-    /// Keys that are listed and cannot be read.
-    broken: Mutex<BTreeSet<String>>,
-}
-
-impl Files {
-    fn put(&self, key: &str, body: &str) {
-        self.held
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), body.to_owned());
-    }
-}
-
-struct Shared(Arc<Files>);
-
-impl Source for Shared {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        let down = self.0.down.load(Ordering::SeqCst);
-        let found: Vec<ObjectInfo> = self
-            .0
-            .held
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, body)| ObjectInfo {
-                key: key.clone(),
-                version: Version::new(body.clone()),
-                size: None,
-                modified: None,
-            })
-            .collect();
-        Box::pin(async move {
-            if down {
-                Err(SourceError::failed("unreachable"))
-            } else {
-                Ok(found)
-            }
-        })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        if self.0.broken.lock().unwrap().contains(key) {
-            return Box::pin(async { Err(SourceError::failed("unreachable")) });
-        }
-        let found = self.0.held.lock().unwrap().get(key).map(|body| Object {
-            key: key.to_owned(),
-            version: Version::new(body.clone()),
-            body: body.clone().into_bytes(),
-            modified: None,
-        });
-        Box::pin(async move { found.ok_or(SourceError::NotFound) })
-    }
-}
 
 const PASS: ([u8; 16], [u8; 8]) = ([0xab; 16], [0xcd; 8]);
 
@@ -125,7 +64,7 @@ impl semaffore_core::Parent for Root {
     }
 }
 
-fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
+fn relay(files: &Arc<ScriptedSource>) -> (Steps, Arc<Status>) {
     let config = LoaderConfig {
         unusable: BTreeMap::new(),
         set_sources: vec![SetSource {
@@ -134,7 +73,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
         }],
         default_set: None,
     };
-    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(files)));
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(files);
     let status = Arc::new(Status::new());
     let loader = Loader::new(
         config,
@@ -151,7 +90,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
 #[tokio::test]
 async fn an_applied_change_is_told_once_with_its_counts() {
     let written = capture_logs();
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put(
         "sets/a.yaml",
         "public: true\nflags:\n  - {key: flags/a.yaml}\n",
@@ -166,7 +105,7 @@ async fn an_applied_change_is_told_once_with_its_counts() {
 
     relay.pass().await;
     relay.pass().await; // nothing changes: no line
-    files.held.lock().unwrap().remove("sets/b.yaml");
+    files.remove("sets/b.yaml");
     files.put("flags/a.yaml", OFF);
     relay.pass().await;
 
@@ -198,8 +137,8 @@ async fn an_applied_change_is_told_once_with_its_counts() {
 #[tokio::test]
 async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let written = capture_logs();
-    let files = Arc::new(Files::default());
-    files.down.store(true, Ordering::SeqCst);
+    let files = Arc::new(ScriptedSource::default());
+    files.fail_lists(SourceError::failed("unreachable"));
     let (mut relay, status) = relay(&files);
 
     relay.pass().await;
@@ -219,7 +158,7 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let error = source.last_error.unwrap();
     assert!(error.starts_with("cannot list c: "), "{error}");
 
-    files.down.store(false, Ordering::SeqCst);
+    files.recover();
     files.put(
         "sets/a.yaml",
         "public: true\nflags:\n  - {key: flags/a.yaml}\n",
@@ -248,7 +187,7 @@ fn reloads(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn set_of(files: &Files, set: &str, flag_keys: &[String]) {
+fn set_of(files: &ScriptedSource, set: &str, flag_keys: &[String]) {
     let entries: Vec<String> = flag_keys
         .iter()
         .map(|key| format!("  - {{key: {key}}}\n"))
@@ -287,7 +226,7 @@ async fn a_kept_file_counts_once_by_its_state_and_a_changed_flag_is_an_update(
     #[case] case: AKeptFileCountsOnceByCase,
 ) {
     let written = capture_logs();
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     let broken: Vec<String> = (0..case.files)
         .map(|at| format!("flags/b{at:02}.yaml"))
         .collect();
@@ -305,7 +244,7 @@ async fn a_kept_file_counts_once_by_its_state_and_a_changed_flag_is_an_update(
     for key in &broken {
         files.put(key, "f: [");
         if case.unreadable {
-            files.broken.lock().unwrap().insert(key.clone());
+            files.fail_read(key, SourceError::failed("unreachable"));
         }
     }
     // the same key with other content: an update, so that the change is served and told
@@ -339,7 +278,7 @@ impl semaffore_eval::Clock for Moved {
 #[tokio::test]
 async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
     let written = capture_logs();
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put("flags/a.yaml", FLAG);
     files.put("flags/b.yaml", OTHER);
     set_of(&files, "a", &["flags/a.yaml".to_owned()]);
@@ -352,7 +291,7 @@ async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
         connection: "c".to_owned(),
         prefix: prefix.to_owned(),
     });
-    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(&files);
     let loader = Loader::new(
         LoaderConfig {
             unusable: BTreeMap::new(),
@@ -387,7 +326,7 @@ async fn an_applied_change_counts_the_flags_refused_to_in_process_providers(
 ) {
     let wide = "wide:\n  variations: {a: 4294967296}\n  defaultRule: {variation: a}\n";
     let written = capture_logs();
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put("flags/a.yaml", &format!("{FLAG}{wide}"));
     set_of(&files, "a", &["flags/a.yaml".to_owned()]);
     let (relay, _status) = relay(&files);
