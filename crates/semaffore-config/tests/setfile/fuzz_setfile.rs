@@ -68,18 +68,7 @@ fn damaged() -> impl Strategy<Value = String> {
         "", ":", "- ", "{", "}", "[", "]", "&a ", "*a", "<<: ", "!!str ", "\t", "\"", "'", "\n  ",
         "null", "~", "---\n", "? ",
     ];
-    (
-        prop::sample::select(seeds()),
-        prop::collection::vec(
-            (any::<usize>(), 0usize..12, prop::sample::select(pieces)),
-            1..4,
-        ),
-    )
-        .prop_map(|(seed, edits)| {
-            edits.into_iter().fold(seed, |text, (at, len, piece)| {
-                gofuzz::damage(&text, at, len, piece)
-            })
-        })
+    semaffore_testhelpers::damaged_text!(prop::sample::select(seeds()), pieces)
 }
 
 /// An optional text of an entry or a name, never one that YAML reads as anything but a string.
