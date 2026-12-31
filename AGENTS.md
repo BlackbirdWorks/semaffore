@@ -38,13 +38,14 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
   `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
   `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`;
-  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`),
+  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `rt`, `select!`),
   `semaffore-usage` (usage ledger and flush),
   `semaffore-segments` (segment watcher and held-set refresh),
   `semaffore-loader` (loader, lanes, poll loop, config-sync checks),
-  `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
-- Adapters, each depends on `semaffore-core` (http also on eval and usage,
-  as `semaffore-otel` is): `semaffore-file`, `semaffore-s3` (AWS SDK), `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
+  `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type),
+  `semaffore-breaker` (circuit breaker of a lookup segment and store recovery decisions; no I/O).
+- Adapters, each depends on `semaffore-core` and `semaffore-config` (http also on eval, rules, usage and stream;
+  valkey also on breaker; `semaffore-otel` depends on core, config, eval, usage and stream): `semaffore-file`, `semaffore-s3` (AWS SDK), `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs` and `app/`: run and shutdown order).
   Its `tests/` hold the end-to-end tests; test doubles of the ports live in the tests of the crate that owns the port.
 
