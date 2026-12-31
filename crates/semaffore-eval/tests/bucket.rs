@@ -8,7 +8,7 @@ use proptest::prelude::{
     Just, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest,
 };
 use rstest::rstest;
-use semaffore_eval::bucket::{MULTIPLIER, hash, percentage_variation};
+use semaffore_eval::bucket::{self, MULTIPLIER};
 use semaffore_testhelpers::gofuzz;
 
 fn shares(values: [f64; 3]) -> BTreeMap<String, f64> {
@@ -34,7 +34,7 @@ fn serves_a_share(name: &str, flag: &str, key: &str, values: [f64; 3]) {
         return;
     }
     let shares = shares(values);
-    let served = percentage_variation(&shares, flag, key);
+    let served = bucket::percentage_variation(&shares, flag, key);
     let share = served.and_then(|name| shares.get(name));
     assert!(
         share.is_some_and(|s| *s > 0.0),
@@ -78,7 +78,7 @@ fn the_go_corpus_serves_a_share() {
 #[case::no_flag_key_and_no_bucketing_key("", "", [33.3, 33.3, 33.4])]
 #[case::a_sum_of_one("other-flag", "user-3", [0.5, 0.25, 0.25])]
 #[case::a_sum_of_one_bucket("my-flag", "user-1", [0.000_1, 0.0, 0.0])]
-fn the_go_seeds_serve_a_share(#[case] flag: &str, #[case] key: &str, #[case] values: [f64; 3]) {
+fn percentage_variation(#[case] flag: &str, #[case] key: &str, #[case] values: [f64; 3]) {
     serves_a_share("seed", flag, key, values);
 }
 
@@ -87,7 +87,7 @@ proptest! {
 
     #[test]
     fn a_bucket_is_below_the_modulus(flag in "\\PC{0,24}", key in "\\PC{0,24}", modulus in any::<u32>()) {
-        let bucket = hash(&flag, &key, modulus);
+        let bucket = bucket::hash(&flag, &key, modulus);
         prop_assert!(bucket < modulus || (modulus == 0 && bucket == 0), "{bucket} of {modulus}");
     }
 
@@ -109,7 +109,7 @@ proptest! {
             *value = 100.0;
         }
         let shares = shares(values);
-        prop_assert_eq!(percentage_variation(&shares, &flag, &key), ["A", "B", "C"].get(at).copied());
+        prop_assert_eq!(bucket::percentage_variation(&shares, &flag, &key), ["A", "B", "C"].get(at).copied());
     }
 
     /// With the sum kept at 100, a key that has the variation keeps it when its share grows, whether that variation is
@@ -127,9 +127,34 @@ proptest! {
                 (grown.to_owned(), f64::from(thousandths) / MULTIPLIER),
                 ("m".to_owned(), f64::from(100_000_u32.saturating_sub(thousandths)) / MULTIPLIER),
             ]);
-            percentage_variation(&shares, &flag, &key) == Some(grown)
+            bucket::percentage_variation(&shares, &flag, &key) == Some(grown)
         };
         let (low, high) = (first.min(second), first.max(second));
         prop_assert!(!served(low) || served(high), "lost at {low} -> {high}");
     }
+}
+
+#[rstest]
+#[case::cut_towards_zero(1.9, 1)]
+#[case::negative_fraction(-0.5, 0)]
+#[case::negative(-2.0, 0)]
+#[case::highest_fraction(4_294_967_295.9, u32::MAX)]
+#[case::past_the_highest(4_294_967_296.0, u32::MAX)]
+#[case::infinite(f64::INFINITY, u32::MAX)]
+#[case::negative_infinite(f64::NEG_INFINITY, 0)]
+#[case::not_a_number(f64::NAN, 0)]
+fn trunc_u32(#[case] value: f64, #[case] want: u32) {
+    assert_eq!(bucket::trunc_u32(value), want);
+}
+
+// FNV-1a over the flag key, then the bucketing key
+#[rstest]
+#[case::a_key("flag-a", "user-1", 100, 36)]
+#[case::a_wider_modulus("flag-a", "user-1", 100_000, 96_636)]
+#[case::another_bucketing_key("flag-a", "user-2", 100, 93)]
+#[case::no_text_is_the_offset_of_the_hash("", "", 100, 61)]
+#[case::a_modulus_of_one("flag-a", "user-1", 1, 0)]
+#[case::a_modulus_of_zero("flag-a", "user-1", 0, 0)]
+fn hash(#[case] flag: &str, #[case] key: &str, #[case] modulus: u32, #[case] want: u32) {
+    assert_eq!(bucket::hash(flag, key, modulus), want);
 }

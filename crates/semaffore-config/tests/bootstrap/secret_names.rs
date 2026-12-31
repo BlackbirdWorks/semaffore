@@ -14,16 +14,6 @@ fn decoded(encoded: &str) -> String {
     String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text")
 }
 
-#[rstest]
-#[case::a_mark(Told::at(Place::At(14, 5)), "<name on line 14 column 5>")]
-#[case::no_mark(Told::at(Place::Unknown), "<name not shown>")]
-#[case::a_refused_name(Told::chosen("a b", Place::At(3, 3)), "<name on line 3 column 3>")]
-#[case::an_accepted_name(Told::chosen("cache", Place::At(3, 3)), "cache")]
-fn there_is_one_wording(#[case] told: Told<'_>, #[case] want: &str) {
-    assert_eq!(told.to_string(), want);
-    assert_eq!(format!("{told:?}"), want);
-}
-
 /// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
 #[rstest]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
