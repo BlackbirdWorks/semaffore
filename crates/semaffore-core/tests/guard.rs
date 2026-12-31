@@ -1,6 +1,7 @@
 //! A background task that goes on after a panic.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,31 +98,69 @@ async fn pause(#[case] panics: bool, #[case] lines: usize) {
     assert_eq!(logs.lines_with(TASK), lines);
 }
 
-/// Panics as it is dropped with a payload that panics as it is dropped too.
-struct DoubleBomb;
+/// Counts its drop and, while links are left, panics in it with the next link as the payload.
+struct Chain {
+    left: u8,
+    drops: Arc<AtomicUsize>,
+}
 
-impl Drop for DoubleBomb {
+impl Drop for Chain {
     fn drop(&mut self) {
-        std::panic::resume_unwind(Box::new(Bomb));
+        self.drops.fetch_add(1, Ordering::SeqCst);
+        if self.left > 0 {
+            std::panic::resume_unwind(Box::new(Self {
+                left: self.left.saturating_sub(1),
+                drops: Arc::clone(&self.drops),
+            }));
+        }
+    }
+}
+
+thread_local! {
+    /// The drops of [`Endless`] on the thread of the one row that throws it.
+    static ENDLESS_DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A chain without an end. It holds nothing, so the link that is leaked is no allocation; its drops are counted
+/// beside it, on the thread of the test.
+struct Endless;
+
+impl Drop for Endless {
+    fn drop(&mut self) {
+        ENDLESS_DROPS.with(|drops| drops.set(drops.get().saturating_add(1)));
+        std::panic::resume_unwind(Box::new(Self));
     }
 }
 
 #[rstest]
-#[case::a_plain_payload(|held: Arc<()>| -> Box<dyn Any + Send> { Box::new(held) })]
-#[case::a_payload_that_panics_as_it_is_dropped(|held: Arc<()>| -> Box<dyn Any + Send> {
-    Box::new((held, Bomb))
-})]
-#[case::a_drop_that_throws_a_payload_that_panics_as_it_is_dropped(
-    |held: Arc<()>| -> Box<dyn Any + Send> { Box::new((held, DoubleBomb)) }
-)]
-fn discard_panic(#[case] payload: fn(Arc<()>) -> Box<dyn Any + Send>) {
-    let held = Arc::new(());
-    let payload = payload(Arc::clone(&held));
+#[case::a_plain_payload(Some(0), 1)]
+#[case::a_payload_that_panics_once_as_it_is_dropped(Some(1), 2)]
+#[case::a_chain_shorter_than_the_bound(Some(5), 6)]
+#[case::a_chain_as_long_as_the_bound(Some(7), 8)]
+#[case::a_chain_longer_than_the_bound(None, 8)]
+fn discard_panic(#[case] links: Option<u8>, #[case] dropped: usize) {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let payload: Box<dyn Any + Send> = match links {
+        Some(left) => Box::new(Chain {
+            left,
+            drops: Arc::clone(&drops),
+        }),
+        None => Box::new(Endless),
+    };
     let discarded = catch_unwind(AssertUnwindSafe(|| semaffore_core::discard_panic(payload)));
     // forgotten, not dropped: what got out of a broken `discard_panic` panics once more
     assert!(
         discarded.map_err(std::mem::forget).is_ok(),
         "a panic got out"
     );
-    assert_eq!(Arc::strong_count(&held), 1, "the payload is dropped");
+    let endless = ENDLESS_DROPS.with(Cell::get);
+    assert_eq!(
+        drops.load(Ordering::SeqCst).saturating_add(endless),
+        dropped
+    );
+    assert_eq!(
+        Arc::strong_count(&drops),
+        1,
+        "every counted payload is freed"
+    );
 }
