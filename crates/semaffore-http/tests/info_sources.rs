@@ -727,6 +727,7 @@ async fn no_member_of_a_full_info_answer_holds_pass_but_a_count() {
     report.place.incomplete = vec![IncompleteSource {
         source: "s/a/".to_owned(),
         code: "unavailable",
+        detail: String::new(),
     }];
     report.place.waiting_for = vec!["s/b/".to_owned()];
     report.sources = vec![SourceReport {
