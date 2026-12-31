@@ -139,7 +139,6 @@ fn two_flushers(ledger: &Arc<UsageLedger>) -> [Arc<Flusher>; 2] {
     [flusher, second]
 }
 
-/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
 const LOADER: [&str; 6] = [
     "documents.parsed",
     "entry_lists.held",
@@ -149,6 +148,7 @@ const LOADER: [&str; 6] = [
     "set_files.held",
 ];
 
+/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
 fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u64> {
     let mut all = want(rows);
     let names = ["dropped", "flush_failures", "lost", "queued", "sent"];
