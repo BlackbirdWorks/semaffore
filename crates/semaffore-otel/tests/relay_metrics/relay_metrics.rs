@@ -894,12 +894,13 @@ impl Store for Transacting {
 /// `semaffore.segment.transaction.enabled` has no series for a connection that asks for no transaction, so an alert on
 /// `0` means a refusal only.
 #[rstest]
-#[case::in_use(Some(true), Some(1))]
-#[case::refused(Some(false), Some(0))]
-#[case::not_asked_for(None, None)]
+#[case::in_use(Arc::new(Transacting(Some(true))), Some(1))]
+#[case::refused(Arc::new(Transacting(Some(false))), Some(0))]
+#[case::not_asked_for(Arc::new(Transacting(None)), None)]
+#[case::a_store_that_does_not_say(Arc::new(crate::segments::Refused(0)), None)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_that_is_not_asked_for_has_no_series(
-    #[case] says: Option<bool>,
+    #[case] store: Arc<dyn Store>,
     #[case] series: Option<u64>,
 ) {
     let settings = crate::common::settings();
@@ -911,7 +912,6 @@ async fn a_transaction_that_is_not_asked_for_has_no_series(
         &tokio::runtime::Handle::current(),
     )
     .unwrap();
-    let store: Arc<dyn Store> = Arc::new(Transacting(says));
     metrics.observe_segment_stores(Stores(BTreeMap::from([("main".to_owned(), store)])));
     let found = exported(&metrics, &exporter);
     assert_eq!(
