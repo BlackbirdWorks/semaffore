@@ -30,7 +30,8 @@ struct Attempts {
 /// [`MemoryUsageSink::takes`], and then answers: the next of the answers of [`MemoryUsageSink::script`]; when there is
 /// none, the fault of every export, then the fault of its flag set; and `Ok` without either. A batch is recorded when
 /// its export answers `Ok`, or is lost after [`MemoryUsageSink::apply_when_lost`]. A refused batch is not recorded.
-/// An export that is neither held nor slow answers the first time it is polled.
+/// An export that is neither held nor slow answers the first time it is polled. One of
+/// [`MemoryUsageSink::panic_next`] panics where it would answer.
 ///
 /// An answer of [`UsageError::Lost`] opens an attempt of its own: it has the id of the scripted error, or the next id
 /// above it that the sink has not given yet. The attempt ends once [`UsageSink::settle`] answers it with anything but
@@ -56,6 +57,7 @@ pub struct MemoryUsageSink {
     script: Mutex<VecDeque<Result<(), UsageError>>>,
     faults: Faults<Target, UsageError>,
     hold: Mutex<Option<Arc<Hold>>>,
+    panics: Mutex<u32>,
     takes: Mutex<Option<Duration>>,
     applied_on_loss: Mutex<bool>,
     settlements: Mutex<VecDeque<Settlement>>,
@@ -116,7 +118,17 @@ impl MemoryUsageSink {
             .set(Target::FlagSet(flag_set.to_owned()), None, error);
     }
 
-    /// Takes every fault away, and the answers of the script that are left.
+    /// The next `count` exports panic instead of answering, after their hold and their time, and record nothing;
+    /// `u32::MAX` for every export of a test.
+    ///
+    /// ```
+    /// semaffore_testhelpers::MemoryUsageSink::new().panic_next(1);
+    /// ```
+    pub fn panic_next(&self, count: u32) {
+        *lock(&self.panics) = count;
+    }
+
+    /// Takes every fault and panic away, and the answers of the script that are left.
     ///
     /// ```
     /// semaffore_testhelpers::MemoryUsageSink::new().recover();
@@ -124,6 +136,7 @@ impl MemoryUsageSink {
     pub fn recover(&self) {
         self.faults.clear();
         lock(&self.script).clear();
+        *lock(&self.panics) = 0;
     }
 
     /// Holds every following export until the handle lets it go. An export that is let go still takes the time of
@@ -252,6 +265,7 @@ impl MemoryUsageSink {
             .map_or_else(String::new, |record| record.flag_set.clone());
         lock(&self.chunks).push((flag_set.clone(), index));
         self.waited().await;
+        assert!(!self.panics_now(), "the sink double panics on a flush");
         let scripted = lock(&self.script).pop_front();
         let answer = scripted.unwrap_or_else(|| {
             self.faults
@@ -264,6 +278,14 @@ impl MemoryUsageSink {
             lock(&self.batches).push(records.to_vec());
         }
         answer.map_err(|error| self.opened(error))
+    }
+
+    /// Whether this export is one of those that panic, counted off.
+    fn panics_now(&self) -> bool {
+        let mut left = lock(&self.panics);
+        let panics = *left > 0;
+        *left = left.saturating_sub(1);
+        panics
     }
 
     async fn waited(&self) {
