@@ -105,6 +105,18 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.segment.unknown` | counter | `{lookup}` | `semaphore.segment.connection`, `semaphore.segment.reason`: `store` (the call failed), `circuit_open` (not asked), `timeout`, `unsupported_format`, `unanswered` (no answer for this id) | Lookups that could not say whether the id is a member. Not counted: a missing set under `missingKey: unknown`, snapshot segments, and lookups refused at the concurrency limit (see `semaffore.segment.concurrency.refused`). | After the first one |
 | `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups not sent because the connection was at its limit of calls in flight. | After the first one |
 | `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome`: `ok`, `error`, `timeout` | Time of each store call for a lookup. Answers from memory are not timed. | After the first call |
+| `semaffore.segment.round_trips` | counter | `{call}` | `semaphore.segment.connection` | Store calls made for lookups. One lookup request makes one call for each connection it has to ask. | A served flag set uses segments |
+| `semaffore.segment.commands` | counter | `{command}` | `semaphore.segment.connection`, `semaphore.segment.command`: `smismember`, `exists` | Commands in those calls. `exists` is asked only under `missingKey: unknown`. | A served flag set uses segments |
+| `semaffore.segment.lookup.sends` | counter | `{send}` | `semaphore.segment.connection` | Times a lookup call was sent to Valkey, retries counted. Well above `semaffore.segment.round_trips` means calls are being retried: check the cluster. | A segment store is configured |
+| `semaffore.segment.cache.entries` | gauge | `{entry}` | `semaphore.segment.connection` | Lookup answers held in memory. Always at the cache size with a falling hit rate means the cache is too small. | A served flag set uses segments |
+| `semaffore.segment.members.held` | gauge | `{member}` | `semaphore.segment.kind`: `static` (written in a segments file), `dynamic` (read from a store) | Segment members held in memory. Watch it beside `process.memory.usage`. | A served flag set uses segments |
+| `semaffore.segment.snapshot.loads` | counter | `{load}` | `semaphore.segment.connection` | Snapshot sets read from the store. Rising on every refresh means the segment has no version and is read in full each time. | A served flag set uses segments |
+| `semaffore.segment.snapshot.sets` | gauge | `{set}` | | Snapshot sets in memory. Growing and not coming back means replaced sets are still held. | A served flag set uses segments |
+| `semaffore.segment.metadata.reads` | counter | `{read}` | `semaphore.segment.connection` | Reads of segment metadata. Stops rising when the store denies the read. | A served flag set uses segments |
+| `semaffore.segment.inline.lists` | counter | `{list}` | | Member lists written into rules for in-process evaluation. Rising fast means the flag document for clients is rebuilt often. | A served flag set uses segments |
+| `semaffore.segment.transaction.enabled` | gauge | `1` | `semaphore.segment.connection` | `1` while lookups run in `MULTI`/`EXEC`, `0` after Valkey refused it. Alert on `0`: the user lacks `MULTI` or `EXEC`. | A segment store is configured |
+| `semaffore.segment.transaction.tries` | counter | `{try}` | `semaphore.segment.connection` | Finished tries of a refused transaction. Rising while `enabled` is `0` means it is still refused. | A segment store is configured |
+| `semaffore.segment.node_clients.remaking` | gauge | `{client}` | `semaphore.segment.connection` | Cluster node clients being made again. Above `0` on several exports means a node does not answer. | A segment store is configured |
 | `semaffore.segment.refused_while_dialing` | counter | `{lookup}` | | Lookups refused while the store connection was still being opened. An open breaker refuses without counting here. | A segment store is configured |
 
 ### Usage export
@@ -118,6 +130,10 @@ One series for each exporter. `semaphore.exporter.name` is its name in `exporter
 | `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Uses the store refused for good, or sent and never confirmed. | An exporter is configured |
 | `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Uses given up for any reason. Includes `lost`. | An exporter is configured |
 | `semaffore.usage.flush_failures` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes to the store that failed. | An exporter is configured |
+| `semaffore.usage.flushes` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes of usage counts that were started. Not rising while `queued` grows means the exporter is stuck. | An exporter is configured |
+| `semaffore.usage.chunks` | counter | `{chunk}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Parts of a flush that the store accepted. | An exporter is configured |
+| `semaffore.usage.refused_read_only` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Flushes refused as read-only. Alert above `0`: the connection points at a replica. | An exporter is configured |
+| `semaffore.usage.open_attempts` | gauge | `{write}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes with a lost answer, not yet known to be applied or not. Staying above `0` means the store does not answer the check. | An exporter is configured |
 
 ### Streams
 
@@ -164,6 +180,8 @@ For a relay behind a load balancer, start with these:
 - `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
 - `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.
 - `semaffore.usage.dropped` and `semaffore.usage.lost`: above `0` means usage counts are incomplete.
+- `semaffore.segment.transaction.enabled` at `0`, or `semaffore.segment.lookup.sends` well above `semaffore.segment.round_trips`: check the Valkey user and cluster.
+- `semaffore.usage.refused_read_only` above `0`: the exporter connection points at a replica.
 
 ## Not exported
 
