@@ -1276,37 +1276,41 @@ fn given(g: &semaffore_config::Given) -> (&str, &str) {
     (g.value.as_str(), g.source.as_str())
 }
 
-#[rstest]
-#[case::nothing_set(&[], None, None, None)]
-#[case::the_config_variable(&[("SEMAPHORE_CONFIG", "v.yaml")], Some("v.yaml"), None, None)]
-#[case::the_listen_variable(
+mod resolve {
+    use super::{PathBuf, environment, given, resolve, rstest};
+
+    #[rstest]
+    #[case::nothing_set(&[], None, None, None)]
+    #[case::the_config_variable(&[("SEMAPHORE_CONFIG", "v.yaml")], Some("v.yaml"), None, None)]
+    #[case::the_listen_variable(
     &[("SEMAPHORE_LISTEN", "b:2")],
     None,
     Some(("b:2", "environment variable SEMAPHORE_LISTEN")),
     None
 )]
-#[case::an_empty_variable_is_not_set(
+    #[case::an_empty_variable_is_not_set(
     &[("SEMAPHORE_LISTEN", ""), ("SEMAPHORE_CONFIG", "")],
     None,
     None,
     None
 )]
-#[case::the_cache_dir_variable(
+    #[case::the_cache_dir_variable(
     &[("SEMAPHORE_CACHE_DIR", "/c")],
     None,
     None,
     Some(("/c", "environment variable SEMAPHORE_CACHE_DIR"))
 )]
-fn the_variables_resolve_to_overrides_with_their_source(
-    #[case] env: &'static [(&'static str, &'static str)],
-    #[case] config: Option<&str>,
-    #[case] listen: Option<(&str, &str)>,
-    #[case] cache_dir: Option<(&str, &str)>,
-) {
-    let got = resolve(&environment(env));
-    assert_eq!(got.config, config.map(PathBuf::from));
-    assert_eq!(got.overrides.listen.as_ref().map(given), listen);
-    assert_eq!(got.overrides.cache_dir.as_ref().map(given), cache_dir);
+    fn the_variables_resolve_to_overrides_with_their_source(
+        #[case] env: &'static [(&'static str, &'static str)],
+        #[case] config: Option<&str>,
+        #[case] listen: Option<(&str, &str)>,
+        #[case] cache_dir: Option<(&str, &str)>,
+    ) {
+        let got = resolve(&environment(env));
+        assert_eq!(got.config, config.map(PathBuf::from));
+        assert_eq!(got.overrides.listen.as_ref().map(given), listen);
+        assert_eq!(got.overrides.cache_dir.as_ref().map(given), cache_dir);
+    }
 }
 
 #[rstest]
@@ -1333,7 +1337,7 @@ fn the_debug_form_of_the_environment_shows_names_only(
 #[case::ops_listen(|o: Overrides| o.ops_listen, "o:3", "SEMAPHORE_OPS_LISTEN")]
 #[case::drain_delay(|o: Overrides| o.drain_delay, "2s", "SEMAPHORE_SHUTDOWN_DRAIN_DELAY")]
 #[case::timeout(|o: Overrides| o.timeout, "3s", "SEMAPHORE_SHUTDOWN_TIMEOUT")]
-fn the_other_variables_are_read_by_name(
+fn environment_read(
     #[case] setting: fn(Overrides) -> Option<semaffore_config::Given>,
     #[case] value: &str,
     #[case] variable: &str,
@@ -2870,4 +2874,15 @@ fn a_silent_tls_connection_does_not_fail_the_stop() {
         "the stop waited the timeout out: {}",
         relay.output()
     );
+}
+
+/// The `OTEL_*` variables of the environment, as the tracer reads them.
+#[rstest]
+#[case::nothing_set(&[], None)]
+#[case::the_variable_that_is_set(&[("OTEL_SERVICE_NAME", "edge")], Some("edge"))]
+#[case::an_empty_variable_is_not_set(&[("OTEL_SERVICE_NAME", "")], None)]
+#[case::a_variable_of_another_name(&[("OTEL_PROPAGATORS", "b3")], None)]
+fn telemetry(#[case] env: &'static [(&'static str, &'static str)], #[case] want: Option<&str>) {
+    let got = environment(env).telemetry();
+    assert_eq!(got.get("OTEL_SERVICE_NAME"), want);
 }

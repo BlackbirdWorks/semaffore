@@ -82,61 +82,68 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     assert!(reached.is_ok(), "{what}");
 }
 
-/// The rows run on the one thread of the test runtime, so the captured log sees the spawned tasks.
-#[rstest]
-#[tokio::test]
-async fn a_flusher_writes_again_after_a_panic() {
-    let log = capture_logs();
-    let ledger = Arc::new(UsageLedger::new());
-    let sink = Arc::new(PanickingSink::default());
-    let flusher = Arc::new(
-        Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<PanickingSink>::clone(&sink),
-            FlushSettings::default(),
-        )
-        .with_clock(Arc::new(semaffore_testhelpers::FixedClock(
-            Timestamp::UNIX_EPOCH,
-        ))),
-    );
-    let status = Status::new();
-    status.set_adapters(Stores::default(), vec![Arc::clone(&flusher)]);
-    let waiter = Arc::new(ManualWaiter::new());
-    let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let (stop, stopped) = watch::channel(false);
-    let flags = ledger.retain("s", ["a", "b"].into_iter());
-    flags.count("a", 100);
-    let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
-    waiter.tick();
-    until("the flusher pauses or ends", || {
-        waiter.waits() >= 2 || watched.is_finished()
-    })
-    .await;
-    assert!(!watched.is_finished(), "the task goes on");
-    assert_eq!(info(&status), exporter("panic", None), "after the panic");
-    flags.count("b", 101);
-    waiter.tick();
-    until("the flusher waits its interval", || waiter.waits() >= 3).await;
-    waiter.tick();
-    until("the next flush writes", || flusher.stats().written() == 1).await;
-    assert_eq!(
-        info(&status),
-        exporter("none", Some(1)),
-        "after the later flush"
-    );
-    assert_eq!(
-        (
-            *sink.written.lock().unwrap() == ["b"],
-            flusher.state().usage_dropped
-        ),
-        (true, 1),
-        "the counts in hand at the panic are dropped, not sent again"
-    );
-    assert_eq!(log.lines_with("background task panicked"), 1, "told once");
-    stop.send_replace(true);
-    assert!(watched.await.is_ok());
-    assert_eq!(flusher.state().state, "stopped");
+mod spawn_flusher {
+    use super::{
+        Arc, FlushSettings, Flusher, ManualWaiter, PanickingSink, Status, Stores, Timestamp,
+        UsageLedger, Waiter, capture_logs, exporter, info, rstest, spawn_flusher, until, watch,
+    };
+
+    /// The rows run on the one thread of the test runtime, so the captured log sees the spawned tasks.
+    #[rstest]
+    #[tokio::test]
+    async fn a_flusher_writes_again_after_a_panic() {
+        let log = capture_logs();
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(PanickingSink::default());
+        let flusher = Arc::new(
+            Flusher::new(
+                "usage",
+                Arc::clone(&ledger),
+                Arc::<PanickingSink>::clone(&sink),
+                FlushSettings::default(),
+            )
+            .with_clock(Arc::new(semaffore_testhelpers::FixedClock(
+                Timestamp::UNIX_EPOCH,
+            ))),
+        );
+        let status = Status::new();
+        status.set_adapters(Stores::default(), vec![Arc::clone(&flusher)]);
+        let waiter = Arc::new(ManualWaiter::new());
+        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+        let (stop, stopped) = watch::channel(false);
+        let flags = ledger.retain("s", ["a", "b"].into_iter());
+        flags.count("a", 100);
+        let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
+        waiter.tick();
+        until("the flusher pauses or ends", || {
+            waiter.waits() >= 2 || watched.is_finished()
+        })
+        .await;
+        assert!(!watched.is_finished(), "the task goes on");
+        assert_eq!(info(&status), exporter("panic", None), "after the panic");
+        flags.count("b", 101);
+        waiter.tick();
+        until("the flusher waits its interval", || waiter.waits() >= 3).await;
+        waiter.tick();
+        until("the next flush writes", || flusher.stats().written() == 1).await;
+        assert_eq!(
+            info(&status),
+            exporter("none", Some(1)),
+            "after the later flush"
+        );
+        assert_eq!(
+            (
+                *sink.written.lock().unwrap() == ["b"],
+                flusher.state().usage_dropped
+            ),
+            (true, 1),
+            "the counts in hand at the panic are dropped, not sent again"
+        );
+        assert_eq!(log.lines_with("background task panicked"), 1, "told once");
+        stop.send_replace(true);
+        assert!(watched.await.is_ok());
+        assert_eq!(flusher.state().state, "stopped");
+    }
 }
 
 /// Panics in its first write, after a use was counted meanwhile; takes the next ones.

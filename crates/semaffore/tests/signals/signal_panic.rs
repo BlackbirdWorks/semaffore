@@ -37,26 +37,33 @@ async fn told(what: &str, flag: &mut watch::Receiver<bool>) {
     assert!(told, "{what}");
 }
 
-#[rstest]
-#[tokio::test]
-async fn a_panic_in_the_drain_leaves_the_task_listening() {
-    let log = capture_logs();
-    let (send, signals) = mpsc::channel(1);
-    let mut heard = spawn_signals(
-        Ok(Sent(signals)),
-        Drain {
-            status: Arc::new(Status::new()),
-            limiter: None,
-            delay: Duration::from_secs(1),
-            waiter: Arc::new(PanickingWaiter),
-        },
-    );
-    assert!(send.send(()).await.is_ok());
-    told("the first signal", &mut heard.signalled).await;
-    told("the drain ends", &mut heard.drained).await;
-    assert!(!*heard.hard.borrow());
-    assert!(send.send(()).await.is_ok());
-    told("the second signal", &mut heard.hard).await;
-    assert_eq!(log.lines_with("background task panicked"), 1, "told once");
-    heard.task.abort();
+mod spawn_signals {
+    use super::{
+        Arc, Drain, Duration, PanickingWaiter, Sent, Status, capture_logs, mpsc, rstest,
+        spawn_signals, told,
+    };
+
+    #[rstest]
+    #[tokio::test]
+    async fn a_panic_in_the_drain_leaves_the_task_listening() {
+        let log = capture_logs();
+        let (send, signals) = mpsc::channel(1);
+        let mut heard = spawn_signals(
+            Ok(Sent(signals)),
+            Drain {
+                status: Arc::new(Status::new()),
+                limiter: None,
+                delay: Duration::from_secs(1),
+                waiter: Arc::new(PanickingWaiter),
+            },
+        );
+        assert!(send.send(()).await.is_ok());
+        told("the first signal", &mut heard.signalled).await;
+        told("the drain ends", &mut heard.drained).await;
+        assert!(!*heard.hard.borrow());
+        assert!(send.send(()).await.is_ok());
+        told("the second signal", &mut heard.hard).await;
+        assert_eq!(log.lines_with("background task panicked"), 1, "told once");
+        heard.task.abort();
+    }
 }
