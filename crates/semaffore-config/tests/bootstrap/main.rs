@@ -19,6 +19,7 @@ mod fixtures;
 mod fuzz_bootstrap;
 mod listener_connections;
 mod listener_tls;
+mod names;
 mod retry_mode;
 mod secret_marker;
 mod secret_names;
