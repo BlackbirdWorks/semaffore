@@ -583,7 +583,7 @@ fn assert_segment_span(span: &SpanData, want_name: &str, want_error: bool) {
 }
 
 async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
-    use semaffore_core::{MetaWatch, run_meta_watch};
+    use semaffore_segments::{MetaWatch, run_meta_watch};
     use semaffore_testhelpers::{ManualWaiter, Passes};
     use std::time::Duration;
 

@@ -4,7 +4,7 @@ Composition root and CLI binary (`semaffore`): wires configuration, core, and ev
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-file`, `semaffore-http`, `semaffore-otel`, `semaffore-s3`, `semaffore-stream`, `semaffore-usage`, `semaffore-valkey`, `mimalloc`, `tokio`, `clap`, `tracing-subscriber`.
+- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-file`, `semaffore-http`, `semaffore-otel`, `semaffore-s3`, `semaffore-segments`, `semaffore-stream`, `semaffore-usage`, `semaffore-valkey`, `mimalloc`, `tokio`, `clap`, `tracing-subscriber`.
 - **Depended on by**: nothing (leaf binary + wiring library).
 - **Role**: the only crate allowed to import core and all adapters together (`wire.rs`).
 

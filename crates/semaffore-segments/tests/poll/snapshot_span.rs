@@ -3,11 +3,12 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, MetaWatch, PassLines,
-    Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Span, SpanEnd,
-    Store, Trace, Tracer, run_meta_watch,
+    Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, PassLines, Registry,
+    SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Span, SpanEnd, Store, Trace,
+    Tracer,
 };
 use semaffore_eval::Queries;
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
 use std::collections::BTreeMap;

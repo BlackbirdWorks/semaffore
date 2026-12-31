@@ -672,7 +672,7 @@ struct Wants {
 
 /// What one pass of a connection has read already, for the bindings that serve the same (semaphore `passShare`).
 #[derive(Default)]
-pub(crate) struct PassShare {
+pub struct PassShare {
     /// The read of a version key, by the address of what the lookup segments that follow it share.
     versions: HashMap<usize, Result<Option<String>, StoreError>>,
     /// How the refresh of a snapshot set ended, by the address of the set.
@@ -1113,7 +1113,7 @@ impl Segments {
     }
 
     /// [`Segments::watch_pass_lines`] as one binding of a pass that reads for several.
-    pub(crate) async fn watch_pass_shared(
+    pub async fn watch_pass_shared(
         &self,
         (connection, due): (&str, Due),
         tracer: Option<&SharedTracer>,
@@ -1132,7 +1132,7 @@ impl Segments {
 
     /// Makes the groups of this binding due that share with a due one of `leads` what that one reads now, so that it
     /// is read once for both and their intervals run together from then on (semaphore `joinShared`).
-    pub(crate) fn join_shared<'a>(
+    pub fn join_shared<'a>(
         &self,
         connection: &str,
         mut due: Due,
@@ -1944,7 +1944,7 @@ impl Segments {
     }
 
     /// The connections with a held set that is due, each with the time its longest waiting set became due.
-    pub(crate) fn held_due(&self) -> Vec<(&str, Duration)> {
+    pub fn held_due(&self) -> Vec<(&str, Duration)> {
         let now = self.clock.elapsed();
         self.used_lookups()
             .map(|(_, seg)| seg)
@@ -1958,7 +1958,7 @@ impl Segments {
 
     /// Read the due held sets of one connection, the one that waits longest first. The round ends at the first call
     /// the store does not answer: the sets after it stay due, and are read before it in a later round.
-    pub(crate) async fn refresh_held_of(
+    pub async fn refresh_held_of(
         &self,
         connection: &str,
         tracer: Option<&SharedTracer>,

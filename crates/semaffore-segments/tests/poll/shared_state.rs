@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Bindings, CallBound, ConnStates, Due, FileId, MetaRead, MetaWatch, Normalize, PassLines,
-    Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, Trace,
-    VersionSource, WriterHints, run_meta_watch,
+    Bindings, CallBound, ConnStates, Due, FileId, MetaRead, Normalize, PassLines, Registry,
+    SdkMeta, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, Trace, VersionSource,
+    WriterHints,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup, SegmentState, SegmentStatus};
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, refresh_held};
 use tokio::sync::watch;
 

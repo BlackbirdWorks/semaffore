@@ -50,6 +50,7 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
         "semaffore_otel",
         "semaffore_rules",
         "semaffore_s3",
+        "semaffore_segments",
         "semaffore_usage",
         "semaffore_valkey",
     ] {

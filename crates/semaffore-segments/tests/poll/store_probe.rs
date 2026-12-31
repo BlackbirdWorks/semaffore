@@ -12,10 +12,10 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::SegmentsDocument;
 use semaffore_core::{
-    ConnStates, InitError, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Store,
-    Trace, run_holder_traced, run_meta_watch,
+    ConnStates, InitError, Registry, SegmentSetup, Segments, SegmentsHandle, Store, Trace,
 };
 use semaffore_eval::Queries;
+use semaffore_segments::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, Passes, capture_logs, wait_until};
 use tokio::sync::watch;
 

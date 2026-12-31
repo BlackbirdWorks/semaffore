@@ -3574,6 +3574,7 @@ dependencies = [
  "semaffore-otel",
  "semaffore-rules",
  "semaffore-s3",
+ "semaffore-segments",
  "semaffore-stream",
  "semaffore-testhelpers",
  "semaffore-usage",
@@ -3839,6 +3840,22 @@ dependencies = [
  "semaffore-otel",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "semaffore-segments"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rstest",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-rules",
+ "semaffore-testhelpers",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

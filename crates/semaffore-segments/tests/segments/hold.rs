@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use semaffore_core::{
     MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Store, Trace, meta_key,
-    run_holder_traced,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_segments::run_holder_traced;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
 use tokio::sync::watch;
 

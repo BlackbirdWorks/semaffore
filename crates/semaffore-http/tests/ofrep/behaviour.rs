@@ -9,13 +9,14 @@ use rstest::rstest;
 
 /// The crates of the workspace that decide no byte of a bulk answer. What is not named here or below counts as
 /// deciding, so a new crate or source file fails this test until the build script hashes it or it is named here.
-const OTHER_CRATES: [&str; 11] = [
+const OTHER_CRATES: [&str; 12] = [
     "semaffore",
     "semaffore-breaker",
     "semaffore-file",
     "semaffore-http",
     "semaffore-otel",
     "semaffore-s3",
+    "semaffore-segments",
     "semaffore-stream",
     "semaffore-testhelpers",
     "semaffore-usage",

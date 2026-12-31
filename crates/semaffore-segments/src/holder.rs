@@ -8,13 +8,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::watch;
 
-use super::Waiter;
-use super::served::{Resting, bindings, connection_down};
-use crate::{
-    segments::Segments,
-    source::BoxFuture,
-    state::{Registry, Snapshot},
-};
+use crate::served::{Resting, bindings, connection_down};
+use semaffore_core::{BoxFuture, Registry, Segments, Snapshot, Waiter};
 
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
 const HOLD_STEP: Duration = Duration::from_millis(100);
@@ -37,7 +32,8 @@ fn held_work(
         if resting.holds(set) {
             continue;
         }
-        let Some(due_sets) = crate::guard::guarded_call("segment holder", || set.held_due()) else {
+        let Some(due_sets) = semaffore_core::guarded_call("segment holder", || set.held_due())
+        else {
             resting.add(set);
             continue;
         };
@@ -63,14 +59,14 @@ async fn hold_round(
     connection: String,
     sets: Vec<(Duration, Arc<Segments>)>,
     snapshot: Arc<Snapshot>,
-    tracer: Option<crate::trace::SharedTracer>,
+    tracer: Option<semaffore_core::SharedTracer>,
 ) -> HeldPass {
     let mut failed = 0_usize;
     let mut news = false;
     let mut panicked = Vec::new();
     for (_, set) in sets {
         let read = set.refresh_held_of(&connection, tracer.as_ref());
-        let Some((unread, silent, new)) = crate::guard::guarded("segment holder", read).await
+        let Some((unread, silent, new)) = semaffore_core::guarded("segment holder", read).await
         else {
             panicked.push(set);
             continue;
@@ -111,7 +107,7 @@ pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
-    tracer: Option<crate::trace::SharedTracer>,
+    tracer: Option<semaffore_core::SharedTracer>,
 ) {
     let mut resting = Resting::default();
     let mut busy: HashSet<String> = HashSet::new();
@@ -123,7 +119,7 @@ pub async fn run_holder_traced(
             due = false;
             resting.round();
             // a set whose read panicked is still due, and is read again after its rest
-            crate::guard::guarded_call("segment holder", || {
+            semaffore_core::guarded_call("segment holder", || {
                 let snapshot = registry.load();
                 for (connection, sets) in held_work(&snapshot, &busy, &mut resting) {
                     busy.insert(connection.clone());

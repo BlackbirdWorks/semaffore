@@ -59,9 +59,8 @@ pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, Unkno
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
-    MetaWatch, PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter,
-    TlsFault, Verdict, Waiter, run_after_connections_refreshable, run_bounded, run_check,
-    run_holder_traced, run_meta_watch, run_refreshable,
+    PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter, TlsFault, Verdict,
+    Waiter, run_after_connections_refreshable, run_bounded, run_check, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
 pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
@@ -76,10 +75,11 @@ pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, ConnState, ConnStates,
     ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, Due, FileId, HeldSets,
-    LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, Normalize, PassLines,
-    Plan, Prefetched, SegmentConflict, SegmentSetup, SegmentStates, Segments, SettingMismatch,
-    SnapshotSpec, SnapshotState, SnapshotVersion, StoreCalls, StoreCheck, SystemTicker, Ticker,
-    TooLong, VersionSource, connection_counts, default_key, meta_key, normalize_id,
+    LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, Normalize, PassLine,
+    PassLines, PassShare, Plan, Prefetched, ReadClass, SegmentConflict, SegmentSetup,
+    SegmentStates, Segments, SettingMismatch, SnapshotSpec, SnapshotState, SnapshotVersion,
+    StoreCalls, StoreCheck, SystemTicker, Ticker, TooLong, VersionSource, connection_counts,
+    default_key, meta_key, normalize_id,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
