@@ -49,7 +49,9 @@ pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
     Transport, Update,
 };
-pub use evaluation::{BulkEvaluation, evaluate_entry_in, evaluate_many_in, evaluate_one_in};
+pub use evaluation::{
+    BulkEvaluation, TagInputs, evaluate_entry_in, evaluate_many_in, evaluate_one_in,
+};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
@@ -344,19 +346,19 @@ type ObjectId = (String, String);
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
 
-/// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is
+/// The table of a flag set, made when the flag set goes into a snapshot. A clone starts empty (it may be changed before it is
 /// published), and the table is no part of what makes two flag sets equal. A flag set that is
-/// made again with the same content, for example under other API keys, shares it: a new generation would drop all that
-/// is remembered.
+/// made again with the same content, for example under other API keys, shares it.
 #[derive(Debug, Default)]
 struct PreTags(Arc<OnceLock<Table>>);
 
 /// What [`FlagSetState::pre_tag`] computes once for a flag set.
 #[derive(Debug)]
 struct Table {
-    /// Drawn at random: no other generation of a flag set has it, so an answer remembered for one is never taken for
-    /// the answer of another.
-    generation: u64,
+    /// The digest of each flag with the static segments it asks.
+    flags: BTreeMap<String, [u8; 32]>,
+    /// The digest of the whole flag set.
+    all: [u8; 32],
     /// The flags whose answer the date decides.
     never: HashSet<String>,
     /// The flags with a segment term that the files do not answer: its members live in a store, or nothing defines it.

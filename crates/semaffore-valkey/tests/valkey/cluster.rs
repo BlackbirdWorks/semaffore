@@ -1676,3 +1676,70 @@ async fn replica_reads_find_the_cluster_and_outlast_a_replica() {
         assert!(answered, "replica stopped: {stopped}");
     }
 }
+
+/// Twelve lookup segments over the three primaries, each with a breaker whose cool-down outlasts the test: after a
+/// primary dies, every one of them answers again only because a reconnect let it probe when the store did answer.
+#[rstest]
+#[case::one_request_at_a_time("revive-one", 1)]
+#[case::six_at_a_time("revive-six", 6)]
+#[tokio::test]
+async fn every_segment_answers_after_a_failover_without_the_cool_down(
+    #[case] tag: &str,
+    #[case] requests: usize,
+) {
+    let servers = replicated_cluster(tag).await;
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let store = connect(&nodes, "", &options).await;
+    let names: Vec<String> = (0..12).map(|i| format!("b{i}")).collect();
+    let mut defs = String::from("segments:\n");
+    for name in &names {
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, breaker: {{failures: 1, cooldown: 1h}}}}"
+        )
+        .unwrap();
+    }
+    let segments = segments(store, &defs);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    // one call for all twelve, as a bulk evaluation makes: how many it could not answer, about an id no cache holds
+    let call = async || {
+        let id = format!(
+            "u{}",
+            next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let asked: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), id.as_str())).collect();
+        let got = segments.prefetch_traced(&asked, &Trace::off()).await;
+        let subject = Value::String(id.clone());
+        let failed = names
+            .iter()
+            .filter(|name| got.answer(name, Some(&subject)).status == SegmentStatus::StoreError);
+        failed.count()
+    };
+    let failing = async || {
+        let calls = (0..requests).map(|_| call());
+        futures::future::join_all(calls)
+            .await
+            .into_iter()
+            .sum::<usize>()
+    };
+    assert_eq!(failing().await, 0);
+    let primary = servers.first().unwrap();
+    docker(&["kill", &primary.id]);
+    let mut lost = false;
+    let promoted = wait_until(Duration::from_millis(50), async || {
+        lost |= failing().await > 0;
+        servers.iter().skip(3).any(|replica| {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("role:master")
+        })
+    })
+    .await;
+    assert!(lost && promoted, "lost {lost}, promoted {promoted}");
+    let back = wait_until(Duration::from_millis(50), async || failing().await == 0).await;
+    assert!(back, "a breaker waits for its cool-down");
+}

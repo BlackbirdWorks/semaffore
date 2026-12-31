@@ -87,3 +87,17 @@ pub fn check_span_header(name: &str, refused: &[String]) -> Result<(), SpanHeade
     }
     Ok(())
 }
+
+/// The rules of the bootstrap's own list: [`check_span_header`], and no header that sends a tag back, which can be
+/// derived from the API key. A flag that names it is served all the same, as in semaphore, and the header is left out
+/// of the spans.
+pub(crate) fn check_bootstrap_header(
+    name: &str,
+    refused: &[String],
+) -> Result<(), SpanHeaderError> {
+    check_span_header(name, refused)?;
+    if name.eq_ignore_ascii_case("if-none-match") {
+        return Err(SpanHeaderError::Credential);
+    }
+    Ok(())
+}
