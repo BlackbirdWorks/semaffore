@@ -91,7 +91,7 @@ fn serving(connections: &[&str]) -> Arc<Registry> {
     registry
 }
 
-/// The first round of the holder starts a `segments hold refresh` span for each connection with a due held set.
+/// The first round of the holder starts a `segments hold refresh` span for each flag set's binding with a due held set.
 #[rstest]
 #[case::one_connection(&["a"], 1)]
 #[case::two_connections(&["a", "b"], 2)]
@@ -164,7 +164,8 @@ async fn run_meta_watch(#[case] watched: &str, #[case] passed: bool) {
     for tick in 1..=20_u64 {
         let armed = wait_until(Duration::from_millis(1), async || waiter.waits() >= tick).await;
         assert!(armed, "the loop waits for its tick");
-        passes.idle().await;
+        let idle = tokio::time::timeout(test_timeout(), passes.idle()).await;
+        assert!(idle.is_ok(), "every started pass ends");
         waiter.tick();
     }
     let taken = wait_until(Duration::from_millis(1), async || waiter.waits() > 20).await;
