@@ -877,3 +877,11 @@ fn in_use(cache: &dyn SnapshotCache) -> bool {
     }
     refused == Some(false)
 }
+
+/// Tells of a restore that panicked; the payload is not read.
+fn restore_panicked(payload: Box<dyn std::any::Any + Send>) {
+    semaffore_core::discard_panic(payload);
+    tracing::error!(
+        "the restore from the cache directory panicked, nothing is saved until a restart"
+    );
+}

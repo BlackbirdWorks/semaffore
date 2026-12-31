@@ -1,6 +1,6 @@
 //! [`Settings`] of the HTTP surface.
 
-use super::{AppState, DEFAULT_MAX_BODY_BYTES};
+use super::DEFAULT_MAX_BODY_BYTES;
 use crate::collect;
 use crate::docs::ApiDocs;
 use crate::listen::Connections;
@@ -93,29 +93,6 @@ pub(super) fn awaits_stores(snapshot: &Snapshot) -> bool {
         .sets()
         .filter_map(|set| set.segments.as_ref())
         .any(|handle| handle.0.awaiting_first_dial())
-}
-
-/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
-/// a probe makes no configuration, which is made by the first client that asks for it.
-pub(super) fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
-    state.settings.in_process.is_some()
-        && {
-            let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
-            if awaited > 0
-                && !state
-                    .settings
-                    .snapshot_wait
-                    .told
-                    .swap(true, Ordering::AcqRel)
-            {
-                // the count alone, as semaphore writes it
-                tracing::info!(
-                    snapshotSegments = awaited,
-                    "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
-                );
-            }
-            awaited > 0
-        }
 }
 
 /// The clock of the `latency` of the access log.

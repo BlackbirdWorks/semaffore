@@ -1,5 +1,6 @@
 //! The start and the supervision of the lanes.
 
+use super::restore_panicked;
 use super::{
     Env, RESTART_WAIT, Schedule, Sent, Supervisor, changed_places, halted, in_use, retire_idle,
 };
@@ -169,14 +170,6 @@ pub(super) async fn restore_places(
         saved: records,
         refused,
     }
-}
-
-/// Tells of a restore that panicked; the payload is not read.
-pub(super) fn restore_panicked(payload: Box<dyn std::any::Any + Send>) {
-    semaffore_core::discard_panic(payload);
-    tracing::error!(
-        "the restore from the cache directory panicked, nothing is saved until a restart"
-    );
 }
 
 /// What the restore gave each lane that waits for a listing.

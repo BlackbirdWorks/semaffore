@@ -1,8 +1,8 @@
 //! The routers of the client API and of the ops listener.
 
+use super::awaits_snapshots;
 use super::settings::ConnectionsInfo;
 use super::settings::Settings;
-use super::settings::awaits_snapshots;
 use super::settings::awaits_stores;
 use super::{__path_health, __path_livez};
 use super::{

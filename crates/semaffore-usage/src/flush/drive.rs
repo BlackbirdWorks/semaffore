@@ -464,26 +464,6 @@ impl Flusher {
         drop(owed);
     }
 
-    pub(super) fn accepted(&self, records: &[UsageRecord]) {
-        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
-        self.stats.chunks.fetch_add(1, Ordering::Relaxed);
-        self.stats.written.fetch_add(total, Ordering::Relaxed);
-        if !self.delivered.swap(true, Ordering::Relaxed) {
-            tracing::info!(exporter = %self.name, events = total, "the exporter delivered its first batch");
-        }
-        if self.read_only.swap(false, Ordering::Relaxed) {
-            tracing::info!(exporter = %self.name, "the usage exporter's store accepts writes again");
-        }
-    }
-
-    /// The marker of a lost answer is gone and old: not sent again, counted as dropped (Go `settleEarlier`).
-    pub(super) fn unconfirmed(&self, records: &[UsageRecord]) {
-        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
-        self.stats.dropped.fetch_add(total, Ordering::Relaxed);
-        self.stats.lost.fetch_add(total, Ordering::Relaxed);
-        tracing::warn!(exporter = %self.name, "the outcome of a usage batch is unknown and its delivery marker is gone: not sent again, counted as dropped");
-    }
-
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
         self.flush_within(waiter, self.settings.timeout, true).await;

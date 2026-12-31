@@ -16,6 +16,8 @@ use routes::panicked;
 use routes::refuse_cross_site;
 pub use routes::route_template;
 pub use routes::router;
+use semaffore_core::Snapshot;
+use std::sync::atomic::Ordering;
 
 mod settings;
 pub use settings::AccessClock;
@@ -749,4 +751,27 @@ fn not_found() -> Response {
             message: "Not Found",
         },
     )
+}
+
+/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
+/// a probe makes no configuration, which is made by the first client that asks for it.
+fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
+    state.settings.in_process.is_some()
+        && {
+            let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
+            if awaited > 0
+                && !state
+                    .settings
+                    .snapshot_wait
+                    .told
+                    .swap(true, Ordering::AcqRel)
+            {
+                // the count alone, as semaphore writes it
+                tracing::info!(
+                    snapshotSegments = awaited,
+                    "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
+                );
+            }
+            awaited > 0
+        }
 }
