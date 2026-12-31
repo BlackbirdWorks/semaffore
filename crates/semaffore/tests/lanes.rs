@@ -19,8 +19,8 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, FlagSetState, Gather, IncompleteSource,
-    LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo,
-    ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
+    JOIN_BOUND, LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object,
+    ObjectInfo, ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
     SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store,
     Version, Waiter, run_lanes, set_id,
 };
@@ -535,6 +535,20 @@ struct Rig {
     sources: ReloadedSources,
 }
 
+/// Ends the waits of the join of a lane at a tick, and no bound of a pass: a tick meant for a join cannot be left over
+/// for a later pass, which would then be abandoned before it lists.
+struct JoinsOnly(Arc<ManualWaiter>);
+
+impl Waiter for JoinsOnly {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        if delay == JOIN_BOUND {
+            self.0.wait(delay)
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+}
+
 /// The places of a reload; its sources change and the `flags` block stays absent.
 struct ReloadedSources(watch::Sender<ReloadedPlaces>);
 
@@ -643,12 +657,32 @@ impl Rig {
         Self::start_set_up(&[Arc::clone(double)], &[0], None, None, reads)
     }
 
+    /// The `bound` of this rig ends the joins of lanes only.
+    fn start_bounding_joins(doubles: &[Arc<Double>]) -> Self {
+        let which: Vec<usize> = (0..doubles.len()).collect();
+        Self::start_waiting(doubles, &which, None, None, (None, None), |bound| {
+            Arc::new(JoinsOnly(bound))
+        })
+    }
+
     fn start_set_up(
         doubles: &[Arc<Double>],
         which: &[usize],
         cache: Option<Box<dyn SnapshotCache>>,
         default_set: Option<DefaultSet>,
+        options: (Option<PerRead>, Option<Duration>),
+    ) -> Self {
+        Self::start_waiting(doubles, which, cache, default_set, options, |bound| bound)
+    }
+
+    /// `as_bound` makes the waiter of the bound from the one that the rig ticks.
+    fn start_waiting(
+        doubles: &[Arc<Double>],
+        which: &[usize],
+        cache: Option<Box<dyn SnapshotCache>>,
+        default_set: Option<DefaultSet>,
         (reads, start): (Option<PerRead>, Option<Duration>),
+        as_bound: fn(Arc<ManualWaiter>) -> Arc<dyn Waiter>,
     ) -> Self {
         let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
@@ -683,11 +717,11 @@ impl Rig {
             let counted = count.clone();
             let (schedule, bound, places) = (
                 Arc::<ManualWaiter>::clone(&schedule),
-                Arc::<ManualWaiter>::clone(&bound),
+                as_bound(Arc::clone(&bound)),
                 Arc::clone(&places),
             );
             async move {
-                let (schedule, bound): (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, bound);
+                let schedule: Arc<dyn Waiter> = schedule;
                 run_lanes(
                     loader,
                     Schedule {
@@ -1186,32 +1220,25 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
 async fn a_removed_lane_that_cannot_stop_is_counted_until_it_ends() {
     let (a, b) = (Double::new(SET, ONE), Double::new(Y_SET, ONE));
     a.block.store(true, Ordering::SeqCst);
-    let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
+    let rig = Rig::start_bounding_joins(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
+    // the two waits of the join of the removed lane: its bound, then the second one after the abort
+    rig.bound.tick();
+    rig.bound.tick();
     rig.sources.send_replace(vec![SetSource {
         connection: "c1".to_owned(),
         prefix: "sets/".to_owned(),
     }]);
     // the follow wakes the kept lane after it gave up on the removed one
-    let followed = tokio::time::timeout(test_timeout(), async {
-        let mut lists = b.lists.subscribe();
-        while *lists.borrow_and_update() < 2 {
-            rig.bound.tick();
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert!(followed.is_ok(), "the reload is followed");
+    b.listed(2).await;
     assert_eq!(rig.count.live(), 2, "the lane left behind still runs");
+    let mut live = rig.count.watch_live();
     a.let_go();
-    let ended = tokio::time::timeout(test_timeout(), async {
-        while rig.count.live() != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert!(ended.is_ok(), "the lane is not counted once it ended");
+    let ended = tokio::time::timeout(test_timeout(), live.wait_for(|live| *live == 1))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(ended, "the lane is not counted once it ended");
     rig.stopped().await;
 }
 
