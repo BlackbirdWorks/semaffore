@@ -534,6 +534,128 @@ enum Frame {
     Map(Id, Vec<(Id, Id)>, Option<Id>, Option<String>),
 }
 
+/// The tree as the events build it.
+struct Builder {
+    tree: Tree,
+    anchors: BTreeMap<usize, Id>,
+    stack: Vec<Frame>,
+}
+
+impl Builder {
+    fn take(&mut self, event: Event, at: (usize, usize)) -> Result<(), Stop> {
+        let done = match event {
+            Event::Scalar(text, style, anchor, tag) => {
+                let id = self.tree.add(
+                    Node::Scalar(Scalar {
+                        text,
+                        style,
+                        tag: tag.as_deref().map(tag_text),
+                    }),
+                    at,
+                );
+                note_anchor(&mut self.anchors, anchor, id);
+                Some(id)
+            }
+            Event::Alias(anchor) => Some(self.alias(anchor, at)?),
+            Event::SequenceStart(anchor, tag) => {
+                let id = self.open(anchor, at);
+                self.stack
+                    .push(Frame::Seq(id, Vec::new(), tag.as_deref().map(tag_text)));
+                None
+            }
+            Event::MappingStart(anchor, tag) => {
+                let id = self.open(anchor, at);
+                self.stack.push(Frame::Map(
+                    id,
+                    Vec::new(),
+                    None,
+                    tag.as_deref().map(tag_text),
+                ));
+                None
+            }
+            Event::SequenceEnd | Event::MappingEnd => Some(self.close()?),
+            Event::DocumentEnd(_)
+            | Event::StreamStart
+            | Event::StreamEnd
+            | Event::DocumentStart => None,
+        };
+        if let Some(id) = done {
+            self.hang(id);
+        }
+        Ok(())
+    }
+
+    fn alias(&mut self, anchor: usize, at: (usize, usize)) -> Result<Id, Stop> {
+        let target = *self
+            .anchors
+            .get(&anchor)
+            .ok_or(Stop::Refused("an alias names no anchor"))?;
+        // a collection that is still open holds this alias
+        let inside = matches!(self.tree.nodes.get(target), Some(Node::Open));
+        let id = self.tree.add(Node::Alias(target), at);
+        if inside {
+            self.tree.cyclic.insert(id);
+        }
+        Ok(id)
+    }
+
+    /// The node of a collection that starts here.
+    fn open(&mut self, anchor: usize, at: (usize, usize)) -> Id {
+        let id = self.tree.add(Node::Open, at);
+        note_anchor(&mut self.anchors, anchor, id);
+        id
+    }
+
+    /// Fill the node of the innermost open collection.
+    fn close(&mut self) -> Result<Id, Stop> {
+        let (id, node) = match self.stack.pop() {
+            Some(Frame::Seq(id, items, tag)) => (id, Node::Seq(items, tag)),
+            Some(Frame::Map(id, pairs, _, tag)) => (id, Node::Map(pairs, tag)),
+            None => return Err(Stop::Refused(NOT_YAML)),
+        };
+        self.tree.fill(id, node);
+        Ok(id)
+    }
+
+    /// Put a whole node into the collection around it.
+    fn hang(&mut self, id: Id) {
+        match self.stack.last_mut() {
+            None => self.tree.root = Some(id),
+            Some(Frame::Seq(_, items, _)) => items.push(id),
+            Some(Frame::Map(_, pairs, pending, _)) => match pending.take() {
+                Some(key) => pairs.push((key, id)),
+                None => *pending = Some(id),
+            },
+        }
+    }
+}
+
+/// What [`Tree::take_repeated`] has found so far.
+struct RepeatSearch {
+    /// How many repeats are told.
+    cap: usize,
+    found: Vec<(Option<usize>, Id)>,
+    past: usize,
+    steps: Vec<(Option<usize>, Step)>,
+    /// The nodes of the collection at hand that are still to be searched.
+    inner: Vec<(Id, Option<usize>)>,
+}
+
+impl RepeatSearch {
+    fn enter(&mut self, child: Id, above: Option<usize>, step: Step) {
+        self.inner.push((child, Some(self.steps.len())));
+        self.steps.push((above, step));
+    }
+
+    fn repeated(&mut self, above: Option<usize>, key: Id) {
+        if self.found.len() == self.cap {
+            self.past = self.past.saturating_add(1);
+        } else {
+            self.found.push((above, key));
+        }
+    }
+}
+
 impl Tree {
     fn fill(&mut self, id: Id, node: Node) {
         if let Some(slot) = self.nodes.get_mut(id) {
@@ -566,9 +688,11 @@ impl Tree {
     }
 
     fn build(text: &str, loose_tail: bool) -> Result<Self, Stop> {
-        let mut tree = Self::empty();
-        let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
-        let mut stack: Vec<Frame> = Vec::new();
+        let mut builder = Builder {
+            tree: Self::empty(),
+            anchors: BTreeMap::new(),
+            stack: Vec::new(),
+        };
         // where the first document ended
         let mut closed = None;
         let mut second = false;
@@ -576,78 +700,13 @@ impl Tree {
             if closed.is_some() {
                 return after_close(text, &event, loose_tail, &mut second);
             }
-            let done = match event {
-                Event::Scalar(text, style, anchor, tag) => {
-                    let id = tree.add(
-                        Node::Scalar(Scalar {
-                            text,
-                            style,
-                            tag: tag.as_deref().map(tag_text),
-                        }),
-                        at,
-                    );
-                    note_anchor(&mut anchors, anchor, id);
-                    Some(id)
-                }
-                Event::Alias(anchor) => {
-                    let target = *anchors
-                        .get(&anchor)
-                        .ok_or(Stop::Refused("an alias names no anchor"))?;
-                    // a collection that is still open holds this alias
-                    let inside = matches!(tree.nodes.get(target), Some(Node::Open));
-                    let id = tree.add(Node::Alias(target), at);
-                    if inside {
-                        tree.cyclic.insert(id);
-                    }
-                    Some(id)
-                }
-                Event::SequenceStart(anchor, tag) => {
-                    let id = tree.add(Node::Open, at);
-                    note_anchor(&mut anchors, anchor, id);
-                    stack.push(Frame::Seq(id, Vec::new(), tag.as_deref().map(tag_text)));
-                    None
-                }
-                Event::MappingStart(anchor, tag) => {
-                    let id = tree.add(Node::Open, at);
-                    note_anchor(&mut anchors, anchor, id);
-                    stack.push(Frame::Map(
-                        id,
-                        Vec::new(),
-                        None,
-                        tag.as_deref().map(tag_text),
-                    ));
-                    None
-                }
-                Event::SequenceEnd | Event::MappingEnd => match stack.pop() {
-                    Some(Frame::Seq(id, items, tag)) => {
-                        tree.fill(id, Node::Seq(items, tag));
-                        Some(id)
-                    }
-                    Some(Frame::Map(id, pairs, _, tag)) => {
-                        tree.fill(id, Node::Map(pairs, tag));
-                        Some(id)
-                    }
-                    None => return Err(Stop::Refused(NOT_YAML)),
-                },
-                Event::DocumentEnd(end) => {
-                    closed = Some(end);
-                    None
-                }
-                Event::StreamStart | Event::StreamEnd | Event::DocumentStart => None,
-            };
-            let Some(id) = done else {
-                return Ok(true);
-            };
-            match stack.last_mut() {
-                None => tree.root = Some(id),
-                Some(Frame::Seq(_, items, _)) => items.push(id),
-                Some(Frame::Map(_, pairs, pending, _)) => match pending.take() {
-                    Some(key) => pairs.push((key, id)),
-                    None => *pending = Some(id),
-                },
+            if let Event::DocumentEnd(end) = event {
+                closed = Some(end);
             }
+            builder.take(event, at)?;
             Ok(true)
         });
+        let tree = builder.tree;
         match closed {
             // something stands behind the first document; a second one that was read whole stays refused
             Some(end)
@@ -788,26 +847,41 @@ impl Tree {
             if !seen.insert(self.target(id)) {
                 continue;
             }
-            let mut merged = Vec::new();
-            for (key, value) in self.mapping(Some(id)).iter().take_while(|_| reading.pay(0)) {
-                if self.scalar_text(*key) == Some(name) {
-                    return Some(*value);
-                }
-                if self.is_merge(*key) {
-                    merged.push(*value);
-                }
-            }
-            // last in, first out: the first one written is looked at first
-            for value in merged.into_iter().rev() {
-                if let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) {
-                    let items = items.iter().take_while(|_| reading.pay(0));
-                    next.extend(items.copied().collect::<Vec<_>>().into_iter().rev());
-                } else {
-                    next.push(value);
+            match self.own_field(id, name, reading) {
+                Ok(value) => return Some(value),
+                // last in, first out: the first one written is looked at first
+                Err(merged) => {
+                    for value in merged.into_iter().rev() {
+                        self.look_at_merged(value, &mut next, reading);
+                    }
                 }
             }
         }
         None
+    }
+
+    /// The value of the first key `name` that the mapping `id` writes itself, else what its merge keys name.
+    fn own_field(&self, id: Id, name: &str, reading: &mut NameReading) -> Result<Id, Vec<Id>> {
+        let mut merged = Vec::new();
+        for (key, value) in self.mapping(Some(id)).iter().take_while(|_| reading.pay(0)) {
+            if self.scalar_text(*key) == Some(name) {
+                return Ok(*value);
+            }
+            if self.is_merge(*key) {
+                merged.push(*value);
+            }
+        }
+        Err(merged)
+    }
+
+    /// Put what the merge value `value` names on `next`, the first one on top.
+    fn look_at_merged(&self, value: Id, next: &mut Vec<Id>, reading: &mut NameReading) {
+        if let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) {
+            let items = items.iter().take_while(|_| reading.pay(0));
+            next.extend(items.copied().collect::<Vec<_>>().into_iter().rev());
+        } else {
+            next.push(value);
+        }
     }
 
     fn is_merge(&self, key: Id) -> bool {
@@ -1175,12 +1249,7 @@ impl Tree {
         aliased: bool,
     ) -> Result<Vec<Entry<'_>>, ReadError> {
         if merging > MAX_DEPTH {
-            // a map that merges itself: the walker of semaphore tells line 1
-            return Err(if self.cyclic.is_empty() {
-                ReadError::Reason(TOO_BIG)
-            } else {
-                ReadError::Decode("a map merges itself".to_owned()).at(TAG_AT)
-            });
+            return Err(self.merges_itself());
         }
         let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
             return Err(ReadError::Reason("a merge key needs a mapping"));
@@ -1191,44 +1260,13 @@ impl Tree {
         let mut list: Vec<Entry<'_>> = Vec::with_capacity(pairs.len());
         let mut merged: Vec<Entry<'_>> = Vec::new();
         for (key_id, value) in pairs {
-            // a key that is an alias is two decodes, the second one alias-driven, as any alias
-            self.step(aliased)?;
-            if matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
-                self.step(true)?;
-            }
-            let key_at = self.place(*key_id);
-            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
-                return Err(ReadError::Reason(NOT_STRING).at(key_at));
-            };
-            if aliased || matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
-                self.copy(key.text.len())?;
-            }
-            if !written.insert(key.text.as_str()) {
-                return Err(ReadError::Reason("a key is repeated").at(key_at));
-            }
+            let (key, key_at) = self.entry_key(*key_id, aliased, &mut written)?;
             let tag = node_tag(key);
             if is_merge_key(key, &tag) {
-                if self.bootstrap {
-                    return Err(
-                        ReadError::Decode("merge keys are not supported".to_owned()).at(key_at)
-                    );
-                }
-                let brought = self
-                    .merged(*value, keys, merging, aliased)
-                    .map_err(|error| error.at(self.place(*value)))?;
-                merged.extend(brought);
+                merged.extend(self.merge_key(*value, key_at, (keys, merging, aliased))?);
                 continue;
             }
-            let taken = match (tag.as_str(), keys) {
-                ("!!str", _) => true,
-                (_, Keys::Strings) => false,
-                _ if self.any_keys.get() => true,
-                ("!!bool" | "!!int" | "!!float" | "!!timestamp", _) => true,
-                ("!!null", _) => keys == Keys::ScalarsOrNull,
-                ("!!binary", _) => false,
-                _ => self.bootstrap,
-            };
-            if !taken {
+            if !self.takes_key(&tag, keys) {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
             }
             explicit.insert(key.text.as_str());
@@ -1243,6 +1281,67 @@ impl Tree {
             }
         }
         Ok(list)
+    }
+
+    /// The refusal of a map that merges itself: the walker of semaphore tells line 1.
+    fn merges_itself(&self) -> ReadError {
+        if self.cyclic.is_empty() {
+            ReadError::Reason(TOO_BIG)
+        } else {
+            ReadError::Decode("a map merges itself".to_owned()).at(TAG_AT)
+        }
+    }
+
+    /// The scalar of one key and where it stands, counted as decoded and as not written before in its mapping.
+    fn entry_key<'a>(
+        &'a self,
+        key_id: Id,
+        aliased: bool,
+        written: &mut BTreeSet<&'a str>,
+    ) -> Result<(&'a Scalar, (usize, usize)), ReadError> {
+        // a key that is an alias is two decodes, the second one alias-driven, as any alias
+        self.step(aliased)?;
+        if matches!(self.nodes.get(key_id), Some(Node::Alias(_))) {
+            self.step(true)?;
+        }
+        let key_at = self.place(key_id);
+        let Some(Node::Scalar(key)) = self.nodes.get(self.target(key_id)) else {
+            return Err(ReadError::Reason(NOT_STRING).at(key_at));
+        };
+        if aliased || matches!(self.nodes.get(key_id), Some(Node::Alias(_))) {
+            self.copy(key.text.len())?;
+        }
+        if !written.insert(key.text.as_str()) {
+            return Err(ReadError::Reason("a key is repeated").at(key_at));
+        }
+        Ok((key, key_at))
+    }
+
+    /// What the merge key at `key_at` brings in; a bootstrap file has none.
+    fn merge_key(
+        &self,
+        value: Id,
+        key_at: (usize, usize),
+        (keys, merging, aliased): (Keys, usize, bool),
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        if self.bootstrap {
+            return Err(ReadError::Decode("merge keys are not supported".to_owned()).at(key_at));
+        }
+        self.merged(value, keys, merging, aliased)
+            .map_err(|error| error.at(self.place(value)))
+    }
+
+    /// Is a key of the tag `tag` read where `keys` are asked for?
+    fn takes_key(&self, tag: &str, keys: Keys) -> bool {
+        match (tag, keys) {
+            ("!!str", _) => true,
+            (_, Keys::Strings) => false,
+            _ if self.any_keys.get() => true,
+            ("!!bool" | "!!int" | "!!float" | "!!timestamp", _) => true,
+            ("!!null", _) => keys == Keys::ScalarsOrNull,
+            ("!!binary", _) => false,
+            _ => self.bootstrap,
+        }
     }
 
     /// The entries a merge key brings in: a map, or a list of maps (`walker.mergeEntries`; the decoder of yaml.v3
@@ -2639,55 +2738,65 @@ impl Tree {
     /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`Told`] allows, for a file
     /// that can hold a secret where a key name stands.
     fn take_repeated(&mut self, hidden: bool, cap: usize) -> Repeats {
-        let mut found = Vec::new();
-        let mut past = 0_usize;
-        let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
+        let mut search = RepeatSearch {
+            cap,
+            found: Vec::new(),
+            past: 0,
+            steps: Vec::new(),
+            inner: Vec::new(),
+        };
         let mut open: Vec<(Id, Option<usize>)> =
             self.root.map(|id| (id, None)).into_iter().collect();
         // an alias is a leaf here, so each node is visited once
         while let Some((id, above)) = open.pop() {
-            let mut inner = Vec::new();
             match self.nodes.get(id) {
                 Some(Node::Seq(items, _)) => {
                     for (at, item) in items.iter().enumerate() {
-                        inner.push((*item, Some(steps.len())));
-                        steps.push((above, Step::Index(at)));
+                        search.enter(*item, above, Step::Index(at));
                     }
                 }
                 Some(Node::Map(pairs, _)) => {
-                    let mut written = BTreeSet::new();
-                    let mut kept = Vec::with_capacity(pairs.len());
-                    for (key, value) in pairs {
-                        let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(*key)) else {
-                            kept.push((*key, *value));
-                            continue;
-                        };
-                        if written.insert(scalar.text.as_str()) {
-                            kept.push((*key, *value));
-                            inner.push((*value, Some(steps.len())));
-                            steps.push((above, Step::Key(*key)));
-                        } else if found.len() == cap {
-                            past = past.saturating_add(1);
-                        } else {
-                            found.push((above, *key));
-                        }
-                    }
+                    let kept = self.without_repeats(pairs, above, &mut search);
                     if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
                         *pairs = kept;
                     }
                 }
                 Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {}
             }
-            open.extend(inner.into_iter().rev());
+            open.extend(search.inner.drain(..).rev());
         }
-        self.repeats = !found.is_empty();
+        self.repeats = !search.found.is_empty();
         Repeats {
-            found,
-            steps,
-            past,
+            found: search.found,
+            steps: search.steps,
+            past: search.past,
             hidden,
             schema: self.schema,
         }
+    }
+
+    /// The pairs of a mapping without its repeated keys, which `search` takes down.
+    fn without_repeats(
+        &self,
+        pairs: &[(Id, Id)],
+        above: Option<usize>,
+        search: &mut RepeatSearch,
+    ) -> Vec<(Id, Id)> {
+        let mut written = BTreeSet::new();
+        let mut kept = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(*key)) else {
+                kept.push((*key, *value));
+                continue;
+            };
+            if written.insert(scalar.text.as_str()) {
+                kept.push((*key, *value));
+                search.enter(*value, above, Step::Key(*key));
+            } else {
+                search.repeated(above, *key);
+            }
+        }
+        kept
     }
 
     /// A line for each repeated key of `repeats`.
