@@ -3,5 +3,6 @@
 #![cfg(test)]
 
 mod folds;
+mod json_logic;
 mod methods;
 mod parse;
