@@ -563,12 +563,13 @@ fn stores(names: &[&str]) -> Stores {
 }
 
 #[rstest]
-#[case::the_stores_given_are_the_ones_read(&[&["a", "b"] as &[&str]], &["a", "b"])]
-#[case::the_first_stores_stay(&[&["a"] as &[&str], &["b"]], &["a"])]
-fn set_adapters(#[case] given: &[&[&str]], #[case] want: &[&str]) {
+#[case::the_stores_given_are_the_ones_read(&["a", "b"], None, &["a", "b"])]
+#[case::the_first_stores_stay(&["a"], Some("b"), &["a"])]
+fn set_adapters(#[case] first: &[&str], #[case] again: Option<&str>, #[case] want: &[&str]) {
     let status = Status::new();
-    for names in given {
-        status.set_adapters(stores(names), Vec::new());
+    status.set_adapters(stores(first), Vec::new());
+    if let Some(name) = again {
+        status.set_adapters(stores(&[name]), Vec::new());
     }
     let held = status.segment_stores().map(|stores| stores.0.keys());
     let held: Vec<&str> = held.into_iter().flatten().map(String::as_str).collect();

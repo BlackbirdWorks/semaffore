@@ -285,8 +285,9 @@ async fn segment_sa(loaded: bool) -> Result<Arc<Segments>, Box<dyn std::error::E
     let store = Arc::new(MemoryStore::new());
     store.put_set(&default_key("", "sa", Layout::Set), &["alice"]);
     store.put_version("ver", "1");
+    let shared: Arc<dyn Store> = store;
     let setup = SegmentSetup {
-        stores: BTreeMap::from([("a".to_owned(), store as Arc<dyn Store>)]),
+        stores: BTreeMap::from([("a".to_owned(), shared)]),
         ..segment_setup()
     };
     let yaml = "segments:\n  - {name: sa, connection: a, mode: snapshot, missingKey: notMember, \
