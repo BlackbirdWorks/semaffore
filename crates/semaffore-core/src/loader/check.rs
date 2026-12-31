@@ -615,17 +615,8 @@ impl Loader {
                 }
             };
         if let Some(fields) = fields {
-            // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
-            if fields.flags.is_empty() && !unread_flags {
-                ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
-            }
-            for (path, fault) in set_file_rules(&fields, &set.1) {
-                // of a value that does not decode, the key settings are judged by what reads of the text, below
-                if unread_keys.is_some() && !matches!(fault, SetFault::Name(_)) {
-                    continue;
-                }
-                ruled.push((path, fault.into_text()));
-            }
+            let unread = (unread_flags, unread_keys.is_some());
+            judge_fields(&fields, &set.1, unread, &mut ruled);
         }
         if let Some(refused) = unread_keys {
             let (faults, keys) = SetFile::unread_key_settings(&text, refused);
@@ -692,11 +683,7 @@ impl Loader {
         let mut seen = BTreeSet::new();
         let mut prefixes = 0_usize;
         for ((list, at), entry) in entries.into_iter().take(MAX_SET_ENTRIES) {
-            let of = if list == "flags" {
-                FileKind::Flags
-            } else {
-                FileKind::Segments
-            };
+            let of = kind_of_list(list);
             let connection = named_connection(&entry, own);
             let Some(source) = self.sources.get(connection) else {
                 continue;
@@ -1059,4 +1046,33 @@ fn defined_twice(set: &str, definitions: &[SegmentDefinition], files: &[String])
         }
     }
     found
+}
+
+/// The kind of the files that the list `list` of a flag set file names.
+fn kind_of_list(list: &str) -> FileKind {
+    if list == "flags" {
+        FileKind::Flags
+    } else {
+        FileKind::Segments
+    }
+}
+
+/// Add to `ruled` the rules that the fields of a flag set file break, each with its key path.
+fn judge_fields(
+    fields: &SetFile,
+    key: &str,
+    (unread_flags, unread_keys): (bool, bool),
+    ruled: &mut Vec<(String, String)>,
+) {
+    // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
+    if fields.flags.is_empty() && !unread_flags {
+        ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
+    }
+    for (path, fault) in set_file_rules(fields, key) {
+        // of a value that does not decode, the key settings are judged by what reads of the text, below
+        if unread_keys && !matches!(fault, SetFault::Name(_)) {
+            continue;
+        }
+        ruled.push((path, fault.into_text()));
+    }
 }
