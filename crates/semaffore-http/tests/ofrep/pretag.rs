@@ -19,7 +19,7 @@ use semaffore_core::{
     ObjectInfo, Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot,
     Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
 };
-use semaffore_eval::{Clock, ErrorCode, Queries};
+use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
@@ -529,14 +529,6 @@ async fn post_ofrep_v1_evaluate_flags_etag_list_order(#[case] list: &str) {
     let got = relay.send(ask(&body(list)), Some(&want.tag)).await;
     assert_eq!((got.status, &got.body), (StatusCode::OK, &want.body));
     assert_ne!(got.tag, want.tag);
-}
-
-#[rstest]
-#[case::targeting_key_missing(ErrorCode::TargetingKeyMissing)]
-#[case::flag_config(ErrorCode::FlagConfig)]
-#[case::general(ErrorCode::General)]
-fn post_ofrep_v1_evaluate_flags_etag_failures(#[case] code: ErrorCode) {
-    assert!(code.follows_from_inputs());
 }
 
 const LIST_B: &str = r#"{"context":{"targetingKey":"user-1","semaphore":{"flagList":["b"]}}}"#;

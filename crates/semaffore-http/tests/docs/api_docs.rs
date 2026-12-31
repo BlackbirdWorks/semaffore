@@ -60,8 +60,11 @@ fn routed(router: &impl std::fmt::Debug) -> BTreeSet<String> {
 
 /// A route added without `#[utoipa::path]` is in the router and not in the document.
 #[rstest]
-fn the_document_lists_every_ops_route_and_nothing_else() {
-    let (routes, document) = semaffore_http::ops_api("v1");
+#[case::a_version("v1")]
+#[case::no_version("")]
+fn ops_api(#[case] version: &str) {
+    let (routes, document) = semaffore_http::ops_api(version);
+    assert_eq!(document.info.version, version);
     let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
 
     assert_eq!(routed(&routes), documented);
@@ -275,7 +278,7 @@ fn main_api(#[case] in_process: bool, #[case] streams: bool, #[case] more: &[&st
 #[case::default(Mode::Default, &[])]
 #[case::streams(Mode::Streams, &STREAMS)]
 #[case::in_process(Mode::InProcess, &IN_PROCESS)]
-fn ops_api(#[case] mode: Mode, #[case] more: &[&str]) {
+fn api_document_ops_routes(#[case] mode: Mode, #[case] more: &[&str]) {
     let document = semaffore_http::api_document(&settings(mode, Some(ApiDocs::default())));
 
     let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();

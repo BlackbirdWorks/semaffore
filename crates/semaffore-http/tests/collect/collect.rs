@@ -1025,7 +1025,7 @@ fn deep() -> String {
 #[case::a_list_of_small_maps(one_event(&format!(r#""value":[{}]"#, vec![r#"{"":0}"#; 10_000].join(","))))]
 #[case::deep_maps(one_event(&format!(r#""metadata":{}"#, deep())))]
 #[case::a_repeated_name(meta_of(&format!("{{{}}}", vec![r#""a":0"#; 10_000].join(","))))]
-fn post_v1_data_collector_memory_of_objects(
+fn decode_events_memory_of_objects(
     #[case] body: String,
     #[values((false, 32, 0), (true, 48, 64 << 10))] exporter: (bool, u64, u64),
 ) {
@@ -1186,7 +1186,7 @@ fn metadata_entries() -> String {
 #[case::metadata_of_many_entries(metadata_entries(), 2048)]
 #[case::metadata_with_a_long_list(format!(r#""metadata":{{"a":[{}]}}"#, many("0", 100_000)), 2048)]
 #[case::metadata_with_a_long_string(format!(r#""metadata":{{"a":{}}}"#, text("v", 1 << 20)), 2048)]
-fn post_v1_data_collector_member_bounds(#[case] member: String, #[case] most: usize) {
+fn decode_events_member_bounds(#[case] member: String, #[case] most: usize) {
     let batch = decoded(1, true, one_event(&member).as_bytes()).unwrap();
     let [event @ ClientEvent::Feature(kept)] = batch.events.as_slice() else {
         panic!("no feature event");
@@ -1205,7 +1205,7 @@ fn post_v1_data_collector_member_bounds(#[case] member: String, #[case] most: us
 #[case::metadata(r#""metadata":{"a":[],"a":{}}"#)]
 #[case::an_escaped_name(r#""value":{"a":1,"\u0061":""}"#)]
 #[case::a_number_out_of_range(r#""value":[1e999]"#)]
-fn post_v1_data_collector_unused_members(#[case] member: &str, #[values(false, true)] takes: bool) {
+fn decode_events_unused_members(#[case] member: &str, #[values(false, true)] takes: bool) {
     let got = decoded(1, takes, one_event(member).as_bytes());
     assert_eq!(got, Err(CollectError::Invalid));
 }
@@ -1305,7 +1305,7 @@ fn kept_value(value: &str) -> Value {
     format!(r#"{{"a":{o},"a":null,"a":{o},"a":null,"c":1}}"#, o = object())
 )]
 #[case::a_merged_object(a(&object()), twice(&object()))]
-fn post_v1_data_collector_repeated_members(#[case] single: String, #[case] repeated: String) {
+fn decode_events_repeated_members(#[case] single: String, #[case] repeated: String) {
     assert_eq!(kept_value(&repeated), kept_value(&single));
 }
 
@@ -1314,7 +1314,7 @@ fn post_v1_data_collector_repeated_members(#[case] single: String, #[case] repea
 #[rstest]
 #[case::merged_members(format!(r#"{{"a":{{"b":{v}}},"a":{{"c":{v}}}}}"#, v = long()))]
 #[case::copies_of_one_member(format!("{{{}}}", many(r#""a":{}"#, 10_000)))]
-fn post_v1_data_collector_repeated_member_bound(#[case] value: String) {
+fn decode_events_repeated_member_bound(#[case] value: String) {
     let body = one_event(&format!(r#""value":{value}"#));
     let batch = decoded(1, true, body.as_bytes()).unwrap();
     let oversized = batch.events.iter().filter(|e| !e.within_bounds()).count();
