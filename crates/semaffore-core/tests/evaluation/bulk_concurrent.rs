@@ -105,7 +105,9 @@ async fn the_lookups_of_several_keyless_sets_are_waited_for_at_once(
         for hold in &asked {
             assert!(hold.arrived(1).await);
         }
-        asked.iter().for_each(|hold| hold.release_all());
+        for hold in &asked {
+            hold.release_all();
+        }
     };
     let (answers, ()) = tokio::join!(
         evaluate_many_in(&public, &wanted, &context, &Fixed, &mut span),
