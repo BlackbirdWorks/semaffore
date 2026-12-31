@@ -5,7 +5,8 @@
 
 use rstest::rstest;
 use semaffore_config::{Connection, ValkeyConnection};
-use semaffore_core::{BoxFuture, Class, Command, Store, StoreError, Waiter};
+use semaffore_core::{BoxFuture, Class, Store, StoreError, Waiter};
+use semaffore_testhelpers::alice_in;
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyBuildError, ValkeyStore};
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,14 +140,6 @@ async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-/// The one command every `with_call_timeout` row sends.
-fn members() -> [Command; 1] {
-    [Command::Members {
-        key: "k".to_owned(),
-        ids: vec!["alice".to_owned()],
-    }]
-}
-
 /// The call ends at the lowest bound: `lookupTimeout` (also below its default of 100 ms), or the call bound
 /// (`segments.resolver.callTimeout`), which bounds the wait for the first dial too.
 #[rstest]
@@ -175,7 +168,7 @@ async fn with_call_timeout(
         store = store.with_call_timeout(Duration::from_millis(millis));
     }
     let start = tokio::time::Instant::now();
-    let got = store.round_trip(&members()).await;
+    let got = store.round_trip(&[alice_in("k")]).await;
     let took = start.elapsed();
     server.abort();
     assert!(

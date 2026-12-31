@@ -8,8 +8,9 @@ use std::time::Duration;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 
 use semaffore_core::{
-    Attr, CallBound, ConnStates, DEFAULT_VERSION_INTERVAL, LookupSpec, MetaRead, Normalize,
-    SdkMeta, SegmentSetup, Segments, Span, SpanEnd, Store, Trace, UsageLedger, WriterHints,
+    Attr, CallBound, Command, ConnStates, DEFAULT_VERSION_INTERVAL, LookupSpec, MetaRead,
+    Normalize, SdkMeta, SegmentSetup, Segments, Span, SpanEnd, Store, Trace, UsageLedger,
+    WriterHints,
 };
 
 use crate::{ManualTicker, MemoryStore, segments_document, segments_file};
@@ -31,6 +32,22 @@ pub fn announced(version: i64) -> MetaRead {
         pending: false,
         writer: WriterHints::default(),
     })
+}
+
+/// The lookup of `alice` in the set at `key`.
+///
+/// ```
+/// use semaffore_core::Command;
+///
+/// let command = semaffore_testhelpers::alice_in("k");
+/// assert!(matches!(command, Command::Members { key, ids } if key == "k" && ids == ["alice"]));
+/// ```
+#[must_use]
+pub fn alice_in(key: &str) -> Command {
+    Command::Members {
+        key: key.to_owned(),
+        ids: vec!["alice".to_owned()],
+    }
 }
 
 /// The segments of the document `yaml` over `store` as connection `v`, and the ticker they read.

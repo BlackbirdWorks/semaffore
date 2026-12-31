@@ -8,17 +8,16 @@ use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Due, Members, MetaFault, MetaRead, Reply, SegmentSetup,
-    Segments, Store, StoreError, Ticker, Trace,
+    ConnStates, Due, MetaFault, MetaRead, SegmentSetup, Segments, Store, Ticker, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentStatus;
-use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
-use tokio::sync::Notify;
+use semaffore_testhelpers::{
+    ManualTicker, MemoryStore, ScriptedStore, StoreCall, capture_logs, within_test_timeout,
+};
 
 const TWO: &str = "segments:
   - {name: sa, connection: a, mode: snapshot}
@@ -57,12 +56,16 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
 
 fn store_with(name: &str, read: MetaRead) -> Arc<MemoryStore> {
     let store = Arc::new(MemoryStore::new());
+    fill(&store, name, read);
+    store
+}
+
+fn fill(store: &MemoryStore, name: &str, read: MetaRead) {
     store.put_set(
         &semaffore_core::default_key("", name, semaffore_config::Layout::Set),
         &["alice"],
     );
     store.put_meta(&key_of(name), read);
-    store
 }
 
 #[rstest]
@@ -153,69 +156,22 @@ async fn a_malformed_hash_is_told_once_across_a_failed_read() {
     );
 }
 
-/// A store whose next metadata read waits to be let go.
-struct SlowMeta {
-    inner: Arc<MemoryStore>,
-    armed: AtomicBool,
-    entered: Notify,
-    release: Notify,
-}
-
-impl Store for SlowMeta {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.inner.round_trip(commands)
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.inner.members(key)
-    }
-
-    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
-        self.inner.size(key)
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(async move {
-            if self.armed.swap(false, Ordering::SeqCst) {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-            self.inner.metadata(keys).await
-        })
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.inner.version(key)
-    }
-}
-
 #[rstest]
 #[tokio::test]
 async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
-    let inner = store_with("sa", announced(1));
-    let slow = Arc::new(SlowMeta {
-        inner,
-        armed: AtomicBool::new(false),
-        entered: Notify::new(),
-        release: Notify::new(),
-    });
+    let slow = Arc::new(ScriptedStore::new());
+    fill(slow.data(), "sa", announced(1));
     let (segments, _) = rig(ONE, &[("a", shared(&slow))]);
     let segments = Arc::new(segments);
     pass(&segments).await;
-    slow.armed.store(true, Ordering::SeqCst);
+    let hold = slow.hold(StoreCall::Metadata);
     let reading = {
         let segments = Arc::clone(&segments);
         tokio::spawn(async move { pass(&segments).await })
     };
-    slow.entered.notified().await;
+    assert!(hold.arrived(1).await);
     assert_eq!(segments.meta_of("sa").unwrap().meta.version, Some(1));
-    slow.release.notify_one();
+    hold.release(1);
     reading.await.unwrap();
     assert_eq!(segments.meta_of("sa").unwrap().meta.version, Some(1));
 }
@@ -227,30 +183,6 @@ async fn pass(segments: &Segments) -> usize {
         unread = unread.saturating_add(watch_pass(segments, &connection, Due::ALL, None).await);
     }
     unread.saturating_add(segments.refresh().await)
-}
-
-/// A store whose set read takes time on the clock of the test.
-struct Slow {
-    inner: Arc<MemoryStore>,
-    clock: Arc<ManualTicker>,
-}
-
-impl Store for Slow {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.inner.round_trip(commands)
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.clock.advance(Duration::from_secs(4));
-        self.inner.members(key)
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.inner.version(key)
-    }
 }
 
 async fn stale_of(segments: &Segments) -> bool {
@@ -266,21 +198,18 @@ async fn stale_of(segments: &Segments) -> bool {
 #[rstest]
 #[tokio::test]
 async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
-    let inner = Arc::new(MemoryStore::new());
+    let slow = Arc::new(ScriptedStore::new());
+    let inner = slow.data();
     inner.put_set(
         &semaffore_core::default_key("", "sa", semaffore_config::Layout::Set),
         &["alice"],
     );
     inner.put_version("ver", "1");
     let clock = Arc::new(ManualTicker::default());
-    let slow: Arc<dyn Store> = Arc::new(Slow {
-        inner: Arc::clone(&inner),
-        clock: Arc::clone(&clock),
-    });
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::CallBound::default(),
-        stores: BTreeMap::from([("a".to_owned(), slow)]),
+        stores: BTreeMap::from([("a".to_owned(), shared(&slow))]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
@@ -296,7 +225,15 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     segments.watch_overdue("a");
     // the version moved: the watcher pulls the set, and the read takes four intervals
     inner.put_version("ver", "2");
-    assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
+    // the set read is held while the clock of the test goes on
+    let hold = slow.hold(StoreCall::Members);
+    let read = within_test_timeout("the pass", watch_pass(&segments, "a", Due::ALL, None));
+    let (unread, ()) = tokio::join!(read, async {
+        assert!(hold.arrived(1).await);
+        clock.advance(Duration::from_secs(4));
+        hold.release(1);
+    });
+    assert_eq!(unread.unwrap(), 0);
     assert_eq!(
         clock.elapsed(),
         start.checked_add(Duration::from_secs(4)).unwrap()
