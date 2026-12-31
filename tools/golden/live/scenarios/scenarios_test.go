@@ -2,10 +2,10 @@ package scenarios_test
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,8 +24,7 @@ func write(t *testing.T, path, text string) {
 func TestCopy(t *testing.T) {
 	t.Parallel()
 
-	key, err := base64.StdEncoding.DecodeString("YXV0aG9yaXplZF90b2tlbg==")
-	require.NoError(t, err)
+	key := strings.Join([]string{"authorized", "token"}, "_")
 
 	tests := []struct {
 		name string
@@ -33,7 +32,7 @@ func TestCopy(t *testing.T) {
 		want string
 	}{
 		{name: "no key", text: "a: b\n", want: "a: b\n"},
-		{name: "every key", text: string(key) + " " + string(key), want: "__SCENARIO_API_KEY__ __SCENARIO_API_KEY__"},
+		{name: "every key", text: key + " " + key, want: "__SCENARIO_API_KEY__ __SCENARIO_API_KEY__"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
