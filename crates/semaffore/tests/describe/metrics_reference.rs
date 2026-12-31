@@ -14,10 +14,10 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rstest::rstest;
 use semaffore_core::{
-    BoundedCheck, CallBound, ConnStates, Elapsed, EventIntake, FlagSetState, FlushSettings,
-    Flusher, Limit, LineDrops, LoadReport, Monotonic, Places, Registry, RequestLimit, SegmentSetup,
-    SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status, Store, Stores, TimedCall,
-    TimerWaiter, Trace, Tracer as _, UsageLedger, Waiter,
+    BoundedCheck, BoxFuture, CallBound, Command, ConnStates, Elapsed, EventIntake, FlagSetState,
+    FlushSettings, Flusher, Limit, LineDrops, LoadReport, Members, Monotonic, Places, Registry,
+    Reply, RequestLimit, SegmentSetup, SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status,
+    Store, StoreError, Stores, TimedCall, TimerWaiter, Trace, Tracer as _, UsageLedger, Waiter,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{
@@ -272,7 +272,11 @@ async fn exported() -> (Metrics, Words) {
     surfaces(&metrics);
     calls(&metrics);
     metrics.observe_events(Arc::new(EventIntake::default()));
-    metrics.observe_segment_stores(Stores(BTreeMap::from([("one".to_owned(), store)])));
+    let transacting: Arc<dyn Store> = Arc::new(Transacting);
+    metrics.observe_segment_stores(Stores(BTreeMap::from([
+        ("one".to_owned(), store),
+        ("two".to_owned(), transacting),
+    ])));
     metrics.meter_provider().force_flush().unwrap();
     let (mut found, mut named) = (Metrics::new(), Words::new());
     for batch in exporter.get_finished_metrics().unwrap() {
@@ -334,6 +338,30 @@ fn documented(document: &str) -> (Metrics, Words) {
         }
     }
     (found, named)
+}
+
+/// A store whose lookups run in a transaction: only such a store has a `semaffore.segment.transaction.enabled` series.
+struct Transacting;
+
+impl Store for Transacting {
+    fn transaction_enabled(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 const METRICS_PAGE: &str = include_str!("../../../../docs/userguide/relay-proxy/metrics.md");
