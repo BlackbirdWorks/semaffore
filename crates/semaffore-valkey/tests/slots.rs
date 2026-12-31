@@ -3,7 +3,6 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use semaffore_valkey as valkey;
 
 #[rstest]
 #[case::the_check_value_of_the_crc("123456789", 12_739)]
@@ -11,8 +10,9 @@ use semaffore_valkey as valkey;
 #[case::the_tag_alone_counts("{foo}.following", 12_182)]
 #[case::the_first_tag_counts("a{foo}{bar}", 12_182)]
 #[case::empty("", 0)]
+#[case::an_empty_tag_hashes_the_whole_key("{}foo", 9_500)]
 fn slot_of(#[case] key: &str, #[case] want: u16) {
-    assert_eq!(valkey::slot_of(key), want);
+    assert_eq!(semaffore_valkey::slot_of(key), want);
 }
 
 /// An empty tag and an unclosed one hash the whole key.
@@ -20,7 +20,10 @@ fn slot_of(#[case] key: &str, #[case] want: u16) {
 #[case::an_empty_tag("{}foo")]
 #[case::an_unclosed_tag("{foo")]
 fn slot_of_without_a_tag(#[case] key: &str) {
-    assert_ne!(valkey::slot_of(key), valkey::slot_of("foo"));
+    assert_ne!(
+        semaffore_valkey::slot_of(key),
+        semaffore_valkey::slot_of("foo")
+    );
 }
 
 /// The words of each command, and how many commands each group holds.
@@ -28,13 +31,13 @@ fn slot_of_without_a_tag(#[case] key: &str) {
 #[case::nothing(&[], &[])]
 #[case::one_slot(&["GET {a}1", "GET {a}2"], &[2])]
 #[case::in_the_order_of_the_slots(&["GET foo", "GET bar", "GET foo"], &[1, 2])]
-#[case::no_key_goes_first(&["GET foo", "PING"], &[1, 1])]
+#[case::no_key_goes_first(&["GET foo", "PING", "PING"], &[2, 1])]
 fn slot_groups(#[case] commands: &[&str], #[case] sizes: &[usize]) {
     let commands: Vec<Vec<String>> = commands
         .iter()
         .map(|line| line.split(' ').map(str::to_owned).collect())
         .collect();
-    let got: Vec<usize> = valkey::slot_groups(&commands)
+    let got: Vec<usize> = semaffore_valkey::slot_groups(&commands)
         .iter()
         .map(Vec::len)
         .collect();
