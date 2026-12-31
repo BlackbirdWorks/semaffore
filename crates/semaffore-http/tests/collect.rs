@@ -426,7 +426,7 @@ fn invalid() -> ((StatusCode, String), EventCounts) {
 #[case::a_number_out_of_range(3, r#"{"events":[{"value":{"a":1e999}}]}"#.to_owned(), invalid())]
 #[case::the_events_of_foreign_flags_are_dropped_and_counted(3, list(&[FEATURE, FOREIGN, FOREIGN]), taken(3, 1))]
 #[tokio::test]
-async fn the_limit_of_events_holds_before_anything_is_taken(
+async fn post_v1_data_collector_event_limit(
     #[case] limit: u64,
     #[case] body: String,
     #[case] want: ((StatusCode, String), EventCounts),
@@ -503,7 +503,7 @@ const SMALL: u64 = 4096;
 // as semaphore answers a body that it cannot read
 #[case::a_body_that_cannot_be_read_is_answered_500(ROOM, JSON, broken(), (StatusCode::INTERNAL_SERVER_ERROR, "{\"message\":\"Internal Server Error\"}\n"))]
 #[tokio::test]
-async fn the_limit_of_the_body_and_its_type(
+async fn post_v1_data_collector_body_limit_and_type(
     #[case] body_bytes: u64,
     #[case] content_type: Option<&str>,
     #[case] body: Body,
@@ -561,7 +561,7 @@ const BAD_EVENT: &str = r#"{"kind":"feature","key":"pub","userKey":5}"#;
 #[case::no_exporter_of_tracking_events(Some((u64::MAX, Some(EventKind::Feature))), vec![TRACKED.into(), FEATURE.into()], 1)]
 #[case::no_exporter(None, vec![TRACKED.into(), FEATURE.into()], 0)]
 #[tokio::test]
-async fn the_answer_counts_what_was_taken(
+async fn post_v1_data_collector(
     #[case] sink: Option<(u64, Option<EventKind>)>,
     #[case] batch: Vec<String>,
     #[case] want: u64,
@@ -622,10 +622,7 @@ fn entries(count: usize) -> String {
 #[case::context_nested_3_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(3))), 0)]
 #[case::context_nested_4_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(4))), 1)]
 #[tokio::test]
-async fn an_event_over_a_bound_is_dropped_and_counted(
-    #[case] event: String,
-    #[case] oversized: u64,
-) {
+async fn post_v1_data_collector_oversized_events(#[case] event: String, #[case] oversized: u64) {
     let sink = Recorder::new(u64::MAX, None);
     let relay = relay(
         Some(Arc::clone(&sink)),
@@ -690,7 +687,7 @@ const UNAUTHORIZED: (StatusCode, &str) =
 #[case::a_bad_body_is_told_first("{".to_owned(), false, REFUSED)]
 #[case::the_key_became_an_admin_key(features(1), true, UNAUTHORIZED)]
 #[tokio::test]
-async fn a_key_revoked_during_the_body_is_refused(
+async fn post_v1_data_collector_auth_revoked(
     #[case] body: String,
     #[case] becomes_admin: bool,
     #[case] want: (StatusCode, &str),
@@ -764,7 +761,7 @@ impl Stopper {
 #[case::it_leaves_at_the_first_event(1)]
 #[case::it_leaves_at_the_twentieth_event(20)]
 #[tokio::test]
-async fn a_client_that_leaves_stops_the_hand_over(#[case] at: u64) {
+async fn post_v1_data_collector_client_leaves(#[case] at: u64) {
     let body = list(&[FEATURE; 1000]);
     let sink = Stopper::at(at);
     let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
@@ -852,7 +849,7 @@ impl Marked {
     "route=\"/v1/data/collector\" status=400"
 )]
 #[tokio::test]
-async fn nothing_of_the_body_is_told(
+async fn post_v1_data_collector_told(
     #[case] marked: Marked,
     #[case] status: StatusCode,
     #[case] line: &str,
@@ -880,7 +877,7 @@ async fn nothing_of_the_body_is_told(
 #[case::put("PUT", "")]
 #[case::a_slash_after_the_path("POST", "/")]
 #[tokio::test]
-async fn other_methods_and_paths_are_not_found(#[case] method: &str, #[case] after: &str) {
+async fn post_v1_data_collector_not_found(#[case] method: &str, #[case] after: &str) {
     let relay = relay(None, CollectLimits::default(), Vec::new());
     let request = Request::builder()
         .method(method)
@@ -1035,7 +1032,7 @@ fn deep() -> String {
 #[case::a_list_of_small_maps(one_event(&format!(r#""value":[{}]"#, vec![r#"{"":0}"#; 10_000].join(","))))]
 #[case::deep_maps(one_event(&format!(r#""metadata":{}"#, deep())))]
 #[case::a_repeated_name(meta_of(&format!("{{{}}}", vec![r#""a":0"#; 10_000].join(","))))]
-fn a_body_of_many_objects_holds_a_bounded_multiple_of_itself(
+fn post_v1_data_collector_memory_of_objects(
     #[case] body: String,
     #[values((false, 32, 0), (true, 48, 64 << 10))] exporter: (bool, u64, u64),
 ) {
@@ -1158,7 +1155,7 @@ fn a_copied_string_takes_room() {
 #[case::a_declared_length(Some(1500), 1000, 1500)]
 #[case::near_the_limit(None, 2000, 2500)]
 #[tokio::test]
-async fn the_buffer_of_a_body_is_charged_by_its_capacity(
+async fn post_v1_data_collector_memory_of_the_buffer(
     #[case] declared: Option<usize>,
     #[case] first: usize,
     #[case] charged: u64,
@@ -1196,7 +1193,7 @@ fn metadata_entries() -> String {
 #[case::metadata_of_many_entries(metadata_entries(), 2048)]
 #[case::metadata_with_a_long_list(format!(r#""metadata":{{"a":[{}]}}"#, many("0", 100_000)), 2048)]
 #[case::metadata_with_a_long_string(format!(r#""metadata":{{"a":{}}}"#, text("v", 1 << 20)), 2048)]
-fn a_member_over_its_bounds_is_cut_while_it_is_read(#[case] member: String, #[case] most: usize) {
+fn post_v1_data_collector_member_bounds(#[case] member: String, #[case] most: usize) {
     let batch = decoded(1, true, one_event(&member).as_bytes()).unwrap();
     let [event @ ClientEvent::Feature(kept)] = batch.events.as_slice() else {
         panic!("no feature event");
@@ -1215,10 +1212,7 @@ fn a_member_over_its_bounds_is_cut_while_it_is_read(#[case] member: String, #[ca
 #[case::metadata(r#""metadata":{"a":[],"a":{}}"#)]
 #[case::an_escaped_name(r#""value":{"a":1,"\u0061":""}"#)]
 #[case::a_number_out_of_range(r#""value":[1e999]"#)]
-fn a_member_that_goes_nowhere_is_still_checked(
-    #[case] member: &str,
-    #[values(false, true)] takes: bool,
-) {
+fn post_v1_data_collector_unused_members(#[case] member: &str, #[values(false, true)] takes: bool) {
     let got = decoded(1, takes, one_event(member).as_bytes());
     assert_eq!(got, Err(CollectError::Invalid));
 }
@@ -1318,10 +1312,7 @@ fn kept_value(value: &str) -> Value {
     format!(r#"{{"a":{o},"a":null,"a":{o},"a":null,"c":1}}"#, o = object())
 )]
 #[case::a_merged_object(a(&object()), twice(&object()))]
-fn a_repeated_member_counts_once_to_the_bound_of_a_value(
-    #[case] single: String,
-    #[case] repeated: String,
-) {
+fn post_v1_data_collector_repeated_members(#[case] single: String, #[case] repeated: String) {
     assert_eq!(kept_value(&repeated), kept_value(&single));
 }
 
@@ -1330,7 +1321,7 @@ fn a_repeated_member_counts_once_to_the_bound_of_a_value(
 #[rstest]
 #[case::merged_members(format!(r#"{{"a":{{"b":{v}}},"a":{{"c":{v}}}}}"#, v = long()))]
 #[case::copies_of_one_member(format!("{{{}}}", many(r#""a":{}"#, 10_000)))]
-fn a_repeated_member_stays_bounded(#[case] value: String) {
+fn post_v1_data_collector_repeated_member_bound(#[case] value: String) {
     let body = one_event(&format!(r#""value":{value}"#));
     let batch = decoded(1, true, body.as_bytes()).unwrap();
     let oversized = batch.events.iter().filter(|e| !e.within_bounds()).count();
@@ -1456,9 +1447,7 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
 #[case::the_last_body_that_is_under_the_limit(2499)]
 #[case::the_first_body_that_is_over_it(2500)]
 #[tokio::test]
-async fn a_caller_that_holds_the_whole_share_and_sends_one_more_byte_is_over_the_limit(
-    #[case] held: usize,
-) {
+async fn post_v1_data_collector_share_limit(#[case] held: usize) {
     charged(held, vec![1], None).await;
 }
 
@@ -1567,7 +1556,7 @@ fn given_up_after_oversized() -> (String, u64, u64) {
 #[case::while_the_twentieth_event_is_taken_the_others_are_not(given_up_at(20))]
 #[case::after_events_that_did_not_fit_they_stay_counted(given_up_after_oversized())]
 #[tokio::test]
-async fn a_small_request_given_up_takes_no_more_events(#[case] case: (String, u64, u64)) {
+async fn post_v1_data_collector_given_up(#[case] case: (String, u64, u64)) {
     let (body, taken, dropped) = case;
     assert!(body.len() <= 64 << 10, "{}", body.len());
     let sink = Recorder::new(u64::MAX, None);
