@@ -17,7 +17,7 @@ use semaffore_core::{
     Reply, SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
     UsageRecord, UsageSink, Waiter,
 };
-use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, ScriptedSink};
 use tokio::sync::{Notify, Semaphore, watch};
 
 const BOUND: Duration = Duration::from_millis(200);
@@ -195,35 +195,6 @@ async fn a_second_signal_ends_the_exporter_window(stuck: Stuck, counted: Arc<Usa
     );
 }
 
-/// A store that takes `delay` for each write and counts the records it was given.
-struct SlowSink {
-    delay: Duration,
-    written: Arc<AtomicUsize>,
-}
-
-impl UsageSink for SlowSink {
-    fn kind(&self) -> &'static str {
-        "valkey"
-    }
-
-    fn export<'a>(
-        &'a self,
-        records: &'a [UsageRecord],
-        _: usize,
-    ) -> BoxFuture<'a, Result<(), UsageError>> {
-        Box::pin(async move {
-            // the delay is the thing under test: a sink that is slower or faster than the drain time
-            tokio::time::sleep(self.delay).await;
-            let count = records
-                .iter()
-                .map(|record| usize::try_from(record.count).unwrap_or(0))
-                .sum::<usize>();
-            self.written.fetch_add(count, Ordering::SeqCst);
-            Ok(())
-        })
-    }
-}
-
 /// A flusher on `sink` that has been told to stop, with its task.
 fn stopping_flusher(
     sink: Arc<dyn UsageSink>,
@@ -272,12 +243,13 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
     #[case] stuck_task: bool,
     #[case] want: (usize, bool, Duration),
 ) {
-    let written = Arc::new(AtomicUsize::new(0));
+    let slow = Arc::new(ScriptedSink::new());
     let sink: Arc<dyn UsageSink> = match delay {
-        Some(delay) => Arc::new(SlowSink {
-            delay,
-            written: Arc::clone(&written),
-        }),
+        Some(delay) => {
+            // the time of a write is the thing under test: shorter or longer than the drain time
+            slow.takes(delay);
+            Arc::<ScriptedSink>::clone(&slow)
+        }
         None => stuck.sink(),
     };
     let (task, flusher) = stopping_flusher(sink, window);
@@ -288,9 +260,10 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
     let started = tokio::time::Instant::now();
     let remaining = Duration::from_secs(2);
     let all = stop_tasks(vec![(task, flusher)], tasks, Held::default(), remaining).await;
+    let written: i64 = slow.written().iter().map(|record| record.count).sum();
     assert_eq!(
-        (written.load(Ordering::SeqCst), all, started.elapsed()),
-        want
+        (usize::try_from(written), all, started.elapsed()),
+        (Ok(want.0), want.1, want.2)
     );
 }
 
