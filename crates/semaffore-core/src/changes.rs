@@ -614,7 +614,7 @@ impl Lane {
 /// use semaffore_core::{ChangeFeed, Transport};
 /// use semaffore_core::Registry;
 ///
-/// let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
+/// let (registry, feed) = (Registry::default(), Arc::new(ChangeFeed::new()));
 /// registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
 /// let lane = feed.subscribe(Transport::Sse);
 /// assert_eq!(lane.waiting(), 0);

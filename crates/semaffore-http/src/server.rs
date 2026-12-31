@@ -506,7 +506,7 @@ impl<S> MainService<S> {
     /// # runtime.block_on(async {
     /// // no flag set is loaded, so no request has an accepted key
     /// let state = AppState {
-    ///     registry: Arc::new(Registry::new()),
+    ///     registry: Arc::new(Registry::default()),
     ///     status: Arc::new(Status::new()),
     ///     clock: Arc::new(FixedClock::epoch()),
     ///     settings: Arc::new(Settings::default()),

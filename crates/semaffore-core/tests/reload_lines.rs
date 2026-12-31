@@ -141,7 +141,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
     let loader = Loader::new(
         config,
         BTreeMap::from([("c".to_owned(), source)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::clone(&status),
     )
     .with_clock(Arc::new(FixedClock::epoch()))
@@ -359,7 +359,7 @@ async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
             default_set: None,
         },
         BTreeMap::from([("c".to_owned(), source)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     )
     .with_clock(Arc::<Moved>::clone(&clock));

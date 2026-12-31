@@ -1,0 +1,25 @@
+package bootstrap
+
+import (
+	"encoding/json"
+	"os"
+	"sync"
+)
+
+var captureMu sync.Mutex
+
+func captureDocument(data []byte) {
+	out := os.Getenv("SEMAFFORE_CAPTURE")
+	if out == "" {
+		return
+	}
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	f, err := os.OpenFile(out, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(string(data))
+	_, _ = f.WriteString(string(b) + "\n")
+}

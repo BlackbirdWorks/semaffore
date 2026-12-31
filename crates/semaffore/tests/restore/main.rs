@@ -286,7 +286,7 @@ fn loader(
 
 /// As [`run`], with the generation the loader reports and what it serves.
 async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(files, cache, default_key, &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
@@ -447,7 +447,7 @@ struct Restarted {
 
 impl Restarted {
     async fn start(files: &Arc<Bucket>, cache: &Cache) -> Self {
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let (loader, places) = loader(files, cache, "", &registry, &status);
         let places = u64::try_from(places).unwrap_or_default();
         let (stop, stopped) = watch::channel(false);

@@ -88,7 +88,7 @@ fn counted_relay(events: &Events, usage: Option<Arc<UsageLedger>>) -> MainServic
         "1".to_owned(),
         Arc::default(),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     if let Some(usage) = &usage {
         registry.count_into(Arc::clone(usage));
     }
@@ -200,7 +200,7 @@ async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
     } else {
         assert_eq!(bulk.await.unwrap().status(), StatusCode::OK);
     }
-    assert_eq!(usage.drain().len(), want);
+    assert_eq!(usage.drain_at(i64::MAX).len(), want);
 }
 
 /// What one poll of `future` gives.

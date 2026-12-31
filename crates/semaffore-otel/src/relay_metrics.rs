@@ -86,7 +86,7 @@ impl RuntimeMetrics {
     /// )
     /// .unwrap();
     /// metrics.observe_relay(
-    ///     &Arc::new(Registry::new()),
+    ///     &Arc::new(Registry::default()),
     ///     &Arc::new(Status::new()),
     ///     Arc::new(Now),
     /// );

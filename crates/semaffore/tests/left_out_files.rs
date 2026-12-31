@@ -29,7 +29,7 @@ async fn steps(dir: &std::path::Path, block: &str) -> Steps {
     let loader = Loader::new(
         parts.loader,
         parts.sources,
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     );
     Steps::new(loader.with_segments(parts.segment_setup))

@@ -154,7 +154,7 @@ async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
             .with_segments(BTreeMap::new(), Some(handle.clone()))
         })
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
@@ -290,7 +290,7 @@ async fn served(sets: &[Arc<Segments>]) {
             .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(set))))
         })
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
@@ -661,7 +661,7 @@ async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
     let logs = semaffore_testhelpers::capture_logs();
     let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
     // one watcher for the whole row, as the relay has one for each connection
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -709,7 +709,7 @@ async fn a_snapshot_released_while_it_is_read_is_released_again() {
     let rig = rig();
     let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
     let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(serving(&[&kept, &holder]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
@@ -801,7 +801,7 @@ async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
     rig.store.put_set("semaphore:segment:{one}", &["carol"]);
     rig.store.put_set("semaphore:segment:{two}", &["carol"]);
     let first = listing(&rig.setup, &[("a.yaml", OTHER), ("b.yaml", VERSIONED)]).await;
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(serving(&[&first]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
@@ -910,7 +910,7 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again(
     rig.store.put_meta("semaphore:segment:{held}:meta", meta);
     let logs = semaffore_testhelpers::capture_logs();
     let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);

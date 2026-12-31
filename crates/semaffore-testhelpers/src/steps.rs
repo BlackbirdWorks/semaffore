@@ -27,7 +27,7 @@ use semaffore_core::{Gather, Loader, LoaderStats, PassReport};
 ///     default_set: None,
 /// };
 /// let status = Arc::new(Status::new());
-/// let loader = Loader::new(cfg, BTreeMap::new(), Arc::new(Registry::new()), Arc::clone(&status));
+/// let loader = Loader::new(cfg, BTreeMap::new(), Arc::new(Registry::default()), Arc::clone(&status));
 /// let mut steps = Steps::new(loader);
 /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
 /// assert_eq!(runtime.block_on(steps.pass()).failures, 0);

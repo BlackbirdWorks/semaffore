@@ -112,7 +112,7 @@ mod rows {
             terms,
             Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         );
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
         let state = app_state(
@@ -501,7 +501,7 @@ mod rows {
         let (status, _) = answer(&relay.app, post(ONE, &[("x-api-key", key.as_bytes())])).await;
         assert_eq!(status, StatusCode::OK);
         assert!(relay.store.calls() > 0);
-        assert_eq!(relay.ledger.drain().len(), 1);
+        assert_eq!(relay.ledger.drain_at(i64::MAX).len(), 1);
     }
 
     /// Every route the router serves, without a key and with a wrong one: a 401, or an answer that holds no flag and
@@ -528,7 +528,7 @@ mod rows {
             }
         }
         assert_eq!(relay.store.calls(), 0);
-        assert_eq!(relay.ledger.drain().len(), 0);
+        assert_eq!(relay.ledger.drain_at(i64::MAX).len(), 0);
     }
 
     /// A handler that is reached without the main service around it checks the key itself.
@@ -616,7 +616,7 @@ mod rows {
                 [BODY_KEY, BODY_BEARER, BODY_MISSING, BODY_INVALID].contains(&body.as_str())
             );
             prop_assert_eq!(relay.store.calls(), 0);
-            prop_assert_eq!(relay.ledger.drain().len(), 0);
+            prop_assert_eq!(relay.ledger.drain_at(i64::MAX).len(), 0);
         }
     }
 }
