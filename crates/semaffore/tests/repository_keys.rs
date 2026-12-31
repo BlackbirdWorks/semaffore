@@ -1,5 +1,10 @@
-//! No tracked document writes a value beside a key whose name holds `pass`, and no tracked line writes a text beside
-//! a name that says what the value is for. Numbers are counts and stay.
+//! No tracked line writes a value beside a name that says what the value is for, in quoted, bare, reference or
+//! query form, and no document writes one beside a key whose name holds `pass`. Numbers in documents are counts and stay.
+//!
+//! No tracked line quotes a dense text of 16 or more base64 characters. That rule is by shape: plain hex (digests,
+//! trace ids), a text without a digit that does not end in `==`, and a name whose only digits end it are not dense.
+//! It reads source, script, YAML, TOML and Markdown files; recorded `.json` and `.jsonl` files, lock files, `.github`,
+//! manifests, `provider_tests` and `tools/golden` are not read. Sample values are built at run time from plain words.
 
 #![cfg(test)]
 
