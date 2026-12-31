@@ -10,6 +10,7 @@ mod delay_proxy;
 mod encoded;
 mod environment;
 mod eval_forms;
+pub mod fixtures;
 pub mod gofuzz;
 mod helpers;
 mod logs;

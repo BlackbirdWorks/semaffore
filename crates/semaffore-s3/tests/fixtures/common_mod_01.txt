@@ -1,0 +1,12 @@
+version: 2
+connections:
+  store:
+    type: s3
+    bucket: b
+    region: us-east-1
+    endpoint: @endpoint@
+    pathStyle: true
+@settings@flags:
+  apiKeys: []
+  sources:
+    - {connection: store, key: f.json}

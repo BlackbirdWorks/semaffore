@@ -1,0 +1,8 @@
+
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - {name: admins, query: 'role eq "admin"', variation: on}
+    - {name: staff, query: 'role eq "staff"', variation: on}
+  defaultRule: {variation: off}
+  metadata: {owner: team}

@@ -1,0 +1,57 @@
+plain-flag:
+  variations: {on: true}
+  defaultRule: {variation: on}
+rule-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'tier eq "vip"', variation: on}
+  defaultRule: {variation: off}
+percentage-flag:
+  variations: {a: a, b: b}
+  defaultRule: {percentage: {a: 50, b: 50}}
+disabled-flag:
+  disable: true
+  variations: {a: 1}
+  defaultRule: {variation: a}
+static-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'targetingKey in segment("beta")', variation: on}
+  defaultRule: {variation: off}
+dynamic-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'targetingKey in segment("audience")', variation: on}
+  defaultRule: {variation: off}
+mixed-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'targetingKey in segment("beta")', variation: on}
+    - {query: 'targetingKey in segment("audience")', variation: on}
+  defaultRule: {variation: off}
+scheduled-flag:
+  variations: {old: old, new: new}
+  defaultRule: {variation: old}
+  scheduledRollout:
+    - date: 2030-01-01T00:00:00Z
+      defaultRule: {variation: new}
+experiment-flag:
+  variations: {on: true, off: false}
+  defaultRule: {variation: on}
+  experimentation:
+    start: 2025-06-10T00:00:00Z
+    end: 2025-06-20T00:00:00Z
+ramp-default-flag:
+  variations: {on: true, off: false}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: off, percentage: 0, date: 2025-06-01T00:00:00Z}
+      end: {variation: on, percentage: 100, date: 2025-07-01T00:00:00Z}
+ramp-rule-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - query: 'tier eq "vip"'
+      progressiveRollout:
+        initial: {variation: off, percentage: 0, date: 2025-06-01T00:00:00Z}
+        end: {variation: on, percentage: 100, date: 2025-07-01T00:00:00Z}
+  defaultRule: {variation: off}

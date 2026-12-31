@@ -46,6 +46,7 @@ fn no_answer_keeps_its_cause(
     assert_eq!(source.as_deref(), cause);
 }
 
+#[rstest]
 #[tokio::test]
 async fn work_that_never_ends_is_ended_by_the_guard() {
     let guard = Duration::from_millis(1);

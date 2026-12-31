@@ -1,0 +1,22 @@
+
+s:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2030-01-01T12:00:00Z
+      defaultRule: {variation: b}
+n:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2030-01-01T12:00:00Z
+      defaultRule: {variation: a}
+e:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  experimentation:
+    start: 2030-01-01T11:00:00Z
+    end: 2030-01-01T13:00:00Z
+p:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}

@@ -1,0 +1,10 @@
+c:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'n gt 100', variation: on}
+  defaultRule: {variation: off}
+d:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'n lt 0', variation: on}
+  defaultRule: {variation: off}

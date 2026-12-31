@@ -77,7 +77,7 @@ tasks:
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:
-      - cargo test --locked -p semaffore-config --test bootstrap_coverage
+      - cargo test --locked -p semaffore-config --test bootstrap bootstrap_coverage
   deny:
     desc: cargo-deny (CI job checks, steps deny; needs cargo-deny installed)
     cmds:

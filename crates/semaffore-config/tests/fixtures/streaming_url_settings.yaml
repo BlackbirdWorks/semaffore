@@ -1,0 +1,23 @@
+version: 2
+connections:
+  c: {type: file, path: flags}
+  s:
+    type: s3
+    bucket: b
+    region: r
+    endpoint: |
+      HTTP://Minio.Local:80
+    credentials:
+      type: assumeRole
+      roleArn: a
+      stsEndpoint: " https:/Sts.Local "
+flagSets:
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  streams:
+    sse:
+      enabled: true
+      publicUrl: |
+        HTTPS://Flags.Example.com:443/base
+    allowedOrigins: ["*", "HTTPS://App.Example.com:443"]

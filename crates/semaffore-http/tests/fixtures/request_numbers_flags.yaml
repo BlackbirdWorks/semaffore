@@ -1,0 +1,18 @@
+below:
+  variations: {on: true, off: false}
+  targeting:
+    - query: 'x eq 9007199254740992'
+      variation: on
+  defaultRule: {variation: off}
+above:
+  variations: {on: true, off: false}
+  targeting:
+    - query: 'x eq 9007199254740993'
+      variation: on
+  defaultRule: {variation: off}
+over:
+  variations: {on: true, off: false}
+  targeting:
+    - query: 'x gt 9007199254740992'
+      variation: on
+  defaultRule: {variation: off}

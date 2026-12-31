@@ -201,6 +201,7 @@ async fn an_in_process_provider_reads_no_refused_set(#[case] keys: &str, #[case]
 }
 
 /// A file with refused key settings claims nothing: another file of the same name and key is served.
+#[rstest]
 #[tokio::test]
 async fn a_refused_file_claims_no_name_and_no_key() {
     let files = [

@@ -180,6 +180,7 @@ fn slots_served(server: &Server, port: u16) -> (u16, u16) {
 
 /// A node of a cluster that is down fails only the lookups of its own hash slots; the other nodes' lookups are
 /// answered (semaphore `fillAll` on the indexes of the group). The slots of the node are read from the cluster.
+#[rstest]
 #[tokio::test]
 async fn a_node_that_is_down_fails_only_its_own_lookups() {
     let (servers, nodes) = cluster("down").await;
@@ -257,6 +258,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
 
 /// A slot that moved to another primary after the slots were read: the first lookup is answered through the redirect,
 /// and so are the ones after it, with and without a transaction.
+#[rstest]
 #[tokio::test]
 async fn a_slot_that_moved_is_answered_by_its_new_primary() {
     let (servers, nodes) = cluster("moved").await;
@@ -289,8 +291,7 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
         };
         let store = connect(&nodes, atomic, &options).await;
         assert!(
-            semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await)
-                .await,
+            semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
             "{atomic}"
         );
         stores.push((atomic, segments(store, &defs)));
@@ -362,6 +363,7 @@ async fn healthy_stay_answered(
 /// slots; the lookups of the healthy nodes are answered at once (semaphore `askExists`, one answer for each node
 /// group). Neither a call that holds only keys of the healthy nodes nor one made after the node was asked is held by the hung
 /// node.
+#[rstest]
 #[tokio::test]
 async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     let (servers, nodes) = cluster("hung").await;
@@ -427,8 +429,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
         // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
-            semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await)
-                .await,
+            semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
             "{atomic}: the cluster did not connect"
         );
         stores.push((atomic, store, segments));
@@ -473,6 +474,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
 /// A node that hangs already when the connection is first made holds neither the connect beyond the connect timeout nor
 /// the lookups of the healthy nodes (semaphore's library connects each node when it is first used). A lookup has [`FAR`], so that one of a healthy node
 /// ends before it only when the hung node does not hold it: a short bound would fail it on a slow machine instead.
+#[rstest]
 #[tokio::test]
 async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     let (servers, nodes) = cluster("cold").await;
@@ -515,7 +517,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     )
     .await;
     assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the hung node held the connect"
     );
     let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
@@ -925,9 +927,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         parties.empty_target(&nodes).await;
     }
     let store = connect(&seeds, extra, &GlideOptions::default()).await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
 
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     // the page of the scan that meets the change
@@ -942,10 +942,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         );
         parties.wait_moved(&nodes).await;
         let later = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(
-            semaffore_testhelpers::wait_up(Duration::from_secs(30), async || later.ping().await)
-                .await
-        );
+        assert!(semaffore_testhelpers::wait_up(test_timeout(), async || later.ping().await).await);
         let read = later.members(&key).await.unwrap();
         // the store that met the change is not left on the old owner: it reads the slots again after its limit
         let recovered = wait_until(Duration::from_millis(200), async || {
@@ -993,6 +990,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
 
 /// The connection to one node goes silent while the node stays primary: its client is replaced, and the snapshot
 /// follows the store again.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_node_connection_is_replaced_in_a_cluster() {
     let wire = Arc::new(Wire::default());
@@ -1005,9 +1003,7 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
         .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
         .collect();
     let store = connect(&seeds, "", &GlideOptions::default()).await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     assert_eq!(
         store.members(&key).await,
         Ok(Some(std::iter::once("alice").collect()))
@@ -1025,6 +1021,7 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
 }
 
 /// The safe order on a cluster: each node has its own client, and the cluster client has one more.
+#[rstest]
 #[tokio::test]
 async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     let log = capture_logs();
@@ -1105,6 +1102,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
 
 /// An endpoint that gives another connection id from page to page is one server while its run id stays (#370 review,
 /// Low 2).
+#[rstest]
 #[tokio::test]
 async fn a_scan_of_one_run_id_goes_on_over_another_connection_id() {
     let server = Server::start("ids").await;
@@ -1116,9 +1114,7 @@ async fn a_scan_of_one_run_id_goes_on_over_another_connection_id() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let key = default_key("", "big", semaffore_config::Layout::Set);
     server.cli(&[
         "EVAL",
@@ -1145,14 +1141,13 @@ async fn hostless(tag: &str) -> (Vec<Server>, Arc<ValkeyStore>) {
         ]);
     }
     let store = connect(&nodes, "", &GlideOptions::default()).await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     (servers, store)
 }
 
 /// A refused scan says nothing of `INFO` and `MULTI`: they are asked again once the ACL is fixed (#370 review, Low 3).
 /// A primary that cannot be read is not the same primary (Low 4).
+#[rstest]
 #[tokio::test]
 async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
     let log = capture_logs();
@@ -1190,6 +1185,7 @@ async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
 
 /// The task that makes a node's client again ends when the node leaves the slot table (#370 review, Low 5). Its
 /// connect has the long connect timeout here, so only that ends it within the row.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
     let (servers, nodes) = cluster("gone").await;
@@ -1199,9 +1195,7 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let key = default_key("", "held", semaffore_config::Layout::Set);
     let slot: u32 = servers[0]
         .cli(&["CLUSTER", "KEYSLOT", &key])
@@ -1310,6 +1304,7 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
 
 /// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
 /// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
     let (servers, nodes) = cluster("redirects").await;
@@ -1374,7 +1369,7 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
             let task = tokio::spawn(async move {
                 while !calls.is_closed() {
                     assert_eq!(never_wrong(&segments, &names, atomic).await, 0, "{atomic}");
-                    calls.send_modify(|n| *n += 1);
+                    calls.send_modify(|n| *n = n.saturating_add(1));
                 }
             });
             (seen, task)
@@ -1392,7 +1387,7 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
         }
         for (seen, _) in &running {
             let mut seen = seen.clone();
-            let after = *seen.borrow() + 2;
+            let after = (*seen.borrow()).saturating_add(2);
             assert!(
                 seen.wait_for(|n| *n >= after).await.is_ok(),
                 "{step}: the running lookups stopped"
@@ -1569,6 +1564,7 @@ fn add_members(primary: &Server, key: &str) {
 
 /// With two replicas a cursor of one must not be sent to the other: the snapshot reads (`SSCAN`, `SCARD`, the
 /// version and the metadata) go to the primary, as semaphore's do (`isSnapshotCommand`); lookups use the replicas.
+#[rstest]
 #[tokio::test]
 async fn replica_reads_in_a_cluster_take_the_snapshot_reads_to_the_primary() {
     let servers = one_shard_cluster("two", 2).await;
@@ -1631,6 +1627,7 @@ async fn replica_reads_in_a_cluster_take_the_snapshot_reads_to_the_primary() {
 
 /// A cluster is found also when the caller asks for replica reads and does not say that it is one: snapshots and
 /// lookups of every shard are answered, and still are when a replica is gone.
+#[rstest]
 #[tokio::test]
 async fn replica_reads_find_the_cluster_and_outlast_a_replica() {
     let servers = replicated_cluster("replica").await;

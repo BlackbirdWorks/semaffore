@@ -72,10 +72,12 @@ impl Site {
             sources.push_str("    - {connection: apart, prefix: flagsets/}\n");
         }
         let more = &self.more;
-        let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\n{apart}flagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-            root = self.dir.path().display()
-        );
+        let text = include_str!("fixtures/cache_01.txt")
+            .replace("@root@", &self.dir.path().display().to_string())
+            .replace("@apart@", &apart)
+            .replace("@sources@", &sources)
+            .replace("@more@", more)
+            .replace("@port@", &port.to_string());
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
         let log = std::fs::File::create(self.path("relay.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
@@ -203,7 +205,7 @@ fn saved() -> Site {
     site
 }
 
-#[test]
+#[rstest]
 fn the_saved_copy_is_served_while_the_source_is_down_and_the_source_wins_when_back() {
     if modes_are_not_enforced() {
         return;
@@ -330,26 +332,37 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start(
     assert!(serving && logged, "{}", site.log());
 }
 
+const CACHE_GO_FILES: &[(&str, &[u8])] = &[
+    ("VERSION", include_bytes!("fixtures/cache-go/VERSION")),
+    (
+        "snapshot.json",
+        include_bytes!("fixtures/cache-go/snapshot.json"),
+    ),
+    (
+        "objects/a673a4ad5521e29dcc3db64d035193d61a656a3e7f263131305fc91d4ee075ac",
+        include_bytes!(
+            "fixtures/cache-go/objects/a673a4ad5521e29dcc3db64d035193d61a656a3e7f263131305fc91d4ee075ac"
+        ),
+    ),
+    (
+        "objects/f8184f379a9740a6733b7662d40a626ff2ec17e1207ae3654939424543540033",
+        include_bytes!(
+            "fixtures/cache-go/objects/f8184f379a9740a6733b7662d40a626ff2ec17e1207ae3654939424543540033"
+        ),
+    ),
+];
+
 /// The fixture is a directory that semaphore wrote: its format is the one this relay wrote before the records said
 /// where their content was read from. It is another program's data: not served, and not written to.
-#[test]
+#[rstest]
 fn a_copy_in_the_older_format_is_left_as_it_is_with_one_line() {
     if modes_are_not_enforced() {
         return;
     }
     let site = Site::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-go");
     std::fs::create_dir_all(site.path("cache/objects")).unwrap();
-    for name in ["VERSION", "snapshot.json"] {
-        std::fs::copy(fixture.join(name), site.path("cache").join(name)).unwrap();
-    }
-    for entry in std::fs::read_dir(fixture.join("objects")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(
-            entry.path(),
-            site.path("cache/objects").join(entry.file_name()),
-        )
-        .unwrap();
+    for (name, bytes) in CACHE_GO_FILES {
+        std::fs::write(site.path(&format!("cache/{name}")), bytes).unwrap();
     }
     let files = || {
         let mut all = vec![site.path("cache/VERSION"), site.path("cache/snapshot.json")];
@@ -382,7 +395,7 @@ fn a_copy_in_the_older_format_is_left_as_it_is_with_one_line() {
     }
 }
 
-#[test]
+#[rstest]
 fn a_copy_is_given_back_to_the_source_it_was_read_from_only() {
     if modes_are_not_enforced() {
         return;
@@ -413,7 +426,7 @@ fn a_copy_is_given_back_to_the_source_it_was_read_from_only() {
 
 /// The prefix is widened before a restart during an outage: it covers the one the copy was read under, so the copy is
 /// restored, as a reload keeps the flag set.
-#[test]
+#[rstest]
 fn a_copy_is_restored_under_a_prefix_that_covers_the_one_it_was_read_under() {
     if modes_are_not_enforced() {
         return;
@@ -439,7 +452,7 @@ fn decoded(key: &str) -> String {
     String::from_utf8(BASE64.decode(key).unwrap()).unwrap()
 }
 
-#[test]
+#[rstest]
 fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
     if modes_are_not_enforced() {
         return;
@@ -498,7 +511,7 @@ fn ask(site: &Site, state: &str, key: &str) -> String {
     answer
 }
 
-#[test]
+#[rstest]
 fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
     if modes_are_not_enforced() {
         return;
@@ -524,7 +537,7 @@ fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
-#[test]
+#[rstest]
 fn a_change_of_only_an_api_key_is_saved_and_restored() {
     if modes_are_not_enforced() {
         return;
@@ -646,7 +659,7 @@ fn a_key_the_relay_refuses_is_not_restored_while_another_connection_was_never_re
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
-#[test]
+#[rstest]
 fn the_flag_set_of_a_second_source_of_a_connection_is_kept_while_it_is_down() {
     if modes_are_not_enforced() {
         return;
@@ -771,10 +784,68 @@ fn two_sets() -> Site {
     site
 }
 
-fn recorded(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/cache-go-sets")
-        .join(name)
+struct RecordedSet {
+    name: &'static str,
+    version: &'static [u8],
+    snapshot: &'static [u8],
+    objects: &'static [(&'static str, &'static [u8])],
+}
+
+const CACHE_GO_SETS: &[RecordedSet] = &[
+    RecordedSet {
+        name: "empty",
+        version: include_bytes!("fixtures/cache-go-sets/empty/VERSION"),
+        snapshot: include_bytes!("fixtures/cache-go-sets/empty/snapshot.json"),
+        objects: &[],
+    },
+    RecordedSet {
+        name: "removed",
+        version: include_bytes!("fixtures/cache-go-sets/removed/VERSION"),
+        snapshot: include_bytes!("fixtures/cache-go-sets/removed/snapshot.json"),
+        objects: &[
+            (
+                "7ad5c7ddb801080666e14f21462a9b67e24800e81cdc29ef44ac4dec15fa41aa",
+                include_bytes!(
+                    "fixtures/cache-go-sets/removed/objects/7ad5c7ddb801080666e14f21462a9b67e24800e81cdc29ef44ac4dec15fa41aa.b64"
+                ),
+            ),
+            (
+                "e71297d241f75098a3593e391efd58100f3957191ef883bc0bede0d00e449d38",
+                include_bytes!(
+                    "fixtures/cache-go-sets/removed/objects/e71297d241f75098a3593e391efd58100f3957191ef883bc0bede0d00e449d38.b64"
+                ),
+            ),
+        ],
+    },
+    RecordedSet {
+        name: "two",
+        version: include_bytes!("fixtures/cache-go-sets/two/VERSION"),
+        snapshot: include_bytes!("fixtures/cache-go-sets/two/snapshot.json"),
+        objects: &[
+            (
+                "7ad5c7ddb801080666e14f21462a9b67e24800e81cdc29ef44ac4dec15fa41aa",
+                include_bytes!(
+                    "fixtures/cache-go-sets/two/objects/7ad5c7ddb801080666e14f21462a9b67e24800e81cdc29ef44ac4dec15fa41aa.b64"
+                ),
+            ),
+            (
+                "914779bddff1efdbbe7d8655eb2b7fa8a617565a71d1a84c20c9777bb0d22716",
+                include_bytes!(
+                    "fixtures/cache-go-sets/two/objects/914779bddff1efdbbe7d8655eb2b7fa8a617565a71d1a84c20c9777bb0d22716.b64"
+                ),
+            ),
+            (
+                "e71297d241f75098a3593e391efd58100f3957191ef883bc0bede0d00e449d38",
+                include_bytes!(
+                    "fixtures/cache-go-sets/two/objects/e71297d241f75098a3593e391efd58100f3957191ef883bc0bede0d00e449d38.b64"
+                ),
+            ),
+        ],
+    },
+];
+
+fn recorded(name: &str) -> &'static RecordedSet {
+    CACHE_GO_SETS.iter().find(|set| set.name == name).unwrap()
 }
 
 /// The manifest of a snapshot file, without what differs between two runs.
@@ -832,16 +903,11 @@ fn the_copy_written_here_serves_as_semaphore_after_a_removal(
     let site = two_sets();
     let fixture = recorded(directory);
     std::fs::create_dir_all(site.path("cache/objects")).unwrap();
-    for file in ["VERSION", "snapshot.json"] {
-        std::fs::copy(fixture.join(file), site.path("cache").join(file)).unwrap();
-    }
-    if let Ok(objects) = std::fs::read_dir(fixture.join("objects")) {
-        for entry in objects {
-            let path = entry.unwrap().path();
-            let body = BASE64.decode(std::fs::read(&path).unwrap()).unwrap();
-            let name = path.file_stem().unwrap();
-            std::fs::write(site.path("cache/objects").join(name), body).unwrap();
-        }
+    std::fs::write(site.path("cache/VERSION"), fixture.version).unwrap();
+    std::fs::write(site.path("cache/snapshot.json"), fixture.snapshot).unwrap();
+    for (name, encoded) in fixture.objects {
+        let body = BASE64.decode(encoded).unwrap();
+        std::fs::write(site.path(&format!("cache/objects/{name}")), body).unwrap();
     }
     let theirs = site.snapshot();
     assert_eq!(
@@ -1023,7 +1089,7 @@ fn a_fifo_in_place_of_a_file_of_the_source_ends_the_pass(#[case] at: &str) {
     relay.stop();
 }
 
-#[test]
+#[rstest]
 fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     let site = Site::new();
     std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
@@ -1040,4 +1106,37 @@ fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
     let answer = ask(&site, "degraded", &key);
     assert!(answer.contains("\"value\":2"), "{answer}");
+}
+
+#[rstest]
+fn every_cache_go_file_is_embedded(#[files("tests/fixtures/cache-go/**/*")] path: PathBuf) {
+    let text = path.to_str().unwrap();
+    let rel = text.split_once("fixtures/cache-go/").unwrap().1;
+    assert!(
+        CACHE_GO_FILES.iter().any(|(name, _)| *name == rel),
+        "cache-go fixture {rel} is not listed in CACHE_GO_FILES"
+    );
+}
+
+#[rstest]
+fn every_cache_go_set_file_is_embedded(
+    #[files("tests/fixtures/cache-go-sets/**/*")]
+    #[exclude("README\\.md$")]
+    path: PathBuf,
+) {
+    let text = path.to_str().unwrap();
+    let rel = text.split_once("fixtures/cache-go-sets/").unwrap().1;
+    let (set_name, rest) = rel.split_once('/').unwrap();
+    let set = recorded(set_name);
+    let listed = match rest {
+        "VERSION" | "snapshot.json" => true,
+        object => object.strip_prefix("objects/").is_some_and(|file| {
+            let key = file.strip_suffix(".b64").unwrap_or(file);
+            set.objects.iter().any(|(name, _)| *name == key)
+        }),
+    };
+    assert!(
+        listed,
+        "cache-go-sets fixture {rel} is not listed in CACHE_GO_SETS"
+    );
 }

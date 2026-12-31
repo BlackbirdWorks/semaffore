@@ -1,0 +1,12 @@
+
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"%":[1]}', variation: off}
+    - {query: '{"%":[2]}', variation: off}
+  defaultRule: {variation: on}
+b:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"%":[3]}', variation: off}
+  defaultRule: {variation: on}

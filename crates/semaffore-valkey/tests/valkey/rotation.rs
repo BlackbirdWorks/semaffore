@@ -4,6 +4,7 @@ use crate::{
     NOW, ROTATED, Rotation, answers, export_once, record, seg, segments, state, tick_next,
     usage_sink,
 };
+use rstest::rstest;
 use semaffore_core::{
     Check, CheckTally, Checked, Class, ProbePlan, Store, TimerWaiter, default_key, run_check,
 };
@@ -17,6 +18,7 @@ use std::time::Duration;
 
 /// The safe order: the new password is added on the server, the file is written, the old one is removed, and the
 /// connections are dropped. The relay reads the file again for the client it makes and goes on, with no restart.
+#[rstest]
 #[tokio::test]
 async fn a_rotated_password_file_is_read_again() {
     let log = capture_logs();
@@ -70,6 +72,7 @@ async fn a_rotated_password_file_is_read_again() {
 
 /// The unsafe order: the server changes before the file. The lookups follow `onError`, the connection check says
 /// `auth`, and the relay recovers by itself once the file has the new value.
+#[rstest]
 #[tokio::test]
 async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
     let log = capture_logs();

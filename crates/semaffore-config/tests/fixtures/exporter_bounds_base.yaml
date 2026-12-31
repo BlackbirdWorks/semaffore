@@ -1,0 +1,10 @@
+version: 2
+flags: {sources: [{connection: fs, key: a.json}]}
+connections:
+  fs: {type: file, path: flags}
+  v: {type: valkey, addresses: ["h:6379"]}
+exporters:
+  u:
+    kind: valkey
+    connection: v
+    eventType: usage

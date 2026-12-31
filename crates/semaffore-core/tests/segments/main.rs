@@ -1,0 +1,24 @@
+//! Tests for segments, breakers, and lookups.
+
+#![cfg(test)]
+
+mod breaker;
+mod breaker_override;
+mod check_reads;
+mod coalescing;
+mod conflicts;
+mod connection_health;
+mod detached_lookup;
+mod golden_segments;
+mod hold;
+mod inflight;
+mod lookup_cap;
+mod lookup_cap_lines;
+mod members;
+mod new_adapter;
+mod normalize_id;
+mod pretag;
+mod refused_schedule;
+mod schedule;
+mod segment_lines;
+mod segments;

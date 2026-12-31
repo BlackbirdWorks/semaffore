@@ -1,5 +1,5 @@
 // Command valkey_client records what semaphore does with the client block of a Valkey connection: the rows of
-// crates/semaffore-config/tests/valkey_client_golden.rs. Run it inside the semaphore tree with the
+// crates/semaffore-config/tests/connection/valkey_client_golden.rs. Run it inside the semaphore tree with the
 // commit of that tree as its argument (tools/golden/drift.sh).
 //
 // The fields come from valkey.ClientOption by reflection, so a field that a library upgrade adds, renames or retypes

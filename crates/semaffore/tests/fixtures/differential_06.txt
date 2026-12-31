@@ -1,0 +1,12 @@
+version: 2
+connections:
+  c: {type: file, path: @root@}
+@audiences@flagSets:
+  pollInterval: 1s
+  jitter: 0
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  versionHeader: false
+@extra@@streaming@  listeners:
+    - {name: api, address: "127.0.0.1:@port@"}

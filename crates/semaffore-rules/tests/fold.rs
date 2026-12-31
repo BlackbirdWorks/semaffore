@@ -43,7 +43,7 @@ fn matches_folds_per_character_as_go_does(#[case] rule: &str, #[case] x: &str, #
     assert_eq!(got, Ok(want));
 }
 
-#[test]
+#[rstest]
 fn queries_that_share_their_folds_answer_as_each_alone() {
     let mut attributes = Map::new();
     attributes.insert("x".to_owned(), json!("ABcD"));
@@ -106,7 +106,7 @@ fn evaluate_in_asks_each_segment_term_once_and_reports_the_status_of_all(
     assert_eq!(got.segment_status, status);
 }
 
-#[test]
+#[rstest]
 fn subject_ref_borrows_from_the_context() {
     let mut attributes = Map::new();
     attributes.insert("id".to_owned(), json!("u1"));

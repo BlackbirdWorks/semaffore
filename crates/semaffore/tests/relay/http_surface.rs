@@ -181,6 +181,7 @@ async fn browser_policy_on_a_probe(
 }
 
 /// 200 and 304 of a bulk evaluation, without an origin.
+#[rstest]
 #[tokio::test]
 async fn a_bulk_answer_varies_without_an_origin() {
     let rig = Box::pin(standard()).await;
@@ -213,6 +214,7 @@ async fn a_bulk_answer_varies_without_an_origin() {
 }
 
 /// The 304 by the tag of the inputs, as a browser of another origin reads it.
+#[rstest]
 #[tokio::test]
 async fn a_bulk_304_exposes_its_tag_and_has_no_content_type() {
     let rig = Box::pin(standard()).await;
@@ -320,12 +322,15 @@ async fn ops_router_answers(#[case] path: &str, #[case] status: u16, #[case] bod
     let _ = task.await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_ops_port_serves_info_and_the_main_port_does_not() {
     let prepared = Rig::prepare(&super::standard_files(), "").await;
     let state = prepared.state.clone();
     // semaphore reports the file system's time to the nanosecond, trailing zeros cut (`time.RFC3339Nano`)
-    let written = std::time::UNIX_EPOCH + std::time::Duration::new(1_767_323_045, 123_456_700);
+    let written = std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::new(1_767_323_045, 123_456_700))
+        .unwrap();
     for (name, _) in super::standard_files() {
         std::fs::File::options()
             .write(true)

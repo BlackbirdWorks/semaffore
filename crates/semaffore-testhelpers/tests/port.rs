@@ -5,9 +5,10 @@
 use std::net::UdpSocket;
 use std::process::Command;
 
+use rstest::rstest;
 use semaffore_testhelpers::free_port;
 
-#[test]
+#[rstest]
 fn a_port_claimed_by_another_process_is_not_given() {
     let first = free_port();
     assert!(
@@ -15,14 +16,14 @@ fn a_port_claimed_by_another_process_is_not_given() {
         "the port is not claimed for this process"
     );
     // what another test process does for the port this one would be given next
-    let theirs = UdpSocket::bind(("127.0.0.1", first + 1));
-    assert_ne!(free_port(), first + 1, "{theirs:?}");
+    let theirs = UdpSocket::bind(("127.0.0.1", first.saturating_add(1)));
+    assert_ne!(free_port(), first.saturating_add(1), "{theirs:?}");
 }
 
 /// Set for the child process of the row below, which takes ports until it cannot.
 const EXHAUST: &str = "SEMAFFORE_TEST_EXHAUST_PORTS";
 
-#[test]
+#[rstest]
 fn a_process_that_can_bind_nothing_is_told_so() {
     if std::env::var_os(EXHAUST).is_some() {
         // each claim holds a file descriptor, so the limit of the shell below ends this

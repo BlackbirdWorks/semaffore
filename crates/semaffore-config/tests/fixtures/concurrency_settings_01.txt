@@ -1,0 +1,9 @@
+version: 2
+connections:
+  control: {type: file, path: flags}
+flagSets:
+  sources:
+    - {connection: control, prefix: a/}
+segments:
+  resolver:
+    default: @default@
