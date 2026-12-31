@@ -41,6 +41,13 @@ skip = [
     { crate = "digest@0.10.7", reason = "crc-fast (AWS SDK checksums) is on digest 0.10" },
     { crate = "crypto-common@0.1.7", reason = "digest 0.10, pulled by crc-fast (AWS SDK checksums)" },
 ]
+# The direction of the crates above `semaffore-core`: none of them imports another, and core imports none of them. A
+# crate may depend on one only when it is listed here (its tests included: cargo-deny does not tell them apart).
+deny = [
+    { crate = "semaffore-loader", wrappers = ["semaffore", "semaffore-file", "semaffore-http", "semaffore-otel", "semaffore-testhelpers"] },
+    { crate = "semaffore-segments", wrappers = ["semaffore"] },
+    { crate = "semaffore-usage", wrappers = ["semaffore", "semaffore-fuzz", "semaffore-http", "semaffore-otel", "semaffore-testhelpers", "semaffore-valkey"] },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
