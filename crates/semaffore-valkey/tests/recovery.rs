@@ -31,19 +31,6 @@ fn exists(key: &str) -> Command {
     }
 }
 
-/// The probes of `lookups`, one for each slot.
-fn probes(lookups: &[Command]) -> Vec<Command> {
-    let mut slots = std::collections::HashSet::new();
-    lookups
-        .iter()
-        .filter_map(probe_of)
-        .filter(|probe| {
-            let (Command::Members { key, .. } | Command::Exists { key }) = probe;
-            slots.insert(slot_of(key))
-        })
-        .collect()
-}
-
 /// A probe is of the kind of the lookup, on its slot, and is never one of the lookups of the request.
 #[rstest]
 #[case::set_layout(members("semaphore:segment:{vip}"))]
@@ -58,27 +45,14 @@ fn a_probe_never_sends_a_lookup_of_the_request(#[case] lookup: Command) {
     let key = |command: &Command| match command {
         Command::Members { key, .. } | Command::Exists { key } => key.clone(),
     };
-    let asked = probes(std::slice::from_ref(&lookup));
-    let [probe] = asked.as_slice() else {
-        panic!("{asked:?}");
-    };
-    assert_ne!(*probe, lookup);
+    let probe = probe_of(&lookup).unwrap();
+    assert_ne!(probe, lookup);
     assert_eq!(
-        std::mem::discriminant(probe),
+        std::mem::discriminant(&probe),
         std::mem::discriminant(&lookup)
     );
-    assert_eq!(slot_of(&key(probe)), slot_of(&key(&lookup)));
-    assert!(key(probe).starts_with("semaphore:segment:"));
-}
-
-#[test]
-fn one_probe_for_each_slot() {
-    let lookups = [
-        exists("semaphore:segment:{vip}"),
-        members("semaphore:segment:{vip}"),
-        members("semaphore:segment:{beta}"),
-    ];
-    assert_eq!(probes(&lookups).len(), 2);
+    assert_eq!(slot_of(&key(&probe)), slot_of(&key(&lookup)));
+    assert!(key(&probe).starts_with("semaphore:segment:"));
 }
 
 /// The claim on the read of the slots waits for the read that runs.
