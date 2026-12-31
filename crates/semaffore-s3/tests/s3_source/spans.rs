@@ -72,7 +72,7 @@ const INTERNAL: &str = "<Error><Code>InternalError</Code></Error>";
     Call::List, &[(403, DENIED)], "ListObjectsV2", Status::error("")
 )]
 #[tokio::test]
-async fn each_operation_of_a_pass_is_one_client_span(
+async fn with_pass_trace(
     #[case] call: Call,
     #[case] steps: &[(u16, &str)],
     #[case] method: &str,
@@ -245,18 +245,22 @@ async fn two_passes_at_once_keep_their_own_calls() {
 
 // semaphore `lane.list`: a listing that passes its key bound asks for no further page.
 #[rstest]
+#[case::a_listing_stops_at_the_page_that_passes_its_key_bound(1, &["p/a", "p/b"])]
+#[case::a_listing_within_its_bound_is_read_to_the_end(10, &["p/a", "p/b", "p/c"])]
 #[tokio::test]
-async fn a_listing_stops_at_the_page_that_passes_its_key_bound() {
+async fn list_bounded(#[case] bound: usize, #[case] want: &[&str]) {
     const FIRST: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/a</Key>\
         <ETag>e</ETag></Contents><NextContinuationToken>1</NextContinuationToken></ListBucketResult>";
     const SECOND: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/b</Key>\
         <ETag>e</ETag></Contents><NextContinuationToken>2</NextContinuationToken></ListBucketResult>";
-    // the server answers two requests only: a third one would fail the listing
-    let store = source(&[(200, FIRST), (200, SECOND)]).await;
-    let (found, paged) = store.list_bounded("p/", 1).await;
+    const LAST: &str =
+        "<ListBucketResult><Contents><Key>p/c</Key><ETag>e</ETag></Contents></ListBucketResult>";
+    // a third request past the bound would list `p/c`
+    let store = source(&[(200, FIRST), (200, SECOND), (200, LAST)]).await;
+    let (found, paged) = store.list_bounded("p/", bound).await;
     let keys: Vec<String> = found.unwrap().into_iter().map(|o| o.key).collect();
     assert_eq!(
         (keys, paged),
-        (vec!["p/a".to_owned(), "p/b".to_owned()], true)
+        (want.iter().map(|k| (*k).to_owned()).collect(), true)
     );
 }

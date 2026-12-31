@@ -2,15 +2,17 @@
 
 use semaffore_testhelpers::FixedClock;
 use semaffore_testhelpers::prepare_flag;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::Flag;
 use semaffore_eval::{
-    COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag, Queries, RuleFailure,
-    evaluate, evaluate_folding,
+    self as eval, COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag,
+    Queries, RuleFailure,
 };
+use semaffore_rules::{SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus};
 use serde_json::{Value, json};
 
 fn prepared(flag: &Flag) -> PreparedFlag {
@@ -142,9 +144,9 @@ type Answer<'a> = (&'a str, &'a str, Option<&'a str>, bool);
     keyless("pro"),
     ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
 )]
-fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] want: Answer<'_>) {
+fn evaluate(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] want: Answer<'_>) {
     let prepared_flag = loaded(flag).unwrap();
-    let got = evaluate(&prepared_flag, flag.0, &ctx, inputs());
+    let got = eval::evaluate(&prepared_flag, flag.0, &ctx, inputs());
     assert_eq!(
         (
             got.variation.as_ref(),
@@ -156,13 +158,19 @@ fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] wa
     );
 }
 
+// the name of the rule is read from the answer, not held in the metadata; `want`: the name and `trackEvents`
 #[rstest]
-fn rule_name_and_metadata() {
-    let ruled = loaded(RULED).unwrap();
-    let got = evaluate(&ruled, "ruled", &with(&json!({"role": "admin"})), inputs());
-    assert_eq!(got.evaluated_rule_name(), Some("admins"));
+#[case::rule_name_and_metadata(RULED, "admin", (Some("admins"), true))]
+#[case::no_rule_answered(STATIC, "admin", (None, true))]
+fn evaluated_rule_name(
+    #[case] flag: (&str, &str),
+    #[case] role: &str,
+    #[case] want: (Option<&str>, bool),
+) {
+    let prepared = loaded(flag).unwrap();
+    let got = eval::evaluate(&prepared, flag.0, &with(&json!({"role": role})), inputs());
+    assert_eq!((got.evaluated_rule_name(), got.track_events), want);
     assert_eq!(got.metadata.get("evaluatedRuleName"), None);
-    assert!(got.track_events);
 }
 
 /// A ramp of one microsecond, read at 10 % of it: the elapsed time and the total are cut after the subtraction, not
@@ -191,7 +199,7 @@ sub-micro:
             .unwrap(),
             ..Context::default()
         };
-        evaluate(&flag, "sub-micro", &ctx, inputs())
+        eval::evaluate(&flag, "sub-micro", &ctx, inputs())
             .variation
             .into_owned()
     };
@@ -234,7 +242,7 @@ fn evaluate_names_the_rules_that_failed(
 ) {
     let flags = semaffore_testhelpers::flags(&yaml).unwrap().0;
     let flag = prepared(&flags["f"]);
-    let got = evaluate(&flag, "f", &ctx, inputs());
+    let got = eval::evaluate(&flag, "f", &ctx, inputs());
     let error = got.error_code.map(ErrorCode::as_str);
     assert_eq!((got.variation.as_ref(), error), want);
     let failed: Vec<RuleFailure> = failures
@@ -255,7 +263,7 @@ fn every_rule_answers_with_the_one_copy_of_the_metadata() {
         attributes: serde_json::from_str(&format!(r#"{{"role":"{role}"}}"#)).unwrap(),
         ..Context::default()
     };
-    let answer = |role: &str| evaluate(&flag, "f", &as_role(role), inputs()).metadata;
+    let answer = |role: &str| eval::evaluate(&flag, "f", &as_role(role), inputs()).metadata;
     let unnamed = answer("guest");
     assert!(std::ptr::eq(answer("admin"), unnamed), "admin");
     assert!(std::ptr::eq(answer("staff"), unnamed), "staff");
@@ -288,7 +296,7 @@ fn evaluate_reads_the_clock_only_for_a_flag_that_depends_on_the_date(
 ) {
     let clock = Counted::default();
     let inputs = EvalInputs::new(&clock, &semaffore_rules::NoSegments);
-    let _ = evaluate(
+    let _ = eval::evaluate(
         &loaded(flag).unwrap(),
         flag.0,
         &with(&json!({"role": "tester"})),
@@ -311,7 +319,7 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
         key: "u1".into(),
         ..Context::default()
     };
-    let outcome = evaluate(&flag, "broken", &context, inputs());
+    let outcome = eval::evaluate(&flag, "broken", &context, inputs());
     assert_eq!(outcome.error_code, Some(ErrorCode::FlagConfig));
     let cost = outcome.costly_rule.unwrap();
     assert_eq!(cost.rule_index, 0);
@@ -319,10 +327,12 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
 }
 
 #[rstest]
-fn flags_that_share_their_folds_answer_as_each_alone() {
-    let flags = semaffore_testhelpers::flags(include_str!("../fixtures/engine/shared_folds.yaml"))
-        .unwrap()
-        .0;
+#[case::flags_that_share_their_folds_answer_as_each_alone(
+    include_str!("../fixtures/engine/shared_folds.yaml"),
+    &["on", "on"]
+)]
+fn evaluate_folding(#[case] file: &str, #[case] want: &[&str]) {
+    let flags = semaffore_testhelpers::flags(file).unwrap().0;
     let context = Context {
         key: "u1".into(),
         attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),
@@ -334,10 +344,87 @@ fn flags_that_share_their_folds_answer_as_each_alone() {
         .iter()
         .map(|(key, flag)| {
             let flag = prepared(flag);
-            evaluate_folding(&flag, key, &context, inputs, &mut folds)
+            eval::evaluate_folding(&flag, key, &context, inputs, &mut folds)
                 .variation
                 .into_owned()
         })
         .collect();
-    assert_eq!(got, ["on", "on"]);
+    assert_eq!(got, want);
+}
+
+fn layered(request: &str, enrichment: &str) -> Context {
+    Context {
+        key: "u1".to_owned(),
+        attributes: serde_json::from_str(request).unwrap_or_default(),
+        enrichment: Arc::new(serde_json::from_str(enrichment).unwrap_or_default()),
+        ..Context::default()
+    }
+}
+
+/// `bob` is the one member of every segment.
+struct Bob;
+
+impl SegmentLookup for Bob {
+    fn answer(&self, _segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        let state = if subject.and_then(Value::as_str) == Some("bob") {
+            SegmentState::Member
+        } else {
+            SegmentState::NotMember
+        };
+        SegmentAnswer {
+            state,
+            status: SegmentStatus::None,
+        }
+    }
+}
+
+// one flag each: its name and its file
+const QUERY: (&str, &str) = ("query", include_str!("../fixtures/enrichment/query.yaml"));
+const LOGIC: (&str, &str) = ("logic", include_str!("../fixtures/enrichment/logic.yaml"));
+const SEGMENT: (&str, &str) = (
+    "segment",
+    include_str!("../fixtures/enrichment/segment.yaml"),
+);
+const DATED: (&str, &str) = ("dated", include_str!("../fixtures/enrichment/dated.yaml"));
+const TEAM_SPLIT: (&str, &str) = (
+    "split",
+    r"
+split:
+  bucketingKey: team
+  variations: {on: true, off: false}
+  defaultRule: {percentage: {on: 100, off: 0}}
+",
+);
+const REQUEST: &str = r#"{"user":"al","plan":"free","org":{"tier":"tin"},"semaphore":{"currentDateTime":"2020-01-01T00:00:00Z"}}"#;
+const SPLIT_REQUEST: &str = r#"{"team":""}"#;
+const ENRICHMENT: &str = r#"{"user":"bob","plan":"paid","org":{"tier":"gold"},"semaphore":{"currentDateTime":"2026-01-01T00:00:00Z"}}"#;
+
+#[rstest]
+#[case::query_without_enrichment(QUERY, REQUEST, "{}", "off")]
+#[case::query_with_enrichment(QUERY, REQUEST, ENRICHMENT, "on")]
+#[case::logic_without_enrichment(LOGIC, REQUEST, "{}", "off")]
+#[case::logic_with_enrichment(LOGIC, REQUEST, ENRICHMENT, "on")]
+#[case::segment_without_enrichment(SEGMENT, REQUEST, "{}", "off")]
+#[case::segment_with_enrichment(SEGMENT, REQUEST, ENRICHMENT, "on")]
+#[case::dated_without_enrichment(DATED, REQUEST, "{}", "SdkDefault")]
+#[case::dated_with_enrichment(DATED, REQUEST, ENRICHMENT, "on")]
+// the attribute a flag's `bucketingKey` names; the request's one is empty, which a flag that splits users cannot use
+#[case::the_bucketing_key_of_the_request(TEAM_SPLIT, SPLIT_REQUEST, "{}", "SdkDefault")]
+#[case::the_bucketing_key_in_the_enrichment(TEAM_SPLIT, SPLIT_REQUEST, r#"{"team":"a"}"#, "on")]
+fn evaluate_reads_the_enrichment_over_the_request(
+    #[case] flag: (&str, &str),
+    #[case] request: &str,
+    #[case] layer: &str,
+    #[case] want: &str,
+) {
+    let (name, yaml) = flag;
+    let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
+    let flag = prepare_flag(flags[name].clone(), &Queries::for_flags(flags.values()));
+    let outcome = eval::evaluate(
+        &flag,
+        name,
+        &layered(request, layer),
+        EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &Bob),
+    );
+    assert_eq!(outcome.variation, want);
 }

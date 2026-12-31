@@ -1,7 +1,9 @@
 //! The numeric conversions at the edges of their ranges.
 
 use rstest::rstest;
-use semaffore_rules::num::{float_to_int, int_to_float};
+use std::cmp::Ordering;
+
+use semaffore_rules::num;
 
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
@@ -16,8 +18,8 @@ const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 #[case::just_above_a_tie((1 << 62) + 513, 4_611_686_018_427_388_928.0)]
 #[case::max(i64::MAX, TWO_63)]
 #[case::min(i64::MIN, -TWO_63)]
-fn int_to_float_rounds_to_nearest_even(#[case] value: i64, #[case] want: f64) {
-    assert_eq!(int_to_float(value).to_bits(), want.to_bits());
+fn int_to_float(#[case] value: i64, #[case] want: f64) {
+    assert_eq!(num::int_to_float(value).to_bits(), want.to_bits());
 }
 
 #[rstest]
@@ -26,6 +28,36 @@ fn int_to_float_rounds_to_nearest_even(#[case] value: i64, #[case] want: f64) {
 #[case::past_the_highest(TWO_63, None)]
 #[case::not_a_number(f64::NAN, None)]
 #[case::infinite(f64::NEG_INFINITY, None)]
-fn float_to_int_refuses_what_does_not_fit(#[case] value: f64, #[case] want: Option<i64>) {
-    assert_eq!(float_to_int(value), want);
+fn float_to_int(#[case] value: f64, #[case] want: Option<i64>) {
+    assert_eq!(num::float_to_int(value), want);
+}
+
+#[rstest]
+#[case::equal(5.0, 5, Some(Ordering::Equal))]
+#[case::above(5.5, 5, Some(Ordering::Greater))]
+#[case::below(-0.5, 0, Some(Ordering::Less))]
+#[case::past_the_integers(1e30, i64::MAX, Some(Ordering::Greater))]
+#[case::not_a_number(f64::NAN, 0, None)]
+fn cmp_float_int(#[case] float: f64, #[case] int: i64, #[case] want: Option<Ordering>) {
+    assert_eq!(num::cmp_float_int(float, int), want);
+}
+
+#[rstest]
+#[case::whole(3.0, true)]
+#[case::negative_whole(-3.0, true)]
+#[case::with_a_fraction(3.5, false)]
+fn is_integral(#[case] value: f64, #[case] want: bool) {
+    assert_eq!(num::is_integral(value), want);
+}
+
+#[rstest]
+#[case::decimal("1.5", Some(1.5))]
+#[case::hexadecimal("0x1p3", Some(8.0))]
+#[case::underscores("1_000", Some(1000.0))]
+#[case::infinity("Infinity", Some(f64::INFINITY))]
+#[case::out_of_range("1e999", None)]
+#[case::not_a_number_text("one", None)]
+#[case::empty("", None)]
+fn go_parse_float(#[case] text: &str, #[case] want: Option<f64>) {
+    assert_eq!(num::go_parse_float(text), want);
 }
