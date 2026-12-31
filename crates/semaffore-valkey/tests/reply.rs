@@ -207,7 +207,10 @@ fn is_lookup(words: &[String]) -> bool {
 /// The connection is made in the background: the rows start once the server has answered.
 async fn connected(store: Arc<ValkeyStore>) -> Arc<ValkeyStore> {
     assert!(
-        store.wait_up(semaffore_testhelpers::test_timeout()).await,
+        semaffore_testhelpers::wait_up(semaffore_testhelpers::test_timeout(), async || store
+            .ping()
+            .await)
+        .await,
         "the fake server never answered"
     );
     store

@@ -336,7 +336,12 @@ async fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
     let store = ValkeyStore::connect_with("v", &connection(server.port), &options, &|_| None)
         .await
         .unwrap();
-    assert!(store.wait_up(semaffore_testhelpers::test_timeout()).await);
+    assert!(
+        semaffore_testhelpers::wait_up(semaffore_testhelpers::test_timeout(), async || store
+            .ping()
+            .await)
+        .await
+    );
     let exporter = InMemorySpanExporter::default();
     let tracer = pass.follow(Arc::new(OtelTracer::with_simple_exporter(
         &settings(),

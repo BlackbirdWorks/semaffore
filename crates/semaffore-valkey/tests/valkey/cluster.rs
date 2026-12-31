@@ -290,7 +290,10 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
             ..GlideOptions::default()
         };
         let store = connect(&nodes, atomic, &options).await;
-        assert!(store.wait_up(test_timeout()).await, "{atomic}");
+        assert!(
+            semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
+            "{atomic}"
+        );
         stores.push((atomic, segments(store, &defs)));
     }
     let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
@@ -426,7 +429,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
         // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
-            store.wait_up(test_timeout()).await,
+            semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
             "{atomic}: the cluster did not connect"
         );
         stores.push((atomic, store, segments));
@@ -514,7 +517,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     )
     .await;
     assert!(
-        store.wait_up(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the hung node held the connect"
     );
     let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
@@ -924,7 +927,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         parties.empty_target(&nodes).await;
     }
     let store = connect(&seeds, extra, &GlideOptions::default()).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
 
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     // the page of the scan that meets the change
@@ -939,7 +942,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         );
         parties.wait_moved(&nodes).await;
         let later = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(later.wait_up(test_timeout()).await);
+        assert!(semaffore_testhelpers::wait_up(test_timeout(), async || later.ping().await).await);
         let read = later.members(&key).await.unwrap();
         // the store that met the change is not left on the old owner: it reads the slots again after its limit
         let recovered = wait_until(Duration::from_millis(200), async || {
@@ -1000,7 +1003,7 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
         .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
         .collect();
     let store = connect(&seeds, "", &GlideOptions::default()).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     assert_eq!(
         store.members(&key).await,
         Ok(Some(std::iter::once("alice").collect()))
@@ -1039,7 +1042,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
         file.path().display()
     );
     let store = connect(&nodes, &extra, &GlideOptions::default()).await;
-    assert!(store.wait_connected(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let set = default_key("", "s", semaffore_config::Layout::Set);
     let snap = default_key("", "snap", semaffore_config::Layout::Set);
     // `-c` follows the redirect to the node of the key
@@ -1111,7 +1114,7 @@ async fn a_scan_of_one_run_id_goes_on_over_another_connection_id() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let key = default_key("", "big", semaffore_config::Layout::Set);
     server.cli(&[
         "EVAL",
@@ -1138,7 +1141,7 @@ async fn hostless(tag: &str) -> (Vec<Server>, Arc<ValkeyStore>) {
         ]);
     }
     let store = connect(&nodes, "", &GlideOptions::default()).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     (servers, store)
 }
 
@@ -1192,7 +1195,7 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let key = default_key("", "held", semaffore_config::Layout::Set);
     let slot: u32 = servers[0]
         .cli(&["CLUSTER", "KEYSLOT", &key])
@@ -1347,7 +1350,10 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
             ..GlideOptions::default()
         };
         let store = connect_bounded(&nodes, atomic, &options, FAR).await;
-        assert!(store.wait_up(test_timeout()).await, "{atomic}");
+        assert!(
+            semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
+            "{atomic}"
+        );
         let segments = Arc::new(segments_bounded(store, &defs, far_call()));
         assert_eq!(never_wrong(&segments, &names, atomic).await, 0);
         stores.push((atomic, segments));
@@ -1429,7 +1435,7 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
     // the page that the key goes back before is held up for as long as that takes: no timeout may end it
     let extra = ", timeouts: {io: 10s}";
     let store = connect(&seeds, extra, &GlideOptions::default()).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))
@@ -1573,7 +1579,7 @@ async fn replica_reads_in_a_cluster_take_the_snapshot_reads_to_the_primary() {
         ..replica_reads()
     };
     let store = connect(&nodes, "", &options).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     for attempt in 0..3 {
         let got = store.members(&key).await.map(|m| m.map(|m| m.len()));
         assert_eq!(got, Ok(Some(WHOLE)), "scan {attempt}");
@@ -1657,7 +1663,7 @@ async fn replica_reads_find_the_cluster_and_outlast_a_replica() {
     assert!(synced, "the replicas did not catch up");
     let nodes: Vec<String> = servers.iter().map(Server::address).collect();
     let store = connect(&nodes, "", &replica_reads()).await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let segments = segments(Arc::clone(&store), &defs);
     let versions = names.map(|n| format!("{{{n}}}:ver"));
     let want: Vec<_> = names.iter().map(|n| Some(format!("v:{n}"))).collect();

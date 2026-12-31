@@ -45,7 +45,7 @@ pub use steps::Steps;
 pub use store_proxy::{Fault, StoreProxy};
 pub use switch_store::SwitchStore;
 pub use timeout::{
-    NoAnswer, test_timeout, test_timeout_from, wait_until, wait_until_within, within,
+    NoAnswer, test_timeout, test_timeout_from, wait_until, wait_until_within, wait_up, within,
     within_test_timeout,
 };
 

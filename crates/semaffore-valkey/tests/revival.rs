@@ -190,7 +190,7 @@ async fn cluster_store_waiting(
         .await
         .unwrap();
     assert!(
-        store.wait_up(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the node never answered"
     );
     Arc::new(store)

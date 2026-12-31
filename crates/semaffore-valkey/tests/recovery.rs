@@ -6,7 +6,7 @@
 use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::Command;
-use semaffore_valkey::{LoadGate, probed, probes, slot_of};
+use semaffore_valkey::{LoadGate, probe_of, probed, slot_of};
 
 #[rstest]
 #[case::reply(&[], true)]
@@ -29,6 +29,19 @@ fn exists(key: &str) -> Command {
     Command::Exists {
         key: key.to_owned(),
     }
+}
+
+/// The probes of `lookups`, one for each slot.
+fn probes(lookups: &[Command]) -> Vec<Command> {
+    let mut slots = std::collections::HashSet::new();
+    lookups
+        .iter()
+        .filter_map(probe_of)
+        .filter(|probe| {
+            let (Command::Members { key, .. } | Command::Exists { key }) = probe;
+            slots.insert(slot_of(key))
+        })
+        .collect()
 }
 
 /// A probe is of the kind of the lookup, on its slot, and is never one of the lookups of the request.

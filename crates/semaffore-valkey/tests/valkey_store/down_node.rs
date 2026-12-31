@@ -104,7 +104,7 @@ async fn cluster_store(port: u16) -> Arc<ValkeyStore> {
         .await
         .unwrap();
     assert!(
-        store.wait_up(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the fake never answered"
     );
     Arc::new(store)

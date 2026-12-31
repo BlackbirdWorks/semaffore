@@ -90,7 +90,10 @@ impl Recorder {
             .await
             .unwrap();
         assert!(
-            store.wait_up(semaffore_testhelpers::test_timeout()).await,
+            semaffore_testhelpers::wait_up(semaffore_testhelpers::test_timeout(), async || store
+                .ping()
+                .await)
+            .await,
             "the recording server never answered"
         );
         Arc::new(store)

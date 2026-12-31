@@ -42,9 +42,9 @@ fn the_breaker(#[case] steps: &[Step], #[case] want: (BreakerState, usize)) {
         match *step {
             Call(at, outcome) => {
                 let at = Duration::from_secs(at);
-                if let Some(generation) = breaker.allow(at) {
+                if let Ok(generation) = breaker.admit(at).0 {
                     sent = sent.saturating_add(1);
-                    breaker.record(generation, outcome, at);
+                    breaker.record_turn(generation, outcome, at);
                 }
             }
             Reconnects(count) => breaker.revive_after(|| Some(count)),
@@ -59,7 +59,7 @@ fn the_breaker(#[case] steps: &[Step], #[case] want: (BreakerState, usize)) {
 #[case::open(Failure, true)]
 fn the_store_is_asked_only_while_open(#[case] outcome: CallOutcome, #[case] want: bool) {
     let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
-    breaker.record(0, outcome, Duration::ZERO);
+    breaker.record_turn(0, outcome, Duration::ZERO);
     let mut asked = false;
     breaker.revive_after(|| {
         asked = true;
@@ -87,10 +87,10 @@ fn the_settings(
 fn a_refusal_is_of_the_admission_that_got_it() {
     let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
     let at = Duration::from_secs;
-    breaker.record(0, TimedOut, at(0));
-    let probe = breaker.allow(at(10)).unwrap();
+    breaker.record_turn(0, TimedOut, at(0));
+    let probe = breaker.admit(at(10)).0.ok().unwrap();
     let (refused, _) = breaker.admit(at(12));
-    breaker.record(probe, Success, at(12));
+    breaker.record_turn(probe, Success, at(12));
     assert_eq!(breaker.state(), Closed);
     let want = Refusal {
         state: HalfOpen,

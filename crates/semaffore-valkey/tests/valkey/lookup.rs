@@ -151,7 +151,7 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     .await;
     let segments = segments(Arc::clone(&store), ONE_SET);
     assert!(
-        store.wait_connected(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "cluster did not connect"
     );
     assert_eq!(
