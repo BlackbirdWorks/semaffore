@@ -81,7 +81,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
 }
 
 /// A primary and a replica of it. The replica is returned linked and caught up; only the primary is written to.
-async fn primary_and_replica(tag: &str) -> (Server, Server) {
+pub(crate) async fn primary_and_replica(tag: &str) -> (Server, Server) {
     let primary = Server::start(&format!("{tag}-primary")).await;
     let port = primary.port.to_string();
     let replica = Server::start_with(
@@ -155,7 +155,7 @@ async fn wait_replicated(primary: &Server) {
     assert_eq!(lines, ["OK", "1", "1"], "WAIT barrier replies: {out:?}");
 }
 
-async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
+pub(crate) async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
     connect(
         &[replica.address()],
         ", timeouts: {io: 10s}",

@@ -83,7 +83,7 @@ fn members() -> [Command; 1] {
     100
 )]
 #[tokio::test(start_paused = true)]
-async fn a_store_that_never_answers_ends_the_call_at_the_bound(
+async fn with_call_timeout(
     #[case] lookup_timeout: &str,
     #[case] extra: &str,
     #[case] call_timeout_ms: Option<u64>,
@@ -169,7 +169,7 @@ fn the_reconnect_wait_is_short_and_capped() {
 #[case::standalone(false)]
 #[case::cluster(true)]
 #[tokio::test]
-async fn both_client_configurations_carry_the_reconnect_strategy(#[case] cluster: bool) {
+async fn reconnect_strategy(#[case] cluster: bool) {
     let want = semaffore_valkey::RECONNECT_STRATEGY;
     let options = GlideOptions {
         cluster,

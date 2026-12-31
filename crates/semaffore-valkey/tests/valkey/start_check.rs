@@ -85,7 +85,7 @@ fn probed_snapshot() -> ProbeSegment {
     NO_TRANSACTION
 )]
 #[tokio::test]
-async fn the_start_check_probes_the_commands_the_declared_segments_need(
+async fn probe(
     #[case] denied: &[&str],
     #[case] extra: &str,
     #[case] segments: Vec<ProbeSegment>,

@@ -17,6 +17,8 @@ mod rotation;
 mod snapshot;
 #[path = "valkey/start_check.rs"]
 mod start_check;
+#[path = "valkey/store.rs"]
+mod store;
 #[path = "valkey/transaction.rs"]
 mod transaction;
 #[path = "valkey/usage.rs"]
