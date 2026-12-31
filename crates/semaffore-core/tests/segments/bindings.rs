@@ -7,7 +7,7 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_core::{
     Bindings, BreakerTuning, CallBound, FileId, HeldSets, LookupEntries, SegmentSetup, Segments,
-    Store, Trace, connection_counts,
+    Store, Trace,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -156,9 +156,9 @@ async fn snapshots(#[case] down: bool, #[case] want: HeldSets) {
 #[case::the_store_answers(false, (1, 0, 1, 0))]
 #[case::the_store_is_down(true, (1, 2, 0, 1))]
 #[tokio::test]
-async fn connection_counts_of_a_lookup(#[case] down: bool, #[case] want: (u64, u64, u64, u64)) {
+async fn connection_counts(#[case] down: bool, #[case] want: (u64, u64, u64, u64)) {
     let segments = used(down).await;
-    let counts = connection_counts([&segments, &segments])["v"];
+    let counts = semaffore_core::connection_counts([&segments, &segments])["v"];
     assert_eq!(
         (
             counts.lookups,
@@ -175,7 +175,7 @@ async fn connection_counts_of_a_lookup(#[case] down: bool, #[case] want: (u64, u
 #[case::the_breaker_opens(true, [0, 1, 0])]
 #[tokio::test]
 async fn transitions(#[case] down: bool, #[case] want: [u64; 3]) {
-    let counts = connection_counts([&used(down).await])["v"];
+    let counts = semaffore_core::connection_counts([&used(down).await])["v"];
     let states = ["closed", "open", "half_open"];
     assert_eq!(
         counts.transitions().collect::<Vec<_>>(),
@@ -189,7 +189,7 @@ async fn transitions(#[case] down: bool, #[case] want: [u64; 3]) {
 #[case::the_store_is_down(true, 1)]
 #[tokio::test]
 async fn unknown(#[case] down: bool, #[case] store: u64) {
-    let counts = connection_counts([&used(down).await])["v"];
+    let counts = semaffore_core::connection_counts([&used(down).await])["v"];
     assert_eq!(
         counts.unknown().collect::<Vec<_>>(),
         [

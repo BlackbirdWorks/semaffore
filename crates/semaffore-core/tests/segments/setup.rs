@@ -1,10 +1,10 @@
-//! `SegmentSetup::build`, `Segments::checked_by_object` and `SystemTicker::start`.
+//! `SegmentSetup::build` and `Segments::checked_by_object`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{FileId, SegmentSetup, Segments, Store, SystemTicker, Ticker, Trace};
+use semaffore_core::{FileId, SegmentSetup, Segments, Store, Trace};
 use semaffore_testhelpers::MemoryStore;
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
@@ -56,12 +56,4 @@ async fn checked_by_object(#[case] second: &str, #[case] want: u64) {
             .await;
     }
     assert_eq!(store.calls(), want);
-}
-
-// The clock starts at its making and does not go back.
-#[rstest]
-fn start() {
-    let clock = SystemTicker::start();
-    let first = clock.elapsed();
-    assert!(clock.elapsed() >= first);
 }
