@@ -6,7 +6,6 @@ use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -1460,19 +1459,23 @@ async fn retire(#[case] waiting: bool) {
 type End = fn(&Refresher);
 
 /// A clock that retires or stops the gate at the second read after it is armed: a call inside the interval reads once
-/// to find the interval running and once, its guard given back, for how long is left of it.
+/// to find the interval running and once, its guard given back, for how long is left of it. The gate is taken out as it
+/// is ended: the gate holds the clock, so a gate left here would keep both alive.
 #[derive(Default)]
 struct Ending {
     reads: AtomicUsize,
-    end: OnceLock<(Refresher, End)>,
+    end: std::sync::Mutex<Option<(Refresher, End)>>,
 }
 
 impl Elapsed for Ending {
     fn elapsed(&self) -> Duration {
-        if let Some((gate, end)) = self.end.get()
-            && self.reads.fetch_add(1, Ordering::SeqCst) == 1
-        {
-            end(gate);
+        let due = self
+            .end
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|_| self.reads.fetch_add(1, Ordering::SeqCst) == 1);
+        if let Some((gate, end)) = due {
+            end(&gate);
         }
         Duration::ZERO
     }
@@ -1492,7 +1495,10 @@ async fn ended_before_the_wait(#[case] end: End, #[case] want: Result<(), Refres
     );
     // the first call asks and leaves the interval running
     assert!(futures_util::poll!(std::pin::pin!(gate.refresh_for(None))).is_pending());
-    let _ = clock.end.set((gate.clone(), end));
+    *clock
+        .end
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((gate.clone(), end));
     let got = tokio::time::timeout(
         semaffore_testhelpers::test_timeout(),
         gate.refresh_for(None),
