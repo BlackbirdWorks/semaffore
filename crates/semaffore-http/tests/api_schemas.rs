@@ -150,3 +150,32 @@ fn the_flag_configuration_lists_its_statuses() {
             .into()
     );
 }
+
+/// Every property of `schema`, at any depth, whose name holds `pass` and whose type is not a count.
+fn pass_properties(schema: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    match schema {
+        Value::Object(map) => {
+            for (name, property) in map
+                .get("properties")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                if name.to_lowercase().contains("pass") && property["type"] != json!("integer") {
+                    found.push(name.clone());
+                }
+            }
+            found.extend(map.values().flat_map(pass_properties));
+        }
+        Value::Array(items) => found.extend(items.iter().flat_map(pass_properties)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    found
+}
+
+/// The schemas are derived from the types of the answers, so they name the members that a test leaves out as empty.
+#[rstest]
+fn no_schema_names_a_member_with_pass_that_is_not_a_count() {
+    assert_eq!(pass_properties(&document()), Vec::<String>::new());
+}

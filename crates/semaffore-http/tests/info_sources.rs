@@ -17,8 +17,8 @@ use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
     LaneOut, LineDrops, Listing, LoadReport, MetaRead, Normalize, PlaceReport, Registry,
-    RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store, WriterHints,
-    meta_key, set_id,
+    RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, SourceReport, Status, Store,
+    WriterHints, meta_key, set_id,
 };
 use semaffore_eval::{Clock, Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
@@ -27,6 +27,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 const KEY: &str = "aW5mby10ZXN0LWtleS1vbmU=";
+
+/// The member of semaphore's `flagSources` that this relay does not show.
+const NOT_SHOWN: &str = "lastPass";
 
 /// A clock that is one second further at each reading.
 struct SteppingClock(AtomicI64);
@@ -251,6 +254,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     let mut want = model["FlagSourceInfo"].clone();
     assert!(want.remove("slowReads"));
     assert!(want.remove("slowObjects"));
+    assert!(want.remove(NOT_SHOWN));
     assert_eq!(keys(&info["config"]["flagSources"]), want);
 
     // every key of this relay is one of semaphore, and every other key of semaphore is named here
@@ -498,7 +502,7 @@ async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_wit
     assert_eq!(states["lookups"], json!([row]), "{states}");
 }
 
-/// The last good pass and the last error of each source, and the file of each flag set.
+/// The counts and the last error of each source, and the file of each flag set.
 #[tokio::test]
 async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     let state = state();
@@ -515,7 +519,7 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     assert_eq!(
         info["config"]["flagSources"]["sources"],
         json!([
-            {"source": "s/a/", "passes": 1, "failures": 0, "lastPass": "1970-01-01T00:00:00Z"},
+            {"source": "s/a/", "passes": 1, "failures": 0},
             {"source": "s/b/", "passes": 0, "failures": 1, "lastErrorAt": "1970-01-01T00:00:00Z",
                 "lastError": "cannot list s: source failed: unreachable"},
         ])
@@ -597,7 +601,7 @@ async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
         (
             &source["passes"],
             &source["failures"],
-            source.get("lastPass")
+            state.status.report().sources[0].last_pass
         ),
         (&json!(0), &json!(1), None)
     );
@@ -669,4 +673,56 @@ async fn info_counts_what_was_published() {
             case.name
         );
     }
+}
+
+/// The members of `value`, at any depth, whose name holds `pass` and whose value is not a number.
+fn pass_members(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .flat_map(|(name, child)| {
+                let told = name.to_lowercase().contains("pass") && !child.is_number();
+                told.then(|| name.clone())
+                    .into_iter()
+                    .chain(pass_members(child))
+            })
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(pass_members).collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+    }
+}
+
+/// Every time and count of the flag sources and of one source is set, so that nothing is left out as empty.
+#[tokio::test]
+async fn no_member_of_a_full_info_answer_holds_pass_but_a_count() {
+    let state = state();
+    state.status.time_out_start();
+    let at = Some(jiff::Timestamp::UNIX_EPOCH);
+    let mut report = LoadReport::default();
+    report.tally.passes = 1;
+    report.tally.failures = 1;
+    report.tally.last_pass = at;
+    report.tally.last_failure = at;
+    report.place.incomplete = vec![IncompleteSource {
+        source: "s/a/".to_owned(),
+        code: "unavailable",
+    }];
+    report.place.waiting_for = vec!["s/b/".to_owned()];
+    report.sources = vec![SourceReport {
+        source: "s/a/".to_owned(),
+        passes: 1,
+        failures: 1,
+        last_pass: at,
+        last_error_at: at,
+        last_error: Some("unreachable".to_owned()),
+    }];
+    state.status.publish_report(report);
+
+    let (_, info) = get(&state, "/info").await;
+
+    assert_eq!(
+        info["config"]["flagSources"]["sources"][0]["passes"],
+        json!(1)
+    );
+    assert_eq!(pass_members(&info), Vec::<String>::new());
 }
