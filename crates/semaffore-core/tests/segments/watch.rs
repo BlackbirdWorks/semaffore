@@ -16,15 +16,21 @@ use crate::snapshot;
 struct Rig {
     store: Arc<MemoryStore>,
     segments: Segments,
+    clock: Arc<ManualTicker>,
 }
 
 /// No segment yet, over a store that holds `alice`, as connection `v`.
 fn rig() -> Rig {
     let store = Arc::new(MemoryStore::new());
     store.put_set("set", &["alice"]);
-    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    let clock = Arc::new(ManualTicker::default());
+    let mut segments = Segments::new(Arc::<ManualTicker>::clone(&clock), 0);
     segments.add_store("v", Arc::<MemoryStore>::clone(&store));
-    Rig { store, segments }
+    Rig {
+        store,
+        segments,
+        clock,
+    }
 }
 
 fn held() -> LookupSpec {
@@ -160,8 +166,9 @@ async fn watch_overdue(#[case] at: u64, #[case] want: usize) {
     assert!(due.snapshots);
     assert_eq!(rig.segments.refresh().await, 0);
     // the first look notes when the set was last read
-    rig.segments.watch_overdue("v", Duration::ZERO);
-    rig.segments.watch_overdue("v", Duration::from_secs(at));
+    rig.segments.watch_overdue("v");
+    rig.clock.advance(Duration::from_secs(at));
+    rig.segments.watch_overdue("v");
     assert_eq!(rig.segments.info().store_error, want);
 }
 
