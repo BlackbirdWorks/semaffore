@@ -43,21 +43,26 @@ impl Held {
                     hash,
                     identity,
                 };
-                let group = out
-                    .groups
-                    .iter_mut()
-                    .find(|group| Arc::ptr_eq(&group.segments, segments));
-                if let Some(group) = group {
-                    group.sets.insert(term.name.clone(), set);
-                } else {
-                    out.groups.push(Group {
-                        segments: Arc::clone(segments),
-                        sets: [(term.name.clone(), set)].into(),
-                    });
-                }
+                out.hold(segments, &term.name, set);
             }
         }
         out
+    }
+
+    /// Add the set of the segment `name` to the group of its segments.
+    fn hold(&mut self, segments: &Arc<Segments>, name: &str, set: HeldMemberSet<Arc<HeldMembers>>) {
+        let group = self
+            .groups
+            .iter_mut()
+            .find(|group| Arc::ptr_eq(&group.segments, segments));
+        if let Some(group) = group {
+            group.sets.insert(name.to_owned(), set);
+        } else {
+            self.groups.push(Group {
+                segments: Arc::clone(segments),
+                sets: [(name.to_owned(), set)].into(),
+            });
+        }
     }
 
     /// The same, without keeping the sets.
