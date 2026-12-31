@@ -4,9 +4,10 @@ use super::call::Admitted;
 use super::gate::Gate;
 use super::{
     Answers, BreakerState, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
-    Prefetched, Refused, SegmentTally, Segments, SnapshotSegment, Why, flight::Lead, flight::Part,
-    flight::Told, flight::Waiting, meta::UnknownReason, normalize_id, set,
+    Prefetched, Refused, Segments, SnapshotSegment, Why, flight::Lead, flight::Part, flight::Told,
+    flight::Waiting, meta::UnknownReason, normalize_id, set,
 };
+use crate::evaluation::{SegmentTally, id_of};
 use crate::store::{Command, Reply, StoreError, count, count_u64};
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
@@ -151,30 +152,6 @@ impl Answers {
     }
 }
 
-impl SegmentTally {
-    /// Add the tally of another prefetch.
-    pub const fn add(&mut self, other: Self) {
-        self.hits = self.hits.saturating_add(other.hits);
-        self.misses = self.misses.saturating_add(other.misses);
-        self.store_calls = self.store_calls.saturating_add(other.store_calls);
-        self.coalesced = self.coalesced.saturating_add(other.coalesced);
-        self.unanswered = self.unanswered.saturating_add(other.unanswered);
-        self.failed |= other.failed;
-        self.timed_out |= other.timed_out;
-        if let Some(class) = other.error_class {
-            self.note_class(class);
-        }
-    }
-
-    // the first class stands, except that a cause that is told apart replaces `Other`, as semaphore classifies the
-    // joined errors of a batch
-    pub(super) const fn note_class(&mut self, class: poll::Class) {
-        if matches!(self.error_class, None | Some(poll::Class::Other)) {
-            self.error_class = Some(class);
-        }
-    }
-}
-
 impl Prefetched {
     /// What the prefetch did.
     #[must_use]
@@ -238,24 +215,6 @@ pub(super) fn borrowed_id<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Option<
         Subject::Text(text) => (!text.is_empty()).then_some(Cow::Borrowed(text)),
         Subject::Json(value) => id_of(value),
         Subject::Flag(_) => None,
-    }
-}
-
-pub(super) fn id_of(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::String(text) if !text.is_empty() => Some(Cow::Borrowed(text)),
-        Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                Some(Cow::Owned(int.to_string()))
-            } else if let Some(int) = number.as_u64() {
-                Some(Cow::Owned(int.to_string()))
-            } else {
-                let float = number.as_f64()?;
-                (float.is_finite() && float.fract() == 0.0)
-                    .then(|| Cow::Owned(format!("{float:.0}")))
-            }
-        }
-        _ => None,
     }
 }
 

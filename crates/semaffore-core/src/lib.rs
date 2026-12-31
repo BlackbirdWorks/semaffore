@@ -43,7 +43,7 @@ pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
     Transport, Update,
 };
-pub use evaluation::{BulkEvaluation, TagInputs, evaluate_entry_in};
+pub use evaluation::{BulkEvaluation, SegmentTally, TagInputs, evaluate_entry_in, segment_id};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
@@ -83,10 +83,10 @@ pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, ConnState, ConnStates,
     ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, Due, FileId, HeldSets,
     LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, MetaWatch, Normalize,
-    PassLines, Plan, Prefetched, SegmentConflict, SegmentSetup, SegmentStates, SegmentTally,
-    Segments, SettingMismatch, SnapshotSpec, SnapshotState, SnapshotVersion, StoreCalls,
-    StoreCheck, SystemTicker, Ticker, TooLong, VersionSource, connection_counts, default_key,
-    meta_key, normalize_id, run_holder_traced, run_meta_watch, segment_id,
+    PassLines, Plan, Prefetched, SegmentConflict, SegmentSetup, SegmentStates, Segments,
+    SettingMismatch, SnapshotSpec, SnapshotState, SnapshotVersion, StoreCalls, StoreCheck,
+    SystemTicker, Ticker, TooLong, VersionSource, connection_counts, default_key, meta_key,
+    normalize_id, run_holder_traced, run_meta_watch,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,

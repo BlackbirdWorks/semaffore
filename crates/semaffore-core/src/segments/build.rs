@@ -21,7 +21,7 @@ use super::{
     SegmentConflict, Segments, SnapshotSegment, SnapshotSpec, SnapshotVersion, StaticMembers,
     StoreCheck, Ticker, default_key, lru::DEFAULT_SHARDS, meta_key,
 };
-use crate::segments::Definition;
+use crate::inprocess::Definition;
 
 /// Default time a member answer is cached.
 const DEFAULT_TTL: Duration = Duration::from_secs(30);

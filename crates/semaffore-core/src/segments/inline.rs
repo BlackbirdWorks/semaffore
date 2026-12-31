@@ -8,40 +8,7 @@ use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
 use super::{Normalize, Segments};
-use crate::inprocess::InlineLimits;
-
-/// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
-pub(crate) type HeldMembers = Option<Members>;
-
-/// What the in-process providers are told of a segment definition.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Definition {
-    /// The hash of the definition as it is written, with its members.
-    pub(crate) hash: u64,
-    /// The mode of a segment that is in a store; none for one whose members are written in the file.
-    pub(crate) mode: Option<semaffore_config::Mode>,
-}
-
-/// Why the members of a segment are not written into a rule. It names no member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum NoList {
-    #[error("the segment has no members in the relay")]
-    NoMembers,
-    #[error("the failure policy of the segment is not notMember")]
-    FailurePolicy,
-    #[error("the relay normalizes the ids of the segment")]
-    Normalized,
-    #[error("the segment is not loaded yet")]
-    NotLoaded,
-    #[error("a segment has {count} ids, the bound is {bound}")]
-    Ids { count: usize, bound: usize },
-    #[error("a member is longer than the {0} bytes that the relay looks up")]
-    LongMember(usize),
-    #[error("a segment has {size} bytes of ids, the bound is {bound}")]
-    Bytes { size: usize, bound: usize },
-    #[error(transparent)]
-    Member(semaffore_rules::NotWritable),
-}
+use crate::inprocess::{HeldMembers, InlineLimits, NoList};
 
 impl Segments {
     /// The set that a snapshot segment holds now; none when `name` is no snapshot segment that is served.

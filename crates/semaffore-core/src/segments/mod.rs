@@ -5,6 +5,7 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+use crate::evaluation::SegmentTally;
 use crate::store::{
     DialState, InitError, Members, MetaFault, ProbePlan, ProbeSegment, Reply, SdkMeta, Store,
     StoreError,
@@ -17,7 +18,7 @@ mod gate;
 mod holder;
 mod info;
 mod inline;
-pub(crate) use inline::{Definition, HeldMembers, NoList};
+use crate::inprocess::{Definition, HeldMembers};
 mod lru;
 mod meta;
 mod request;
@@ -25,11 +26,10 @@ mod served;
 mod snapshots;
 mod watch;
 
-use crate::{TimerWaiter, Waiter, poll, report::ContentDigest, trace::SharedTracer};
+use crate::{TimerWaiter, Waiter, report::ContentDigest, trace::SharedTracer};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::ShardedLru;
-use request::id_of;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use semaffore_config::SegmentDefinition;
@@ -38,8 +38,6 @@ use semaffore_rules::SegmentAnswer;
 use semaffore_rules::SegmentState;
 use semaffore_rules::SegmentTerm;
 use semaffore_rules::fold;
-use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -869,34 +867,6 @@ enum Answers {
 /// A map keyed by names that the configuration holds (segments, flags, attribute paths), never by what a request sends:
 /// a faster hasher than `SipHash`, randomly seeded.
 type NameMap<V> = HashMap<String, V, foldhash::fast::RandomState>;
-
-/// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SegmentTally {
-    /// Lookups answered from the cache.
-    pub hits: u64,
-    /// Lookups the cache could not answer: asked of the store.
-    pub misses: u64,
-    /// Calls made to the store.
-    pub store_calls: u64,
-    /// Lookups that waited for the call of another evaluation.
-    pub coalesced: u64,
-    /// Lookups left without an answer.
-    pub unanswered: u64,
-    /// Whether a call to the store failed as a whole.
-    pub failed: bool,
-    /// Whether a call to the store ran over its bound.
-    pub timed_out: bool,
-    /// The class of the failure of the lookups; `None` when none failed.
-    pub error_class: Option<poll::Class>,
-}
-
-/// The identifier a segment lookup uses for the value of an attribute (semaphore `flagdef.SegmentID`): a non empty
-/// string, an integer, a float that holds a whole number. Anything else is no identifier.
-#[must_use]
-pub fn segment_id(value: &Value) -> Option<String> {
-    id_of(value).map(Cow::into_owned)
-}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex

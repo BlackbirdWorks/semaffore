@@ -4,6 +4,8 @@
 //! request, as semaphore's `segprefetch.go`) and runs the engine. Driving adapters only decode a request, call this
 //! and encode the answer.
 
+use crate::poll;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -17,11 +19,81 @@ use semaffore_rules::{
 };
 
 use crate::{
-    segments::{Prefetched, SegmentTally, Segments, segment_id},
+    segments::{Prefetched, Segments},
     state::{FlagEntry, FlagSetState, SegmentsHandle},
     trace::{Attr, Child, Trace},
 };
 use serde_json::Value;
+
+/// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SegmentTally {
+    /// Lookups answered from the cache.
+    pub hits: u64,
+    /// Lookups the cache could not answer: asked of the store.
+    pub misses: u64,
+    /// Calls made to the store.
+    pub store_calls: u64,
+    /// Lookups that waited for the call of another evaluation.
+    pub coalesced: u64,
+    /// Lookups left without an answer.
+    pub unanswered: u64,
+    /// Whether a call to the store failed as a whole.
+    pub failed: bool,
+    /// Whether a call to the store ran over its bound.
+    pub timed_out: bool,
+    /// The class of the failure of the lookups; `None` when none failed.
+    pub error_class: Option<poll::Class>,
+}
+
+/// The identifier a segment lookup uses for the value of an attribute (semaphore `flagdef.SegmentID`): a non empty
+/// string, an integer, a float that holds a whole number. Anything else is no identifier.
+#[must_use]
+pub fn segment_id(value: &Value) -> Option<String> {
+    id_of(value).map(Cow::into_owned)
+}
+
+impl SegmentTally {
+    /// Add the tally of another prefetch.
+    pub const fn add(&mut self, other: Self) {
+        self.hits = self.hits.saturating_add(other.hits);
+        self.misses = self.misses.saturating_add(other.misses);
+        self.store_calls = self.store_calls.saturating_add(other.store_calls);
+        self.coalesced = self.coalesced.saturating_add(other.coalesced);
+        self.unanswered = self.unanswered.saturating_add(other.unanswered);
+        self.failed |= other.failed;
+        self.timed_out |= other.timed_out;
+        if let Some(class) = other.error_class {
+            self.note_class(class);
+        }
+    }
+
+    // the first class stands, except that a cause that is told apart replaces `Other`, as semaphore classifies the
+    // joined errors of a batch
+    pub(crate) const fn note_class(&mut self, class: poll::Class) {
+        if matches!(self.error_class, None | Some(poll::Class::Other)) {
+            self.error_class = Some(class);
+        }
+    }
+}
+
+pub(crate) fn id_of(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(Cow::Borrowed(text)),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Some(Cow::Owned(int.to_string()))
+            } else if let Some(int) = number.as_u64() {
+                Some(Cow::Owned(int.to_string()))
+            } else {
+                let float = number.as_f64()?;
+                (float.is_finite() && float.fract() == 0.0)
+                    .then(|| Cow::Owned(format!("{float:.0}")))
+            }
+        }
+        _ => None,
+    }
+}
 
 /// One value for each segments object, in the order they were first named.
 pub(crate) struct Groups<T> {
