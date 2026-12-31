@@ -5,8 +5,8 @@
 The clients run in the driver images of [ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (its
 `docs/driver.md` is the contract): long-running containers that hold the real SDKs and answer requests. They hold no
 tests. Everything that is expected of a client is a table in `crates/semaffore/tests/providers.rs`, a client by a
-feature. Each row starts its own S3 emulator, Valkey, relay and the one driver it asks, writes its flag set, changes it
-and asserts what the SDK answers. The relay reads the flag sets from the S3 emulator (gopherstack) and the dynamic
+feature. The test starts the relay and one container of each image, writes a flag set for each row, changes it and
+asserts what each SDK answers. The relay reads the flag sets from the S3 emulator (gopherstack) and the dynamic
 segments from Valkey, whose members `tools/sdkwriter` writes, so the Go toolchain is needed too.
 
 The drivers reach the relay as `relay`, which the test maps to the host.

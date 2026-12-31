@@ -125,7 +125,7 @@ fn flags(greeted: &str, segment: Option<&str>) -> String {
 #[case::valkey_lookup("lookup", Some(Members::Lookup))]
 #[tokio::test]
 async fn two_relays_share_the_bulk_tag(#[case] text: &str, #[case] members: Option<Members>) {
-    let stack = stack(&[]).await;
+    let stack = stack();
     let id = format!("pods-{text}");
     let name = members.map(|members| segment_name(members, &id));
     if let Some(Members::Snapshot | Members::Lookup) = members {
@@ -468,7 +468,7 @@ enum Instead {
 #[case::key_of_another_set(Instead::OtherSet, 200)]
 #[tokio::test]
 async fn a_tag_is_confirmed_only_for_its_own_key(#[case] instead: Instead, #[case] status: u16) {
-    let stack = stack(&[]).await;
+    let stack = stack();
     let id = format!("pods-key-{instead:?}").to_lowercase();
     let setup = RelaySetup {
         prefix: format!("{id}/"),

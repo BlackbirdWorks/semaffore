@@ -1,10 +1,14 @@
-//! What a row runs against: an S3 emulator, a Valkey, the driver containers it asks for and a relay that reads its flag
-//! sets from the emulator and its segments from Valkey. Every row starts its own and removes it with its last holder;
-//! a killed run is cleared by the next one (`containers::owned`).
+//! What the rows share. The S3 emulator, Valkey and one container of each driver image start with the first row and stay
+//! for the run of the test binary, whatever the number of test threads; [`remove_at_exit`] removes them when the process
+//! ends. One relay reads its flag sets from the emulator and its segments from Valkey: the first row that runs starts
+//! it, and the last one that holds it ends it, so it writes its coverage.
 
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use aws_sdk_s3::config::timeout::TimeoutConfig;
@@ -33,6 +37,11 @@ const POLL: &str = "1s";
 const BUCKET: &str = "flags";
 /// The words of the emulator's word for both static credentials.
 const WORD: &str = "test";
+
+// The two statics hold what the rows share and take seconds to start; a row can change neither. rstest's
+// `#[once]` fixture keeps its value in a static too, and could not end the relay with the last row that holds it.
+static SERVICES: OnceLock<Services> = OnceLock::new();
+static STACK: Mutex<Weak<Stack>> = Mutex::new(Weak::new());
 
 #[derive(Deserialize)]
 struct Compose {
@@ -116,7 +125,7 @@ impl Container {
     }
 }
 
-/// How one relay of the test differs from the one of its stack.
+/// How one relay of the test differs from the shared one.
 #[derive(Clone, Default)]
 pub(crate) struct RelaySetup {
     /// Where its flag set files are in the bucket, before `flagsets/`.
@@ -174,18 +183,41 @@ impl Stores {
     }
 }
 
-/// What a row holds. The relay is the first field: it ends before its stores, so it writes its coverage.
-pub(crate) struct Stack {
-    relay: Relay,
-    /// The drivers by the name of their image.
+/// The stores and the drivers by the name of their image.
+pub(crate) struct Services {
     drivers: BTreeMap<String, Container>,
     stores: Stores,
     _emulator: Container,
     valkey: (valkey_docker::Container, u16),
-    /// Built by the first step that writes members.
-    writer: OnceLock<SdkWriter>,
+    writer: SdkWriter,
+    /// Where every S3 request runs: the client keeps connections, which must not end with the runtime of one row.
+    runtime: tokio::runtime::Runtime,
     client: aws_sdk_s3::Client,
     _credentials: tempfile::NamedTempFile,
+    /// Its standard input is the pipe whose end tells [`remove_at_exit`] that this process has ended.
+    _exit: Child,
+}
+
+/// What a row holds: the services and the shared relay.
+pub(crate) struct Stack {
+    services: &'static Services,
+    relay: Relay,
+}
+
+/// Start a shell that waits for this process to end, however it ends, and then removes the containers it owns and
+/// `paths`: a static is never dropped. It ends when the pipe of the returned child closes, in a process group of its own so that an
+/// interrupt of the test does not end it first.
+fn remove_at_exit(paths: &[&Path]) -> Child {
+    let script = "cat >/dev/null; docker ps -aq --filter \"label=$0\" | xargs -r docker rm -f; rm -rf -- \"$@\"";
+    Command::new("sh")
+        .args(["-c", script, &containers::owned()])
+        .args(paths)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap()
 }
 
 fn word() -> String {
@@ -208,47 +240,79 @@ fn s3_client(endpoint: &str) -> aws_sdk_s3::Client {
     aws_sdk_s3::Client::from_conf(config)
 }
 
-/// Start the drivers of these images of the compose file at once.
-fn start_drivers(images: &[&str]) -> BTreeMap<String, Container> {
+/// Start every image of the compose file at once.
+fn start_drivers() -> BTreeMap<String, Container> {
     let compose: Compose = yaml_serde::from_str(COMPOSE).unwrap();
     std::thread::scope(|scope| {
         let mut started = Vec::new();
-        for name in images {
-            let image = &compose.services[*name].image;
-            started.push((*name, scope.spawn(move || Container::driver(image))));
+        for (name, service) in &compose.services {
+            started.push((name, scope.spawn(|| Container::driver(&service.image))));
         }
         started
             .into_iter()
-            .map(|(name, thread)| (name.to_owned(), thread.join().unwrap()))
+            .map(|(name, thread)| (name.clone(), thread.join().unwrap()))
             .collect()
     })
 }
 
-/// A stack of the row's own, with the drivers of `images`.
-pub(crate) async fn stack(images: &[&str]) -> Arc<Stack> {
-    let credentials = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(credentials.path(), word()).unwrap();
-    let drivers = start_drivers(images);
-    let emulator = Container::start(&pulled(GOPHERSTACK_IMAGE), 8000);
-    let client = s3_client(&emulator.url);
-    emulator.healthy("/_gopherstack/health").await;
-    client.create_bucket().bucket(BUCKET).send().await.unwrap();
-    let valkey = valkey_docker::start(|port| format!("semaffore-providers-{port}"), None).await;
-    let stores = Stores {
-        s3: emulator.url.clone(),
-        valkey: valkey.1,
-        credentials: credentials.path().display().to_string(),
-    };
-    Arc::new(Stack {
-        relay: stores.relay(&RelaySetup::default()).await,
-        drivers,
-        stores,
-        _emulator: emulator,
-        valkey,
-        writer: OnceLock::new(),
-        client,
-        _credentials: credentials,
-    })
+impl Services {
+    /// Start everything but the relay. It runs on a thread of its own: the rows that call it are async.
+    fn start() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let credentials = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(credentials.path(), word()).unwrap();
+        let writer = SdkWriter::build();
+        let exit = remove_at_exit(&[credentials.path(), writer.dir()]);
+        let drivers = start_drivers();
+        let emulator = Container::start(&pulled(GOPHERSTACK_IMAGE), 8000);
+        let client = s3_client(&emulator.url);
+        let (stores, valkey) = runtime.block_on(async {
+            emulator.healthy("/_gopherstack/health").await;
+            client.create_bucket().bucket(BUCKET).send().await.unwrap();
+            let valkey =
+                valkey_docker::start(|port| format!("semaffore-providers-{port}"), None).await;
+            let stores = Stores {
+                s3: emulator.url.clone(),
+                valkey: valkey.1,
+                credentials: credentials.path().display().to_string(),
+            };
+            (stores, valkey)
+        });
+        Self {
+            drivers,
+            stores,
+            _emulator: emulator,
+            valkey,
+            writer,
+            runtime,
+            client,
+            _credentials: credentials,
+            _exit: exit,
+        }
+    }
+}
+
+/// The stack of the rows that run now: the services, and a relay started when there is none.
+pub(crate) fn stack() -> Arc<Stack> {
+    let mut held = STACK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(stack) = held.upgrade() {
+        return stack;
+    }
+    let stack = Arc::new(std::thread::scope(|scope| {
+        let start = || {
+            let services = SERVICES.get_or_init(Services::start);
+            let setup = RelaySetup::default();
+            let relay = services.runtime.block_on(services.stores.relay(&setup));
+            Stack { services, relay }
+        };
+        scope.spawn(start).join().unwrap()
+    }));
+    *held = Arc::downgrade(&stack);
+    stack
 }
 
 /// The base URL of `relay` as a driver reaches it.
@@ -259,36 +323,40 @@ pub(crate) fn url_of(relay: &Relay) -> String {
 impl Stack {
     /// The base URL of the driver of `image`, once it is healthy.
     pub(crate) async fn driver(&self, image: &str) -> String {
-        let driver = &self.drivers[image];
+        let driver = &self.services.drivers[image];
         driver.healthy("/v1/health").await;
         driver.url.clone()
     }
 
-    /// The relay of the stack, for what does not set up one of its own.
+    /// The relay that the rows share.
     pub(crate) fn relay(&self) -> &Relay {
         &self.relay
     }
 
     /// A relay of one row over the same stores.
     pub(crate) async fn own_relay(&self, setup: &RelaySetup) -> Relay {
-        self.stores.relay(setup).await
+        self.services.stores.relay(setup).await
     }
 
     /// Put the object `key` of the flag bucket.
     pub(crate) async fn put(&self, key: &str, body: &str) {
         let request = self
+            .services
             .client
             .put_object()
             .bucket(BUCKET)
             .key(key)
             .body(ByteStream::from(body.as_bytes().to_vec()));
-        request.send().await.unwrap();
+        let runtime = &self.services.runtime;
+        runtime.spawn(request.send()).await.unwrap().unwrap();
     }
 
     /// Do the step of the Go SDK of semaphore on the Valkey of the segments.
     pub(crate) fn write_members(&self, step: &Value) {
-        let writer = self.writer.get_or_init(SdkWriter::build);
-        let answers = writer.run(self.valkey.1, std::slice::from_ref(step));
+        let services = self.services;
+        let answers = services
+            .writer
+            .run(services.valkey.1, std::slice::from_ref(step));
         let written = answers
             .iter()
             .all(|answer| answer.version > 0 && answer.counts.is_none());

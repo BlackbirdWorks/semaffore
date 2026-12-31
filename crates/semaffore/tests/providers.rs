@@ -954,7 +954,8 @@ async fn refused_key(
 #[case::python("python")]
 #[tokio::test]
 async fn sdk_versions(#[case] image: &str) {
-    let held = stack(&[image]).await;
+    // held to the end: the containers go with the last holder
+    let held = stack();
     let url = format!("{}/v1/health", held.driver(image).await);
     let response = http_client().get(url).send().await.unwrap();
     versions::check(image, &response.text().await.unwrap());
