@@ -79,7 +79,7 @@ use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ratelimit::Limit,
+    ratelimit::{Limit, Monotonic},
     state::{FlagSetState, Snapshot},
 };
 
@@ -530,6 +530,31 @@ pub struct RequestLimit {
     pub max_per_second: u32,
     /// The limit, which counts what it refused.
     pub limit: Arc<Limit>,
+}
+
+impl RequestLimit {
+    /// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::RequestLimit;
+    ///
+    /// assert!(RequestLimit::configured("main", Some(0)).is_none());
+    /// let limit = RequestLimit::configured("main", Some(5));
+    /// assert_eq!(limit.map(|limit| limit.max_per_second), Some(5));
+    /// ```
+    #[must_use]
+    pub fn configured(name: &str, configured: Option<i64>) -> Option<Self> {
+        let per_second = configured
+            .filter(|limit| *limit > 0)
+            .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
+        Some(Self {
+            connection: name.to_owned(),
+            max_per_second: per_second,
+            limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+        })
+    }
 }
 
 /// The names of [`Tally::withdrawn`] that are kept (semaphore `DefaultWithdrawnCap`).

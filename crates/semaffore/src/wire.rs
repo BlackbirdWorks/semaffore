@@ -6,17 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, BreakerSettings, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
-    Entry, ExporterKind, FileConnection, Listener, Protocol, PublicUrl, Role, S3Connection, Secret,
-    Startup, Tls, ValkeyConnection, shown_name,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, ExporterKind,
+    FileConnection, Listener, Protocol, PublicUrl, Role, S3Connection, Secret, Startup, Tls,
+    ValkeyConnection, shown_name,
 };
 use thiserror::Error;
 
 use semaffore_core::{
-    Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, InProcess,
-    InlineLimits, Limit, Limited, Lookup, Monotonic, Normalize, PassTrace, ReloadedPlaces,
-    RequestLimit, SegmentSetup, SetSource, SharedTracer, ShownEnrichment, Source, Store,
-    SystemTicker, TimerWaiter, UsageSink,
+    Awaited, InProcess, InlineLimits, Limited, Lookup, Monotonic, PassTrace, RequestLimit,
+    SegmentSetup, SharedTracer, ShownEnrichment, Source, Store, UsageSink,
 };
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
@@ -166,21 +164,6 @@ pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKe
     Ok(keys)
 }
 
-/// The `prefix` of a setting as every later use sees it: a folder.
-fn folder(prefix: Option<&String>) -> Option<String> {
-    let mut prefix = prefix.cloned();
-    prefix.iter_mut().for_each(semaffore_config::as_folder);
-    prefix
-}
-
-fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
-    Entry {
-        connection: Some(connection.to_owned()),
-        key: key.cloned(),
-        prefix: folder(prefix),
-    }
-}
-
 /// `server.configSync.minInterval`, default 1s (the validation bounds it).
 fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
     bootstrap
@@ -191,18 +174,6 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
             DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
             semaffore_config::Duration::get,
         )
-}
-
-/// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
-fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
-    let per_second = configured
-        .filter(|limit| *limit > 0)
-        .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
-    Some(RequestLimit {
-        connection: name.to_owned(),
-        max_per_second: per_second,
-        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
-    })
 }
 
 /// What the adapter of one connection gives the relay; a part it cannot give is absent.
@@ -268,7 +239,8 @@ async fn build(
         Connection::File(file) => build_file(name, file),
         Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
         Connection::Valkey(valkey) => {
-            build_valkey((name, valkey), call_timeout(bootstrap), options, var).await
+            let timeout = SegmentSetup::call_timeout_of(bootstrap);
+            build_valkey((name, valkey), timeout, options, var).await
         }
         Connection::Unsupported => Ok(Built::default()),
     }
@@ -281,7 +253,7 @@ fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
         .clone()
         .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
     let source = FileSource::new(path);
-    let limit = request_limit(name, file.max_requests_per_second);
+    let limit = RequestLimit::configured(name, file.max_requests_per_second);
     let source: Arc<dyn Source> = match &limit {
         Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
         None => Arc::new(source),
@@ -304,7 +276,7 @@ async fn build_s3(
         .await?
         .with_pass_trace(pass_trace.clone());
     // the limit counts every page of a listing and every read of the connection
-    let limit = request_limit(name, s3.max_requests_per_second);
+    let limit = RequestLimit::configured(name, s3.max_requests_per_second);
     if let Some(limit) = &limit {
         source = source.with_limit(Arc::clone(&limit.limit));
     }
@@ -565,7 +537,7 @@ pub async fn from_bootstrap(
             stores.insert(name.clone(), built.store);
         }
     }
-    let loader = loader_config(bootstrap);
+    let loader = LoaderConfig::from_bootstrap(bootstrap);
     let server = &bootstrap.server;
     let address = api_address(bootstrap)?;
     let settings = settings_of(
@@ -613,7 +585,7 @@ pub async fn from_bootstrap(
             .shutdown
             .and_then(|s| s.timeout)
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
-        segment_setup: segment_setup(bootstrap, stores, prefixes),
+        segment_setup: SegmentSetup::from_bootstrap(bootstrap, stores, prefixes),
         waits: gates.waits,
         checks: gates.checks,
         exporter_connections: bootstrap
@@ -633,24 +605,6 @@ pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
     usize::try_from(max).ok()
 }
 
-/// The set sources of the `flagSets` block, in order.
-fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
-    let mut out: Vec<SetSource> = Vec::new();
-    for s in bootstrap.flag_sets.iter().flat_map(|block| &block.sources) {
-        // an unset prefix is the whole connection. A `key` never reaches here: the validation refuses it for every
-        // connection that holds flag files
-        let next = SetSource {
-            connection: s.connection.clone(),
-            prefix: folder(s.prefix.as_ref()).unwrap_or_default(),
-        };
-        // semaphore `normalize`: two spellings of one folder are one source
-        if !out.contains(&next) {
-            out.push(next);
-        }
-    }
-    out
-}
-
 /// The loader with the cache directory of the bootstrap file, when it names one.
 #[must_use]
 pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
@@ -660,41 +614,6 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
             Arc::new(crate::app::WallClock),
         ))),
         None => loader,
-    }
-}
-
-/// The places of the bootstrap file: the set sources and the flag set of the `flags` block.
-pub(crate) fn places(bootstrap: &Bootstrap) -> ReloadedPlaces {
-    let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
-        segments: flags
-            .segments
-            .iter()
-            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
-            .collect(),
-        sources: flags
-            .sources
-            .iter()
-            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
-            .collect(),
-        api_keys: flags.api_keys.clone(),
-        connection: String::new(),
-    });
-    ReloadedPlaces {
-        set_sources: set_sources(bootstrap),
-        default_set,
-    }
-}
-
-/// The flag sets and the default set the loader reads.
-pub(crate) fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let ReloadedPlaces {
-        set_sources,
-        default_set,
-    } = places(bootstrap);
-    LoaderConfig {
-        unusable: bootstrap.unusable_connections.clone(),
-        set_sources,
-        default_set,
     }
 }
 
@@ -1099,88 +1018,6 @@ fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
     Ok(first
         .and_then(|l| l.address.clone())
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
-}
-
-pub(crate) fn segment_setup(
-    bootstrap: &Bootstrap,
-    stores: BTreeMap<String, Arc<dyn Store>>,
-    prefixes: BTreeMap<String, String>,
-) -> SegmentSetup {
-    SegmentSetup {
-        states: ConnStates::default(),
-        call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
-            .with_breaker_off(breaker_tuning(bootstrap))
-            .with_breaker(breaker_on(bootstrap).then(|| breaker_tuning(bootstrap)))
-            .with_concurrency(concurrency_limit(bootstrap)),
-        stores,
-        prefixes,
-        clock: Arc::new(SystemTicker::start()),
-        lru: bootstrap.segments.and_then(|s| s.lru),
-        max_id: bootstrap
-            .segments
-            .and_then(|s| s.resolver)
-            .and_then(|r| r.max_id_bytes)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0),
-        normalize: normalize(bootstrap),
-    }
-}
-
-/// `segments.resolver.default.normalize`, none when unset.
-fn normalize(bootstrap: &Bootstrap) -> Normalize {
-    let written = bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|t| t.normalize);
-    match written {
-        Some(semaffore_config::Normalize::TrimLower) => Normalize::TrimLower,
-        Some(semaffore_config::Normalize::None) | None => Normalize::None,
-    }
-}
-
-/// `segments.resolver.callTimeout`, or its default.
-fn call_timeout(bootstrap: &Bootstrap) -> Duration {
-    bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.call_timeout)
-        .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
-}
-
-/// The settings of `segments.resolver.default.breaker`.
-fn breaker_tuning(bootstrap: &Bootstrap) -> BreakerTuning {
-    let breaker = default_breaker(bootstrap);
-    BreakerTuning::new(
-        breaker.and_then(|b| b.failures),
-        breaker
-            .and_then(|b| b.cooldown)
-            .map(semaffore_config::Duration::get),
-    )
-}
-
-/// Is the breaker of the default block on? It is unless `enabled: false`.
-fn breaker_on(bootstrap: &Bootstrap) -> bool {
-    default_breaker(bootstrap).and_then(|b| b.enabled) != Some(false)
-}
-
-fn default_breaker(bootstrap: &Bootstrap) -> Option<BreakerSettings> {
-    bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|d| d.breaker)
-}
-
-/// `segments.resolver.default.concurrency.limit`; `None`, no cap, when unset or 0.
-fn concurrency_limit(bootstrap: &Bootstrap) -> Option<NonZeroUsize> {
-    let limit = bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|d| d.concurrency)
-        .and_then(|c| c.limit)?;
-    NonZeroUsize::new(usize::try_from(limit).unwrap_or(0))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.

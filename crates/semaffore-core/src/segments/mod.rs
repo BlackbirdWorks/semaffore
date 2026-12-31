@@ -21,6 +21,7 @@ use crate::inprocess::{Definition, HeldMembers};
 mod lru;
 mod meta;
 mod request;
+mod settings;
 mod snapshots;
 
 use crate::{TimerWaiter, Waiter, report::ContentDigest, trace::SharedTracer};

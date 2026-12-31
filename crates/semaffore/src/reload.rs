@@ -11,12 +11,13 @@ use jiff::Timestamp;
 use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides, printable};
 use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_eval::Clock;
+use semaffore_loader::LoaderConfig;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::{
     app::RunError,
-    wire::{WireError, bootstrap_reads_flags_from, offline_rules, places},
+    wire::{WireError, bootstrap_reads_flags_from, offline_rules},
 };
 
 /// What a file that could be read and checked changes.
@@ -290,7 +291,7 @@ pub async fn read_again(
         Outcome::NeedsRestart(pending)
     };
     Ok(Reread {
-        places: places(&next),
+        places: LoaderConfig::from_bootstrap(&next).into_places(),
         admin_keys: crate::wire::admin_keys(&next, var).await?,
         outcome,
         ignored: next.ignored,
