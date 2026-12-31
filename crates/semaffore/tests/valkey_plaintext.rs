@@ -10,7 +10,7 @@ use semaffore_config::{Bootstrap, Overrides};
 
 const WORD_FIELD: &str = "password";
 
-/// The password of the connection, base64.
+/// The words of the password of the connection.
 const PLAIN_WORD: &str = "store password";
 const WARNING: &str = "password is sent without TLS";
 

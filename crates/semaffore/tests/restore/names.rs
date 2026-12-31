@@ -13,9 +13,7 @@ const NONE: [&str; 0] = [];
 const LOSER_KEY: &str = "loser caller";
 
 fn loser_key() -> String {
-    let key = word_of(LOSER_KEY);
-    assert!(!key.is_empty(), "the key decodes");
-    key
+    word_of(LOSER_KEY)
 }
 
 /// A flag set file that names `x` and one flag file, with an API key or public.

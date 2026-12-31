@@ -138,6 +138,17 @@ impl RuntimeMetrics {
 }
 
 /// The requests of one S3 connection, counted since the start.
+///
+/// ```
+/// use semaffore_otel::S3Counts;
+///
+/// let counts = S3Counts {
+///     connection: "flags".to_owned(),
+///     lists: 1,
+///     ..S3Counts::default()
+/// };
+/// assert_eq!(counts.gets, 0);
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct S3Counts {
     /// The name of the connection in the configuration.

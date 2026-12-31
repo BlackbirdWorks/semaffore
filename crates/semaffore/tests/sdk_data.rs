@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 // valkey 9.1
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
-/// Base64 of the API key of the flag set, so that no key-shaped literal is in the file.
+/// The words of the API key of the flag set, so that no key-shaped literal is in the file.
 const TENANT_WORDS: &str = "tenant diff";
 
 /// The segments, one for each way to store and read members: name (the flag has the same), mode, layout.

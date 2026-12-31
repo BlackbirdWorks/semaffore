@@ -25,7 +25,7 @@ use semaffore_http::{AppState, MainService, ops_router, router};
 use semaffore_testhelpers::{FixedClock, capture_logs, install_logs};
 use tower::ServiceExt as _;
 
-/// A key of no flag set, in base64.
+/// The words of a key of no flag set.
 const KEY: &str = "route modes";
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const NOT_APPLIED: &str = "server.collector is not applied";
