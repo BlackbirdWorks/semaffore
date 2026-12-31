@@ -56,7 +56,7 @@ use crate::{
 };
 use semaffore_core::{
     Builds, ConfigCheck, Elapsed, EventIntake, InProcess, Monotonic, Readiness, Registry, Snapshot,
-    Status, Trace, UsageLedger, ids_span,
+    SpanLink, Status, Trace, UsageLedger, ids_span,
 };
 use semaffore_stream::limiter::{Limiter, Transport};
 
@@ -353,6 +353,29 @@ enum Refused {
     Stream(StreamRefusal),
 }
 
+/// What the line and the IDs of one request of the main port are made from.
+struct Arrival {
+    port: Port,
+    /// When the request came in, read only with debug on.
+    begun: Option<Duration>,
+    detailed: bool,
+    trace_link: Option<SpanLink>,
+}
+
+impl Arrival {
+    fn line(&self, request: &Request, shared: &Shared) -> Line {
+        let started = self.begun.unwrap_or_else(|| shared.clock.elapsed());
+        Line::of(request, started, self.port)
+    }
+}
+
+/// Write the line of an answer made here, under the IDs of the request.
+fn told_in(ids: &tracing::Span, line: Option<&Line>, shared: &Shared, response: &Response) {
+    if let Some(line) = line {
+        ids.in_scope(|| told(line, shared.clock.as_ref(), response));
+    }
+}
+
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
     /// An answer made here, the inner service is not called: a preflight or a refused key.
@@ -602,6 +625,40 @@ fn has_body(request: &Request) -> bool {
                 .is_some_and(|length| length.as_bytes() != b"0"))
 }
 
+impl<S> MainService<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible>,
+{
+    /// Ask whether `request` is admitted and hand it to the inner service when it is. `line` and `traced` are written
+    /// ahead of the inner call, so that they stay when it panics.
+    fn route(
+        &mut self,
+        mut request: Request,
+        arrival: &Arrival,
+        line: &mut Option<Line>,
+        traced: &mut Option<tracing::Span>,
+    ) -> Routed<S::Future> {
+        match self.shared.admit(&mut request) {
+            Ok(()) => {
+                *line = Some(arrival.line(&request, &self.shared));
+                let id_span = traced.insert(ids_span(arrival.trace_link));
+                Routed::Future(id_span.in_scope(|| self.inner.call(request)))
+            }
+            Err(Refused::Evaluation(refusal)) => {
+                let response = Refusal::response(refusal);
+                if arrival.detailed || response.status() != StatusCode::UNAUTHORIZED {
+                    *line = Some(arrival.line(&request, &self.shared));
+                }
+                Routed::Answered(response)
+            }
+            Err(Refused::Stream(refusal)) => {
+                *line = Some(arrival.line(&request, &self.shared));
+                Routed::Stream(refusal)
+            }
+        }
+    }
+}
+
 impl<S> Service<Request> for MainService<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
@@ -630,17 +687,21 @@ where
         // with debug off a refused key writes no line, so nothing is read or built for one ahead of the check
         let detailed = Line::detailed();
         let begun = detailed.then(|| self.shared.clock.elapsed());
-        let shared = &self.shared;
-        let started = || begun.unwrap_or_else(|| shared.clock.elapsed());
         let mut line = None;
         // the IDs of the lines of this request, when it is traced: made only once it is known to write one, so that a
         // refused key builds no span
         let trace_link = request.extensions().get::<Trace>().and_then(Trace::link);
         let mut traced = None;
         let port = Port::Main {
-            configuration: shared.in_process,
-            sse: shared.sse,
-            websocket: shared.websocket,
+            configuration: self.shared.in_process,
+            sse: self.shared.sse,
+            websocket: self.shared.websocket,
+        };
+        let arrival = Arrival {
+            port,
+            begun,
+            detailed,
+            trace_link,
         };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
@@ -649,46 +710,28 @@ where
                 let response = answer.respond();
                 // every line of a preflight is a debug line, so none is built with debug off
                 if detailed {
-                    line = Some(Line::of(&request, started(), port).of_preflight());
+                    line = Some(arrival.line(&request, &self.shared).of_preflight());
                 }
                 Routed::Answered(response)
             }
             cors::Request::None | cors::Request::Simple => {
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    match self.shared.admit(&mut request) {
-                        Ok(()) => {
-                            line = Some(Line::of(&request, started(), port));
-                            let id_span = traced.insert(ids_span(trace_link));
-                            Routed::Future(id_span.in_scope(|| self.inner.call(request)))
-                        }
-                        Err(Refused::Evaluation(refusal)) => {
-                            let response = Refusal::response(refusal);
-                            if detailed || response.status() != StatusCode::UNAUTHORIZED {
-                                line = Some(Line::of(&request, started(), port));
-                            }
-                            Routed::Answered(response)
-                        }
-                        Err(Refused::Stream(refusal)) => {
-                            line = Some(Line::of(&request, started(), port));
-                            Routed::Stream(refusal)
-                        }
-                    }
+                    self.route(request, &arrival, &mut line, &mut traced)
                 }))
                 .unwrap_or(Routed::Panicked)
             }
         };
+        let shared = &self.shared;
         // every line logged while the request runs, is answered or is dropped carries the IDs
         let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
         let ids = traced
-            .or_else(|| written.then(|| ids_span(trace_link)))
+            .or_else(|| written.then(|| ids_span(arrival.trace_link)))
             .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
-                if let Some(line) = &line {
-                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
-                }
+                told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Stream(refusal) => {
@@ -696,9 +739,7 @@ where
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
                 refusal.after(&mut response);
-                if let Some(line) = &line {
-                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
-                }
+                told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
