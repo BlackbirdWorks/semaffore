@@ -4,7 +4,7 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_testhelpers::{NoAnswer, test_timeout_from};
+use semaffore_testhelpers::{NoAnswer, test_timeout_from, wait_until_within, within};
 
 #[rstest]
 #[case::unset(None, 300)]
@@ -44,4 +44,28 @@ fn no_answer_keeps_its_cause(
         .map(ToString::to_string);
     assert_eq!(error.to_string(), text);
     assert_eq!(source.as_deref(), cause);
+}
+
+#[tokio::test]
+async fn work_that_never_ends_is_ended_by_the_guard() {
+    let guard = Duration::from_millis(1);
+    let never = std::future::pending::<()>();
+    let got = within(guard, "never", never).await;
+    assert!(matches!(got, Err(NoAnswer::TimedOut(_))), "{got:?}");
+}
+
+#[rstest]
+#[case::never_true(false)]
+#[case::a_question_that_hangs(true)]
+#[tokio::test]
+async fn a_wait_that_is_never_met_ends_at_the_guard(#[case] hangs: bool) {
+    let guard = Duration::from_millis(1);
+    let met = wait_until_within(guard, guard, async || {
+        if hangs {
+            std::future::pending::<()>().await;
+        }
+        false
+    })
+    .await;
+    assert!(!met);
 }

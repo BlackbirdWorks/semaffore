@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::source::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
+use crate::source::{Asked, BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
 
 /// A monotonic clock: the time since some fixed start.
 pub trait Elapsed: Send + Sync {
@@ -214,6 +214,10 @@ impl<S: Source> Source for Limited<S> {
 
     fn forget_listing(&self, place: &str) {
         self.inner.forget_listing(place);
+    }
+
+    fn asked_wait(&self) -> Option<Asked> {
+        self.inner.asked_wait()
     }
 
     fn request_limit(&self) -> Option<u32> {

@@ -38,6 +38,12 @@ pub enum RefreshError {
     /// The pass that answers the call failed.
     #[error("refresh: the pass failed")]
     Pass,
+    /// The pass sent nothing, as a store asked for a wait that ends then.
+    #[error("refresh: waiting, as the store asked, until {until}")]
+    Waiting {
+        /// When the wait ends, in whole seconds.
+        until: jiff::Timestamp,
+    },
     /// The poll loop stopped before the pass ended.
     #[error("refresh: stopped")]
     Stopped,
@@ -64,6 +70,8 @@ struct State {
     /// `lane.results`): no map under the lock that requests take.
     results: u64,
     stopped: bool,
+    /// The last pass failed only because a store asked for a wait that ends then.
+    waiting: Option<jiff::Timestamp>,
     /// No lane looks at the place: a call finds nothing to wait for.
     idle: bool,
 }
@@ -177,7 +185,10 @@ impl Refresher {
                 let state = self.state();
                 if state.finished >= need {
                     let ok = state.result_of(need);
-                    return if ok { Ok(()) } else { Err(RefreshError::Pass) };
+                    let failure = state
+                        .waiting
+                        .map_or(RefreshError::Pass, |until| RefreshError::Waiting { until });
+                    return if ok { Ok(()) } else { Err(failure) };
                 }
                 if state.idle {
                     return Ok(());
@@ -291,8 +302,32 @@ impl Refresher {
 
     /// The poll loop ended a pass; `ok` tells that it had no failure.
     pub fn end(&self, ok: bool) {
+        self.finish(ok, None);
+    }
+
+    /// The poll loop ended a pass that failed only as a store made it wait until `until`: the calls are told so.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::{Elapsed, Monotonic, Refresher, TimerWaiter, Waiter};
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let gate = Refresher::new(Duration::ZERO, clock, waiter);
+    /// let _ = gate.begin();
+    /// gate.end_waiting(jiff::Timestamp::UNIX_EPOCH);
+    /// ```
+    pub fn end_waiting(&self, until: jiff::Timestamp) {
+        self.finish(false, Some(until));
+    }
+
+    fn finish(&self, ok: bool, waiting: Option<jiff::Timestamp>) {
         {
             let mut state = self.state();
+            state.waiting = waiting;
             state.finished = state.finished.saturating_add(1);
             state.last_ok = ok;
             let bit = State::bit(state.finished);

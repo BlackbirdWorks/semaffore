@@ -2862,6 +2862,7 @@ dependencies = [
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "constant_time_eq",
  "http",
@@ -2958,11 +2959,11 @@ dependencies = [
  "base64 0.23.1",
  "dashmap",
  "futures-util",
+ "h2",
  "http-body-util",
  "hyper",
  "hyper-util",
  "jiff",
- "lru 0.19.2",
  "percent-encoding",
  "rcgen",
  "rustls",
@@ -2973,6 +2974,7 @@ dependencies = [
  "semaffore-stream",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "thiserror 2.0.21",
  "time",

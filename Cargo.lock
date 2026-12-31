@@ -3603,6 +3603,7 @@ dependencies = [
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "constant_time_eq",
  "http",
@@ -3712,7 +3713,6 @@ dependencies = [
  "hyper-util",
  "jiff",
  "jsonschema",
- "lru 0.19.2",
  "percent-encoding",
  "proptest",
  "rcgen",
@@ -3727,6 +3727,7 @@ dependencies = [
  "semaffore-testhelpers",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -3805,6 +3806,8 @@ dependencies = [
  "aws-types",
  "base64 0.23.1",
  "http",
+ "httpdate",
+ "jiff",
  "opentelemetry 0.33.1",
  "opentelemetry_sdk 0.33.1",
  "rstest",

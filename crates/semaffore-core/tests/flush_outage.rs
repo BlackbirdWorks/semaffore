@@ -106,13 +106,15 @@ async fn one_flush_of_a_silent_store_is_bounded_and_every_count_lands_once_in_it
     let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
     let store = Arc::new(Store::default());
+    // after every use counted below: no last use is later than this clock
+    let now = Timestamp::from_second(86_400).unwrap();
     let flusher = Flusher::new(
         "usage",
         Arc::clone(&ledger),
         Arc::<Store>::clone(&store),
         FlushSettings::default(),
     )
-    .with_clock(Arc::new(FixedClock(Timestamp::UNIX_EPOCH)));
+    .with_clock(Arc::new(FixedClock(now)));
     let sets = ["a", "b", "c", "d"];
     store.silent.store(true, Ordering::SeqCst);
     for hour in [3_600, 7_200, 10_800] {
@@ -128,11 +130,7 @@ async fn one_flush_of_a_silent_store_is_bounded_and_every_count_lands_once_in_it
             ("timeout", 0),
             "at {hour}"
         );
-        assert_eq!(
-            state.last_error_at,
-            Some(Timestamp::UNIX_EPOCH),
-            "at {hour}"
-        );
+        assert_eq!(state.last_error_at, Some(now), "at {hour}");
     }
     assert_eq!(flusher.stats().failed_flushes(), 3);
     assert_eq!(flusher.owed_count(), 12, "all kept");

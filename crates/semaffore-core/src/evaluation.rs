@@ -403,29 +403,33 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
     }
 
-    /// What decides the answer beside the context and the list of flags: the generation of the flag set, and what each
-    /// segment term of the flags was answered, in the order of the flags; no memberships when the segments files answer
-    /// every term ([`FlagSetState::tag_inputs_without_lookups`]). `None` when the date decides too
+    /// What decides the answer beside the context and the list of flags: the digest of the flags, and what each
+    /// segment term that is not static was answered, in the order of the flags. `None` when the date decides too
     /// ([`FlagSetState::pre_tag`]).
     #[must_use]
-    pub fn tag_inputs(&self) -> Option<(u64, String)> {
+    pub fn tag_inputs(&self) -> Option<TagInputs> {
         if let Some(inputs) = self.set.tag_inputs_without_lookups(self.wanted) {
             return Some(inputs);
         }
-        let generation = self.set.pre_tag(self.wanted)?;
+        let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
-        let mut memberships = String::new();
+        let mut answers = String::new();
         for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
-            let fetched = self
-                .set
-                .segments_for(entry)
-                .and_then(|segments| self.batches.groups.get(segments));
-            for term in entry.segment_terms() {
+            let segments = self.set.segments_for(entry);
+            let fetched = segments.and_then(|segments| self.batches.groups.get(segments));
+            let looked_up = entry.segment_terms().iter().filter(|term| {
+                segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
+            });
+            for term in looked_up {
                 let answer = fetched.and_then(|fetched| fetched.answer_to(term, &eval_ctx));
-                memberships.extend(answer.map_or(['-', '-'], letters));
+                answers.extend(answer.map_or(['-', '-'], letters));
             }
         }
-        Some((generation, memberships))
+        Some(TagInputs {
+            content,
+            dynamic: true,
+            answers,
+        })
     }
 
     /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
@@ -452,6 +456,28 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         out
     }
+}
+
+/// The part of the tag of a bulk answer that the flag set and its segments give.
+///
+/// # Examples
+///
+/// ```
+/// let inputs = semaffore_core::TagInputs {
+///     content: [0; 32],
+///     dynamic: false,
+///     answers: String::new(),
+/// };
+/// assert!(!inputs.dynamic);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagInputs {
+    /// The digest of the chosen flags and their static segments.
+    pub content: [u8; 32],
+    /// Whether a chosen flag asks a segment that the files do not answer.
+    pub dynamic: bool,
+    /// Two letters for each such term: the membership, and how it was had.
+    pub answers: String,
 }
 
 /// One letter for the membership and one for how it was had: an answer shows both.

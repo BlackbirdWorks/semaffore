@@ -355,7 +355,12 @@ impl Relay {
         Self {
             base,
             http: reqwest::Client::new(),
-            flusher: parts.flushers.into_iter().next(),
+            // dated with the clock of the requests, not with the wall clock of the wiring
+            flusher: parts.flushers.into_iter().next().map(|flusher| {
+                let flusher = Arc::into_inner(flusher).expect("the wiring keeps no other handle");
+                let clock = FixedClock(jiff::Timestamp::from_second(AT).unwrap());
+                Arc::new(flusher.with_clock(Arc::new(clock)))
+            }),
             stop,
             task,
             _dir: dir,

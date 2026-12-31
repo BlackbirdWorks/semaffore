@@ -161,12 +161,21 @@ impl Loader {
     /// A listing of an entry that the store refused is a problem of its flag set, not of the store (semaphore
     /// `troubleOf`): it delays no pass. Unless the read of its key found the store failing: that is counted as the
     /// failure of the listing.
-    pub(super) fn note_refused_entry(&mut self, err: &SourceError, probe: Option<&SourceError>) {
+    pub(super) const fn note_refused_entry(
+        &mut self,
+        err: &SourceError,
+        probe: Option<&SourceError>,
+    ) {
         let store_fails = matches!(
             probe,
-            Some(SourceError::Failed { .. } | SourceError::StillRunning(_) | SourceError::StartCut)
+            Some(
+                SourceError::Failed { .. }
+                    | SourceError::Waiting { .. }
+                    | SourceError::StillRunning(_)
+                    | SourceError::StartCut
+            )
         );
-        if *err == SourceError::Denied && !store_fails {
+        if err.is_denied() && !store_fails {
             self.pass.refused_listings = self.pass.refused_listings.saturating_add(1);
         }
     }
@@ -230,6 +239,11 @@ impl Loader {
         };
         self.pass.listing = Listing::Failed;
         (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
+        let reason = if keys > max_keys {
+            format!("more than {max_keys} keys under the prefix")
+        } else {
+            format!("{files} flag set files, the limit is {}", self.max_objects)
+        };
         self.pass.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -238,12 +252,8 @@ impl Loader {
             } else {
                 "over-budget"
             },
+            detail: reason.clone(),
         });
-        let reason = if keys > max_keys {
-            format!("more than {max_keys} keys under the prefix")
-        } else {
-            format!("{files} flag set files, the limit is {}", self.max_objects)
-        };
         self.pass.listing_failures.push((connection, reason));
         true
     }
@@ -260,7 +270,7 @@ impl Loader {
         }
         if let Some(error) = self.round.failure(connection, prefix, exact) {
             // asked for already: the same answer, with no request
-            let replayed_refusal = matches!(error, SourceError::Denied);
+            let replayed_refusal = error.is_denied();
             let outcome = Err(error);
             // a refusal of the store was paid for by the pass that asked
             if !replayed_refusal {

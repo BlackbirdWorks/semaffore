@@ -25,7 +25,9 @@ use aws_sdk_s3::primitives::ByteStream;
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
-use semaffore_core::{Elapsed, Limit, Loader, Readiness, Registry, Source, SourceError, Status};
+use semaffore_core::{
+    Awaited, Check, Class, Elapsed, Limit, Loader, Readiness, Registry, Source, SourceError, Status,
+};
 use semaffore_http::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
 use semaffore_testhelpers::{FixedClock, wait_until};
@@ -1009,4 +1011,27 @@ async fn the_s3_source_passes_the_source_rows() {
     }
     let source = source_for(&emulator.endpoint, "bucket-conformance", "").await;
     semaffore_testhelpers::conformance::source(&source).await;
+}
+
+/// The start-up check and the listing against a bucket that is there and one that is not.
+#[rstest]
+#[case::the_bucket_is_there("there", Check::Passed, None)]
+#[case::no_such_bucket(
+    "not-there",
+    Check::Failed(Class::NotFound, ""),
+    Some("the store refuses the listing (denied): NoSuchBucket")
+)]
+#[tokio::test]
+async fn a_bucket_is_checked_and_a_refused_listing_names_the_code(
+    #[case] bucket: &str,
+    #[case] check: Check,
+    #[case] refusal: Option<&str>,
+) {
+    let emulator = Emulator::start(&format!("check-{bucket}")).await;
+    emulator.create_bucket("there").await;
+    let source = source_for(&emulator.endpoint, bucket, "").await;
+    assert_eq!(source.check().await, check);
+    let told = source.list("sets/").await.err().map(|e| e.to_string());
+    let told = told.map(|told| told.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    assert_eq!(told.as_deref(), refusal);
 }

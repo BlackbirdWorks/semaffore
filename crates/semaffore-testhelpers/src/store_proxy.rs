@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,6 +23,8 @@ pub enum Fault {
     Fail(&'static str),
     /// A `HEAD` request is answered 500, every other request is passed on: an object that is read and not described.
     FailHead(&'static str),
+    /// Answered 503 `SlowDown` with `Retry-After: 3600`: a throttling store that asks for a wait.
+    Throttle(&'static str),
 }
 
 /// The proxy. Dropping it closes the listener; held requests are never answered.
@@ -133,14 +135,9 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
     {
         return answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty());
     }
-    if matches!(&*fault.borrow(), Fault::Fail(marker) if path.contains(marker)) {
-        return answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty());
-    }
-    if matches!(&*fault.borrow(), Fault::Refuse(marker) if path.contains(marker)) {
-        return answer(
-            StatusCode::FORBIDDEN,
-            "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
-        );
+    let answered = faulted(&fault.borrow(), &path);
+    if let Some(answered) = answered {
+        return answered;
     }
     let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
         return answer(StatusCode::BAD_GATEWAY, Body::empty());
@@ -165,4 +162,35 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
     let mut response = answer(status, body);
     *response.headers_mut() = headers;
     response
+}
+
+/// The answer of a fault that answers in the store's place.
+fn faulted(fault: &Fault, path: &str) -> Option<Response> {
+    match *fault {
+        Fault::Fail(marker) if path.contains(marker) => {
+            Some(answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()))
+        }
+        Fault::Throttle(marker) if path.contains(marker) => Some(throttled()),
+        Fault::Refuse(marker) if path.contains(marker) => Some(answer(
+            StatusCode::FORBIDDEN,
+            "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+        )),
+        Fault::None
+        | Fault::Hang(_)
+        | Fault::Fail(_)
+        | Fault::Throttle(_)
+        | Fault::Refuse(_)
+        | Fault::FailHead(_) => None,
+    }
+}
+
+/// 503 `SlowDown` that asks for an hour.
+fn throttled() -> Response {
+    let mut throttled = answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "<Error><Code>SlowDown</Code><Message>Slow Down</Message></Error>",
+    );
+    let wait = HeaderValue::from_static("3600");
+    throttled.headers_mut().insert(header::RETRY_AFTER, wait);
+    throttled
 }

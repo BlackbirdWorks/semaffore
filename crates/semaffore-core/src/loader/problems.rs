@@ -543,7 +543,9 @@ impl Loader {
     ) {
         let reason = match prefix {
             // semaphore `failPrefix`
-            Some(SourceError::Denied) => "the store refuses to list a prefix (denied)".to_owned(),
+            Some(SourceError::Denied | SourceError::ListingDenied { .. }) => {
+                "the store refuses to list a prefix (denied)".to_owned()
+            }
             Some(SourceError::Throttled) => self.limit_reached(&id.0),
             Some(_) => "the store cannot list a prefix now (error)".to_owned(),
             None if self.starting.cut_key(&id.0, &id.1) => SourceError::StartCut.to_string(),
@@ -629,6 +631,7 @@ impl Loader {
             // stopped by the request limit: the pass is partial, nobody is judged
             (self.pass.incomplete, self.pass.missed) = (true, Missed::Place);
         }
+        self.pass.failed_otherwise |= !matches!(err, SourceError::Waiting { .. });
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
             SourceError::Empty => ProblemKind::Empty,
@@ -636,16 +639,20 @@ impl Loader {
             | SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
+            | SourceError::ListingDenied { .. }
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
             SourceError::TooLarge => format!("the object is over {limit} bytes"),
+            // semaphore's words of a problem; the answer's code and message are told by the listing's own line
+            SourceError::ListingDenied { .. } => SourceError::Denied.to_string(),
             SourceError::NotFound
             | SourceError::BadKey
             | SourceError::Empty
@@ -655,6 +662,7 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => err.to_string(),
         };
@@ -683,6 +691,7 @@ impl Loader {
         entry: bool,
     ) {
         self.pass.incomplete = true;
+        self.pass.failed_otherwise |= !matches!(err, SourceError::Waiting { .. });
         // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
         // object that took too long, not a place that could not be listed
         if matches!(err, SourceError::StartCut) {
@@ -695,18 +704,21 @@ impl Loader {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Throttled => "refused",
             SourceError::Failed { .. }
+            | SourceError::Waiting { .. }
             | SourceError::Unseen { .. }
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
             | SourceError::RootUnavailable
             | SourceError::Denied
+            | SourceError::ListingDenied { .. }
             | SourceError::Empty
             | SourceError::TooLarge => "unavailable",
         };
         let place = IncompleteSource {
             source: format!("{connection}/{part}"),
             code,
+            detail: err.to_string(),
         };
         if entry {
             self.pass.unlisted_entries.push(place.clone());

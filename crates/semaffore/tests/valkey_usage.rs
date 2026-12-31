@@ -181,7 +181,12 @@ impl Relay {
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();
-        let mut flushers = parts.flushers.into_iter();
+        // the flushers date their drains with the clock of the requests, not with the wall clock of the wiring
+        let mut flushers = parts.flushers.into_iter().map(|flusher| {
+            let flusher = Arc::into_inner(flusher).expect("the wiring keeps no other handle");
+            let clock = FixedClock(jiff::Timestamp::from_second(at).unwrap());
+            Arc::new(flusher.with_clock(Arc::new(clock)))
+        });
         let flusher = flushers.next().unwrap();
         let second = flushers.next();
         let calls = parts.pass_trace;
