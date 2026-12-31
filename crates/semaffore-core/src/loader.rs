@@ -1187,6 +1187,52 @@ impl Loader {
         self
     }
 
+    /// The longest wait that a store of this lane asked for and that still runs.
+    pub(crate) fn asked_wait(&self) -> Option<crate::Asked> {
+        self.cfg
+            .set_sources
+            .iter()
+            .map(|place| &place.connection)
+            .chain(self.named_places.iter().map(|(connection, _)| connection))
+            .chain(self.cfg.default_set.iter().flat_map(|block| {
+                block
+                    .sources
+                    .iter()
+                    .map(|entry| entry.connection.as_ref().unwrap_or(&block.connection))
+            }))
+            .filter_map(|connection| self.sources.get(connection)?.asked_wait())
+            .max_by_key(|asked| asked.left)
+    }
+
+    /// Whether a wait of `left` ends only after a start that still waits for this lane, `spent` of it gone.
+    pub(crate) fn outlasts_start(&self, left: Duration, spent: Duration) -> bool {
+        self.start_timeout
+            .filter(|_| self.start_waits())
+            .is_some_and(|timeout| left > timeout.saturating_sub(spent))
+    }
+
+    /// The end of the asked wait when the last pass failed for nothing else.
+    pub(crate) fn held_only(&self) -> Option<jiff::Timestamp> {
+        self.asked_wait()
+            .filter(|_| !self.pass.failed_otherwise)
+            .map(|asked| asked.until)
+    }
+
+    /// The connections of the places of this lane, for a log line.
+    pub(crate) fn places_told(&self) -> String {
+        let block = self.cfg.default_set.iter().map(|block| &block.connection);
+        let mut names: Vec<&str> = self
+            .cfg
+            .set_sources
+            .iter()
+            .map(|place| &place.connection)
+            .chain(block)
+            .map(String::as_str)
+            .collect();
+        names.dedup();
+        names.join(",")
+    }
+
     /// Whether the start still waits for the first read of this lane.
     fn start_waits(&self) -> bool {
         let unread = if self.cfg.set_sources.is_empty() {

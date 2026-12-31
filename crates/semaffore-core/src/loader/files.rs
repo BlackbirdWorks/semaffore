@@ -234,7 +234,7 @@ impl Loader {
     /// semaphore `unreadOf`: what a flag set file that could not be read tells.
     pub(super) fn unread_reason(err: &SourceError) -> UnreadFiles {
         let code = match err {
-            SourceError::Denied => "refused",
+            SourceError::Denied | SourceError::ListingDenied { .. } => "refused",
             SourceError::BadKey => "unresolved",
             SourceError::NotFound
             | SourceError::Empty
@@ -244,6 +244,7 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => "unavailable",
         };
@@ -301,7 +302,7 @@ impl Loader {
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
-                let refusal_drops = err == SourceError::Denied;
+                let refusal_drops = err.is_denied();
                 if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
                     self.note_set(&id, kind, reason, false);
                     return SetAnswer::new(Some(claimed), SetRead::BadKeys);
@@ -658,8 +659,5 @@ impl Loader {
 
 /// Whether `err` is about the object alone: the store answered, and the next pass comes after the interval.
 pub(super) const fn refuses_object(err: &SourceError) -> bool {
-    matches!(
-        err,
-        SourceError::Denied | SourceError::TooLarge | SourceError::BadKey
-    )
+    err.is_denied() || matches!(err, SourceError::TooLarge | SourceError::BadKey)
 }

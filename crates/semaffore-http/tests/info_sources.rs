@@ -239,6 +239,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     report.place.incomplete = vec![IncompleteSource {
         source: "s/a/".to_owned(),
         code: "unavailable",
+        detail: String::new(),
     }];
     report.place.waiting_for = vec!["s/b/".to_owned()];
     report.place.restored_unconfirmed = 1;
@@ -556,6 +557,7 @@ async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_la
             failed.report.incomplete = vec![IncompleteSource {
                 source: format!("s/{prefix}"),
                 code: "unavailable",
+                detail: String::new(),
             }];
         }
         failed.report.unread_connections = unread

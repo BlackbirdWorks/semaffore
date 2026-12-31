@@ -16,8 +16,8 @@ use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
 use semaffore_core::{
-    Attr, Component, Elapsed, Monotonic, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace,
-    Tracer,
+    Attr, Component, Elapsed, HeaderLookup, Monotonic, Parent, ServerStart, Span, SpanEnd,
+    SpanLink, Trace, Tracer,
 };
 
 use crate::{
@@ -195,22 +195,17 @@ impl std::fmt::Debug for OtelTracer {
     }
 }
 
-struct Carrier<'a> {
-    traceparent: Option<&'a str>,
-    tracestate: Option<&'a str>,
-}
+struct Carrier<'a>(&'a dyn HeaderLookup);
 
 impl Extractor for Carrier<'_> {
+    // each propagator asks for the headers of its own format; `baggage` is not taken from a caller
     fn get(&self, key: &str) -> Option<&str> {
-        match key {
-            "traceparent" => self.traceparent,
-            "tracestate" => self.tracestate,
-            _ => None,
-        }
+        (key != "baggage").then(|| self.0.header(key)).flatten()
     }
 
+    // neither trace context nor B3 walks the names
     fn keys(&self) -> Vec<&str> {
-        vec!["traceparent", "tracestate"]
+        Vec::new()
     }
 }
 
@@ -750,10 +745,7 @@ impl Tracer for OtelTracer {
             (false, Some(route)) => format!("HTTP {route}"),
             (false, None) => "HTTP".to_owned(),
         };
-        let carrier = Carrier {
-            traceparent: start.traceparent,
-            tracestate: start.tracestate,
-        };
+        let carrier = Carrier(start.headers);
         let remote = self.propagator.extract(&carrier);
         let remote_context: SpanContext = remote.span().span_context().clone();
         let mut builder: SpanBuilder = self
