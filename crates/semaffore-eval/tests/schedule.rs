@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::Flag;
-use semaffore_eval::schedule::with_due_steps;
+use semaffore_eval::schedule;
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 
 // Miri takes hours over 2000 steps; the crate forbids unsafe code, and 20 steps still reach a ready stage, a date
@@ -88,7 +88,7 @@ fn answer(flag: &PreparedFlag, at: i128, role: &str) -> String {
 
 /// The reference: the steps due at `at` applied to the flag, which then has no schedule.
 fn per_date(flag: &Flag, at: i128, role: &str) -> String {
-    let mut stepped = with_due_steps(flag, at).unwrap_or_else(|| flag.clone());
+    let mut stepped = schedule::with_due_steps(flag, at).unwrap_or_else(|| flag.clone());
     stepped.scheduled_rollout = None;
     let queries = Queries::for_flags([&stepped]);
     answer(&prepare_flag(stepped, &queries), at, role)
@@ -173,4 +173,77 @@ fn blank_queries_and_shares_are_those_of_the_stage_of_the_date(
     let flag = prepare_flag(flag, &queries);
     let got = answer(&flag, at, "none");
     assert!(got.starts_with(want) && got.contains("blank"), "{got}");
+}
+
+/// Three steps: a new default rule, then an experimentation window, then nothing that changes the flag.
+fn stepped() -> Flag {
+    let yaml = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n\
+        \x20   - {date: 1970-01-01T00:00:10Z, defaultRule: {variation: b}}\n\
+        \x20   - {date: 1970-01-01T00:00:20Z, experimentation: {end: 1970-01-01T00:00:40Z}}\n\
+        \x20   - {date: 1970-01-01T00:00:30Z, version: v3}\n";
+    semaffore_testhelpers::flags(yaml)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap()
+}
+
+fn served(flag: &Flag) -> (Option<String>, Option<String>) {
+    let variation = flag.default_rule.as_ref().and_then(|r| r.variation.clone());
+    (variation, flag.version.clone())
+}
+
+#[rstest]
+#[case::the_first_step(0, "b", None)]
+#[case::a_step_of_the_version(2, "a", Some("v3"))]
+fn apply_step(#[case] step: usize, #[case] variation: &str, #[case] version: Option<&str>) {
+    let mut flag = stepped();
+    let steps = flag.scheduled_rollout.clone().unwrap();
+    schedule::apply_step(&mut flag, &steps[step]);
+    let want = (Some(variation.to_owned()), version.map(str::to_owned));
+    assert_eq!(served(&flag), want);
+}
+
+#[rstest]
+#[case::nothing_due(9, None)]
+#[case::due_at_its_date(10, Some(("b", None)))]
+#[case::every_step_due(30, Some(("b", Some("v3"))))]
+fn with_due_steps(#[case] at: i64, #[case] want: Option<(&str, Option<&str>)>) {
+    let got = schedule::with_due_steps(&stepped(), second(at)).map(|flag| served(&flag));
+    let want =
+        want.map(|(variation, version)| (Some(variation.to_owned()), version.map(str::to_owned)));
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::a_scheduled_flag("scheduledRollout: [{date: 2030-01-01T00:00:00Z}]", true)]
+#[case::an_experiment("experimentation: {end: 2030-01-01T00:00:00Z}", true)]
+#[case::neither("disable: false", false)]
+fn depends_on_date(#[case] line: &str, #[case] want: bool) {
+    let yaml = format!("f:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  {line}\n");
+    let flags = semaffore_testhelpers::flags(&yaml).unwrap().0;
+    assert_eq!(schedule::depends_on_date(&flags["f"]), want);
+}
+
+#[rstest]
+#[case::each_step_and_each_end_of_a_window("scheduled", &[10, 20, 30, 40])]
+#[case::no_date("plain", &[])]
+fn boundaries(#[case] kind: &str, #[case] want: &[i64]) {
+    let mut flag = stepped();
+    if kind == "plain" {
+        flag.scheduled_rollout = None;
+    }
+    let mut got: Vec<i128> = schedule::boundaries(&flag).collect();
+    got.sort_unstable();
+    assert_eq!(got, want.iter().map(|of| second(*of)).collect::<Vec<_>>());
+}
+
+#[rstest]
+#[case::no_step_between(0, 9, false)]
+#[case::a_step_that_changes_the_flag(9, 10, true)]
+#[case::the_window_closes(40, 41, true)]
+#[case::after_every_date(50, 60, false)]
+fn changed_between(#[case] earlier: i64, #[case] later: i64, #[case] want: bool) {
+    let got = schedule::changed_between(&stepped(), second(earlier), second(later));
+    assert_eq!(got, want);
 }
