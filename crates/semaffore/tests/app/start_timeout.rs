@@ -60,7 +60,7 @@ impl Silent {
             include_str!("../fixtures/start_timeout_01.txt")
                 .replace("@start_timeout@", start_timeout)
                 .replace("@port@", &port.to_string())
-                .replace("@named@", &named.to_string())
+                .replace("@named@", named)
                 .replace("@api@", api),
         )
         .unwrap();

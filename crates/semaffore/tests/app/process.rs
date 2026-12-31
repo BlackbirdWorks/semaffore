@@ -48,7 +48,7 @@ impl Site {
         include_str!("../fixtures/process_01.txt")
             .replacen("@_@", &(self.dir.path().display()).to_string(), 1)
             .replace("@port@", &port.to_string())
-            .replace("@extra@", &extra.to_string())
+            .replace("@extra@", extra)
     }
 
     fn write(&self, text: &str) {
@@ -2803,7 +2803,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
             .replace("@s3@", &s3)
             .replacen("@_@", &(dir.path().join("cache").display()).to_string(), 1)
             .replacen("@_@", &free_port().to_string(), 1)
-            .replace("@endpoint@", &endpoint.to_string()),
+            .replace("@endpoint@", &endpoint),
     )
     .unwrap();
     let env = [

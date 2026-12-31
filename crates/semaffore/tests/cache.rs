@@ -73,10 +73,10 @@ impl Site {
         }
         let more = &self.more;
         let text = include_str!("fixtures/cache_01.txt")
-            .replace("@root@", &(self.dir.path().display()).to_string())
+            .replace("@root@", &self.dir.path().display().to_string())
             .replace("@apart@", &apart)
             .replace("@sources@", &sources)
-            .replace("@more@", &more.to_string())
+            .replace("@more@", more)
             .replace("@port@", &port.to_string());
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
         let log = std::fs::File::create(self.path("relay.log")).unwrap();

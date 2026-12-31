@@ -19,7 +19,7 @@ const SERVER_SCOPE: &str = "github.com/blackbirdworks/huma-middleware/middleware
 fn settings(sampler: Option<Sampler>) -> Settings {
     Settings {
         sampler,
-        ..common::settings()
+        ..crate::common::settings()
     }
 }
 

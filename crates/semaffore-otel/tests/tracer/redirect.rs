@@ -81,7 +81,7 @@ fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
         variables: Variables::read(|variable| {
             (variable == "OTEL_EXPORTER_OTLP_HEADERS").then(|| format!("x-token={token}"))
         }),
-        ..common::settings()
+        ..crate::common::settings()
     };
     let tracer = OtelTracer::otlp(&settings).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));

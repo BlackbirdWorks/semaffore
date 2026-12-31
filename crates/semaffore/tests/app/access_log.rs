@@ -93,7 +93,7 @@ impl Relay {
         std::fs::write(
             dir.path().join("bootstrap.yaml"),
             include_str!("../fixtures/access_log_01.txt")
-                .replace("@root@", &root.to_string())
+                .replace("@root@", &root)
                 .replace("@logging@", logging)
                 .replace("@port@", &port.to_string())
                 .replace("@ops_listener@", &ops_listener),

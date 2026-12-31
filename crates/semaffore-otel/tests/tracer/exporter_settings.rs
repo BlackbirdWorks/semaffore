@@ -34,7 +34,7 @@ fn settings(endpoint: Option<String>, variables: Variables) -> Settings {
     Settings {
         endpoint,
         variables,
-        ..common::settings()
+        ..crate::common::settings()
     }
 }
 

@@ -164,7 +164,7 @@ for file in flag_change.json flag_configuration_all.json flag_configuration_some
   compare "$http/flag_routes_vectors/$file" "$new/$file"
 done
 while read -r tag; do
-  grep -qF "$tag" "$http/flag_routes.rs" || fail "the tag $tag of semaphore $version is not in flag_routes.rs"
+  grep -qF "$tag" "$http/flag_routes/flag_routes.rs" || fail "the tag $tag of semaphore $version is not in flag_routes.rs"
 done <"$new/tags.txt"
 cp "$tools/change_feed/record_test.go" "$runtime/zz_record_test.go"
 (cd "$tree" && STEPS="$relay/change_feed/steps.json" ROWS="$new/rows.json" \

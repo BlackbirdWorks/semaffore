@@ -103,7 +103,7 @@ fn settings(endpoint: String, ca_pem: Option<Vec<u8>>) -> Settings {
     Settings {
         endpoint: Some(endpoint),
         ca_pem,
-        ..common::settings()
+        ..crate::common::settings()
     }
 }
 
