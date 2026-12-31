@@ -84,7 +84,7 @@ fn operators_follow_the_library(#[case] text: &str) {
         .to_owned(),
     Err(EvalError::JsonLogicLimit)
 )]
-fn matches_a_context(#[case] query: String, #[case] want: Result<bool, EvalError>) {
+fn matches(#[case] query: String, #[case] want: Result<bool, EvalError>) {
     let attrs = attributes(&json!({"n": 9_007_199_254_740_993_i64, "x": 1}));
     let ctx = EvalContext::new(&attrs, "k", false);
     assert_eq!(Query::parse(&query).unwrap().matches(&ctx), want);
@@ -99,7 +99,7 @@ fn matches_a_context(#[case] query: String, #[case] want: Result<bool, EvalError
 #[case::an_array("[1]", false)]
 // past the reader limit of 128 it is still an object
 #[case::a_document_past_the_reader_limit(&nots(129), true)]
-fn is_json_logic_follows_is_json_object(#[case] text: &str, #[case] want: bool) {
+fn is_json_logic(#[case] text: &str, #[case] want: bool) {
     assert_eq!(semaffore_rules::jsonlogic::is_json_logic(text), want);
 }
 
@@ -217,7 +217,7 @@ fn parse(#[case] query: String, #[case] want: &str) {
     miri,
     ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
-fn compile_has_its_own_bounds(#[case] doc: String, #[case] loads: bool) {
+fn compile(#[case] doc: String, #[case] loads: bool) {
     let got = JsonLogic::compile(&doc).map(|_| ());
     if loads {
         assert_eq!(got, Ok(()));

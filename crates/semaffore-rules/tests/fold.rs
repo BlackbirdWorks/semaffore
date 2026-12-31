@@ -2,8 +2,8 @@
 
 use rstest::rstest;
 use semaffore_rules::{
-    EvalContext, Folds, Match, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
-    SegmentStatus, Subject, subject_ref,
+    self as rules, EvalContext, Folds, Match, NoSegments, Query, SegmentAnswer, SegmentLookup,
+    SegmentState, SegmentStatus, Subject,
 };
 use serde_json::{Map, Value, json};
 
@@ -92,11 +92,7 @@ impl SegmentLookup for Counted {
 #[case::both_needed(r#"key in segment("a") and key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
 #[case::the_second_is_decided_without(r#"key in segment("a") or key in segment("b")"#, &["a", "b"], Some(SegmentStatus::StoreError))]
 #[case::decided_before_any_term(r#"x eq "no" and key in segment("b")"#, &[], None)]
-fn evaluate_in_asks_each_segment_term_once_and_reports_the_status_of_all(
-    #[case] rule: &str,
-    #[case] asked: &[&str],
-    #[case] status: Option<SegmentStatus>,
-) {
+fn evaluate_in(#[case] rule: &str, #[case] asked: &[&str], #[case] status: Option<SegmentStatus>) {
     let attributes = Map::new();
     let ctx = EvalContext::new(&attributes, "user", false);
     let query = Query::parse(rule).unwrap();
@@ -107,14 +103,28 @@ fn evaluate_in_asks_each_segment_term_once_and_reports_the_status_of_all(
 }
 
 #[rstest]
+#[case::the_targeting_key("targetingKey", Some(Subject::Text("user")))]
+#[case::a_text("id", Some(Subject::Text("u1")))]
+#[case::the_anonymous_flag("anonymous", Some(Subject::Flag(true)))]
+#[case::a_name_that_is_not_there("none", None)]
+fn subject_ref(#[case] name: &str, #[case] want: Option<Subject<'static>>) {
+    let attributes = subjects_of_the_context();
+    let ctx = EvalContext::new(&attributes, "user", true);
+    let path = [name.to_owned()];
+    assert_eq!(rules::subject_ref(&ctx, &path), want);
+}
+
+fn subjects_of_the_context() -> Map<String, Value> {
+    Map::from_iter([("id".to_owned(), json!("u1")), ("n".to_owned(), json!(5))])
+}
+
+#[rstest]
 fn subject_ref_borrows_from_the_context() {
-    let mut attributes = Map::new();
-    attributes.insert("id".to_owned(), json!("u1"));
-    attributes.insert("n".to_owned(), json!(5));
+    let attributes = subjects_of_the_context();
     let key = "user";
     let ctx = EvalContext::new(&attributes, key, true);
     let path = |name: &str| [name.to_owned()];
-    let same = |name: &str, text: &str| matches!(subject_ref(&ctx, &path(name)), Some(Subject::Text(of)) if std::ptr::eq(of, text));
+    let same = |name: &str, text: &str| matches!(rules::subject_ref(&ctx, &path(name)), Some(Subject::Text(of)) if std::ptr::eq(of, text));
     assert!(same("targetingKey", key));
     assert!(
         attributes
@@ -123,12 +133,33 @@ fn subject_ref_borrows_from_the_context() {
             .is_some_and(|text| same("id", text))
     );
     assert_eq!(
-        subject_ref(&ctx, &path("anonymous")),
-        Some(Subject::Flag(true))
-    );
-    assert_eq!(
-        subject_ref(&ctx, &path("n")),
+        rules::subject_ref(&ctx, &path("n")),
         attributes.get("n").map(Subject::Json)
     );
-    assert_eq!(subject_ref(&ctx, &path("none")), None);
+}
+
+#[rstest]
+#[case::the_targeting_key("targetingKey", Some(json!("user")))]
+#[case::a_number("n", Some(json!(5)))]
+#[case::a_name_that_is_not_there("none", None)]
+fn subject_of(#[case] name: &str, #[case] want: Option<Value>) {
+    let attributes = subjects_of_the_context();
+    let ctx = EvalContext::new(&attributes, "user", false);
+    assert_eq!(rules::subject_of(&ctx, &[name.to_owned()]), want);
+}
+
+#[rstest]
+#[case::capital('A', 'a')]
+#[case::dotted_capital_i('\u{130}', 'i')]
+#[case::a_digit('1', '1')]
+fn lower_char(#[case] given: char, #[case] want: char) {
+    assert_eq!(rules::fold::lower_char(given), want);
+}
+
+#[rstest]
+#[case::mixed("AbC", "abc")]
+#[case::capital_sigma_is_never_final("\u{391}\u{3a3}", "\u{3b1}\u{3c3}")]
+#[case::empty("", "")]
+fn lower(#[case] given: &str, #[case] want: &str) {
+    assert_eq!(rules::fold::lower(given), want);
 }
