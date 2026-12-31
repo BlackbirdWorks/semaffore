@@ -211,7 +211,7 @@ commands:
     steps:
       - {"run": ["go", "run", "./zz_golden/info_model", "{work}/semaphore/internal/relay/api/testdata/fixtures/openapi.json"], "dir": "{work}/semaphore", "stdout": "{out}/info_model.json"}
     outputs:
-      - {"path": "crates/semaffore-http/tests/golden/info_model.json"}
+      - {"path": "crates/semaffore-testhelpers/fixtures/golden/info_model.json"}
   - name: collector
     copy:
       - {"from": "tools/golden/collector/record_test.go", "to": "{work}/semaphore/internal/relay/handler/semaphore/zz_record_test.go"}

@@ -12,14 +12,13 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, BreakerTuning, CallBound, Child, Command, FileId, FlagSetState, Members, Reply,
-    SegmentSetup, Segments, SegmentsHandle, Store, StoreError, Ticker, Waiter, default_key,
+    BreakerTuning, CallBound, Child, FileId, FlagSetState, SegmentSetup, Segments, SegmentsHandle,
+    Store, StoreError, Ticker, Waiter, default_key,
 };
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{
-    ManualTicker, ManualWaiter, MemoryStore, ScriptedStore, StoreCall, lookup_spec,
+    Hold, ManualTicker, ManualWaiter, MemoryStore, ScriptedStore, StoreCall, lookup_spec,
 };
-use tokio::sync::Barrier;
 
 const SETS: [&str; 3] = ["a", "b", "c"];
 
@@ -31,46 +30,17 @@ impl Clock for Fixed {
     }
 }
 
-/// A store that answers only once every store of the bulk has been asked, and then may fail.
-struct Meet {
-    members: MemoryStore,
-    all: Arc<Barrier>,
-    fails: bool,
-}
-
-impl Store for Meet {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            self.all.wait().await;
-            if self.fails {
-                return Err(StoreError::Unavailable);
-            }
-            self.members.round_trip(commands).await
-        })
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.members.members(key)
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.members.version(key)
-    }
-}
-
-/// A keyless flag set whose flag `f-<name>` asks its own segment, of which `alice` is a member.
-fn set(name: &str, all: &Arc<Barrier>, fails: bool) -> FlagSetState {
-    let store = Meet {
-        members: MemoryStore::new(),
-        all: Arc::clone(all),
-        fails,
-    };
+/// A keyless flag set whose flag `f-<name>` asks its own segment, of which `alice` is a member, and the hold on the
+/// round trip to its store, which then may fail.
+fn set(name: &str, fails: bool) -> (FlagSetState, Arc<Hold>) {
+    let store = ScriptedStore::new();
     let key = default_key("", &format!("s-{name}"), Layout::Set);
-    store.members.put_set(&key, &["alice"]);
-    set_over(name, Arc::new(store), CallBound::default())
+    store.data().put_set(&key, &["alice"]);
+    if fails {
+        store.fail(StoreCall::RoundTrip, StoreError::Unavailable);
+    }
+    let asked = store.hold(StoreCall::RoundTrip);
+    (set_over(name, Arc::new(store), CallBound::default()), asked)
 }
 
 /// The flag set `name` whose segment `s-<name>` is looked up in `store`.
@@ -119,16 +89,30 @@ async fn the_lookups_of_several_keyless_sets_are_waited_for_at_once(
     #[case] wanted: &[&str],
     #[case] want: &str,
 ) {
-    let all = Arc::new(Barrier::new(SETS.len()));
-    let sets = SETS.map(|name| set(name, &all, name == failing));
-    let public = snapshot_of(sets.into()).public().unwrap();
+    let (sets, asked): (Vec<_>, Vec<_>) = SETS
+        .into_iter()
+        .map(|name| set(name, name == failing))
+        .unzip();
+    let public = snapshot_of(sets).public().unwrap();
     let wanted: BTreeSet<String> = wanted.iter().map(|&key| key.to_owned()).collect();
     let context = Context {
         key: "alice".to_owned(),
         ..Context::default()
     };
     let mut span = Child::default();
-    let answers = evaluate_many_in(&public, &wanted, &context, &Fixed, &mut span).await;
+    // no store answers before every store of the bulk has been asked
+    let release = async {
+        for hold in &asked {
+            assert!(hold.arrived(1).await);
+        }
+        for hold in &asked {
+            hold.release_all();
+        }
+    };
+    let (answers, ()) = tokio::join!(
+        evaluate_many_in(&public, &wanted, &context, &Fixed, &mut span),
+        release
+    );
     let got: Vec<String> = answers
         .iter()
         .map(|(flag, outcome)| format!("{flag}={}", outcome.variation))

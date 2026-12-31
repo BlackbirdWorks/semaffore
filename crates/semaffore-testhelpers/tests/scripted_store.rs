@@ -213,3 +213,61 @@ async fn data() {
     assert!(matches!(meta.as_slice(), [MetaRead::Failed]));
     assert_eq!(store.version("v").await.unwrap().as_deref(), Some("3"));
 }
+
+/// What one call of the kind answers, as text.
+async fn said(store: &ScriptedStore, call: StoreCall) -> String {
+    let keys = ["k".to_owned()];
+    let asked = [Command::Exists {
+        key: "k".to_owned(),
+    }];
+    match call {
+        StoreCall::RoundTrip => format!("{:?}", store.round_trip(&asked).await),
+        StoreCall::Members => format!("{:?}", store.members("k").await),
+        StoreCall::Metadata => format!("{:?}", store.metadata(&keys).await),
+        StoreCall::Version => format!("{:?}", store.version("k").await),
+    }
+}
+
+/// The held answer is what the data said when the call was made; the next call is not held and sees the change.
+#[rstest]
+#[case::round_trip(
+    StoreCall::RoundTrip,
+    "Ok([Ok(Exists(false))])",
+    "Ok([Ok(Exists(true))])"
+)]
+#[case::members(StoreCall::Members, "Ok(None)", "Ok(Some(Members { len: 1, .. }))")]
+#[case::metadata(StoreCall::Metadata, "Ok([Absent])", "Ok([Denied])")]
+#[case::version(StoreCall::Version, "Ok(None)", "Ok(Some(\"2\"))")]
+#[tokio::test]
+async fn hold_next_answer(#[case] call: StoreCall, #[case] before: &str, #[case] after: &str) {
+    let store = Arc::new(ScriptedStore::new());
+    let hold = store.hold_next_answer(call);
+    let asked = Arc::clone(&store);
+    let early = tokio::spawn(async move { said(&asked, call).await });
+    assert!(hold.arrived(1).await);
+    store.data().put_set("k", &["ann"]);
+    store.data().put_meta("k", MetaRead::Denied);
+    store.data().put_version("k", "2");
+    let later = within_test_timeout("the later call", said(&store, call))
+        .await
+        .unwrap();
+    hold.release(1);
+    let early = within_test_timeout("the held call", early)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((early.as_str(), later.as_str()), (before, after));
+}
+
+#[rstest]
+#[case::the_count_of_the_data(None, Ok(Some(2)))]
+#[case::the_fault_of_the_key(Some(StoreError::Timeout), Err(StoreError::Timeout))]
+#[tokio::test]
+async fn size(#[case] fault: Option<StoreError>, #[case] want: Result<Option<usize>, StoreError>) {
+    let store = ScriptedStore::new();
+    store.data().put_set("k", &["ann", "bob"]);
+    if let Some(fault) = fault {
+        store.fail_key("k", fault);
+    }
+    assert_eq!(store.size("k").await, want);
+}

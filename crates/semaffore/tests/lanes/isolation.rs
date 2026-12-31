@@ -410,11 +410,8 @@ async fn a_removed_lane_that_cannot_stop_is_counted_until_it_ends() {
     // the follow wakes the kept lane after it gave up on the removed one
     b.listed(2).await;
     assert_eq!(rig.count.live(), 2, "the lane left behind still runs");
-    let mut live = rig.count.watch_live();
     a.let_go();
-    let ended = tokio::time::timeout(test_timeout(), live.wait_for(|live| *live == 1))
-        .await
-        .is_ok_and(|waited| waited.is_ok());
+    let ended = wait_until(Duration::from_millis(1), async || rig.count.live() == 1).await;
     assert!(ended, "the lane is not counted once it ended");
     rig.stopped().await;
 }

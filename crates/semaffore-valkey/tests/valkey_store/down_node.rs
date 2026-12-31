@@ -8,7 +8,7 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Connection;
 use semaffore_core::{Command, Store};
-use semaffore_testhelpers::{free_port, test_timeout, wait_until};
+use semaffore_testhelpers::{alice_in, free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -130,24 +130,17 @@ fn dead_keys() -> Vec<String> {
         .collect()
 }
 
-fn members(key: &str) -> Command {
-    Command::Members {
-        key: key.to_owned(),
-        ids: vec!["alice".to_owned()],
-    }
-}
-
 fn lookup_of(commands: Commands) -> Vec<Command> {
-    let transaction = |key: &String| [Command::Exists { key: key.clone() }, members(key)];
+    let transaction = |key: &String| [Command::Exists { key: key.clone() }, alice_in(key)];
     let keys = dead_keys();
     match commands {
-        Commands::Plain => keys.iter().map(|key| members(key)).collect(),
+        Commands::Plain => keys.iter().map(|key| alice_in(key)).collect(),
         Commands::Transactions => keys.iter().flat_map(transaction).collect(),
         Commands::Both => keys
             .iter()
             .take(2)
             .flat_map(transaction)
-            .chain(keys.iter().skip(2).map(|key| members(key)))
+            .chain(keys.iter().skip(2).map(|key| alice_in(key)))
             .collect(),
     }
 }
@@ -199,7 +192,7 @@ async fn a_dropped_lookup_has_counted_its_refusal(#[case] commands: Commands) {
     let before = store.refused_while_dialing();
     assert!(slot_of(SILENT) <= LAST_LIVE_SLOT, "a key of the live node");
     let mut lookup = lookup_of(commands);
-    lookup.push(members(SILENT));
+    lookup.push(alice_in(SILENT));
     let counted = wait_until(Duration::from_millis(5), async || {
         store.refused_while_dialing() > before
     });

@@ -225,7 +225,8 @@ this file), or a recorder that no longer runs, fails there; the nightly job runs
 commit (`drift.sh --record <commit>`), change this relay to match, and write the commit into `semaphore.pin`.
 
 `jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`, `collector/record_test.go` records
-`collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` from semaphore's
+`collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` (in
+`semaffore-testhelpers/fixtures/golden/`) from semaphore's
 `openapi.json`, and `live/http` records `auth_states.jsonl`.
 
 ## Rows recorded from a running relay or from the readers

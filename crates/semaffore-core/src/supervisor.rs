@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
@@ -496,7 +496,7 @@ struct Entry {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
-    live: Arc<watch::Sender<usize>>,
+    live: Arc<AtomicUsize>,
     started: Arc<AtomicU64>,
 }
 
@@ -504,18 +504,7 @@ impl LaneCount {
     /// The lanes that run now.
     #[must_use]
     pub fn live(&self) -> usize {
-        *self.live.borrow()
-    }
-
-    /// [`LaneCount::live`] as it changes.
-    ///
-    /// ```
-    /// let mut live = semaffore_core::LaneCount::default().watch_live();
-    /// assert_eq!(*live.borrow_and_update(), 0);
-    /// ```
-    #[must_use]
-    pub fn watch_live(&self) -> watch::Receiver<usize> {
-        self.live.subscribe()
+        self.live.load(Ordering::SeqCst)
     }
 
     /// The lane tasks that were spawned so far (a lane started again after a panic counts again).
@@ -581,7 +570,7 @@ impl Supervisor {
 
     /// The lane tasks that have not ended, those left behind at a reload too: the set holds each until it is joined.
     fn note_live(&self) {
-        self.count.live.send_replace(self.set.len());
+        self.count.live.store(self.set.len(), Ordering::SeqCst);
     }
 
     /// A lane task ended. One that was not told to is started again after a wait: a place is never left unread.

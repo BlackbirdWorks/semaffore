@@ -14,12 +14,14 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, FileId, Members, MetaRead, MetaWatch, Registry, Reply,
-    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
+    ConnStates, FileId, MetaRead, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle,
+    Snapshot, Store, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
+use semaffore_testhelpers::{
+    Hold, ManualTicker, ManualWaiter, MemoryStore, Passes, ScriptedStore, StoreCall, capture_logs,
+};
 use tokio::sync::watch;
 
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
@@ -29,33 +31,28 @@ fn key_of(name: &str) -> String {
     semaffore_core::meta_key("", name)
 }
 
-/// A store whose metadata read never answers. Optionally signals when entered.
-struct Hangs(Option<Arc<tokio::sync::Notify>>);
+/// A store whose metadata read never answers, and the handle that tells of its arrival.
+fn hanging() -> (Arc<dyn Store>, Arc<Hold>) {
+    let store = ScriptedStore::new();
+    let hold = store.hold(StoreCall::Metadata);
+    (Arc::new(store), hold)
+}
 
-impl Store for Hangs {
-    fn round_trip<'a>(
-        &'a self,
-        _: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async { Err(StoreError::Unavailable) })
+/// A store that answers version 1 of the metadata of `names`, one read for each release of the handle.
+fn gated(names: &[&str]) -> (Arc<dyn Store>, Arc<Hold>) {
+    let store = ScriptedStore::new();
+    for name in names {
+        store.data().put_meta(&key_of(name), announced(1));
     }
+    let hold = store.hold(StoreCall::Metadata);
+    (Arc::new(store), hold)
+}
 
-    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(async move {
-            if let Some(entered) = &self.0 {
-                entered.notify_one();
-            }
-            std::future::pending().await
-        })
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
+/// A store whose metadata reads are held until the handle lets them go.
+fn held_meta() -> (Arc<ScriptedStore>, Arc<Hold>) {
+    let store = Arc::new(ScriptedStore::new());
+    let hold = store.hold(StoreCall::Metadata);
+    (store, hold)
 }
 
 fn setup(stores: &[(&str, Arc<dyn Store>)], states: ConnStates) -> SegmentSetup {
@@ -234,7 +231,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let fine = Arc::new(MemoryStore::new());
     fine.put_meta(&key_of("sb"), announced(7));
     let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) =
-        (Arc::new(Hangs(None)), Arc::<MemoryStore>::clone(&fine));
+        (hanging().0, Arc::<MemoryStore>::clone(&fine));
     let setup = setup(&[("a", hung), ("b", fine_dyn)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE, ONE_B]);
     // `a` never answers its metadata read, so its set is not known and not pulled; `b` loads
@@ -374,8 +371,7 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
 #[rstest]
 #[tokio::test]
 async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let hung: Arc<dyn Store> = Arc::new(Hangs(Some(Arc::clone(&entered))));
+    let (hung, hold) = hanging();
     let setup = setup(&[("a", hung)], ConnStates::default());
     let (_, handles) = registry(&setup, &[ONE, ONE]);
     let (watcher, builder) = (
@@ -386,9 +382,10 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         tokio::spawn(
             async move { watch_pass(&watcher, "a", semaffore_core::Due::ALL, None).await },
         );
-    tokio::time::timeout(semaffore_testhelpers::test_timeout(), entered.notified())
-        .await
-        .expect("the watcher must reach the store read");
+    assert!(
+        hold.arrived(1).await,
+        "the watcher must reach the store read"
+    );
     let unread = tokio::time::timeout(semaffore_testhelpers::test_timeout(), builder.follow_meta())
         .await
         .expect("the build must not wait for the gate of a hanging read");
@@ -400,38 +397,6 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
     let _ = read.await;
 }
 
-/// A store whose metadata read answers when the test lets it (one permit for each read).
-struct Gated(Arc<tokio::sync::Semaphore>);
-
-impl Store for Gated {
-    fn round_trip<'a>(
-        &'a self,
-        _: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async { Err(StoreError::Unavailable) })
-    }
-
-    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(async move {
-            if let Ok(permit) = self.0.acquire().await {
-                permit.forget();
-            }
-            Ok(keys.iter().map(|_| announced(1)).collect())
-        })
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
 /// Port of semaphore `TestSerialPullsWithinTheirDeadlinesAreNotHung` (`segbinding_test.go`): three bindings of one
 /// connection are read one after the other, each takes 45 s (under the 60 s pull deadline) and the pass takes 135 s in
 /// all (over twice the deadline); every step tells the pass is alive, so it is not hung and no state line is told.
@@ -439,8 +404,7 @@ impl Store for Gated {
 #[tokio::test]
 async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     let log = capture_logs();
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    let store: Arc<dyn Store> = Arc::new(Gated(Arc::clone(&gate)));
+    let (store, gate) = gated(&["s1", "s2", "s3"]);
     let setup = setup(&[("a", store)], ConnStates::default());
     let docs = [
         "segments:\n  - {name: s1, connection: a, mode: snapshot}\n",
@@ -449,7 +413,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     ];
     let (registry, handles) = registry(&setup, &docs);
     for handle in &handles {
-        gate.add_permits(1);
+        gate.release(1);
         handle.0.follow_meta().await;
         assert_eq!(handle.0.refresh().await, 0, "the first load");
     }
@@ -478,7 +442,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     assert_eq!(passes.started(), 1, "one pass reads the three bindings");
     for _ in 0..3 {
         ticks(&waiter, 450).await;
-        gate.add_permits(1);
+        gate.release(1);
     }
     ticks(&waiter, 5).await;
     assert_eq!(
@@ -497,8 +461,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
 #[tokio::test]
 async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
     let log = capture_logs();
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    let store: Arc<dyn Store> = Arc::new(Gated(Arc::clone(&gate)));
+    let (store, gate) = gated(&["s1", "s2"]);
     let setup = setup(&[("a", store)], ConnStates::default());
     let docs = [
         "segments:\n  - {name: s1, connection: a, mode: snapshot}\n",
@@ -506,7 +469,7 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
     ];
     let (registry, handles) = registry(&setup, &docs);
     for handle in &handles {
-        gate.add_permits(1);
+        gate.release(1);
         handle.0.follow_meta().await;
         assert_eq!(handle.0.refresh().await, 0, "the first load");
     }
@@ -535,7 +498,7 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
     assert_eq!(log.lines_with("a segment pass is hung"), 1);
     assert_eq!(log.lines_with("a segment store works again"), 0);
     // the first binding ends, the second still reads
-    gate.add_permits(1);
+    gate.release(1);
     ticks(&waiter, 5).await;
     assert_eq!(
         log.lines_with("a segment store works again"),
@@ -605,41 +568,6 @@ async fn ticks(waiter: &ManualWaiter, count: u64) {
     }
 }
 
-/// A metadata read that waits for a permit, over a memory store.
-struct HeldMeta {
-    inner: MemoryStore,
-    entered: tokio::sync::Notify,
-    release: tokio::sync::Semaphore,
-}
-
-impl Store for HeldMeta {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.inner.round_trip(commands)
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.inner.members(key)
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(async move {
-            self.entered.notify_one();
-            self.release.acquire().await.unwrap().forget();
-            self.inner.metadata(keys).await
-        })
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.inner.version(key)
-    }
-}
-
 /// A build that skips the metadata read, another reader having the connection, does not know the format of a snapshot
 /// set: it pulls nothing, and serves it only once the watcher read a format that is read here.
 #[rstest]
@@ -680,14 +608,10 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot(
         at_build: SegmentState,
         after_watch: SegmentState,
     }
-    let store = Arc::new(HeldMeta {
-        inner: MemoryStore::new(),
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Semaphore::new(0),
-    });
-    store.inner.put_set("semaphore:segment:{sa}", &["dora"]);
-    store.inner.put_meta(&key_of("sa"), meta);
-    let shared: Arc<dyn Store> = Arc::<HeldMeta>::clone(&store);
+    let (store, hold) = held_meta();
+    store.data().put_set("semaphore:segment:{sa}", &["dora"]);
+    store.data().put_meta(&key_of("sa"), meta);
+    let shared: Arc<dyn Store> = Arc::<ScriptedStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
     let unknown = "segments:\n  - {name: sa, connection: a, mode: snapshot, onError: unknown}\n";
     let (_, handles) = registry(&setup, &[unknown, unknown]);
@@ -696,21 +620,21 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot(
         Arc::clone(&handles.get(1).unwrap().0),
     );
     if read_before {
-        store.release.add_permits(1);
+        hold.release(1);
         watcher.follow_meta().await;
-        store.entered.notified().await;
+        assert!(hold.arrived(1).await);
     }
     let watcher = Arc::clone(&watcher);
     let read =
         tokio::spawn(
             async move { watch_pass(&watcher, "a", semaffore_core::Due::ALL, None).await },
         );
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     built.follow_meta().await;
     built.refresh().await;
     let pulled = segment_stats(&built).snapshot_loads;
     let answered = ask(&built, "sa", "dora").await;
-    store.release.add_permits(10);
+    hold.release(10);
     read.await.unwrap();
     watch_pass(&built, "a", semaffore_core::Due::ALL, None).await;
     let got = Got {
@@ -750,41 +674,38 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot(
     const SA: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot, onError: unknown}\n";
     const STATIC_SA: &str = "segments:\n  - {name: sa, members: [x]}\n";
     const SB: &str = "segments:\n  - {name: sb, connection: a, mode: snapshot}\n";
-    let store = Arc::new(HeldMeta {
-        inner: MemoryStore::new(),
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Semaphore::new(1),
-    });
-    store.inner.put_set("semaphore:segment:{sa}", &["dora"]);
-    store.inner.put_meta(&key_of("sa"), announced(1));
-    let shared: Arc<dyn Store> = Arc::<HeldMeta>::clone(&store);
+    let (store, hold) = held_meta();
+    hold.release(1);
+    store.data().put_set("semaphore:segment:{sa}", &["dora"]);
+    store.data().put_meta(&key_of("sa"), announced(1));
+    let shared: Arc<dyn Store> = Arc::<ScriptedStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
     let keeper = binding_kept.then(|| listing(&setup, &[("a.yaml", STATIC_SA), ("b.yaml", SA)]));
     let holder = listing(&setup, &[("b.yaml", SA)]);
     holder.follow_meta().await;
     holder.refresh().await;
     assert_eq!(ask(&holder, "sa", "dora").await, SegmentState::Member);
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     drop(holder);
     if let Some(keeper) = &keeper {
         // the watcher of the binding that lives on releases what no flag set holds any more
         released(keeper).await;
     }
     store
-        .inner
+        .data()
         .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2), false));
     let (_, handles) = registry(&setup, &[SB]);
     let busy = Arc::clone(&handles.first().unwrap().0);
     let read =
         tokio::spawn(async move { watch_pass(&busy, "a", semaffore_core::Due::ALL, None).await });
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     let back = listing(&setup, &[("b.yaml", SA)]);
     let before = segment_stats(&back).snapshot_loads;
     back.follow_meta().await;
     back.refresh().await;
     let pulls_at_return = segment_stats(&back).snapshot_loads.saturating_sub(before);
     let at_return = ask(&back, "sa", "dora").await;
-    store.release.add_permits(10);
+    hold.release(10);
     read.await.unwrap();
     watch_pass(&back, "a", semaffore_core::Due::ALL, None).await;
     let got = Got {
@@ -809,30 +730,27 @@ async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
         "segments:\n  - {name: sa, connection: a, mode: snapshot, onError: unknown}\n";
     const LOOKUP: &str = "segments:\n  - {name: sa, connection: a, mode: lookup}\n";
     const SB: &str = "segments:\n  - {name: sb, connection: a, mode: snapshot}\n";
-    let store = Arc::new(HeldMeta {
-        inner: MemoryStore::new(),
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Semaphore::new(1),
-    });
-    store.inner.put_set("semaphore:segment:{sa}", &["dora"]);
-    store.inner.put_meta(&key_of("sa"), announced(1));
-    let shared: Arc<dyn Store> = Arc::<HeldMeta>::clone(&store);
+    let (store, hold) = held_meta();
+    hold.release(1);
+    store.data().put_set("semaphore:segment:{sa}", &["dora"]);
+    store.data().put_meta(&key_of("sa"), announced(1));
+    let shared: Arc<dyn Store> = Arc::<ScriptedStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
     let first = listing(&setup, &[("first.yaml", SNAPSHOT)]);
     first.follow_meta().await;
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     store
-        .inner
+        .data()
         .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2), false));
-    store.release.add_permits(1);
+    hold.release(1);
     let lookup = listing(&setup, &[("lookup.yaml", LOOKUP)]);
     lookup.follow_meta().await;
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     let (_, handles) = registry(&setup, &[SB]);
     let busy = Arc::clone(&handles.first().unwrap().0);
     let read =
         tokio::spawn(async move { watch_pass(&busy, "a", semaffore_core::Due::ALL, None).await });
-    store.entered.notified().await;
+    assert!(hold.arrived(1).await);
     let later = listing(&setup, &[("later.yaml", SNAPSHOT)]);
     later.follow_meta().await;
     later.refresh().await;
@@ -840,7 +758,7 @@ async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
         segment_stats(&later).snapshot_loads,
         ask(&later, "sa", "dora").await,
     );
-    store.release.add_permits(10);
+    hold.release(10);
     read.await.unwrap();
     assert_eq!(got, (0, SegmentState::Unknown));
 }

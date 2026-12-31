@@ -23,9 +23,10 @@ pub enum StoreCall {
 
 /// A [`MemoryStore`] behind a script: a call is counted, waits while it is held, and fails as the test has set it.
 ///
-/// Who is a member is what [`ScriptedStore::data`] holds. A call of a kind that was never held lets the other tasks
+/// Who is a member, and how many a set holds, is what [`ScriptedStore::data`] holds. A call of a kind that was never held lets the other tasks
 /// run before it answers, as a store across a network does. A call of a held kind waits for its [`Hold`] alone: once
-/// let go, before it arrived too, it answers without that step. The other methods of the port keep their defaults.
+/// let go, before it arrived too, it answers without that step. `size` answers from the data and applies the faults of keys, but is not
+/// counted, held or yielded. The other methods of the port keep their defaults.
 ///
 /// ```
 /// use semaffore_core::{Store, StoreError};
@@ -44,6 +45,7 @@ pub struct ScriptedStore {
     data: MemoryStore,
     calls: Mutex<BTreeMap<StoreCall, u64>>,
     holds: Mutex<BTreeMap<StoreCall, Arc<Hold>>>,
+    answers: Mutex<BTreeMap<StoreCall, Arc<Hold>>>,
     faults: Faults<StoreCall, StoreError>,
     keys: Faults<String, StoreError>,
 }
@@ -92,7 +94,8 @@ impl ScriptedStore {
         self.faults.set(call, Some(count), error);
     }
 
-    /// Whatever reads `key` answers `error`: its commands of a round trip alone, its members and its version.
+    /// Whatever reads `key` answers `error`: its commands of a round trip alone, its members, their
+    /// count and its version.
     ///
     /// ```
     /// semaffore_testhelpers::ScriptedStore::new()
@@ -126,6 +129,21 @@ impl ScriptedStore {
         hold
     }
 
+    /// Holds back the answer of the next `call` that reaches the data, once: the answer is what the data says when
+    /// the call is made, and it arrives only when the handle lets it go. Later calls are not held.
+    ///
+    /// ```
+    /// use semaffore_testhelpers::{ScriptedStore, StoreCall};
+    ///
+    /// ScriptedStore::new().hold_next_answer(StoreCall::Members).release(1);
+    /// ```
+    #[must_use]
+    pub fn hold_next_answer(&self, call: StoreCall) -> Arc<Hold> {
+        let hold = Arc::new(Hold::new());
+        lock(&self.answers).insert(call, Arc::clone(&hold));
+        hold
+    }
+
     /// The calls of the kind `call` made so far, held and failed ones included.
     ///
     /// ```
@@ -152,6 +170,14 @@ impl ScriptedStore {
         self.faults.take(&call).map_or(Ok(()), Err)
     }
 
+    async fn delivered<T>(&self, call: StoreCall, answer: T) -> T {
+        let hold = lock(&self.answers).remove(&call);
+        if let Some(hold) = hold {
+            hold.pass().await;
+        }
+        answer
+    }
+
     fn key_fault(&self, key: &str) -> Result<(), StoreError> {
         self.keys.take(&key.to_owned()).map_or(Ok(()), Err)
     }
@@ -174,12 +200,14 @@ impl Store for ScriptedStore {
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
             self.scripted(StoreCall::RoundTrip).await?;
-            let replies = self.data.round_trip(commands).await?;
-            Ok(commands
-                .iter()
-                .zip(replies)
-                .map(|(command, reply)| self.replaced(command, reply))
-                .collect())
+            let answer = self.data.round_trip(commands).await.map(|replies| {
+                commands
+                    .iter()
+                    .zip(replies)
+                    .map(|(command, reply)| self.replaced(command, reply))
+                    .collect()
+            });
+            self.delivered(StoreCall::RoundTrip, answer).await
         })
     }
 
@@ -187,7 +215,15 @@ impl Store for ScriptedStore {
         Box::pin(async move {
             self.scripted(StoreCall::Members).await?;
             self.key_fault(key)?;
-            self.data.members(key).await
+            let answer = self.data.members(key).await;
+            self.delivered(StoreCall::Members, answer).await
+        })
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        Box::pin(async move {
+            self.key_fault(key)?;
+            self.data.size(key).await
         })
     }
 
@@ -197,7 +233,8 @@ impl Store for ScriptedStore {
     ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
         Box::pin(async move {
             self.scripted(StoreCall::Metadata).await?;
-            self.data.metadata(keys).await
+            let answer = self.data.metadata(keys).await;
+            self.delivered(StoreCall::Metadata, answer).await
         })
     }
 
@@ -205,7 +242,8 @@ impl Store for ScriptedStore {
         Box::pin(async move {
             self.scripted(StoreCall::Version).await?;
             self.key_fault(key)?;
-            self.data.version(key).await
+            let answer = self.data.version(key).await;
+            self.delivered(StoreCall::Version, answer).await
         })
     }
 }

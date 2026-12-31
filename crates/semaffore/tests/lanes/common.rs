@@ -1295,10 +1295,8 @@ pub(crate) fn no_reader(source: &str) -> IncompleteSource {
 
 impl Rig {
     pub(crate) async fn live(&self, want: usize) {
-        let mut live = self.count.watch_live();
-        let reached = tokio::time::timeout(test_timeout(), live.wait_for(|n| *n == want))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
+        let reached =
+            wait_until(Duration::from_millis(1), async || self.count.live() == want).await;
         assert!(reached, "{want} lanes never ran at once");
     }
 

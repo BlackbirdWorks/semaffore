@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{BoxFuture, Waiter};
+use semaffore_testhelpers::Bomb;
 use semaffore_testhelpers::capture_logs;
 
 const TASK: &str = "counting";
@@ -20,14 +21,6 @@ enum Round {
     Panics,
     /// Panics with a payload whose `Drop` panics too.
     PanicsWithABomb,
-}
-
-struct Bomb;
-
-impl Drop for Bomb {
-    fn drop(&mut self) {
-        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
-    }
 }
 
 fn value(round: Round) -> u8 {

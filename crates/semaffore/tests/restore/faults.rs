@@ -6,6 +6,7 @@ use super::{
     lock, look, put, run, run_lanes, source, strings, test_timeout, watch,
 };
 use rstest::rstest;
+use semaffore_testhelpers::Bomb;
 
 /// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
 #[rstest]
@@ -121,15 +122,6 @@ impl Panics {
     fn fail(&self) {
         assert!(self.bomb, "the double panics");
         std::panic::resume_unwind(Box::new(Bomb));
-    }
-}
-
-/// A panic payload that panics as it is dropped.
-struct Bomb;
-
-impl Drop for Bomb {
-    fn drop(&mut self) {
-        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
     }
 }
 

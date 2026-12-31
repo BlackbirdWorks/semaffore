@@ -26,7 +26,7 @@ use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection}
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tower_service::Service;
 
 use crate::tls::TlsError;
@@ -308,7 +308,10 @@ where
                     ));
                 }
             }
-            Some(_) = connections.join_next() => evicting = false,
+            Some(joined) = connections.join_next() => {
+                discard(joined);
+                evicting = false;
+            }
         }
     }
     drop(listener);
@@ -383,9 +386,17 @@ async fn close_all(
 async fn all_closed(connections: &mut JoinSet<()>, count: &Connections) {
     loop {
         count.open.store(connections.len(), Ordering::Relaxed);
-        if connections.join_next().await.is_none() {
+        let Some(joined) = connections.join_next().await else {
             return;
-        }
+        };
+        discard(joined);
+    }
+}
+
+/// Drops the payload of a connection task that panicked where its panicking `Drop` is caught.
+fn discard(joined: Result<(), JoinError>) {
+    if let Err(ended) = joined {
+        let _ = ended.try_into_panic().map(semaffore_core::discard_panic);
     }
 }
 

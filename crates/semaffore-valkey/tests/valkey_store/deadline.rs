@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::Connection;
-use semaffore_core::{Class, Command, Store, StoreError};
-use semaffore_testhelpers::{ManualWaiter, wait_until};
+use semaffore_core::{Class, Store, StoreError};
+use semaffore_testhelpers::{ManualWaiter, alice_in, wait_until};
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -44,14 +44,6 @@ async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeySto
     store_with(port, &keys, &GlideOptions::default()).await
 }
 
-/// The one command every row sends.
-fn members() -> [Command; 1] {
-    [Command::Members {
-        key: "k".to_owned(),
-        ids: vec!["alice".to_owned()],
-    }]
-}
-
 /// A retry that fails fast (the port refuses) is tried again, and still ends inside the one deadline of the call.
 #[rstest]
 #[case::no_retry_block("")]
@@ -62,7 +54,7 @@ fn members() -> [Command; 1] {
 async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline(#[case] extra: &str) {
     let store = store_within(semaffore_testhelpers::free_port(), "100ms", extra).await;
     let start = tokio::time::Instant::now();
-    let got = store.round_trip(&members()).await;
+    let got = store.round_trip(&[alice_in("k")]).await;
     let took = start.elapsed();
     assert!(matches!(got, Err(StoreError::Unreached(_))), "{got:?}");
     assert!(took <= Duration::from_millis(100), "took {took:?}");
@@ -85,9 +77,9 @@ async fn a_store_that_never_connected_is_refused_without_a_retry(#[case] extra: 
     let (port, server) = closing().await;
     let store = store_within(port, "3s", extra).await;
     // the first call may spend the whole lookupTimeout on the first dial, and then sends nothing
-    drop(store.round_trip(&members()).await);
+    drop(store.round_trip(&[alice_in("k")]).await);
     let sent = store.lookup_sends();
-    let got = store.round_trip(&members()).await;
+    let got = store.round_trip(&[alice_in("k")]).await;
     server.abort();
     assert!(matches!(got, Err(StoreError::Unreached(_))), "{got:?}");
     assert_eq!(store.lookup_sends(), sent, "sent");
@@ -132,7 +124,7 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         ..GlideOptions::default()
     };
     let store = store_with(port, ", timeouts: {connect: 30s}", &options).await;
-    let commands = members();
+    let commands = [alice_in("k")];
     let every = Duration::from_millis(10);
     let waits = wait_until(every, async || waiter.waits() >= 1).await;
     assert!(waits, "the first dial did not fail");

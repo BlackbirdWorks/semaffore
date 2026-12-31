@@ -6,6 +6,7 @@
 use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::Command;
+use semaffore_testhelpers::alice_in;
 use semaffore_valkey::{LoadGate, slot_of};
 
 #[rstest]
@@ -21,13 +22,6 @@ fn probed(#[case] codes: &[&str], #[case] answers: bool) {
     );
 }
 
-fn members(key: &str) -> Command {
-    Command::Members {
-        key: key.to_owned(),
-        ids: vec!["alice".to_owned()],
-    }
-}
-
 fn exists(key: &str) -> Command {
     Command::Exists {
         key: key.to_owned(),
@@ -36,7 +30,7 @@ fn exists(key: &str) -> Command {
 
 /// A probe is of the kind of the lookup, on its slot, and is never one of the lookups of the request.
 #[rstest]
-#[case::set_layout(members("semaphore:segment:{vip}"))]
+#[case::set_layout(alice_in("semaphore:segment:{vip}"))]
 #[case::existence_of_a_set(exists("semaphore:segment:{vip}"))]
 #[case::keys_layout(exists("semaphore:segment:vip:alice"))]
 #[case::a_closing_brace_in_the_id(exists("semaphore:segment:vip:a}b"))]
