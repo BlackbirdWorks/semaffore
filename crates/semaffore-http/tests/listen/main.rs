@@ -7,4 +7,5 @@ mod counted;
 mod cut_write;
 mod limits;
 mod settings;
+mod speaks_http;
 mod stream_listener;

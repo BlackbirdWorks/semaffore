@@ -1,11 +1,8 @@
 //! `POST /v1/data/collector` through the router of the main port: port of semaphore `collect_eval_data_test.go`,
 //! `collect_eval_data_auth_test.go`, `collect_events_limit_test.go`, `collector_bounds_test.go` and
 //! `collector_answer_bytes_test.go`. The golden rows are the bodies and answers that semaphore recorded for its reader.
-#![cfg(test)]
 
-pub mod common;
-
-use common::app_state;
+use crate::common::app_state;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::wait_until;
 use std::future::Future as _;
@@ -14,13 +11,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::common::sample_value;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use common::sample_value;
 use futures_util::StreamExt as _;
 use http_body_util::BodyExt;
 use proptest::prelude::{Strategy, prop, prop_assert_eq, prop_oneof, proptest};
@@ -43,7 +40,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-const GOLDEN: &str = include_str!("golden/collector_rows.jsonl");
+const GOLDEN: &str = include_str!("../golden/collector_rows.jsonl");
 /// The name of the key of the keyed flag set.
 const KEY: &str = "collector";
 const INVALID: &str = "{\"message\":\"collectEvalData: invalid input data\"}\n";
