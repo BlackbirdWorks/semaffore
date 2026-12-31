@@ -38,21 +38,22 @@ Some older rows still wait under a bound of their own (for example in the tests 
 
 ## Pull requests and CI
 
-Every change is a pull request; the CI check `ci-ok` must be green. Each CI job has a task of the same name:
+Every change is a pull request; the CI check `ci-ok` must be green. Each CI check has a task. The checks share few jobs,
+because each job waits for a runner of its own; a check is a step (or a group of steps) named after it:
 
-| task | CI job |
+| task | CI job (step) |
 |---|---|
-| `task fmt-check` | fmt |
-| `task lint` | clippy |
+| `task fmt-check` | checks (fmt) |
+| `task lint` | checks (clippy; the same job runs doc and unused-deps) |
 | `task lint-fuzz` | fuzz (the step `Lint the fuzz targets`) |
 | `task test` | test (golden, corpus, replay) |
-| `task test-emulator` | emulator (needs Docker) |
-| `task deny` | deny (needs cargo-deny) |
-| `task secrets-check` | secrets (needs gitleaks, [toolkit](https://github.com/BlackbirdWorks/toolkit), and `jq`) |
-| `task build-release` | build |
-| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
-| `task workflows-check` | actionlint, zizmor |
-| `task docs-build` | docs-build (needs Node.js 22 and npm) |
+| `task test-emulator` | emulator (emulator, then provider-tests; needs Docker) |
+| `task deny` | checks (deny; needs cargo-deny) |
+| `task secrets-check` | checks (secrets; needs gitleaks, [toolkit](https://github.com/BlackbirdWorks/toolkit), and `jq`) |
+| `task build-release` | build (vectors, then build) |
+| `task coverage` | the tests instrumented, and the coverage floor in ci-ok (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
+| `task workflows-check` | checks (actionlint, zizmor) |
+| `task docs-build` | checks (docs-build; needs Node.js 22 and npm) |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
 | `task bench` | the workflow `bench`: `main`, nightly, label `bench` (a report, never a gate) |
