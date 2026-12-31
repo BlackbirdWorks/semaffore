@@ -3,7 +3,7 @@ version: "3"
 env:
   CARGO_TARGET_DIR: '{{.CARGO_TARGET_DIR | default "target"}}'
 
-# Each task mirrors one job of .github/workflows/ci.yaml; `task ci` runs the required ones.
+# Each task mirrors one check of .github/workflows/ci.yaml; `task ci` runs the required ones.
 tasks:
   build:
     desc: Build the workspace
@@ -23,11 +23,11 @@ tasks:
         toolkit rust pgo build --package semaffore --workload .github/pgo-workload.yaml
         --profile "{{.CARGO_TARGET_DIR}}/pgo/semaffore.profdata" --out "{{.CARGO_TARGET_DIR}}/pgo/semaffore"
   fmt-check:
-    desc: Format check (CI job fmt)
+    desc: Format check (CI job checks, step fmt)
     cmds:
       - cargo fmt --all --check
   lint:
-    desc: Clippy with warnings denied (CI job clippy)
+    desc: Clippy with warnings denied (CI job checks, step clippy)
     cmds:
       - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
   lint-fuzz:
@@ -35,7 +35,7 @@ tasks:
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
   doc:
-    desc: API docs with warnings denied (CI job doc)
+    desc: API docs with warnings denied (CI job checks, step doc)
     env:
       RUSTDOCFLAGS: -D warnings
     cmds:
@@ -45,7 +45,7 @@ tasks:
     cmds:
       - cargo test --locked --workspace -j 3
   coverage:
-    desc: Line coverage of all tests into lcov.info (the CI test jobs and coverage; needs cargo-llvm-cov, toolkit v0.2.4 on PATH and Docker)
+    desc: Line coverage of all tests into lcov.info (the CI test jobs and the coverage floor of ci-ok; needs cargo-llvm-cov, toolkit v0.2.4 on PATH and Docker)
     cmds:
       - mkdir -p target/coverage
       # the differential and SDK data tests skip themselves without the image of the Go relay (the digest of `GO_RELAY_IMAGE` in
@@ -67,7 +67,7 @@ tasks:
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
       - cargo test --locked -p semaffore --features emulator --test valkey_cluster -j 3
   provider-tests:
-    desc: Every provider client driver against the built relay (CI job provider-tests; needs Docker and Go)
+    desc: Every provider client driver against the built relay (CI job emulator, step provider-tests; needs Docker and Go)
     cmds:
       - cargo test --locked -p semaffore --features emulator --test providers
   fuzz-smoke:
@@ -79,23 +79,23 @@ tasks:
     cmds:
       - cargo test --locked -p semaffore-config --test bootstrap bootstrap_coverage
   deny:
-    desc: cargo-deny (CI job deny; needs cargo-deny installed)
+    desc: cargo-deny (CI job checks, steps deny; needs cargo-deny installed)
     cmds:
       - cargo deny --locked check
       - cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
   deps-check:
-    desc: cargo-shear, no unused or misplaced dependency (CI job unused-deps; `cargo install --locked cargo-shear --version 1.14.1`)
+    desc: cargo-shear, no unused or misplaced dependency (CI job checks, steps unused-deps; `cargo install --locked cargo-shear --version 1.14.1`)
     cmds:
       - cargo shear --deny-warnings --locked
       - cargo shear --deny-warnings fuzz
   secrets-check:
-    desc: Scan the tree for secrets (.gitleaks.toml), check go.sum shape, and run self-test (CI job secrets; needs gitleaks, toolkit, and jq on PATH)
+    desc: Scan the tree for secrets (.gitleaks.toml), check go.sum shape, and run self-test (CI job checks, steps secrets; needs gitleaks, toolkit, and jq on PATH)
     cmds:
       - gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
       - toolkit check gosum .
       - bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
   workflows-check:
-    desc: actionlint and zizmor over the workflows (CI jobs actionlint, zizmor; need both on PATH)
+    desc: actionlint and zizmor over the workflows (CI job checks, steps actionlint and zizmor; need both on PATH)
     cmds:
       - actionlint
       - zizmor --offline --no-progress .github

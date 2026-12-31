@@ -1,0 +1,23 @@
+# The jobs of `toolkit rust coverage test` (toolkit v0.3.0), one lcov file for each CI job; `toolkit coverage` merges
+# them and holds the floor. Not wired in yet: until then .github/ci-scripts/coverage.sh is what CI runs.
+feature: emulator
+tests:
+  - crates/*/tests/*.rs
+env:
+  # Several tests end a relay process with a signal that leaves it no time to write its profile. In continuous mode
+  # (`%c`, which on Linux needs relocatable counters) the counters live in the profile file as the process runs.
+  - RUSTFLAGS=-Cllvm-args=-runtime-counter-relocation
+  - LLVM_PROFILE_FILE_NAME=semaffore-%p-%m%c.profraw
+testArgs:
+  - --nocapture
+jobs:
+  - name: test
+  - name: emulator
+    gated: true
+    skip: ^(differential|sdk_data|providers)$
+  - name: differential
+    gated: true
+    only: ^(differential|sdk_data)$
+  - name: provider-tests
+    gated: true
+    only: ^providers$

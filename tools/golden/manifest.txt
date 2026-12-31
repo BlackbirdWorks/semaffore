@@ -23,6 +23,7 @@ recorded crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.json
 recorded crates/semaffore-http/tests/flag_routes_vectors/flag_change.json inprocess_segments/record_test.go
 recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_all.json inprocess_segments/record_test.go
 recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_some.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/flag_routes_vectors/tags.txt inprocess_segments/record_test.go
 recorded crates/semaffore/tests/fixtures/change_feed/rows.json change_feed/record_test.go
 recorded crates/semaffore-http/tests/request_body_rows.json body/main.go
 recorded crates/semaffore-rules/tests/rule_text_rows.json text/main.go
