@@ -1,0 +1,158 @@
+//! One flag (`evaluate_entry_in`) and a bulk answer (`BulkEvaluation::prepare`, `flag_count`, `tag_inputs`,
+//! `evaluate`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rstest::rstest;
+use semaffore_config::SegmentOnError;
+use semaffore_core::{
+    BulkEvaluation, Child, FlagSetState, LookupSpec, Segments, SegmentsHandle, Store,
+};
+use semaffore_eval::{Context, Queries};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+
+/// The segment that the one flag of a set asks. `ann` is its member.
+#[derive(Debug, Clone, Copy)]
+enum Segment {
+    /// Members written in the file.
+    Static,
+    /// Looked up in a store that answers.
+    Lookup,
+    /// Looked up in a store that is down, with this `onError`.
+    Down(SegmentOnError),
+    /// Of a connection that serves no segments.
+    Rejected,
+}
+
+/// The flags `asks`, which is on for the members of `s`, and `plain`, which asks nothing.
+fn set(segment: Segment) -> FlagSetState {
+    const FLAG_FILE: &str = "asks:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: off}\nplain:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
+    let flags = semaffore_testhelpers::flags(FLAG_FILE).unwrap().0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .filter_map(|(key, flag)| {
+            let found = queries.segment_terms(flag);
+            (!found.is_empty()).then(|| (key.clone(), found))
+        })
+        .collect();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("set", &["ann"]);
+    store.set_down(matches!(segment, Segment::Down(_)));
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", store as Arc<dyn Store>);
+    let spec = semaffore_testhelpers::lookup_spec("set".to_owned());
+    match segment {
+        Segment::Static => segments.add_static("s", ["ann".to_owned()]),
+        Segment::Lookup => segments.add_lookup("s", spec),
+        Segment::Down(on_error) => segments.add_lookup("s", LookupSpec { on_error, ..spec }),
+        Segment::Rejected => segments.add_rejected("s", "x"),
+    }
+    semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::new(segments))))
+}
+
+fn user(key: &str) -> Context {
+    Context {
+        key: key.to_owned(),
+        ..Context::default()
+    }
+}
+
+fn keys(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|&name| name.to_owned()).collect()
+}
+
+// `want`: the variation, whether the answer may be cached, and whether it asked a dynamic segment.
+#[rstest]
+#[case::a_static_member(Segment::Static, "ann", ("on", false, false))]
+#[case::a_member_in_the_store(Segment::Lookup, "ann", ("on", false, true))]
+#[case::no_member_in_the_store(Segment::Lookup, "bob", ("off", false, true))]
+#[case::the_store_is_down_member(Segment::Down(SegmentOnError::Member), "bob", ("on", false, true))]
+#[tokio::test]
+async fn evaluate_entry_in(
+    #[case] segment: Segment,
+    #[case] key: &str,
+    #[case] want: (&str, bool, bool),
+) {
+    let set = set(segment);
+    let entry = set.flags.get_key_value("asks").unwrap();
+    let got = semaffore_core::evaluate_entry_in(
+        &set,
+        (entry.0, entry.1),
+        &user(key),
+        &FixedClock::epoch(),
+        &mut Child::default(),
+    )
+    .await;
+    assert_eq!(
+        (got.variation.as_ref(), got.cacheable, got.dynamic_segment),
+        want
+    );
+}
+
+// `names`: the keys asked, all for none.
+#[rstest]
+#[case::all(&[], 2)]
+#[case::one(&["plain"], 1)]
+#[case::a_name_that_the_set_does_not_hold(&["plain", "none"], 1)]
+#[tokio::test]
+async fn flag_count(#[case] names: &[&str], #[case] want: usize) {
+    let set = set(Segment::Lookup);
+    let wanted = keys(names);
+    let context = user("ann");
+    let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    assert_eq!(bulk.flag_count(), want);
+}
+
+// `want`: whether the tag has a dynamic part, and the two letters of each looked up term: the state (`m`, `n`) and the
+// status (`h` healthy, `e` store error, `c` not configured).
+#[rstest]
+#[case::a_static_segment(Segment::Static, "ann", &[], (false, ""))]
+#[case::a_member(Segment::Lookup, "ann", &[], (true, "mh"))]
+#[case::no_member(Segment::Lookup, "bob", &[], (true, "nh"))]
+#[case::a_failed_lookup_as_no_member(Segment::Down(SegmentOnError::NotMember), "ann", &[], (true, "ne"))]
+#[case::a_failed_lookup_as_a_member(Segment::Down(SegmentOnError::Member), "ann", &[], (true, "me"))]
+#[case::a_segment_that_is_not_served(Segment::Rejected, "ann", &[], (true, "nc"))]
+#[case::no_flag_of_the_list_asks(Segment::Lookup, "ann", &["plain"], (false, ""))]
+#[tokio::test]
+async fn tag_inputs(
+    #[case] segment: Segment,
+    #[case] key: &str,
+    #[case] names: &[&str],
+    #[case] want: (bool, &str),
+) {
+    let set = set(segment);
+    let wanted = keys(names);
+    let context = user(key);
+    let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    let got = bulk.tag_inputs().unwrap();
+    assert_eq!((got.dynamic, got.answers.as_str()), want);
+}
+
+// `want`: the flags answered with their variations.
+#[rstest]
+#[case::all_for_a_member("ann", &[], &[("asks", "on"), ("plain", "on")])]
+#[case::all_for_another("bob", &[], &[("asks", "off"), ("plain", "on")])]
+#[case::the_list("ann", &["asks", "none"], &[("asks", "on")])]
+#[tokio::test]
+async fn evaluate(#[case] key: &str, #[case] names: &[&str], #[case] want: &[(&str, &str)]) {
+    let set = set(Segment::Lookup);
+    let wanted = keys(names);
+    let context = user(key);
+    let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    let answers = bulk.evaluate(&FixedClock::epoch()).await;
+    let mut got: Vec<(&str, &str)> = answers
+        .iter()
+        .map(|(key, outcome)| (*key, outcome.variation.as_ref()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, want);
+}
