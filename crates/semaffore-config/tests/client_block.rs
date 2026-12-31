@@ -46,11 +46,11 @@ fn refusal(block: &str) -> Option<String> {
     Some("dialer.timeout: use timeouts.connect")
 )]
 #[case::a_password(
-    "Password: '{M}'",
+    "Password: {M}",
     Some("Password: a secret is never written inline: use password (a secret reference)")
 )]
 #[case::with_a_small_first_letter(
-    "password: '{M}'",
+    "password: {M}",
     Some("password: a secret is never written inline: use password (a secret reference)")
 )]
 #[case::a_user_name("Username: '{M}'", Some("Username: use username"))]

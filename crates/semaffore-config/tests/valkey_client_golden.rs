@@ -3,11 +3,12 @@
 
 use std::collections::BTreeSet;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{Bootstrap, Overrides};
 use serde_json::Value;
 
 // used by the library and the other tests of this package
-use base64 as _;
 use jiff as _;
 use proptest as _;
 use serde as _;
@@ -87,6 +88,16 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
         && go.lines().all(|line| said(told, line, by_name))
 }
 
+/// The client block of a row. One that names a password is recorded as base64.
+fn client_block(row: &Value) -> Option<String> {
+    let text = |name: &str| row.get(name).and_then(Value::as_str);
+    let decoded = || {
+        let bytes = STANDARD.decode(text("clientB64")?).ok()?;
+        String::from_utf8(bytes).ok()
+    };
+    text("client").map(str::to_owned).or_else(decoded)
+}
+
 /// The shape of semaphore's verdict: the start of each line's reason, whichever option it names.
 fn shape(go: &str) -> Vec<String> {
     go.lines()
@@ -134,7 +145,9 @@ fn the_client_block_is_read_as_semaphore_reads_it() {
                     .and_then(Value::as_str)
                     .unwrap_or_else(|| panic!("a row without the string `{name}`: {row}"))
             };
-            let (client, go) = (field("client"), field("go"));
+            let client =
+                client_block(row).unwrap_or_else(|| panic!("a row without a client block: {row}"));
+            let go = field("go");
             let text = format!(
                 "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {client}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
             );
