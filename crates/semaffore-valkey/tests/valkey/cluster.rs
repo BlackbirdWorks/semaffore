@@ -1,9 +1,9 @@
 //! A store on a real cluster: slot groups, moved slots, and nodes that hang or go away.
 
 use crate::{
-    FAR, NOW, Proxy, ROTATED, START_TRIES, Server, Wire, answers, cluster, connect,
-    connect_bounded, connect_timed, docker, export_once, far_call, glide_read_from, password,
-    record, replicated_cluster, seg, segments, segments_bounded, state, tick_next, usage_sink,
+    FAR, NOW, Proxy, ROTATED, Server, Wire, answers, cluster, connect, connect_bounded,
+    connect_timed, docker, export_once, far_call, glide_read_from, password, record,
+    replicated_cluster, seg, segments, segments_bounded, state, tick_next, usage_sink,
 };
 use rstest::rstest;
 use semaffore_core::{
@@ -1483,35 +1483,7 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
 async fn one_shard_cluster(tag: &str, replicas: usize) -> Vec<Server> {
     let mut servers: Vec<Server> = Vec::new();
     for i in 0..=replicas {
-        let mut last = String::new();
-        let mut started = None;
-        for _ in 0..START_TRIES {
-            let (port, bus) = (free_port(), free_port().to_string());
-            let tried = Server::try_start(
-                &format!("{tag}{i}"),
-                port,
-                &[
-                    "--cluster-enabled",
-                    "yes",
-                    "--cluster-announce-ip",
-                    "127.0.0.1",
-                    "--cluster-port",
-                    &bus,
-                    "--cluster-config-file",
-                    "/tmp/nodes.conf",
-                ],
-                &[],
-            )
-            .await;
-            match tried {
-                Ok(server) => {
-                    started = Some((server, bus));
-                    break;
-                }
-                Err(why) => last = why,
-            }
-        }
-        let (server, bus) = started.unwrap_or_else(|| panic!("{last}"));
+        let (server, bus) = Server::cluster_node(&format!("{tag}{i}"), &[]).await;
         if let Some(primary) = servers.first() {
             let port = server.port.to_string();
             primary.cli(&["CLUSTER", "MEET", "127.0.0.1", &port, &bus]);

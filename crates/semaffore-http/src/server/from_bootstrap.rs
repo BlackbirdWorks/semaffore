@@ -6,7 +6,7 @@ use crate::docs::ApiDocs;
 use crate::listen::Connections;
 use crate::spanattr::SpanEntries;
 use semaffore_config::{Bootstrap, PublicUrl, Role};
-use semaffore_core::{InProcess, InlineLimits, Monotonic, ShownEnrichment};
+use semaffore_core::{Elapsed, InProcess, InlineLimits, ShownEnrichment};
 use semaffore_usage::UsageLedger;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,19 +23,26 @@ pub enum SettingsError {
 type Attributes = serde_json::Map<String, serde_json::Value>;
 
 impl Settings {
-    /// The settings of the HTTP surface from the bootstrap file. `start_bound` is where a wait of the readiness ends.
+    /// The settings of the HTTP surface from the bootstrap file. `start_bound` is where a wait of the readiness ends, as `clock` tells it.
     ///
     /// # Errors
     /// [`SettingsError::Enrichment`] for an enrichment value that JSON cannot hold.
     ///
     /// ```
+    /// use std::sync::Arc;
     /// use std::time::Duration;
     /// use semaffore_config::Bootstrap;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_http::Settings;
     ///
     /// let text = "version: 2\nserver: {versionHeader: false}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
-    /// let settings = Settings::from_bootstrap(&bootstrap, None, Duration::from_secs(60))?;
+    /// let settings = Settings::from_bootstrap(
+    ///     &bootstrap,
+    ///     None,
+    ///     Duration::from_secs(60),
+    ///     Arc::new(Monotonic::start()),
+    /// )?;
     /// assert!(!settings.version_header);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -43,6 +50,7 @@ impl Settings {
         bootstrap: &Bootstrap,
         usage: Option<Arc<UsageLedger>>,
         start_bound: Duration,
+        clock: Arc<dyn Elapsed>,
     ) -> Result<Self, SettingsError> {
         let server = &bootstrap.server;
         let defaults = Self::default();
@@ -59,8 +67,8 @@ impl Settings {
             api_docs: api_docs(bootstrap),
             usage,
             span_entries: Arc::new(SpanEntries::from_bootstrap(bootstrap)),
-            store_wait: Arc::new(store_wait(bootstrap, start_bound)),
-            snapshot_wait: Arc::new(start_wait(start_bound)),
+            store_wait: Arc::new(store_wait(bootstrap, start_bound, Arc::clone(&clock))),
+            snapshot_wait: Arc::new(StoreWait::new(start_bound, clock)),
             collector: CollectLimits {
                 body_bytes: server.collector.max_body_size(),
                 events: server.collector.max_events(),
@@ -113,7 +121,7 @@ fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
 }
 
 /// `segments.waitForStores` (default true), bounded by the start bound.
-fn store_wait(bootstrap: &Bootstrap, start_bound: Duration) -> StoreWait {
+fn store_wait(bootstrap: &Bootstrap, start_bound: Duration, clock: Arc<dyn Elapsed>) -> StoreWait {
     let off = bootstrap
         .segments
         .as_ref()
@@ -121,12 +129,7 @@ fn store_wait(bootstrap: &Bootstrap, start_bound: Duration) -> StoreWait {
     if off {
         return StoreWait::off();
     }
-    start_wait(start_bound)
-}
-
-/// A wait of the readiness that ends at the start bound.
-fn start_wait(start_bound: Duration) -> StoreWait {
-    StoreWait::new(start_bound, Arc::new(Monotonic::start()))
+    StoreWait::new(start_bound, clock)
 }
 
 /// The port of the api listener as the page of the API document names it; empty when there is not one api listener.

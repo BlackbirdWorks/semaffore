@@ -5,29 +5,12 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{FlagSetState, Segments, SegmentsHandle};
-use semaffore_eval::Queries;
-use semaffore_testhelpers::{ManualTicker, flag_set};
+use semaffore_testhelpers::ManualTicker;
 
 const FLAGS: &str = include_str!("fixtures/pretag_flags.yaml");
 
 fn set() -> FlagSetState {
-    let flags = semaffore_testhelpers::flags(FLAGS).map_or_default(|flags| flags.0);
-    let queries = Queries::for_flags(flags.values());
-    let terms: BTreeMap<_, _> = flags
-        .iter()
-        .filter_map(|(key, flag)| {
-            let found = queries.segment_terms(flag);
-            (!found.is_empty()).then(|| (key.clone(), found))
-        })
-        .collect();
-    flag_set(
-        "one".to_owned(),
-        Vec::new(),
-        (flags, queries),
-        "1".to_owned(),
-        Arc::default(),
-    )
-    .with_segments(terms, None)
+    semaffore_testhelpers::segment_flag_set(FLAGS)
 }
 
 fn segments() -> SegmentsHandle {

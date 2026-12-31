@@ -14,8 +14,8 @@ use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt as _};
 
 use semaffore_config::FileConnection;
 use semaffore_core::{
-    BoxFuture, FolderPage, Limited, MAX_OBJECT_BYTES, Object, ObjectInfo, RequestLimit, Source,
-    SourceError, Version,
+    BoxFuture, Elapsed, FolderPage, Limited, MAX_OBJECT_BYTES, Object, ObjectInfo, RequestLimit,
+    Source, SourceError, Version,
 };
 use std::sync::Arc;
 
@@ -57,7 +57,9 @@ impl FileSource {
     /// [`FileBuildError::NoPath`] for a connection without a path.
     ///
     /// ```
+    /// use std::sync::Arc;
     /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_core::Monotonic;
     /// use semaffore_file::FileSource;
     ///
     /// let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n";
@@ -65,20 +67,21 @@ impl FileSource {
     /// let Some(Connection::File(file)) = bootstrap.connections.get("one") else {
     ///     return Err("not a file connection".into());
     /// };
-    /// let (_source, limit) = FileSource::from_connection("one", file)?;
+    /// let (_source, limit) = FileSource::from_connection("one", file, Arc::new(Monotonic::start()))?;
     /// assert!(limit.is_none());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_connection(
         name: &str,
         file: &FileConnection,
+        clock: Arc<dyn Elapsed>,
     ) -> Result<(Arc<dyn Source>, Option<RequestLimit>), FileBuildError> {
         let path = file
             .path
             .clone()
             .ok_or_else(|| FileBuildError::NoPath(name.to_owned()))?;
         let source = Self::new(path);
-        let limit = RequestLimit::configured(name, file.max_requests_per_second);
+        let limit = RequestLimit::configured(name, file.max_requests_per_second, clock);
         let source: Arc<dyn Source> = match &limit {
             Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
             None => Arc::new(source),

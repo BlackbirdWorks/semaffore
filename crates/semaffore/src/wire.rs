@@ -20,7 +20,8 @@ use semaffore_config::{
 use thiserror::Error;
 
 use semaffore_core::{
-    Awaited, Lookup, PassTrace, RequestLimit, SegmentSetup, SharedTracer, Source, Store,
+    Awaited, Lookup, Monotonic, PassTrace, RequestLimit, SegmentSetup, SharedTracer, Source, Store,
+    SystemTicker, TimerWaiter,
 };
 use semaffore_file::{FileBuildError, FileSource, StateDir};
 use semaffore_http::Settings;
@@ -116,6 +117,7 @@ pub(crate) fn settings_of(
         bootstrap,
         usage,
         start_bound(bootstrap),
+        Arc::new(Monotonic::start()),
     )?)
 }
 
@@ -293,7 +295,7 @@ async fn build(
 
 /// A `file` connection: a source.
 fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
-    let (source, limit) = FileSource::from_connection(name, file)?;
+    let (source, limit) = FileSource::from_connection(name, file, Arc::new(Monotonic::start()))?;
     Ok(Built {
         source: Some(source),
         limit,
@@ -308,7 +310,8 @@ async fn build_s3(
     pass_trace: &PassTrace,
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    let (source, limit) = S3Source::from_connection(name, s3, pass_trace, var).await?;
+    let (source, limit) =
+        S3Source::from_connection(name, s3, pass_trace, var, Arc::new(Monotonic::start())).await?;
     Ok(Built {
         check: Some(Arc::<S3Source>::clone(&source)),
         s3: Some(source.stats()),
@@ -603,7 +606,7 @@ pub async fn from_bootstrap(
             .shutdown
             .and_then(|s| s.timeout)
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
-        segment_setup: SegmentSetup::from_bootstrap(bootstrap, stores, prefixes),
+        segment_setup: segment_setup(bootstrap, stores, prefixes),
         waits: gates.waits,
         checks: gates.checks,
         exporter_connections: bootstrap
@@ -615,6 +618,21 @@ pub async fn from_bootstrap(
         flushers: usage.map_or_else(Vec::new, |(_, flushers)| flushers),
         admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
+}
+
+/// The segment setup of the file, with the clock and the waiter of the machine.
+fn segment_setup(
+    bootstrap: &Bootstrap,
+    stores: BTreeMap<String, Arc<dyn Store>>,
+    prefixes: BTreeMap<String, String>,
+) -> SegmentSetup {
+    SegmentSetup::from_bootstrap(
+        bootstrap,
+        stores,
+        prefixes,
+        Arc::new(SystemTicker::start()),
+        Arc::new(TimerWaiter),
+    )
 }
 
 /// How many flag set files a place may hold (`flagSets.maxObjects`).

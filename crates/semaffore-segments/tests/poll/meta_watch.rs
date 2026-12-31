@@ -103,6 +103,27 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
     (registry, handles)
 }
 
+/// The watcher of the connection `a`, running: what stops it and its task.
+fn spawn_watch(
+    registry: &Arc<Registry>,
+    waiter: &Arc<ManualWaiter>,
+    passes: &Arc<Passes>,
+    spread: fn(Duration) -> Duration,
+) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let (registry, waiter, on_pass) = (Arc::clone(registry), Arc::clone(waiter), passes.hook());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        let watched = MetaWatch {
+            connection: "a".to_owned(),
+            registry,
+            on_pass,
+            tracer: None,
+        };
+        run_meta_watch(watched, waiter.as_ref(), spread, stopped).await;
+    });
+    (stop, task)
+}
+
 /// Let the watcher run until it waits for its next tick.
 async fn settled(waiter: &ManualWaiter, waits: u64) {
     while waiter.waits() < waits {
@@ -136,24 +157,7 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     );
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |_| Duration::ZERO,
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |_| Duration::ZERO);
     settled(&waiter, 1).await;
     // the first poll is due at once (semaphore `segview_test.go`: "the first poll is due at once, the next one five
     // seconds later"): the first tick arms the binding, with no spread here, and reads
@@ -189,24 +193,7 @@ async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
     }
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |_| Duration::ZERO,
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |_| Duration::ZERO);
     settled(&waiter, 1).await;
     advance(&waiter, &passes, 151).await;
     assert_eq!(
@@ -329,24 +316,7 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
     );
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |_| Duration::ZERO,
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |_| Duration::ZERO);
     settled(&waiter, 1).await;
     store.put_meta(&key_of("sa"), MetaRead::Failed);
     advance(&waiter, &passes, 101).await;
@@ -420,24 +390,9 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     }
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |limit| limit.checked_div(2).unwrap_or_default(),
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |limit| {
+        limit.checked_div(2).unwrap_or_default()
+    });
     settled(&waiter, 1).await;
     ticks(&waiter, 6).await;
     assert_eq!(passes.started(), 1, "one pass reads the three bindings");
@@ -476,24 +431,9 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
     }
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |limit| limit.checked_div(2).unwrap_or_default(),
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |limit| {
+        limit.checked_div(2).unwrap_or_default()
+    });
     settled(&waiter, 1).await;
     ticks(&waiter, 1300).await;
     assert_eq!(log.lines_with("a segment pass is hung"), 1);
@@ -870,24 +810,7 @@ async fn a_reload_moves_the_watcher_to_the_new_bindings() {
     let (registry, _handles) = registry(&setup, &[ONE]);
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
-    let task = {
-        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-        tokio::spawn(async move {
-            run_meta_watch(
-                MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass: hook,
-                    tracer: None,
-                },
-                waiter.as_ref(),
-                |_| Duration::ZERO,
-                stopped,
-            )
-            .await;
-        })
-    };
+    let (stop, task) = spawn_watch(&registry, &waiter, &passes, |_| Duration::ZERO);
     settled(&waiter, 1).await;
     advance(&waiter, &passes, 2).await;
     let (reloaded, handles) = self::registry(&setup, &[TWO_A]);

@@ -47,13 +47,15 @@ impl S3Source {
     /// [`S3BuildError`] as [`Self::connect`].
     ///
     /// ```
-    /// use semaffore_core::PassTrace;
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Monotonic, PassTrace};
     /// use semaffore_s3::S3Source;
     /// use semaffore_config::S3Connection;
     ///
     /// # async fn build(connection: &S3Connection) -> Result<(), semaffore_s3::S3BuildError> {
+    /// let clock = Arc::new(Monotonic::start());
     /// let (_source, _limit) =
-    ///     S3Source::from_connection("one", connection, &PassTrace::default(), &|_| None).await?;
+    ///     S3Source::from_connection("one", connection, &PassTrace::default(), &|_| None, clock).await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -62,11 +64,12 @@ impl S3Source {
         connection: &S3Connection,
         pass_trace: &PassTrace,
         var: &Lookup,
+        clock: Arc<dyn Elapsed>,
     ) -> Result<(Arc<Self>, Option<RequestLimit>), S3BuildError> {
         let mut source = Self::connect(name, connection, var)
             .await?
             .with_pass_trace(pass_trace.clone());
-        let limit = RequestLimit::configured(name, connection.max_requests_per_second);
+        let limit = RequestLimit::configured(name, connection.max_requests_per_second, clock);
         if let Some(limit) = &limit {
             source = source.with_limit(Arc::clone(&limit.limit));
         }
