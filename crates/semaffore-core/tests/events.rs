@@ -114,8 +114,17 @@ fn count_oversized(#[case] events: u64) {
 }
 
 #[rstest]
-#[case::since_the_start(EventIntake::default(), EventCounts::default())]
-#[case::an_exporter_counts_nothing_by_itself(intake(true), EventCounts::default())]
-fn counts(#[case] intake: EventIntake, #[case] want: EventCounts) {
+#[case::since_the_start(false, EventCounts::default())]
+#[case::every_count_is_told(
+    true,
+    EventCounts { received: 5, ingested: 1, invalid: 2, oversized: 3, not_public: 1, ..EventCounts::default() }
+)]
+fn counts(#[case] used: bool, #[case] want: EventCounts) {
+    let intake = intake(true);
+    if used {
+        assert_eq!(intake.hand(tracking(1)), Handed::Taken);
+        intake.count(5, 2, 1);
+        intake.count_oversized(3);
+    }
     assert_eq!(intake.counts(), want);
 }

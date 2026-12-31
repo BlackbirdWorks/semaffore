@@ -1501,13 +1501,22 @@ fn get(#[case] place: usize, #[case] held: bool) {
     assert_eq!(places.get(place).is_some(), held);
 }
 
+/// The added place has a gate of its own: a call waits for a pass of it, also when the number had a gate that was
+/// retired and answered at once.
 #[rstest]
 #[case::a_new_number(7)]
 #[case::a_number_held_already(1)]
-fn add(#[case] place: usize) {
+#[tokio::test]
+async fn add(#[case] place: usize) -> Result<(), Box<dyn std::error::Error>> {
     let (places, _, _) = places(SECOND);
+    if let Some(old) = places.get(place) {
+        old.retire();
+    }
     places.add(place);
-    assert!(places.get(place).is_some());
+    let gate = places.get(place).ok_or("the place is not held")?;
+    let mut call = Box::pin(gate.refresh_for(None));
+    assert!(futures_util::poll!(&mut call).is_pending());
+    Ok(())
 }
 
 #[rstest]
@@ -1570,14 +1579,27 @@ async fn bounded_check_stop(#[case] names: &[&str]) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-fn shared_tracer(tracer: Unused) -> semaffore_core::SharedTracer {
-    Arc::new(tracer)
+/// A tracer that notes the start and the end of each background span.
+#[derive(Clone, Default)]
+struct Noted(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Noted {
+    fn push(&self, line: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
-/// A tracer that nothing is told to: no check runs.
-struct Unused;
-
-impl semaffore_core::Tracer for Unused {
+impl semaffore_core::Tracer for Noted {
     fn trusted_caller(&self) -> bool {
         false
     }
@@ -1590,25 +1612,65 @@ impl semaffore_core::Tracer for Unused {
         Box::new(semaffore_testhelpers::NoSpan)
     }
 
-    fn background(&self, _: semaffore_core::Component, _: &str) -> Box<dyn semaffore_core::Span> {
-        Box::new(semaffore_testhelpers::NoSpan)
+    fn background(
+        &self,
+        component: semaffore_core::Component,
+        operation: &str,
+    ) -> Box<dyn semaffore_core::Span> {
+        self.push(format!("start {} {operation}", component.name()));
+        Box::new(self.clone())
     }
 }
 
+impl semaffore_core::Span for Noted {
+    fn finish(&mut self, _: semaffore_core::SpanEnd) {
+        self.push("finish".to_owned());
+    }
+
+    fn trace(&self) -> semaffore_core::Trace {
+        semaffore_core::Trace::off()
+    }
+
+    fn set(&mut self, _: &'static str, _: semaffore_core::Attr) {}
+
+    fn fail(&mut self, message: &str) {
+        self.push(format!("fail {message}"));
+    }
+
+    fn ok(&mut self) {
+        self.push("ok".to_owned());
+    }
+}
+
+/// Each check that runs is a `configsync check` span of the tracer, which tells how the check ended.
 #[rstest]
-#[case::without_a_tracer_checks_run_as_before(false)]
-#[case::with_one(true)]
+#[case::a_check_that_passes(true, true, &["start configsync check", "finish"])]
+#[case::a_check_past_its_bound(true, false, &["start configsync check", "fail check failed", "finish"])]
+#[case::without_a_tracer(false, true, &[])]
 #[tokio::test]
-async fn with_tracer(#[case] traced: bool) {
-    let tracer = traced.then_some(Unused).map(shared_tracer);
-    let Gate { places, .. } = gate(SECOND);
-    let check = semaffore_core::BoundedCheck::new(
-        Arc::clone(&places),
-        Duration::from_secs(2),
-        (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
-        Arc::new(ManualTicker::default()),
-        SECOND,
-    )
-    .with_tracer(tracer);
-    assert_eq!(check.running(), 0);
+async fn with_tracer(
+    #[case] traced: bool,
+    #[case] passes: bool,
+    #[case] want: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let noted = Noted::default();
+    let tracer = traced.then(|| Arc::new(noted.clone()) as semaffore_core::SharedTracer);
+    let mut gate = gate(SECOND);
+    let check = Arc::into_inner(gate.check).ok_or("the check is held once")?;
+    gate.check = Arc::new(check.with_tracer(tracer));
+    let call = gate.ask("a");
+    until(async || gate.check.running() == 1).await;
+    if passes {
+        gate.pass(0).await;
+    } else {
+        // the request and the check each wait out the bound
+        gate.bound.armed(2).await;
+        gate.bound.tick();
+        gate.bound.tick();
+    }
+    let checked = semaffore_testhelpers::within_test_timeout("the check", call).await??;
+    assert_eq!(checked, passes, "the answer of the check");
+    until(async || gate.check.running() == 0).await;
+    assert_eq!(noted.lines(), want);
+    Ok(())
 }

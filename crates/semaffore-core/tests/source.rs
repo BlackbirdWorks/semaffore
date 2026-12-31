@@ -1,8 +1,13 @@
 //! The source port: its values, and the methods that it gives to an implementation that has only `list` and `read`.
 //! `list` and `read` are the implementor's.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use rstest::rstest;
-use semaffore_core::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{
+    BoxFuture, Elapsed, FolderPage, Limit, Limited, Monotonic, Object, ObjectInfo, Source,
+    SourceError, Version,
+};
 
 /// A source that lists the keys it holds and reads nothing.
 struct Keys {
@@ -138,11 +143,51 @@ async fn list_bounded(#[case] max_keys: usize) {
     assert_eq!((keys(found), paged), (want, false));
 }
 
+/// A source that notes the places it is told to forget.
+#[derive(Default)]
+struct Forgetful(Arc<Mutex<Vec<String>>>);
+
+impl Source for Forgetful {
+    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async { Err(SourceError::NotFound) })
+    }
+
+    fn forget_listing(&self, place: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(place.to_owned());
+    }
+}
+
+/// The request limit passes the word on to the source it wraps, and takes no request for it.
 #[rstest]
-#[case::nothing_is_kept("a.yaml")]
-#[case::of_a_key_it_holds_under_a_prefix("b.yaml")]
+#[case::a_prefix_reaches_the_wrapped_source("sets/")]
+#[case::a_key_reaches_the_wrapped_source("a.yaml")]
+fn forget_listing(#[case] place: &str) {
+    let inner = Forgetful::default();
+    let forgotten = Arc::clone(&inner.0);
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let limit = Arc::new(Limit::new(1, clock));
+    let source = Limited::behind(inner, Arc::clone(&limit));
+    source.forget_listing(place);
+    assert_eq!(
+        *forgotten.lock().unwrap_or_else(PoisonError::into_inner),
+        [place]
+    );
+    assert!(limit.take().is_ok(), "no request was taken");
+}
+
+/// A source that keeps nothing of a listing has nothing to drop: the default leaves its answers as they were.
+#[rstest]
+#[case::a_key_it_holds("a.yaml")]
+#[case::a_key_under_a_prefix("b.yaml")]
 #[tokio::test]
-async fn forget_listing(#[case] place: &str) {
+async fn forget_listing_by_default(#[case] place: &str) {
     let source = held(false);
     source.forget_listing(place);
     let (found, _) = source.head(place).await;

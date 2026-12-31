@@ -248,13 +248,30 @@ async fn definition(
 }
 
 #[rstest]
-#[case::when_nothing_builds(1)]
-#[case::also_asked_twice(2)]
+#[case::at_once_when_nothing_builds(false)]
+#[case::only_after_a_build_that_is_held(true)]
 #[tokio::test]
-async fn ended(#[case] waits: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let builds = Builds::default();
-    for _ in 0..waits {
-        semaffore_testhelpers::within_test_timeout("the end", builds.ended()).await?;
+async fn ended(#[case] building: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Builds::default();
+    let (started, mut has_started) = tokio::sync::mpsc::channel(1);
+    let (release, held) = mpsc::channel::<()>();
+    if building {
+        let mut request = Box::pin(ask(owner.clone(), flag_set(), Route::Change, move || {
+            started.blocking_send(()).expect("the test listens");
+            held.recv().expect("released");
+        }));
+        tokio::select! {
+            biased;
+            _ = &mut request => panic!("the build is held"),
+            _ = has_started.recv() => {}
+        }
+    }
+    let mut ended = Box::pin(owner.ended());
+    let early = futures_util::poll!(&mut ended);
+    assert_eq!(early.is_pending(), building, "the end waits for the build");
+    if building {
+        release.send(())?;
+        semaffore_testhelpers::within_test_timeout("the end", ended).await?;
     }
     Ok(())
 }

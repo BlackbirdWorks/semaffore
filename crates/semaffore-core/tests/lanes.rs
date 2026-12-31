@@ -142,29 +142,63 @@ fn new(#[case] prefixes: &[&str], #[case] waiting: &[&str]) {
     assert_eq!(status.report().place.waiting_for, waiting);
 }
 
+/// A flag set whose one flag holds an integer that in-process providers cannot read.
+fn wide_answer() -> Result<LaneOut, Box<dyn std::error::Error>> {
+    let flags: BTreeMap<_, _> = semaffore_testhelpers::flags(
+        "a:\n  variations: {on: 3000000000, off: 0}\n  defaultRule: {variation: on}\n",
+    )?
+    .0;
+    let queries = Queries::for_flags(flags.values());
+    let mut out = answer(&["one"])?;
+    let mut wide = entry("one")?;
+    wide.state = Some(semaffore_testhelpers::flag_set(
+        "one".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    ));
+    out.entries = vec![Arc::new(wide)];
+    Ok(out)
+}
+
+/// With in-process providers the applied change tells how many flags they get disabled; without, nothing is told.
 #[rstest]
-#[case::in_process_answers(Some(Arc::new(InProcess::default())))]
-#[case::none(None)]
+#[case::refused_flags_are_told(Some(Arc::new(InProcess::default())), 1)]
+#[case::none(None, 0)]
 fn with_in_process(
     #[case] in_process: Option<Arc<InProcess>>,
+    #[case] want: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = semaffore_testhelpers::capture_logs();
     let (gather, registry, _status) = gather(&["a/"]);
     let gather = gather.with_in_process(in_process);
-    gather.publish(&place("a/"), answer(&["one"])?);
+    gather.publish(&place("a/"), wide_answer()?);
     assert_eq!(served(&registry), ["one"]);
+    assert_eq!(
+        logs.lines_with("flags_in_reloaded_flag_sets=1"),
+        want,
+        "lines on refused flags"
+    );
     Ok(())
 }
 
+/// The clock dates the pass of a place in what `/info` reports.
 #[rstest]
-#[case::a_given_clock(true)]
-#[case::none(false)]
-fn with_clock(#[case] given: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let (gather, registry, _status) = gather(&["a/"]);
-    let clock: Option<Arc<dyn Clock + Send + Sync>> =
-        if given { Some(Arc::new(Epoch)) } else { None };
+#[case::a_given_clock(Some(jiff::Timestamp::UNIX_EPOCH))]
+#[case::none(None)]
+fn with_clock(#[case] want: Option<jiff::Timestamp>) -> Result<(), Box<dyn std::error::Error>> {
+    let (gather, _registry, status) = gather(&["a/"]);
+    let clock = want.map(|_| Arc::new(Epoch) as Arc<dyn Clock + Send + Sync>);
     let gather = gather.with_clock(clock);
     gather.publish(&place("a/"), answer(&["one"])?);
-    assert_eq!(served(&registry), ["one"]);
+    let dated: Vec<_> = status
+        .report()
+        .sources
+        .iter()
+        .map(|source| (source.passes, source.last_pass))
+        .collect();
+    assert_eq!(dated, [(1, want)]);
     Ok(())
 }
 
