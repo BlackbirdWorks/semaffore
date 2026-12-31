@@ -640,7 +640,8 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     assert_eq!(sent(&stats), 7);
 }
 
-/// The requests an S3 source has sent: its operations and the retries of them.
+/// The requests an S3 source has sent: its operations and the retries of them, except the `HeadBucket` of the start
+/// check, which no counter holds.
 fn sent(stats: &S3Stats) -> u64 {
     [stats.lists(), stats.gets(), stats.heads(), stats.retries()]
         .into_iter()

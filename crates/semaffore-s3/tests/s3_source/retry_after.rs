@@ -133,7 +133,9 @@ async fn one_wait_has_one_end(#[case] later_ms: u64) {
 #[rstest]
 #[tokio::test]
 async fn a_held_connection_sends_nothing_until_the_wait_ends() {
-    let (source, clock, requests) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
+    // spare answers keep the server listening, so a request sent during the wait would be recorded
+    let (source, clock, requests) =
+        held(&[(503, "Retry-After: 60\r\n", "SlowDown"), (200, "", "")]).await;
     drop(source.list("p/").await);
     // the requests of the first answer are read off; none may follow
     assert!(requests.try_iter().count() > 0);
