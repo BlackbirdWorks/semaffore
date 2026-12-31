@@ -1,15 +1,19 @@
 //! The publication of snapshots. Keys are made at run time and never told.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::ApiKey;
+use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    ChangeFeed, FlagSetState, InlineLimits, Publications, Registry, Snapshot, Status, Transport,
-    UsageLedger,
+    ChangeFeed, Due, FlagSetState, InlineLimits, Publications, Registry, SegmentSetup, Segments,
+    SegmentsHandle, Snapshot, Status, Store, Transport, UsageLedger, default_key,
 };
 use semaffore_eval::{Queries, RuleFailure};
-use semaffore_testhelpers::{flag_set, snapshot_of};
+use semaffore_testhelpers::{
+    MemoryStore, flag_set, segment_setup, segments_document, segments_file, snapshot_of, watch_pass,
+};
 
 fn key(word: &str) -> ApiKey {
     ApiKey::from(["plain", word].join(" "))
@@ -203,16 +207,81 @@ fn follow_members(#[case] stores: u64) {
     assert_eq!(registry.publications().snapshots, stores.saturating_add(1));
 }
 
+fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
+    Arc::<MemoryStore>::clone(store)
+}
+
+/// A snapshot segment `sa` over `store`, read once with `alice` in it.
+async fn snapshot_segment(
+    store: &Arc<MemoryStore>,
+) -> Result<Arc<Segments>, Box<dyn std::error::Error>> {
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("a".to_owned(), shared(store))]),
+        ..segment_setup()
+    };
+    let yaml = "segments:\n  - {name: sa, connection: a, mode: snapshot, missingKey: notMember, \
+                onError: unknown, version: {key: ver, interval: 1s}}\n";
+    let document = segments_document(&segments_file(yaml))?;
+    let segments = Arc::new(setup.build(&document.segments));
+    put(store, "alice", "1");
+    assert_eq!(segments.refresh().await, 0);
+    Ok(segments)
+}
+
+/// The store holds `member` under `version`.
+fn put(store: &MemoryStore, member: &str, version: &str) {
+    store.put_set(&default_key("", "sa", Layout::Set), &[member]);
+    store.put_version("ver", version);
+}
+
+/// A flag set whose one flag asks the segment `sa`.
+fn set_over(segments: &Arc<Segments>) -> FlagSetState {
+    let yaml = "f:\n  variations: {a: true, b: false}\n  targeting:\n    \
+                - {query: 'targetingKey in segment(\"sa\")', variation: a}\n  \
+                defaultRule: {variation: b}\n";
+    let flags = semaffore_testhelpers::flags(yaml).map_or_default(|flags| flags.0);
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .collect();
+    flag_set(
+        "one".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))))
+}
+
 #[rstest]
-#[case::not_following(false)]
-#[case::following_with_no_snapshot_segment(true)]
-fn retell_members(#[case] following: bool) {
+#[case::not_following(false, true, false)]
+#[case::following_with_the_same_members(true, false, false)]
+#[case::following_after_the_members_were_read_again(true, true, true)]
+#[tokio::test]
+async fn retell_members(
+    #[case] following: bool,
+    #[case] read_again: bool,
+    #[case] want: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Arc::new(MemoryStore::new());
+    let segments = snapshot_segment(&store).await?;
     let registry = Registry::default();
-    registry.store(snapshot(1));
+    registry.store(snapshot_of(vec![set_over(&segments)]));
     if following {
         registry.follow_members(InlineLimits::default());
     }
-    let before = registry.publications();
-    assert!(!registry.retell_members());
-    assert_eq!(registry.publications(), before);
+    if read_again {
+        put(&store, "bob", "2");
+        let _ = segments.watch_due("a", Duration::ZERO, &mut |_| Duration::ZERO);
+        assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
+    }
+    let before = registry.publications().snapshots;
+    assert_eq!(registry.retell_members(), want);
+    assert_eq!(
+        registry.publications().snapshots,
+        before.saturating_add(u64::from(want))
+    );
+    Ok(())
 }
