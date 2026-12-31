@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::prelude::BASE64_STANDARD;
 use rstest::rstest;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout};
 
@@ -850,7 +850,7 @@ fn recorded(name: &str) -> &'static RecordedSet {
 fn manifest(snapshot: &str, keep: &[&str]) -> Vec<String> {
     let (_, rest) = snapshot.split_once("\"snapshot\":\"").unwrap();
     let (encoded, _) = rest.split_once('"').unwrap();
-    String::from_utf8(BASE64.decode(encoded).unwrap())
+    String::from_utf8(BASE64_STANDARD.decode(encoded).unwrap())
         .unwrap()
         .lines()
         .filter(|line| {
@@ -904,7 +904,7 @@ fn the_copy_written_here_serves_as_semaphore_after_a_removal(
     std::fs::write(site.path("cache/VERSION"), fixture.version).unwrap();
     std::fs::write(site.path("cache/snapshot.json"), fixture.snapshot).unwrap();
     for (name, encoded) in fixture.objects {
-        let body = BASE64.decode(encoded).unwrap();
+        let body = BASE64_STANDARD.decode(encoded).unwrap();
         std::fs::write(site.path(&format!("cache/objects/{name}")), body).unwrap();
     }
     let theirs = site.snapshot();

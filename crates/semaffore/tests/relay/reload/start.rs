@@ -3,7 +3,6 @@
 use super::{
     GATED, KEY, Mem, SEGMENT_SET, SET, SNAPSHOT, flag_file, rig_over, store_failed, store_target,
 };
-use crate::capture;
 use crate::common_serve::serve;
 use rstest::rstest;
 use semaffore_core::{
@@ -12,6 +11,7 @@ use semaffore_core::{
     run_after_connections_refreshable,
 };
 use semaffore_http::{AppState, Settings, router};
+use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -365,7 +365,7 @@ async fn start_failure(#[case] signalled: bool, #[case] want_failure: bool) {
 #[rstest]
 #[tokio::test]
 async fn first_start_end() {
-    let sink = capture();
+    let sink = capture_logs();
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);
     failed_tx
@@ -378,5 +378,5 @@ async fn first_start_end() {
         matches!(&ended, Err(semaffore::app::RunError::ConnectionFailed(text)) if text.contains("\"store-one\" (valkey at db:6379) did not connect, error=timeout")),
         "{ended:?}"
     );
-    assert_eq!(sink.count("store-one"), 1);
+    assert_eq!(sink.lines_with("store-one"), 1);
 }

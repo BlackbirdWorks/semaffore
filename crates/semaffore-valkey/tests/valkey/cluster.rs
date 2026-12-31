@@ -1064,6 +1064,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     on_cluster(&["SADD", &set, "alice", "bob"]);
     on_cluster(&["SADD", &snap, "alice"]);
     on_cluster(&["SET", "snap-version", "1"]);
+    let mut at = 0;
     let segments = segments(store, ROTATED);
     // the exporter has its own client, and no lookup of another store would make it again
     let sink = usage_sink(
@@ -1073,7 +1074,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     export_once(&sink, &[record("s", "a", 3, NOW)]).await;
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
-    assert_eq!(tick_next(&segments).await, 0);
+    assert_eq!(tick_next(&segments, &mut at).await, 0);
     assert!(answers(&segments, "alice").await);
 
     each(&[&format!(">{new}")]);
@@ -1096,7 +1097,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     on_cluster(&["SET", "snap-version", "2"]);
     assert!(
         wait_until(Duration::from_millis(200), async || {
-            tick_next(&segments).await;
+            tick_next(&segments, &mut at).await;
             state(&segments, "snap", "carol").await.0 == SegmentState::Member
         })
         .await,

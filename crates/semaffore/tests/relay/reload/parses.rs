@@ -5,8 +5,9 @@ use super::{
     segments_rig, served, value,
 };
 use super::{SEGMENTS_SET, SET};
-use crate::capture;
+use crate::TOLD;
 use rstest::rstest;
+use semaffore_testhelpers::capture_logs;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -146,7 +147,7 @@ async fn drop_during_the_parse(rig: &mut Rig, mem: &Mem) {
 #[case::a_flag_set_file(("sets/s.yaml", format!("{SEGMENTS_SET}extra: 1\n")))]
 fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str, String)) {
     with_one_blocking_thread(async {
-        let sink = capture();
+        let sink = capture_logs();
         let mem = segments_bucket();
         mem.put("f.yaml", &flag_file(1));
         mem.put(input.0, BROKEN);
@@ -154,7 +155,7 @@ fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str
         let mut rig = segments_rig(&mem);
         rig.loader.pass().await;
         rig.loader.pass().await;
-        let before = sink.told();
+        let before = sink.lines_with(TOLD);
         assert_eq!(before, 1, "{}", sink.text());
         mem.put(input.0, &input.1);
         drop_during_the_parse(&mut rig, &mem).await;
@@ -165,9 +166,9 @@ fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str
         rig.loader.pass().await;
         rig.loader.pass().await;
         let told = (
-            sink.told(),
-            sink.count("is not failing any more"),
-            sink.count("is valid again"),
+            sink.lines_with(TOLD),
+            sink.lines_with("is not failing any more"),
+            sink.lines_with("is valid again"),
         );
         assert_eq!(told, (before, 0, 0), "{}", sink.text());
     });

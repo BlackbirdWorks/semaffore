@@ -6,7 +6,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
 
-use crate::{Rig, capture};
+use crate::Rig;
 
 // The words of the API key of the set.
 const KEY: &str = "set caller";
@@ -95,7 +95,7 @@ async fn who_reads_a_set_by_the_form_of_its_api_keys(
     #[case] want: [u16; 3],
     #[case] reason: Option<&str>,
 ) {
-    let sink = capture();
+    let sink = semaffore_testhelpers::capture_logs();
     let files = [(FILE, set_file(keys)), ("f.yaml", flag())];
     let mut rig = Box::pin(Rig::start(&files, "")).await;
     let want_state = if want == NOT_SERVED {

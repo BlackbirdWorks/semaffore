@@ -229,7 +229,7 @@ fn warned(count: usize, files: &str, paths: &[String]) -> Vec<String> {
     ]
 }
 
-fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
+fn unknown_lines(sink: &semaffore_testhelpers::LogCapture) -> Vec<String> {
     sink.text()
         .lines()
         .filter(|line| line.contains("unknown fields"))
@@ -400,7 +400,7 @@ async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
         Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
-    let sink = crate::capture();
+    let sink = semaffore_testhelpers::capture_logs();
     let mut seen = 0_usize;
     for (number, (writes, want)) in telling.passes.into_iter().enumerate() {
         for (path, text) in writes {
