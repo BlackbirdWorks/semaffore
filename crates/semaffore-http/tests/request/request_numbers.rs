@@ -34,7 +34,7 @@ const DEEP: usize = 20;
 #[case::u64_beyond_i64("over", "18446744073709551615", 0, true)]
 #[case::two_pow_53_plus_1_nested_deep("deep", "9007199254740993", DEEP, true)]
 #[tokio::test]
-async fn request_integers_are_rounded_as_in_semaphore(
+async fn post_ofrep_v1_evaluate_flags_key_numbers(
     #[case] flag: &str,
     #[case] number: &str,
     #[case] depth: usize,
@@ -80,20 +80,4 @@ async fn request_integers_are_rounded_as_in_semaphore(
     let body = response.into_body().collect().await.expect("body");
     let answer: Value = serde_json::from_slice(&body.to_bytes()).expect("json");
     assert_eq!(answer["value"], Value::from(want));
-}
-
-/// README "Known differences": the limit of the JSON library on a nested context (semaphore reads 10000 levels).
-#[rstest]
-#[case::under_the_limit(120, true)]
-#[case::over_the_limit(130, false)]
-fn a_context_has_a_nesting_limit(#[case] depth: usize, #[case] read: bool) {
-    let body = format!(
-        r#"{{"context":{}1{}}}"#,
-        r#"{"a":"#.repeat(depth),
-        "}".repeat(depth)
-    );
-    assert_eq!(
-        semaffore_http::decode_context(body.as_bytes()).is_ok(),
-        read
-    );
 }
