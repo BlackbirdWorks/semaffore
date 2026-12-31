@@ -141,7 +141,10 @@ async fn a_cache_that_two_breakers_share_is_counted_once() {
             let AggregatedMetrics::U64(MetricData::Gauge(gauge)) = metric.data() else {
                 panic!("not a u64 gauge");
             };
-            held = gauge.data_points().map(|point| point.value()).collect();
+            held = gauge
+                .data_points()
+                .map(opentelemetry_sdk::metrics::data::GaugeDataPoint::value)
+                .collect();
         }
     }
     assert_eq!(held, [1]);

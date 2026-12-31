@@ -660,7 +660,7 @@ impl Rig {
     /// The `bound` of this rig ends the joins of lanes only.
     fn start_bounding_joins(doubles: &[Arc<Double>]) -> Self {
         let which: Vec<usize> = (0..doubles.len()).collect();
-        Self::start_waiting(doubles, &which, None, None, (None, None), |bound| {
+        Self::start_waiting(doubles, &which, (None, None), (None, None), |bound| {
             Arc::new(JoinsOnly(bound))
         })
     }
@@ -672,15 +672,14 @@ impl Rig {
         default_set: Option<DefaultSet>,
         options: (Option<PerRead>, Option<Duration>),
     ) -> Self {
-        Self::start_waiting(doubles, which, cache, default_set, options, |bound| bound)
+        Self::start_waiting(doubles, which, (cache, default_set), options, |bound| bound)
     }
 
     /// `as_bound` makes the waiter of the bound from the one that the rig ticks.
     fn start_waiting(
         doubles: &[Arc<Double>],
         which: &[usize],
-        cache: Option<Box<dyn SnapshotCache>>,
-        default_set: Option<DefaultSet>,
+        (cache, default_set): (Option<Box<dyn SnapshotCache>>, Option<DefaultSet>),
         (reads, start): (Option<PerRead>, Option<Duration>),
         as_bound: fn(Arc<ManualWaiter>) -> Arc<dyn Waiter>,
     ) -> Self {
