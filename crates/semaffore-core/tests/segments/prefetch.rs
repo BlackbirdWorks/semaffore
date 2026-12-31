@@ -152,13 +152,20 @@ async fn tally(#[case] times: usize, #[case] want: (u64, u64, u64)) {
 }
 
 // `add`: the sums, the flags that stay once set, and the class: the first stands, but `Other` gives way to a cause.
+// Each of `held`, `added` and `want` is the class, then both flags.
 #[rstest]
-#[case::nothing_to_a_class(Some(Class::Timeout), None, Some(Class::Timeout))]
-#[case::a_class_to_nothing(None, Some(Class::Other), Some(Class::Other))]
-#[case::a_cause_replaces_other(Some(Class::Other), Some(Class::Timeout), Some(Class::Timeout))]
-#[case::the_first_cause_stands(Some(Class::Timeout), Some(Class::Other), Some(Class::Timeout))]
-fn add(#[case] held: Option<Class>, #[case] added: Option<Class>, #[case] want: Option<Class>) {
-    let tally = |error_class, failed| SegmentTally {
+#[case::nothing_to_a_class((Some(Class::Timeout), true), (None, false), (Some(Class::Timeout), true))]
+#[case::a_class_to_nothing((None, true), (Some(Class::Other), false), (Some(Class::Other), true))]
+#[case::a_cause_replaces_other((Some(Class::Other), true), (Some(Class::Timeout), false), (Some(Class::Timeout), true))]
+#[case::the_first_cause_stands((Some(Class::Timeout), true), (Some(Class::Other), false), (Some(Class::Timeout), true))]
+#[case::a_second_cause_changes_nothing((Some(Class::Timeout), true), (Some(Class::Refused), false), (Some(Class::Timeout), true))]
+#[case::the_added_flags_are_set((None, false), (None, true), (None, true))]
+fn add(
+    #[case] held: (Option<Class>, bool),
+    #[case] added: (Option<Class>, bool),
+    #[case] want: (Option<Class>, bool),
+) {
+    let tally = |(error_class, failed): (Option<Class>, bool)| SegmentTally {
         hits: 1,
         misses: 2,
         store_calls: 3,
@@ -168,17 +175,17 @@ fn add(#[case] held: Option<Class>, #[case] added: Option<Class>, #[case] want: 
         timed_out: failed,
         error_class,
     };
-    let mut sum = tally(held, true);
-    sum.add(tally(added, false));
+    let mut sum = tally(held);
+    sum.add(tally(added));
     let want = SegmentTally {
         hits: 2,
         misses: 4,
         store_calls: 6,
         coalesced: 8,
         unanswered: 10,
-        failed: true,
-        timed_out: true,
-        error_class: want,
+        failed: want.1,
+        timed_out: want.1,
+        error_class: want.0,
     };
     assert_eq!(sum, want);
 }

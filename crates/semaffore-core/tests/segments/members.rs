@@ -86,14 +86,12 @@ fn is_empty(#[case] ids: &[&str], #[case] want: bool) {
 }
 
 #[rstest]
-#[case::no_id(&[])]
-#[case::each_id_once(&["a", "a", "b"])]
-fn iter(#[case] ids: &[&str]) {
+#[case::no_id(&[], &[])]
+#[case::each_id_once(&["a", "a", "b"], &["a", "b"])]
+fn iter(#[case] ids: &[&str], #[case] want: &[&str]) {
     let held: Members = ids.iter().collect();
     let mut told: Vec<&str> = held.iter().collect();
     told.sort_unstable();
-    let mut want = ids.to_vec();
-    want.dedup();
 
     assert_eq!(told, want);
 }

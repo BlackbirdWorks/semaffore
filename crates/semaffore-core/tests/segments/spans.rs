@@ -91,18 +91,19 @@ fn commands(times: usize) -> Vec<Command> {
     pair.into_iter().cycle().take(times).collect()
 }
 
-// the size: the wrapper, then each name with its key and ids
+// `want`: whether the span given back is on, and what it is told. The size: the wrapper, then each name with its key and
+// ids
 #[rstest]
-#[case::no_store_names(None, true, 1, vec![])]
-#[case::a_trace_that_is_off(Some(NAMES), false, 1, vec![])]
-#[case::one_command(Some(NAMES), true, 1, span("M Q X", 6))]
-#[case::two_commands(Some(NAMES), true, 2, span("M Q E X", 9))]
-#[case::the_name_stops_at_five_commands(Some(NAMES), true, 6, span("M Q E Q E", 23))]
+#[case::no_store_names(None, true, 1, (false, vec![]))]
+#[case::a_trace_that_is_off(Some(NAMES), false, 1, (false, vec![]))]
+#[case::one_command(Some(NAMES), true, 1, (true, span("M Q X", 6)))]
+#[case::two_commands(Some(NAMES), true, 2, (true, span("M Q E X", 9)))]
+#[case::the_name_stops_at_five_commands(Some(NAMES), true, 6, (true, span("M Q E Q E", 23)))]
 fn client_span(
     #[case] names: Option<SpanNames>,
     #[case] on: bool,
     #[case] times: usize,
-    #[case] want: Vec<String>,
+    #[case] want: (bool, Vec<String>),
 ) {
     let log = Log::default();
     let trace = if on {
@@ -112,8 +113,8 @@ fn client_span(
     };
     let commands = commands(times);
     let sent: Vec<&Command> = commands.iter().collect();
-    semaffore_core::client_span(&trace, names, &sent);
-    assert_eq!(log.lines(), want);
+    let child = semaffore_core::client_span(&trace, names, &sent);
+    assert_eq!((child.is_on(), log.lines()), want);
 }
 
 // the size: every word sent, the wrapper included

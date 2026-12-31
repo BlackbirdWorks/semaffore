@@ -68,20 +68,22 @@ fn keys(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
-// `want`: the variation, whether the answer may be cached, and whether it asked a dynamic segment.
+// `want`: for the flag `flag`, the variation, whether the answer may be cached, and whether it asked a dynamic segment.
 #[rstest]
-#[case::a_static_member(Segment::Static, "ann", ("on", false, false))]
-#[case::a_member_in_the_store(Segment::Lookup, "ann", ("on", false, true))]
-#[case::no_member_in_the_store(Segment::Lookup, "bob", ("off", false, true))]
-#[case::the_store_is_down_member(Segment::Down(SegmentOnError::Member), "bob", ("on", false, true))]
+#[case::a_static_member(Segment::Static, "ann", "asks", ("on", false, false))]
+#[case::a_member_in_the_store(Segment::Lookup, "ann", "asks", ("on", false, true))]
+#[case::no_member_in_the_store(Segment::Lookup, "bob", "asks", ("off", false, true))]
+#[case::the_store_is_down_member(Segment::Down(SegmentOnError::Member), "bob", "asks", ("on", false, true))]
+#[case::a_flag_that_asks_nothing(Segment::Lookup, "ann", "plain", ("on", true, false))]
 #[tokio::test]
 async fn evaluate_entry_in(
     #[case] segment: Segment,
     #[case] key: &str,
+    #[case] flag: &str,
     #[case] want: (&str, bool, bool),
 ) {
     let set = set(segment);
-    let entry = set.flags.get_key_value("asks").unwrap();
+    let entry = set.flags.get_key_value(flag).unwrap();
     let got = semaffore_core::evaluate_entry_in(
         &set,
         (entry.0, entry.1),
