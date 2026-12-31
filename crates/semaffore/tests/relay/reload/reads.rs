@@ -4,9 +4,10 @@ use super::{
     BROKEN, BROKEN_OTHER, GATED, KEY, Mem, SEGMENT_SET, SET, SET_AB, SNAPSHOT, defines_beta,
     flag_file, named, rig_over, segments_bucket, segments_files, segments_rig, value,
 };
-use crate::capture;
+use crate::TOLD;
 use rstest::rstest;
 use semaffore_core::{Readiness, SegmentSetup, Store};
+use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use std::collections::BTreeMap;
@@ -222,7 +223,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
 #[tokio::test]
 async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged() {
     const PLAIN_SAMPLE: &str = "looking word";
-    let sink = capture();
+    let sink = capture_logs();
     let mem = Arc::new(Mem::default());
     mem.put("sets/s.yaml", SEGMENT_SET);
     mem.put("f.yaml", GATED);
@@ -257,8 +258,8 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
         rig.loader.pass().await;
         rig.loader.pass().await;
     }
-    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
-    assert_eq!(sink.told(), 3, "{all}");
+    let all = sink.text();
+    assert_eq!(sink.lines_with(TOLD), 3, "{all}");
     assert!(
         all.contains("1 problems, first problem: segments[0].name"),
         "{all}"
@@ -277,7 +278,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
 #[rstest]
 #[tokio::test]
 async fn unknown_keys_of_a_segments_file_are_told_once() {
-    let sink = capture();
+    let sink = capture_logs();
     let mem = segments_bucket();
     mem.put(
         "segs.yaml",
@@ -286,7 +287,7 @@ async fn unknown_keys_of_a_segments_file_are_told_once() {
     let mut rig = segments_rig(&mem);
     rig.loader.pass().await;
     rig.loader.pass().await;
-    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    let all = sink.text();
     let lines: Vec<&str> = all
         .lines()
         .filter(|line| line.contains("unknown fields"))

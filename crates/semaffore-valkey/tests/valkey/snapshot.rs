@@ -123,6 +123,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
         ]);
         announce(&server, name, "1");
     }
+    let mut at = 0;
     let segments = segments(server.store().await, META_DEFS);
     let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
     // the first read of the metadata (one call, three keys), the first load, then the first poll of the watcher, due at
@@ -149,7 +150,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     ]);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
     let trips = segment_stats(&segments).round_trips;
-    pass(&segments).await;
+    pass(&segments, &mut at).await;
     assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
     assert_eq!(segment_stats(&segments).round_trips, trips);
@@ -165,7 +166,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
         "alice",
     ]);
     announce(&server, "l", "2");
-    pass(&segments).await;
+    pass(&segments, &mut at).await;
     assert_eq!(segment_stats(&segments).snapshot_loads, 3);
     assert_eq!(state(&segments, "a", "bob").await.0, SegmentState::Member);
     assert_eq!(
@@ -180,8 +181,8 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     server.cli(&["DEL", &meta_key_of("b")]);
     server.cli(&["SET", &meta_key_of("b"), "x"]);
     let loads = segment_stats(&segments).snapshot_loads;
-    assert_eq!(pass(&segments).await, 0);
-    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments, &mut at).await, 0);
+    assert_eq!(pass(&segments, &mut at).await, 0);
     assert_eq!(
         segment_stats(&segments).snapshot_loads,
         loads.saturating_add(2)
@@ -197,12 +198,13 @@ async fn a_user_without_hmget_turns_the_following_off() {
     server.cli(&["SADD", &key, "alice"]);
     announce(&server, "a", "1");
     server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    let mut at = 0;
     let segments = segments(server.store().await, META_DEFS);
-    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments, &mut at).await, 0);
     assert_eq!(segment_stats(&segments).meta_reads, 1);
     // off: no second read; the snapshot is read in full at each refresh
     let loads = segment_stats(&segments).snapshot_loads;
-    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments, &mut at).await, 0);
     assert_eq!(segment_stats(&segments).meta_reads, 1);
     // both snapshots (`a` and `b`) are read again
     assert_eq!(
@@ -326,17 +328,18 @@ async fn a_version_raised_by_hand_shows_the_change(
     ]);
     let yaml =
         format!("segments:\n  - {{name: {name}, connection: v, mode: {mode}, layout: {layout}}}\n");
+    let mut at = 0;
     let segments = segments(server.store().await, &yaml);
-    pass(&segments).await;
+    pass(&segments, &mut at).await;
     assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
     // The same command each time: the version has to move on every change, not on the first alone.
     let bump: &[&str] = &["HINCRBY", &meta, "version", "1"];
     server.cli(remove);
     server.cli(bump);
-    pass(&segments).await;
+    pass(&segments, &mut at).await;
     assert_eq!(state(&segments, name, id).await.0, SegmentState::NotMember);
     server.cli(add);
     server.cli(bump);
-    pass(&segments).await;
+    pass(&segments, &mut at).await;
     assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
 }

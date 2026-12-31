@@ -62,9 +62,6 @@ struct Server {
     tls: Option<String>,
 }
 
-/// Containers a start gave up on and the starts so far in this process, so that no two names are alike.
-static STARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// Tries of a start that needs no particular port, each on fresh ports.
 const START_TRIES: u32 = 3;
 
@@ -177,8 +174,7 @@ impl Server {
     ) -> Result<Self, String> {
         // the one subscriber of the binary is installed before any store, ahead of the logger of the Valkey client
         install_logs();
-        let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
+        let name = format!("semaffore-vk-{}-{port}-{tag}", std::process::id());
         let port_text = port.to_string();
         let owner = semaffore_testhelpers::containers::owned();
         let image = semaffore_testhelpers::pulled(IMAGE);
@@ -567,25 +563,19 @@ async fn tick(segments: &Segments, at: u64) -> usize {
     watch_pass(segments, "v", due, None).await
 }
 
-thread_local! {
-    /// The time of the watcher of the current test (each test runs on its own thread).
-    static WATCH_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// One tick of the watcher, six seconds after the last one of this test.
-async fn tick_next(segments: &Segments) -> usize {
-    let at = WATCH_AT.get().saturating_add(6);
-    WATCH_AT.set(at);
-    tick(segments, at).await
+/// One tick of the watcher, six seconds after `at`, the time of the last one of the test.
+async fn tick_next(segments: &Segments, at: &mut u64) -> usize {
+    *at = at.saturating_add(6);
+    tick(segments, *at).await
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the watcher pulls what is due, the flag pass loads what
 /// never loaded).
-async fn pass(segments: &Segments) -> usize {
+async fn pass(segments: &Segments, at: &mut u64) -> usize {
     segments
         .follow_meta()
         .await
-        .saturating_add(tick_next(segments).await)
+        .saturating_add(tick_next(segments, at).await)
         .saturating_add(segments.refresh().await)
 }
 

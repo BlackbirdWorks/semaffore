@@ -102,7 +102,7 @@ fn audiences(setup: &SegmentSetup, over: &str) -> Arc<Segments> {
 #[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cache_that_two_breakers_share_is_counted_once() {
-    static OFF: Trace = Trace::off();
+    const OFF: &Trace = &Trace::off();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &crate::common::settings(),
@@ -117,7 +117,7 @@ async fn a_cache_that_two_breakers_share_is_counted_once() {
         ..semaffore_testhelpers::segment_setup()
     };
     let first = audiences(&setup, "");
-    first.prefetch_traced(&[("s", "bob")], &OFF).await;
+    first.prefetch_traced(&[("s", "bob")], OFF).await;
     let second = audiences(&setup, ", breaker: {failures: 1}");
     let sets = [("one", first), ("two", second)].map(|(name, segments)| {
         semaffore_testhelpers::flag_set(

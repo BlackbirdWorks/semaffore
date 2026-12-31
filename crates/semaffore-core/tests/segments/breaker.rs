@@ -19,7 +19,7 @@ use BreakerState::{Closed, HalfOpen, Open};
 use CallOutcome::{Failure, Neutral, Success};
 
 /// No span: the calls of these rows are not traced.
-static OFF: Trace = Trace::off();
+const OFF: &Trace = &Trace::off();
 
 const COOLDOWN: Duration = Duration::from_secs(10);
 /// One lookup segment with no cache, so every evaluation asks.
@@ -215,7 +215,7 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
         clock.advance(Duration::from_secs(at_second.saturating_sub(now)));
         now = at_second;
         store.down.store(down, Ordering::SeqCst);
-        let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
+        let got = segments.prefetch_traced(&[("s", "bob")], OFF).await;
         let answer = got.state("s", Some(&serde_json::json!("bob")));
         assert_eq!(
             (
@@ -292,7 +292,7 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
             .segments,
     );
     let ask = async || {
-        let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
+        let got = segments.prefetch_traced(&[("s", "bob")], OFF).await;
         (
             got.state("s", Some(&serde_json::json!("bob"))),
             store.calls.load(Ordering::SeqCst),

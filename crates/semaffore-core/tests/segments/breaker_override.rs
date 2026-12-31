@@ -13,7 +13,7 @@ use semaffore_core::{
 use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 /// No span: the calls of these rows are not traced.
-static OFF: Trace = Trace::off();
+const OFF: &Trace = &Trace::off();
 
 /// The times, in seconds, at which each row asks each segment.
 const TIMES: [u64; 7] = [0, 0, 0, 1, 9, 10, 10];
@@ -69,7 +69,7 @@ impl Rig {
     /// `C` when the lookup of `name` went to the store, `r` when its breaker refused it.
     async fn ask(&self, segments: &Segments, name: &str) -> char {
         let before = self.store.calls.load(Ordering::SeqCst);
-        segments.prefetch_traced(&[(name, "bob")], &OFF).await;
+        segments.prefetch_traced(&[(name, "bob")], OFF).await;
         if self.store.calls.load(Ordering::SeqCst) > before {
             'C'
         } else {

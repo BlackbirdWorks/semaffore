@@ -355,7 +355,7 @@ async fn only_a_public_set_serves_no_key(
 #[rstest]
 #[tokio::test]
 async fn no_key_reaches_a_log() {
-    let sink = crate::capture();
+    let sink = semaffore_testhelpers::capture_logs();
     let rig = Rig::start(&files("two-sets"), "").await;
     let sent = [word_of(K1), word_of(K2), word_of(WRONG)];
     for key in &sent {

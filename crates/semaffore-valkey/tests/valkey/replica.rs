@@ -183,6 +183,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SET", "snap-version", "1"]);
     wait_replicated(&primary).await;
     let store = read_only(&replica).await;
+    let mut at = 0;
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     // lookup, both layouts
     let got = [
@@ -214,7 +215,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
     wait_replicated(&primary).await;
-    tick_next(&segments).await;
+    tick_next(&segments, &mut at).await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
