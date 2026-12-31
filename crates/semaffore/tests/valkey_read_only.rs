@@ -75,11 +75,10 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }
     // a bootstrap as for a primary: one address, no read-only setting
     let api_port = free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        dir.path().display(),
-        replica.port
-    );
+    let yaml = include_str!("fixtures/valkey_read_only_01.txt")
+        .replacen("{}", &format!("{}", dir.path().display()), 1)
+        .replacen("{}", &format!("{}", replica.port), 1)
+        .replace("{api_port}", &format!("{}", api_port));
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
@@ -160,11 +159,10 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         std::fs::write(target, text).unwrap();
     }
     let api_port = free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        dir.path().display(),
-        port
-    );
+    let yaml = include_str!("fixtures/valkey_read_only_01.txt")
+        .replacen("{}", &format!("{}", dir.path().display()), 1)
+        .replacen("{}", &format!("{}", port), 1)
+        .replace("{api_port}", &format!("{}", api_port));
     let parts = Box::pin(from_bootstrap(
         &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,

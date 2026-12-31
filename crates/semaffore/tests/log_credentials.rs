@@ -259,10 +259,10 @@ fn an_otlp_export_logs_no_header_value() {
     let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-            dir.path().display()
-        ),
+        include_str!("fixtures/log_credentials_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{address}", &format!("{}", address))
+            .replace("{api_port}", &format!("{}", api_port)),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
@@ -307,11 +307,11 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  flagstore: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: assumeRole, roleArn: \"{}\", externalId: {{fromFile: {}}}, stsEndpoint: \"http://{address}\"}}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: flagstore, prefix: flagsets/}}]\nobservability:\n  logging: {{level: debug}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-            decode(ROLE_ARN),
-            external_id.path().display(),
-        ),
+        include_str!("fixtures/log_credentials_02.txt")
+            .replace("{address}", &format!("{}", address))
+            .replacen("{}", &format!("{}", decode(ROLE_ARN)), 1)
+            .replacen("{}", &format!("{}", external_id.path().display()), 1)
+            .replace("{api_port}", &format!("{}", api_port)),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))

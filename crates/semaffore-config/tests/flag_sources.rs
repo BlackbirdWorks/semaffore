@@ -5,9 +5,9 @@ use rstest::rstest;
 use semaffore_config::ConfigError;
 
 fn document(flag_sets: &str, server: &str) -> String {
-    format!(
-        "version: 2\nconnections:\n  store:\n    type: s3\n    region: us-east-1\n    bucket: flags\n  empty:\n    type: s3\n    region: us-east-1\n  disk:\n    type: file\n    path: sets\nflagSets:\n{flag_sets}\nserver:\n{server}\n"
-    )
+    include_str!("fixtures/flag_sources_01.txt")
+        .replace("{flag_sets}", &format!("{}", flag_sets))
+        .replace("{server}", &format!("{}", server))
 }
 
 const SOURCE: &str = "  sources:\n    - connection: store\n      prefix: sets/\n";
@@ -73,9 +73,9 @@ fn rows(#[case] flag_sets: String, #[case] server: &str, #[case] refused: Option
 }
 
 fn valkey(sources: &str, server: &str) -> String {
-    format!(
-        "version: 2\nconnections:\n  cache:\n    type: valkey\n    addresses:\n      - 'localhost:6379'\nflagSets:\n  pollInterval: 1m\n  sources:\n{sources}\nserver:\n{server}\n"
-    )
+    include_str!("fixtures/flag_sources_02.txt")
+        .replace("{sources}", &format!("{}", sources))
+        .replace("{server}", &format!("{}", server))
 }
 
 /// A source with a key that ends in `.yaml` after `stem` letters.

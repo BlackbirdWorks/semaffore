@@ -31,11 +31,10 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         std::fs::write(root.join("f.yaml"), flag(place, 1)).unwrap();
     }
     let api_port = semaffore_testhelpers::free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  one: {{type: file, path: {a}}}\n  two: {{type: file, path: {b}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\n    - {{connection: two, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        a = dir.path().join("a").display(),
-        b = dir.path().join("b").display(),
-    );
+    let yaml = include_str!("fixtures/places_01.txt")
+        .replace("{a}", &format!("{}", dir.path().join("a").display()))
+        .replace("{b}", &format!("{}", dir.path().join("b").display()))
+        .replace("{api_port}", &format!("{}", api_port));
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();

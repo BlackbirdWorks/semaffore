@@ -47,10 +47,10 @@ impl Site {
     }
 
     fn bootstrap(&self, port: u16, extra: &str) -> String {
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}",
-            self.dir.path().display()
-        )
+        include_str!("fixtures/process_01.txt")
+            .replacen("{}", &format!("{}", self.dir.path().display()), 1)
+            .replace("{port}", &format!("{}", port))
+            .replace("{extra}", &format!("{}", extra))
     }
 
     fn write(&self, text: &str) {
@@ -2042,11 +2042,12 @@ fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
     )
     .unwrap();
     let cache = site.dir.path().join("cache");
-    site.write(&format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\ncacheDir: {}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-        root.display(),
-        cache.display()
-    ));
+    site.write(
+        &include_str!("fixtures/process_02.txt")
+            .replacen("{}", &format!("{}", root.display()), 1)
+            .replacen("{}", &format!("{}", cache.display()), 1)
+            .replace("{port}", &format!("{}", port)),
+    );
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let saved = || std::fs::read_dir(cache.join("objects")).map_or(0, Iterator::count);
@@ -2800,15 +2801,11 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  store: {{type: s3, bucket: b, region: us-east-1, endpoint: \"{s3}\", pathStyle: true, \
-             credentials: {{type: static, accessKeyId: {{fromEnv: ANY}}, secretAccessKey: {{fromEnv: ANY}}}}}}\n\
-             flagSets:\n  sources:\n    - {{connection: store, prefix: flagsets/}}\ncacheDir: {}\n\
-             server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{}\"}}\n\
-             observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n",
-            dir.path().join("cache").display(),
-            free_port(),
-        ),
+        include_str!("fixtures/process_03.txt")
+            .replace("{s3}", &format!("{}", s3))
+            .replacen("{}", &format!("{}", dir.path().join("cache").display()), 1)
+            .replacen("{}", &format!("{}", free_port()), 1)
+            .replace("{endpoint}", &format!("{}", endpoint)),
     )
     .unwrap();
     let env = [

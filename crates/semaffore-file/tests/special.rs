@@ -8,7 +8,6 @@ use semaffore_testhelpers::FixedClock;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use semaffore_core::{SnapshotCache as _, Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
@@ -17,16 +16,15 @@ fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
     StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
-/// The longest a row waits for something that has to happen: a guard against a hang, never a pause.
-const GUARD: Duration = Duration::from_secs(20);
-
 /// `work` on a runtime of its own, bounded. A call that hangs in a blocking thread is left behind, not waited for.
 fn bounded<T>(name: &str, work: impl Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let done = runtime.block_on(async { tokio::time::timeout(GUARD, work).await });
+    let done = runtime.block_on(async {
+        tokio::time::timeout(semaffore_testhelpers::test_timeout(), work).await
+    });
     runtime.shutdown_background();
     assert!(done.is_ok(), "{name}: it waited past the bound");
     done.unwrap()

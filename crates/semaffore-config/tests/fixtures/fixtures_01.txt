@@ -1,0 +1,9 @@
+version: 2
+connections:
+  c: {type: s3, region: r}
+flags:
+  sources:
+    - {connection: c, key: f.yaml}
+  apiKeys: [{first}]
+auth:
+  adminKeys: [{second}]

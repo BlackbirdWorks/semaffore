@@ -73,8 +73,13 @@ fn worded(got: &Details) -> bool {
 }
 
 /// Where the answer differs from what the scenario expects.
-fn difference(kind: Kind, scenario: &Scenario, got: &Details) -> Option<String> {
-    let want = deviations::want(kind, scenario);
+fn difference(
+    answers: &deviations::Answers,
+    kind: Kind,
+    scenario: &Scenario,
+    got: &Details,
+) -> Option<String> {
+    let want = deviations::want(answers, kind, scenario);
     let answer = |details: &Details| {
         (
             details.value.clone(),
@@ -136,8 +141,10 @@ async fn evaluation(
 
 /// Every scenario of the feature, asked of one instance.
 async fn scenario_row(kind: Kind, feature: Feature) {
+    let catalog = scenarios::Catalog::load();
+    let answers = deviations::Answers::load();
     let row = Row::start(kind, &format!("{feature:?}"), feature.flags()).await;
-    let scenarios = feature.scenarios();
+    let scenarios = catalog.scenarios(feature);
     let first = &scenarios[0];
     row.client
         .create(&row.instance(&first.context))
@@ -146,7 +153,7 @@ async fn scenario_row(kind: Kind, feature: Feature) {
     let mut wrong = Vec::new();
     for scenario in &scenarios {
         let got = row.answer(scenario).await;
-        wrong.extend(difference(kind, scenario, &got));
+        wrong.extend(difference(&answers, kind, scenario, &got));
     }
     row.client.close().await;
     assert_eq!(wrong, Vec::<String>::new());
@@ -224,6 +231,7 @@ async fn type_mismatch(
     )]
     kind: Kind,
 ) {
+    let answers = deviations::Answers::load();
     let flags = format!("{TYPED_FLAGS}{}", disabled_typed_flags());
     let row = Row::start(kind, "type-mismatch", &flags).await;
     row.follow().await;
@@ -234,7 +242,7 @@ async fn type_mismatch(
             let want = deviations::mismatch(kind, flag, asked_name, default.clone());
             wrong.extend(mismatched(&row, flag, asked, want, default.clone()).await);
             let off = format!("off-{flag}");
-            let want = deviations::disabled_mismatch(kind, default.clone());
+            let want = deviations::disabled_mismatch(&answers, kind, default.clone());
             wrong.extend(mismatched(&row, &off, asked, want, default).await);
         }
     }
@@ -690,11 +698,13 @@ impl<'a> Run<'a> {
             }
             self.instances.insert(held.clone(), instance);
         }
+        let answers = deviations::Answers::load();
         let asked = Asked {
             instance: &self.instances[&held],
             assets: self.assets,
             set: self.set_of(&request.key),
             request,
+            answers: &answers,
         };
         let holds = wait_until(TICK, async || asked.unmet().await.is_empty()).await;
         if !holds {
@@ -714,6 +724,7 @@ struct Asked<'a> {
     assets: &'a sequences::Assets,
     set: Option<&'a sequences::FlagSet>,
     request: &'a Request,
+    answers: &'a deviations::Answers,
 }
 
 impl Asked<'_> {
@@ -743,7 +754,7 @@ impl Asked<'_> {
         for (flag, reason) in &self.request.expect.reasons {
             let got = self.ask(flag, self.kind_of(flag)).await;
             let want = if reason == "DISABLED" {
-                deviations::disabled(self.instance.kind)
+                deviations::disabled(self.answers, self.instance.kind)
             } else {
                 (reason.clone(), String::new())
             };
@@ -952,7 +963,7 @@ async fn sdk_versions(#[case] image: &str) {
 
 #[rstest]
 fn every_scenario_is_in_one_feature() {
-    assert_eq!(scenarios::unsorted(), Vec::<String>::new());
+    assert_eq!(scenarios::Catalog::load().unsorted(), Vec::<String>::new());
 }
 
 #[rstest]

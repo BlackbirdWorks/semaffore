@@ -33,18 +33,8 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
         ..semaffore_testhelpers::segment_setup()
     };
     let vip = members.get("vip").cloned().unwrap_or_default().join(", ");
-    let yaml = format!(
-        "segments:
-  - {{name: beta-users, connection: v, mode: lookup}}
-  - {{name: churned, connection: v, mode: lookup}}
-  - {{name: vip, members: [{vip}]}}
-  - {{name: gone, connection: v, mode: lookup}}
-  - {{name: gone-unk, connection: v, mode: lookup, missingKey: unknown, onError: unknown}}
-  - {{name: gone-mem, connection: v, mode: lookup, missingKey: unknown, onError: member}}
-  - {{name: err-member, connection: v, mode: lookup, onError: member}}
-  - {{name: err-unknown, connection: v, mode: lookup, onError: unknown}}
-"
-    );
+    let yaml =
+        include_str!("fixtures/golden_segments_01.txt").replace("{vip}", &format!("{}", vip));
     setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
             .unwrap()

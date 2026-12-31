@@ -1,0 +1,12 @@
+version: 2
+connections:
+  cache:
+    type: valkey
+    addresses:
+      - 'localhost:6379'
+flagSets:
+  pollInterval: 1m
+  sources:
+{sources}
+server:
+{server}

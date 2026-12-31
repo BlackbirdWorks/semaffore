@@ -20,10 +20,12 @@ const LAST_LIVE_SLOT: u16 = 8191;
 /// `CLUSTER SLOTS`: the lower half at `live`, the rest at `dead`.
 fn slots(live: u16, dead: u16) -> String {
     let range = |from: u16, to: u16, port: u16, id: &str| {
-        format!(
-            "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
-            id.repeat(40)
-        )
+        include_str!("fixtures/down_node_01.txt")
+            .replace('\n', "\r\n")
+            .replace("{from}", &format!("{}", from))
+            .replace("{to}", &format!("{}", to))
+            .replace("{port}", &format!("{}", port))
+            .replacen("{}", &format!("{}", id.repeat(40)), 1)
     };
     format!(
         "*2\r\n{}{}",
@@ -51,8 +53,13 @@ async fn serve(mut socket: TcpStream, slots: String) {
             if silent {
                 continue;
             }
-            let reply = match (words.first().map(String::as_str), words.get(1).map(String::as_str)) {
-                (Some("HELLO"), _) => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$7\r\ncluster\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
+            let reply = match (
+                words.first().map(String::as_str),
+                words.get(1).map(String::as_str),
+            ) {
+                (Some("HELLO"), _) => {
+                    include_str!("fixtures/down_node_02.txt").replace('\n', "\r\n")
+                }
                 (Some("CLUSTER"), Some("SLOTS")) => slots.clone(),
                 (Some("PING"), _) => "+PONG\r\n".to_owned(),
                 _ => "+OK\r\n".to_owned(),

@@ -328,11 +328,11 @@ async fn a_chunked_body_is_held_to_the_limit_without_a_length(
         .to_owned();
     let body = body_of(size);
     let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
-    let head = format!(
-        "POST /ofrep/v1/evaluate/flags/bool-flag HTTP/1.1\r\nHost: x\r\nX-Api-Key: {}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-        decode(TENANT),
-        body.len(),
-    );
+    let head = include_str!("fixtures/status_01.txt")
+        .replace('\n', "\r\n")
+        .replace("{key}", &decode(TENANT))
+        .replace("{len}", &format!("{:x}", body.len()))
+        .replace("{body}", &body);
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();

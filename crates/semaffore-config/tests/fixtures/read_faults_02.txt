@@ -1,0 +1,8 @@
+apiVersion: semaphore/v1
+kind: Segments
+segments:
+  - name: a
+    members: [u]
+    extra:
+{}  - name: b
+{}

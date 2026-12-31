@@ -1,0 +1,9 @@
+version: 2
+{top}
+connections:
+  control: {type: file, path: {}}
+  v: {type: valkey, addresses: ["127.0.0.1:{port}"], {timeouts}}
+flagSets:
+  jitter: 0
+  sources:
+    - {connection: control, prefix: flagsets/}

@@ -321,11 +321,7 @@ async fn a_signal_ends_the_wait_for_a_reader_that_takes_nothing() {
 async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
     let port = free_port();
     let (mut relay, _reader, _dir) = unread(
-        &format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-        ),
+        &include_str!("fixtures/log_exit_01.txt").replace("{port}", &format!("{}", port)),
         &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "10m")],
     );
     let pid = relay.id();
@@ -364,12 +360,9 @@ async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader(
     collector.set_nonblocking(true).unwrap();
     let endpoint = collector.local_addr().unwrap();
     let (mut relay, _reader, _dir) = unread(
-        &format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\nobservability:\n  tracing:\n    \
-             otlpEndpoint: \"http://{endpoint}\"\n"
-        ),
+        &include_str!("fixtures/log_exit_02.txt")
+            .replace("{port}", &format!("{}", port))
+            .replace("{endpoint}", &format!("{}", endpoint)),
         // no export before the shutdown
         &[("OTEL_BSP_SCHEDULE_DELAY", "3600000")],
     );
@@ -421,11 +414,7 @@ fn in_runtime_shutdown(pid: u32) -> bool {
 async fn a_second_signal_during_the_runtime_shutdown_bounds_the_wait_for_the_reader() {
     let port = free_port();
     let (mut relay, _reader, dir) = unread(
-        &format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: DIR}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-        ),
+        &include_str!("fixtures/log_exit_01.txt").replace("{port}", &format!("{}", port)),
         &[],
     );
     let pid = relay.id();
@@ -509,12 +498,10 @@ async fn run_with_child(case: &str, drain_delay: &str, second: bool) -> (bool, O
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  shutdown: {{drainDelay: {drain_delay}}}\n  \
-             listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-            dir.path().display()
-        ),
+        include_str!("fixtures/log_exit_04.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{drain_delay}", &format!("{}", drain_delay))
+            .replace("{port}", &format!("{}", port)),
     )
     .unwrap();
     let (_reader, stderr) = full_stderr();
@@ -766,13 +753,10 @@ fn traced_child(name: &str, collector: &TcpListener) -> (Child, u16, tempfile::T
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    \
-             - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{port}\"}}\nobservability:\n  tracing:\n    \
-             otlpEndpoint: \"http://{endpoint}\"\n",
-            dir.path().display()
-        ),
+        include_str!("fixtures/log_exit_05.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{port}", &format!("{}", port))
+            .replace("{endpoint}", &format!("{}", endpoint)),
     )
     .unwrap();
     let child = Command::new(std::env::current_exe().unwrap())

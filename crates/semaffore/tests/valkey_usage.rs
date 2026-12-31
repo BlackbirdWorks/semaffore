@@ -173,10 +173,12 @@ impl Relay {
             std::fs::write(target, text).unwrap();
         }
         let api_port = free_port();
-        let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}{connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}{exporter}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-            dir.path().display()
-        );
+        let yaml = include_str!("fixtures/valkey_usage_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{exporter_port}", &format!("{}", exporter_port))
+            .replace("{connection}", &format!("{}", connection))
+            .replace("{exporter}", &format!("{}", exporter))
+            .replace("{api_port}", &format!("{}", api_port));
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
@@ -1055,12 +1057,13 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     let (api, ops, gone) = (free_port(), free_port(), free_port());
     let (otlp, exported) = collector();
     let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
-        v = valkey(server.port),
-        other = valkey(gone),
-        path = dir.path().display(),
-    );
+    let yaml = include_str!("fixtures/valkey_usage_02.txt")
+        .replace("{v}", &format!("{}", valkey(server.port)))
+        .replace("{other}", &format!("{}", valkey(gone)))
+        .replace("{path}", &format!("{}", dir.path().display()))
+        .replace("{api}", &format!("{}", api))
+        .replace("{ops}", &format!("{}", ops))
+        .replace("{otlp}", &format!("{}", otlp));
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(&config, yaml).unwrap();
     let mut running = Running(relay_process(&config));

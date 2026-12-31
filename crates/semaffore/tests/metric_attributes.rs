@@ -78,10 +78,10 @@ fn site(port: u16, collector: &str, key: &str) -> tempfile::TempDir {
     std::fs::write(dir.path().join("flags.yaml"), flags).unwrap();
     std::fs::write(
         dir.path().join("bootstrap.yaml"),
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: sets/}}\nobservability:\n  tracing: {{otlpEndpoint: \"{collector}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-            dir.path().display()
-        ),
+        include_str!("fixtures/metric_attributes_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{collector}", &format!("{}", collector))
+            .replace("{port}", &format!("{}", port)),
     )
     .unwrap();
     dir

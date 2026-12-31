@@ -224,8 +224,9 @@ meet the rule yet and new and changed code must.
   `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture or static parsed cache. Long
   inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `include_bytes!`,
   `#[files(...)]`), short literals stay inline; shared fixtures live in `crates/semaffore-testhelpers/fixtures/` and
-  fixtures of one test file in a `fixtures/` directory beside it. New and reorganized test files follow the 1:1
-  public-surface layout. Cases are independent and order-free. The expected value is written out as a `want` value
+  fixtures of one test file in a `fixtures/` directory beside it. Tests are black box; one test file per public module or
+  type; in it one table per public function, method or route, named after it; scenario tests that cross several items
+  stay as their own named tests. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
   type), not by `is_err()`. The `is_err()` left in the tests is where there is one way to fail (a time bound that
   passed, a closed socket, a refused stream).

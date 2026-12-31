@@ -53,10 +53,12 @@ mod rows {
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(
             &config,
-            format!(
-                "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"{main_host}:{main}\"}}\n    - {{name: ops, role: ops, address: \"{ops_host}:{ops}\"}}\n",
-                dir.path().display()
-            ),
+            include_str!("fixtures/listen_backlog_01.txt")
+                .replacen("{}", &format!("{}", dir.path().display()), 1)
+                .replace("{main_host}", &format!("{}", main_host))
+                .replace("{main}", &format!("{}", main))
+                .replace("{ops_host}", &format!("{}", ops_host))
+                .replace("{ops}", &format!("{}", ops)),
         )
         .expect("bootstrap");
         let log = dir.path().join("relay.log");

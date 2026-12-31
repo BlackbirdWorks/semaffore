@@ -1,0 +1,9 @@
+version: 2
+connections:
+  c: {type: file, path: {root}}
+flagSets:
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{port}"}

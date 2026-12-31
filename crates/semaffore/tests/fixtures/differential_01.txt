@@ -1,0 +1,15 @@
+version: 2
+startTimeout: 60s
+connections:
+  s3: {type: s3, region: us-east-1, endpoint: "http://127.0.0.1:{s3_port}", pathStyle: true, bucket: diff, credentials: {type: static, accessKeyId: {fromEnvB64: DIFF_AK}, secretAccessKey: {fromEnvB64: DIFF_SK}}}
+  audiences: {type: valkey, addresses: ["127.0.0.1:{valkey_port}"]}
+flagSets:
+  jitter: 0
+  sources: [{connection: s3, prefix: sets/}]
+server:
+  versionHeader: false
+  inProcessEvaluation: true
+  collector: {maxBodySize: 4KiB, maxEvents: 3}
+  listeners:
+    - {name: api, address: "127.0.0.1:{api_port}"}
+auth: {adminKeys: [{admin}]}

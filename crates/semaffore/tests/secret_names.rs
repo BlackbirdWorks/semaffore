@@ -30,9 +30,9 @@ fn in_flags_block(name: &str) -> String {
 }
 
 fn in_client_block(name: &str) -> String {
-    format!(
-        "version: 2\nconnections:\n  files: {{type: file, path: .}}\n  v:\n    type: valkey\n    addresses: [\"127.0.0.1:1\"]\n    client:\n      clientName: a\n      \"{name}\": x\n{SOURCES}"
-    )
+    include_str!("fixtures/secret_names_01.txt")
+        .replace("{name}", &format!("{}", name))
+        .replace("{SOURCES}", &format!("{}", SOURCES))
 }
 
 fn as_connection_name(name: &str) -> String {

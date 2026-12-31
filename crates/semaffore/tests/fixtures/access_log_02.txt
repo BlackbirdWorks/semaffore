@@ -1,0 +1,8 @@
+version: 2
+connections:
+  f: {type: file, path: /x}
+flagSets:
+  sources: [{connection: f, prefix: a/}]
+server:
+  listeners: [{name: api, address: ":1031"}]
+  streams: {streams}

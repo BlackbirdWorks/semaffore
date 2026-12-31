@@ -184,7 +184,7 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
-    async fn send(&self, client: &reqwest::Client) -> Answer {
+    async fn send(&self, client: &reqwest::Client, document: &ofrep_document::Document) -> Answer {
         let mut url = Url::parse(self.base).unwrap();
         url.path_segments_mut()
             .unwrap()
@@ -207,13 +207,18 @@ impl Call<'_> {
             .send()
             .await
             .unwrap_or_else(|error| panic!("{}: {error}", self.at));
-        Answer::read(response, self.single.is_some(), self.at).await
+        Answer::read(response, self.single.is_some(), self.at, document).await
     }
 }
 
 impl Answer {
     /// The answer as sent, checked against the OFREP document.
-    async fn read(response: reqwest::Response, single: bool, at: &str) -> Self {
+    async fn read(
+        response: reqwest::Response,
+        single: bool,
+        at: &str,
+        document: &ofrep_document::Document,
+    ) -> Self {
         let header = |name: &str| {
             response.headers().get(name).map(|value| {
                 let text = value
@@ -235,7 +240,7 @@ impl Answer {
             content_type,
             body,
         };
-        let checked = ofrep_document::check(&answer.to_check(single));
+        let checked = document.check(&answer.to_check(single));
         assert_eq!(checked, Ok(()), "{at}: against the OFREP document");
         answer
     }
@@ -382,6 +387,7 @@ fn scenario_store() -> tempfile::TempDir {
 #[rstest]
 #[tokio::test]
 async fn every_scenario_single_and_bulk() {
+    let document = ofrep_document::Document::load();
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
     let mut relay = start(store.path(), "1h", &[]).await;
@@ -399,9 +405,9 @@ async fn every_scenario_single_and_bulk() {
             if_none_match: None,
             query: Vec::new(),
         };
-        let single = call.send(&client).await;
+        let single = call.send(&client, &document).await;
         call.single = None;
-        let bulk = call.send(&client).await;
+        let bulk = call.send(&client, &document).await;
         let name = &scenario.name;
         if single.status != scenario.status || bulk.status != 200 {
             failures.push(format!(
@@ -885,7 +891,8 @@ fn off_schema(body: &'static str, at: &str) -> Checked {
     ..answered(r#"{"flags":[]}"#)
 })]
 fn the_document_check(#[case] case: Checked) {
-    let got = ofrep_document::check(&ofrep_document::Response {
+    let document = ofrep_document::Document::load();
+    let got = document.check(&ofrep_document::Response {
         single: case.single,
         status: case.status,
         etag: case.etag,
@@ -934,6 +941,7 @@ const NO_FAULT: &str = "500 is for a fault of the relay, which no request provok
 #[rstest]
 #[tokio::test]
 async fn every_requirement_of_the_document_is_reached() {
+    let document = ofrep_document::Document::load();
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
     let mut relay = start(store.path(), "1h", &[]).await;
@@ -957,7 +965,7 @@ async fn every_requirement_of_the_document_is_reached() {
             if_none_match: None,
             query: Vec::new(),
         }
-        .send(&client)
+        .send(&client, &document)
         .await;
         reached.extend(ofrep_document::reached(&answer.to_check(single.is_some())));
         reached.insert("security ApiKeyAuth".to_owned());
@@ -977,10 +985,10 @@ async fn every_requirement_of_the_document_is_reached() {
             if_none_match: None,
             query: Vec::new(),
         };
-        let invalid = call.send(&client).await;
+        let invalid = call.send(&client, &document).await;
         call.context = &user;
         call.key = "";
-        let refused = call.send(&client).await;
+        let refused = call.send(&client, &document).await;
         for answer in [invalid, refused] {
             reached.extend(ofrep_document::reached(&answer.to_check(single.is_some())));
         }
@@ -997,10 +1005,10 @@ async fn every_requirement_of_the_document_is_reached() {
             ("flagConfigLastModified".to_owned(), "1".to_owned()),
         ],
     };
-    let first = bulk.send(&client).await;
+    let first = bulk.send(&client, &document).await;
     reached.extend(["param flagConfigEtag", "param flagConfigLastModified"].map(str::to_owned));
     bulk.if_none_match = first.etag.clone();
-    let unchanged = bulk.send(&client).await;
+    let unchanged = bulk.send(&client, &document).await;
     reached.insert("param If-None-Match".to_owned());
     reached.extend(ofrep_document::reached(&unchanged.to_check(false)));
     let bearer = client
@@ -1011,13 +1019,13 @@ async fn every_requirement_of_the_document_is_reached() {
         .send()
         .await
         .unwrap();
-    let bearer = Answer::read(bearer, false, "a bearer token").await;
+    let bearer = Answer::read(bearer, false, "a bearer token", &document).await;
     assert_eq!(bearer.status, StatusCode::OK.as_u16(), "a bearer token");
     reached.insert("security BearerAuth".to_owned());
     relay.stop().await;
 
     let exempt: BTreeSet<String> = EXEMPT.iter().map(|(id, _)| (*id).to_owned()).collect();
-    let defined = ofrep_document::requirements();
+    let defined = document.requirements();
     let missed: Vec<&String> = defined
         .iter()
         .filter(|id| !reached.contains(*id) && !exempt.contains(*id))
@@ -1061,6 +1069,7 @@ struct SequenceRun<'a> {
     name: &'a str,
     not_served: bool,
     file: &'a SequenceFile,
+    document: ofrep_document::Document,
     client: reqwest::Client,
     store: LiveStore,
     relays: BTreeMap<String, Relay>,
@@ -1073,6 +1082,7 @@ impl<'a> SequenceRun<'a> {
     /// Publish the first generation of the store and start the relays of the sequence.
     async fn start(sequence: &'a Sequence, file: &'a SequenceFile) -> Self {
         let not_served = NOT_SERVED.contains(&sequence.name.as_str());
+        let document = ofrep_document::Document::load();
         let client = http_client();
         let mut store = LiveStore::new();
         store.publish(&sequence.name, &sequence.store, &file.documents);
@@ -1092,6 +1102,7 @@ impl<'a> SequenceRun<'a> {
             name: &sequence.name,
             not_served,
             file,
+            document,
             client,
             store,
             relays,
@@ -1147,14 +1158,15 @@ impl<'a> SequenceRun<'a> {
                 .collect(),
         };
         let client = &self.client;
+        let document = &self.document;
         // what it still lacks at the bound is reported by the request below
         let converged = !step.eventually
             || wait_until(TICK, async || {
-                let answer = call.send(client).await;
+                let answer = call.send(client, document).await;
                 step_failures(&answer, step, streams, vars).is_empty()
             })
             .await;
-        let answer = call.send(client).await;
+        let answer = call.send(client, document).await;
         let wrong = step_failures(&answer, step, streams, vars);
         self.failures
             .extend(wrong.into_iter().map(|what| format!("{at}: {what}")));

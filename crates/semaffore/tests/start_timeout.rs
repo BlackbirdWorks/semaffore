@@ -59,9 +59,11 @@ impl Silent {
         };
         std::fs::write(
             silent.config(),
-            format!(
-                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\n{named}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
-            ),
+            include_str!("fixtures/start_timeout_01.txt")
+                .replace("{start_timeout}", &format!("{}", start_timeout))
+                .replace("{port}", &format!("{}", port))
+                .replace("{named}", &format!("{}", named))
+                .replace("{api}", &format!("{}", api)),
         )
         .unwrap();
         silent

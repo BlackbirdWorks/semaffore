@@ -539,7 +539,7 @@ async fn closing_the_store_ends_the_dial_task() {
     assert!(proxy.accepted() > 0, "the dial never reached the store");
     assert_eq!(waiter.dropped.load(std::sync::atomic::Ordering::SeqCst), 0);
     let closed = tokio::time::timeout(
-        Duration::from_secs(10),
+        test_timeout(),
         semaffore_core::Awaited::close(store.as_ref()),
     )
     .await;
@@ -685,7 +685,7 @@ async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
     let store = connect_timed(&[proxy.address()], "20s", &extra, &GlideOptions::default()).await;
     // the dial takes three handshakes, longer than the bound of one lookup call (`segments.resolver.callTimeout`)
     assert!(
-        store.wait_up(Duration::from_secs(30)).await,
+        store.wait_up(test_timeout()).await,
         "the slow handshake did not leave the client its connect timeout"
     );
     let segments = segments(store, ONE_SET);
@@ -847,7 +847,7 @@ async fn a_silent_standalone_connection_is_replaced() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     server.cli(&["SADD", "held", "alice"]);
     let add = [vec!["INCR".to_owned(), "count".to_owned()]];
     assert_eq!(store.transaction(&add).await, Ok(vec![None]));
@@ -883,7 +883,7 @@ async fn a_slow_server_keeps_its_client() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let store = Arc::new(
         Arc::try_unwrap(store)
             .ok()
@@ -946,7 +946,7 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     };
     let seed = format!("127.0.0.1:{}", proxy.port);
     let store = connect(&[seed], ", timeouts: {connect: 1s}", &options).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     // a call counts after half its bound: well under the client's own request timeout, which ends it
     let store = Arc::new(
         Arc::try_unwrap(store)

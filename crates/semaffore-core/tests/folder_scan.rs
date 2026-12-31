@@ -880,7 +880,22 @@ async fn a_head_after_an_answer_of_the_pass_is_asked_as_such() {
 /// last makes exactly the limit, and nothing is read twice.
 #[rstest]
 #[tokio::test]
-async fn a_limited_round_ends_in_its_requests_over_the_limit() {
+async fn a_limited_round_ends_in_its_requests_over_the_limit(
+    #[values(4_usize, 6, 10, 20, 30)] sets: usize,
+    #[values(1_u32, 2, 3, 4, 5, 8)] limit: u32,
+) {
+    limited_round_check(sets, limit).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_limited_round_of_fifty_sets_ends_in_its_requests_over_the_limit(
+    #[values(1_u32, 3)] limit: u32,
+) {
+    limited_round_check(50, limit).await;
+}
+
+async fn limited_round_check(sets: usize, limit: u32) {
     let layout = |sets: usize| {
         let store = Store::paged(2);
         for i in 0..sets {
@@ -891,42 +906,35 @@ async fn a_limited_round_ends_in_its_requests_over_the_limit() {
         store
     };
     let sum = |c: Counts| c.0.saturating_add(c.1).saturating_add(c.2);
-    for sets in [4_usize, 6, 10, 20, 30, 50] {
-        let first = sum(Rig::new(&layout(sets), None).pass().await);
-        for limit in [1_u32, 2, 3, 4, 5, 8] {
-            if sets == 50 && limit != 1 && limit != 3 {
-                continue;
-            }
-            let case = format!("{sets} sets, limit {limit}");
-            let limit = u64::from(limit);
-            let store = layout(sets);
-            let mut rig = Rig::new(&store, u32::try_from(limit).ok());
-            let mut passes = 0_u64;
-            let bound = first.div_ceil(limit).saturating_add(10);
-            while rig.registry.load().sets().count() < sets && passes < bound {
-                let made = sum(rig.pass().await);
-                passes = passes.saturating_add(1);
-                if rig.registry.load().sets().count() < sets {
-                    assert_eq!(made, limit, "{case}: pass {passes}");
-                }
-            }
-            let requests = sum(store.counts());
-            assert_eq!(rig.registry.load().sets().count(), sets, "{case}");
-            assert_eq!(passes, requests.div_ceil(limit), "{case}");
-            // Go bounds it by `first + 2`; its double pages the listing of the flag set files, so the keys reach the
-            // folder a few at a time. Here they come at once, and a round longer than ten passes lists the folder again
-            // (two pages, `perKeyRetryPasses`).
-            let relisted = (passes / 10).saturating_mul(2);
-            assert!(
-                requests <= first.saturating_add(2).saturating_add(relisted),
-                "{case}: {requests} of {first}"
-            );
-            assert!(
-                store.counts().2 <= u64::try_from(sets.saturating_mul(2)).unwrap(),
-                "{case}: reads"
-            );
+    let first = sum(Rig::new(&layout(sets), None).pass().await);
+    let case = format!("{sets} sets, limit {limit}");
+    let limit = u64::from(limit);
+    let store = layout(sets);
+    let mut rig = Rig::new(&store, u32::try_from(limit).ok());
+    let mut passes = 0_u64;
+    let bound = first.div_ceil(limit).saturating_add(10);
+    while rig.registry.load().sets().count() < sets && passes < bound {
+        let made = sum(rig.pass().await);
+        passes = passes.saturating_add(1);
+        if rig.registry.load().sets().count() < sets {
+            assert_eq!(made, limit, "{case}: pass {passes}");
         }
     }
+    let requests = sum(store.counts());
+    assert_eq!(rig.registry.load().sets().count(), sets, "{case}");
+    assert_eq!(passes, requests.div_ceil(limit), "{case}");
+    // Go bounds it by `first + 2`; its double pages the listing of the flag set files, so the keys reach the
+    // folder a few at a time. Here they come at once, and a round longer than ten passes lists the folder again
+    // (two pages, `perKeyRetryPasses`).
+    let relisted = (passes / 10).saturating_mul(2);
+    assert!(
+        requests <= first.saturating_add(2).saturating_add(relisted),
+        "{case}: {requests} of {first}"
+    );
+    assert!(
+        store.counts().2 <= u64::try_from(sets.saturating_mul(2)).unwrap(),
+        "{case}: reads"
+    );
 }
 
 const EMPTY_ELEMENT: &str = "flags: a key or prefix must not hold a NUL byte or an empty element";

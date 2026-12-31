@@ -185,9 +185,13 @@ fn bootstrap_with_sources(
     sources: &str,
 ) -> Bootstrap {
     let api_port = semaffore_testhelpers::free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
-    );
+    let yaml = include_str!("fixtures/emulator_01.txt")
+        .replace("{endpoint}", &format!("{}", endpoint))
+        .replace("{bucket}", &format!("{}", bucket))
+        .replace("{credentials}", &format!("{}", credentials))
+        .replace("{connection_extra}", &format!("{}", connection_extra))
+        .replace("{sources}", &format!("{}", sources))
+        .replace("{api_port}", &format!("{}", api_port));
     semaffore_testhelpers::bootstrap(&yaml).unwrap()
 }
 

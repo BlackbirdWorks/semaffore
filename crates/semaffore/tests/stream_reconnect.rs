@@ -92,10 +92,9 @@ async fn relay(dir: &Path, name: &str) -> Relay {
     let file = dir.join(format!("{name}.yaml"));
     std::fs::write(
         &file,
-        format!(
-            "version: 2\nconnections:\n  c: {{type: file, path: {}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  streams: {{sse: {{enabled: true}}, websocket: {{enabled: true}}}}\n  shutdown: {{drainDelay: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-            dir.display()
-        ),
+        include_str!("fixtures/stream_reconnect_01.txt")
+            .replacen("{}", &format!("{}", dir.display()), 1)
+            .replace("{port}", &format!("{}", port)),
     )
     .expect("written");
     let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))

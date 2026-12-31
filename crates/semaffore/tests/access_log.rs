@@ -94,9 +94,11 @@ impl Relay {
         });
         std::fs::write(
             dir.path().join("bootstrap.yaml"),
-            format!(
-                "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\ncacheDir: {root}/cache\nobservability:\n  logging: {logging}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{ops_listener}"
-            ),
+            include_str!("fixtures/access_log_01.txt")
+                .replace("{root}", &format!("{}", root))
+                .replace("{logging}", &format!("{}", logging))
+                .replace("{port}", &format!("{}", port))
+                .replace("{ops_listener}", &format!("{}", ops_listener)),
         )
         .unwrap();
         let log = std::fs::File::create(dir.path().join("stderr.log")).unwrap();
@@ -560,9 +562,9 @@ fn with_documents(enabled: bool) -> AppState {
 }
 
 fn with_streams(streams: &str) -> AppState {
-    let bootstrap = semaffore_testhelpers::bootstrap(&format!(
-        "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
-    ))
+    let bootstrap = semaffore_testhelpers::bootstrap(
+        &include_str!("fixtures/access_log_02.txt").replace("{streams}", &format!("{}", streams)),
+    )
     .unwrap();
     let mut settings = Settings::default();
     let _clients = prepare(&bootstrap, &mut settings);

@@ -215,9 +215,11 @@ impl Relay {
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(
             &config,
-            format!(
-                "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: bucket\n    region: us-east-1\n    endpoint: {endpoint}\n    pathStyle: true\n    timeouts: {{request: 2s}}\n    retry: {{maxBackoff: 10ms}}\n    credentials:\n      type: static\n      accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: store, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
-            ),
+            include_str!("fixtures/s3_polls_01.txt")
+                .replace("{endpoint}", &format!("{}", endpoint))
+                .replace("{secret}", &format!("{}", secret))
+                .replace("{port}", &format!("{}", port))
+                .replace("{ops}", &format!("{}", ops)),
         )
         .unwrap();
         let log = dir.path().join("relay.log");

@@ -589,9 +589,9 @@ async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
         ),
     ];
     // the date is before the clock of the relay, the Unix epoch
-    let scheduled = format!(
-        "scheduled:\n  variations: {{on: true, off: false}}\n  defaultRule: {{name: default, variation: off}}\n  scheduledRollout:\n    - date: 1960-01-01T00:00:00Z\n      targeting:\n        - name: later\n          query: |\n            {PLAN} or\n            {MEMBER}\n          variation: on\n"
-    );
+    let scheduled = include_str!("fixtures/inprocess_segments_01.txt")
+        .replace("{PLAN}", &format!("{}", PLAN))
+        .replace("{MEMBER}", &format!("{}", MEMBER));
     let flags: String = shapes
         .iter()
         .map(|(name, scalar)| shape_flag(name, scalar))

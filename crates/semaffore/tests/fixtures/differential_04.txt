@@ -1,0 +1,13 @@
+version: 2
+connections:
+  c: {type: file, path: {root}}
+flagSets:
+  pollInterval: 1s
+  jitter: 0
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  versionHeader: false
+  streams: {sse: {enabled: true}, websocket: {enabled: true}, reconnectMin: 2s, reconnectMax: 2s}
+  listeners:
+    - {name: api, address: "127.0.0.1:{port}"}

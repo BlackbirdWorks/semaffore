@@ -1,0 +1,11 @@
+scheduled:
+  variations: {on: true, off: false}
+  defaultRule: {name: default, variation: off}
+  scheduledRollout:
+    - date: 1960-01-01T00:00:00Z
+      targeting:
+        - name: later
+          query: |
+            {PLAN} or
+            {MEMBER}
+          variation: on

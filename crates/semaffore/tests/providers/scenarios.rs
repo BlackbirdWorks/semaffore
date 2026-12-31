@@ -19,7 +19,7 @@ const GOFF_SCENARIOS: &str = include_str!("../../../../provider_tests/flags-scen
 /// fields named `_`, which are those no SDK shows; `provider_scenarios.rs` checks each of those on the wire. Also unseen:
 /// a remote SDK drops an object, list or null in metadata itself, so for those keys of `absentMetadata`
 /// its row cannot tell whether the relay left them out.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Scenario {
     /// Its name.
@@ -59,7 +59,7 @@ pub(crate) struct Scenario {
 }
 
 /// The fields of the answer.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Body {
     /// The flag key: the details of a driver have none.
@@ -79,12 +79,51 @@ struct File {
     scenarios: Vec<Scenario>,
 }
 
-/// Every scenario of the files.
-fn all() -> Vec<Scenario> {
-    [SCENARIOS, GOFF_SCENARIOS]
-        .into_iter()
-        .flat_map(|text| serde_json::from_str::<File>(text).unwrap().scenarios)
-        .collect()
+/// Every scenario parsed once per test.
+pub(crate) struct Catalog {
+    all: Vec<Scenario>,
+}
+
+impl Catalog {
+    /// Parse the embedded scenario files once.
+    pub(crate) fn load() -> Self {
+        let all = [SCENARIOS, GOFF_SCENARIOS]
+            .into_iter()
+            .flat_map(|text| serde_json::from_str::<File>(text).unwrap().scenarios)
+            .collect();
+        Self { all }
+    }
+
+    /// The scenarios of the feature.
+    pub(crate) fn scenarios(&self, feature: Feature) -> Vec<Scenario> {
+        self.all
+            .iter()
+            .filter(|scenario| {
+                feature
+                    .prefixes()
+                    .iter()
+                    .any(|prefix| scenario.name.starts_with(prefix))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The scenarios that no feature or more than one takes.
+    pub(crate) fn unsorted(&self) -> Vec<String> {
+        self.all
+            .iter()
+            .filter(|scenario| {
+                let takers = FEATURES.iter().filter(|feature| {
+                    feature
+                        .prefixes()
+                        .iter()
+                        .any(|prefix| scenario.name.starts_with(prefix))
+                });
+                takers.count() != 1
+            })
+            .map(|scenario| scenario.name.clone())
+            .collect()
+    }
 }
 
 /// The feature that a group of scenarios is about, told by the start of their names.
@@ -153,18 +192,6 @@ impl Feature {
             | Self::FlagNotFound => FLAGS,
         }
     }
-
-    /// The scenarios of the feature.
-    pub(crate) fn scenarios(self) -> Vec<Scenario> {
-        all()
-            .into_iter()
-            .filter(|scenario| {
-                self.prefixes()
-                    .iter()
-                    .any(|prefix| scenario.name.starts_with(prefix))
-            })
-            .collect()
-    }
 }
 
 /// Every feature, to check that no scenario is left out of the table.
@@ -182,23 +209,6 @@ const FEATURES: [Feature; 12] = [
     Feature::GoffDisabled,
     Feature::GoffRules,
 ];
-
-/// The scenarios that no feature or more than one takes.
-pub(crate) fn unsorted() -> Vec<String> {
-    all()
-        .into_iter()
-        .filter(|scenario| {
-            let takers = FEATURES.iter().filter(|feature| {
-                feature
-                    .prefixes()
-                    .iter()
-                    .any(|prefix| scenario.name.starts_with(prefix))
-            });
-            takers.count() != 1
-        })
-        .map(|scenario| scenario.name)
-        .collect()
-}
 
 impl Scenario {
     /// The type the scenario is evaluated as: that of its value, or the one its flag key names.

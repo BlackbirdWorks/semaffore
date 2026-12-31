@@ -8,7 +8,7 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use crate::relay_process;
-use crate::scenarios::Feature;
+use crate::scenarios::{Catalog, Feature};
 use crate::{Kind, deviations, difference, versions};
 
 /// An SDK that shows a metadata entry the scenario says the relay leaves out fails its row, also for a scenario that
@@ -17,16 +17,18 @@ use crate::{Kind, deviations, difference, versions};
 #[case::remote(Kind::JsServer)]
 #[case::in_process(Kind::GoInProcess)]
 fn a_metadata_key_that_must_be_absent_is_reported(#[case] kind: Kind) {
-    let scenario = Feature::Targeting
-        .scenarios()
+    let catalog = Catalog::load();
+    let answers = deviations::Answers::load();
+    let scenario = catalog
+        .scenarios(Feature::Targeting)
         .into_iter()
         .find(|scenario| scenario.name == "targeting rule miss falls to the default rule")
         .unwrap();
-    let mut got = deviations::want(kind, &scenario);
-    assert_eq!(difference(kind, &scenario, &got), None);
+    let mut got = deviations::want(&answers, kind, &scenario);
+    assert_eq!(difference(&answers, kind, &scenario, &got), None);
     got.flag_metadata
         .insert("semaphore_defaultRule".to_owned(), json!(true));
-    assert!(difference(kind, &scenario, &got).is_some());
+    assert!(difference(&answers, kind, &scenario, &got).is_some());
 }
 
 /// A driver that reports one provider as often as it has kinds does not pass for all of them.

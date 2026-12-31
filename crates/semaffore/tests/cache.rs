@@ -72,10 +72,12 @@ impl Site {
             sources.push_str("    - {connection: apart, prefix: flagsets/}\n");
         }
         let more = &self.more;
-        let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\n{apart}flagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-            root = self.dir.path().display()
-        );
+        let text = include_str!("fixtures/cache_01.txt")
+            .replace("{root}", &format!("{}", self.dir.path().display()))
+            .replace("{apart}", &format!("{}", apart))
+            .replace("{sources}", &format!("{}", sources))
+            .replace("{more}", &format!("{}", more))
+            .replace("{port}", &format!("{}", port));
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
         let log = std::fs::File::create(self.path("relay.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
@@ -1104,4 +1106,37 @@ fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
     let answer = ask(&site, "degraded", &key);
     assert!(answer.contains("\"value\":2"), "{answer}");
+}
+
+#[rstest]
+fn every_cache_go_file_is_embedded(#[files("tests/fixtures/cache-go/**/*")] path: PathBuf) {
+    let text = path.to_str().unwrap();
+    let rel = text.split_once("fixtures/cache-go/").unwrap().1;
+    assert!(
+        CACHE_GO_FILES.iter().any(|(name, _)| *name == rel),
+        "cache-go fixture {rel} is not listed in CACHE_GO_FILES"
+    );
+}
+
+#[rstest]
+fn every_cache_go_set_file_is_embedded(
+    #[files("tests/fixtures/cache-go-sets/**/*")]
+    #[exclude("README\\.md$")]
+    path: PathBuf,
+) {
+    let text = path.to_str().unwrap();
+    let rel = text.split_once("fixtures/cache-go-sets/").unwrap().1;
+    let (set_name, rest) = rel.split_once('/').unwrap();
+    let set = recorded(set_name);
+    let listed = match rest {
+        "VERSION" | "snapshot.json" => true,
+        object => object.strip_prefix("objects/").is_some_and(|file| {
+            let key = file.strip_suffix(".b64").unwrap_or(file);
+            set.objects.iter().any(|(name, _)| *name == key)
+        }),
+    };
+    assert!(
+        listed,
+        "cache-go-sets fixture {rel} is not listed in CACHE_GO_SETS"
+    );
 }

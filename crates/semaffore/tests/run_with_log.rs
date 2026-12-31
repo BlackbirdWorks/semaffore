@@ -34,10 +34,10 @@ async fn a_line_logged_after_run_with_returned_is_written() {
     let root = dir.path().join("none");
     std::fs::write(
         &file,
-        format!(
-            "version: 2\nconnections:\n  files:\n    type: file\n    path: {}\nflags:\n  apiKeys: []\n  \
-             sources:\n    - {{connection: files, key: flags.yaml}}\n",
-            root.display()
+        include_str!("fixtures/run_with_log_01.txt").replacen(
+            "{}",
+            &format!("{}", root.display()),
+            1,
         ),
     )
     .unwrap();
@@ -89,13 +89,9 @@ async fn a_line_logged_while_the_relay_runs_waits_for_no_reader() {
     std::fs::write(dir.path().join("flags.yaml"), "").unwrap();
     std::fs::write(
         &file,
-        format!(
-            "version: 2\nconnections:\n  files:\n    type: file\n    path: {}\nflags:\n  apiKeys: []\n  \
-             sources:\n    - {{connection: files, key: flags.yaml}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:{}\"}}\n",
-            dir.path().display(),
-            semaffore_testhelpers::free_port()
-        ),
+        include_str!("fixtures/run_with_log_02.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replacen("{}", &format!("{}", semaffore_testhelpers::free_port()), 1),
     )
     .unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())

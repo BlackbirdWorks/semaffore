@@ -89,7 +89,6 @@ hand crates/semaffore-rules/tests/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e f
 hand crates/semaffore-eval/tests/fixtures/engine/*.yaml one flag per file that a case of the engine tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/enrichment/*.yaml one flag per file that a case of the enrichment tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/schedule_stages/*.yaml one flag per file that a case of the schedule stage tests loads; input written by hand, holds no answer of semaphore
-hand crates/semaffore/tests/fixtures/help.txt the help text of this relay; the flags are those of semaphore, the text is its own
 hand crates/semaffore/tests/restore/fixtures/** flag and segments files of the restore tests, written by hand
 hand crates/semaffore/tests/check/fixtures/** the files and the expected output of `semaffore check`, written by hand
 hand crates/semaffore-config/tests/fixtures/streaming_url_settings.yaml bootstrap YAML written by hand for config tests; holds no answer of semaphore
@@ -107,3 +106,11 @@ hand crates/semaffore/tests/fixtures/log_exit_bootstrap.yaml hand-written bootst
 hand crates/semaffore/tests/fixtures/reload_panic_bootstrap.yaml hand-written bootstrap YAML for reload panic tests; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/differential_flags.yaml hand-written flag file for differential tests; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/differential_hunt_flags.yaml hand-written flag file for differential tests; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/*.txt hand-written YAML templates for config tests; holds no answer of semaphore
+hand crates/semaffore-core/tests/fixtures/*.txt hand-written YAML templates for core tests; holds no answer of semaphore
+hand crates/semaffore-eval/tests/fixtures/*.txt hand-written flag templates for eval tests; holds no answer of semaphore
+hand crates/semaffore-http/tests/fixtures/*.txt hand-written flag and HTTP templates for http tests; holds no answer of semaphore
+hand crates/semaffore-s3/tests/fixtures/*.txt hand-written bootstrap YAML template for s3 tests; holds no answer of semaphore
+hand crates/semaffore-valkey/tests/fixtures/*.txt hand-written RESP wire templates and replies for valkey tests; holds no answer of semaphore
+hand crates/semaffore/tests/fixtures/*.txt hand-written YAML templates for relay tests; holds no answer of semaphore
+hand crates/semaffore/tests/relay/fixtures/*.txt hand-written YAML and HTTP templates for relay tests; holds no answer of semaphore

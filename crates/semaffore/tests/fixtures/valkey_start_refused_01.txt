@@ -1,0 +1,11 @@
+version: 2
+connections:
+  control: {type: file, path: {}}
+  v: {type: valkey, addresses: ["127.0.0.1:{port}"]{settings}}
+flagSets:
+  jitter: 0
+  sources:
+    - {connection: control, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{api_port}"}

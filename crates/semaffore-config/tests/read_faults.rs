@@ -193,12 +193,7 @@ fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
 #[rstest]
 fn refused_names_keep_their_definitions_and_are_not_shown() {
     let long = "n".repeat(64);
-    let text = format!(
-        "version: 2\nconnections:\n  a: {{type: file, path: .}}\n  \"a:other\": {{type: file, path: x}}\n  \
-         {long}1: {{type: file, path: .}}\n  {long}2: {{type: file, path: .}}\n\
-         exporters:\n  e: {{kind: valkey, connection: a, eventType: usage}}\n  \"e:other\": {{kind: valkey, connection: a, eventType: usage}}\n\
-         flags: {{sources: [{{connection: a, key: f.yaml}}, {{connection: \"a:other\", key: g.yaml}}]}}\n"
-    );
+    let text = include_str!("fixtures/read_faults_01.txt").replace("{long}", &format!("{}", long));
     let checked = Bootstrap::check_rules(&text, &Overrides::default());
     let part = checked.part.expect("a readable file");
     assert_eq!(part.connections.len(), 4, "{:?}", part.connections.keys());
@@ -256,11 +251,7 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
     "2 more faults are not told"
 )]
 #[case::a_segments_file(
-    SegmentsDocument::read_faults(&format!(
-        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: a\n    members: [u]\n    extra:\n{}  - name: b\n{}",
-        "      x: 1\n".repeat(25),
-        "    members: [u]\n".repeat(23),
-    )),
+    SegmentsDocument::read_faults(&include_str!("fixtures/read_faults_02.txt").replacen("{}", &format!("{}", "      x: 1\n".repeat(25)), 1).replacen("{}", &format!("{}", "    members: [u]\n".repeat(23)), 1)),
     "2 more faults are not told"
 )]
 #[case::a_segments_file_below_a_key_of_the_file_itself(

@@ -1,0 +1,8 @@
+GET {WS_PATH} HTTP/1.1
+Host: x
+X-API-Key: {}
+Connection: {connection}
+Upgrade: {upgrade}
+Sec-WebSocket-Version: {version}
+Sec-WebSocket-Key: {nonce}
+

@@ -253,10 +253,11 @@ async fn counts_the_next_refusal(relay: &Served) {
 async fn holds_nothing(dial: Dial, timeouts: &str, top: &str) {
     let dir = files();
     let (port, held) = down_store(&dial);
-    let yaml = format!(
-        "version: 2\n{top}\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
-        dir.path().display(),
-    );
+    let yaml = include_str!("fixtures/valkey_down_start_01.txt")
+        .replace("{top}", &format!("{}", top))
+        .replacen("{}", &format!("{}", dir.path().display()), 1)
+        .replace("{port}", &format!("{}", port))
+        .replace("{timeouts}", &format!("{}", timeouts));
     let relay = Served::start(first_pass(&yaml).await).await;
     // the pass has ended: with `startup: skip` the relay gets ready without the store. A refused dial ends on its own
     // task, so the probe is asked until it says so

@@ -15,9 +15,8 @@ use semaffore_testhelpers::SwitchStore;
 
 /// The calls that three lookups at once make and the lookups refused, in a relay started with this `default`.
 async fn calls(default: &str, admitted: u32) -> (usize, u64) {
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\n  one: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: src/}}\nsegments:\n  resolver:\n    default: {default}\n"
-    );
+    let yaml = include_str!("fixtures/lookup_cap_wiring_01.txt")
+        .replace("{default}", &format!("{}", default));
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let mut setup = from_bootstrap(&bootstrap, &|_| None)
         .await

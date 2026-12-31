@@ -32,22 +32,27 @@ struct Answer {
     reason: String,
 }
 
-fn answers() -> File {
-    serde_json::from_str(PROVIDER_ANSWERS).unwrap()
+/// Recorded provider answers parsed once per test.
+pub(crate) struct Answers(File);
+
+impl Answers {
+    /// Parse `provider-answers.json` once.
+    pub(crate) fn load() -> Self {
+        Self(serde_json::from_str(PROVIDER_ANSWERS).unwrap())
+    }
 }
 
 /// The Java OFREP provider, which the remote GO Feature Flag provider for Java resolves with.
 ///
 /// Source: `ofrep-scenarios/provider-answers.json`, as recorded by semaphore's suites.
-fn java(scenario: &Scenario, want: &mut Details) {
+fn java(answers: &Answers, scenario: &Scenario, want: &mut Details) {
     // the file names the one disabled scenario of semaphore; every disabled flag answers as it does
     let name = if want.reason == "DISABLED" {
         "disabled flag"
     } else {
         scenario.name.as_str()
     };
-    let answers = answers();
-    if let Some(answer) = answers.providers["java"].answers.get(name) {
+    if let Some(answer) = answers.0.providers["java"].answers.get(name) {
         want.error_code.clone_from(&answer.error_code);
         want.reason.clone_from(&answer.reason);
         "".clone_into(&mut want.variant);
@@ -126,10 +131,10 @@ pub(crate) fn shows_metadata(kind: Kind, scenario: &Scenario) -> bool {
 }
 
 /// What the SDK of `kind` shows of the scenario.
-pub(crate) fn want(kind: Kind, scenario: &Scenario) -> Details {
+pub(crate) fn want(answers: &Answers, kind: Kind, scenario: &Scenario) -> Details {
     let mut want = scenario.want();
     match kind {
-        Kind::JavaOfrep | Kind::JavaGoff => java(scenario, &mut want),
+        Kind::JavaOfrep | Kind::JavaGoff => java(answers, scenario, &mut want),
         Kind::GoInProcess => {
             in_process(scenario, &mut want);
             go_semver(scenario, &mut want);
@@ -152,11 +157,10 @@ pub(crate) fn want(kind: Kind, scenario: &Scenario) -> Details {
 
 /// What the SDK of `kind` shows as the reason and error code of a disabled flag. The Java OFREP provider's answer is
 /// that of `ofrep-scenarios/provider-answers.json` (semaphore's suites).
-pub(crate) fn disabled(kind: Kind) -> (String, String) {
+pub(crate) fn disabled(answers: &Answers, kind: Kind) -> (String, String) {
     match kind {
         Kind::JavaOfrep | Kind::JavaGoff => {
-            let answers = answers();
-            let answer = &answers.providers["java"].answers["disabled flag"];
+            let answer = &answers.0.providers["java"].answers["disabled flag"];
             (answer.reason.clone(), answer.error_code.clone())
         }
         _ => ("DISABLED".to_owned(), String::new()),
@@ -217,8 +221,12 @@ pub(crate) fn named(kind: Kind, changed: &str) -> Vec<String> {
 }
 
 /// What the SDK of `kind` shows of a disabled flag whose own type is not the one asked.
-pub(crate) fn disabled_mismatch(kind: Kind, default: Value) -> (Value, String, String) {
-    let (reason, error_code) = disabled(kind);
+pub(crate) fn disabled_mismatch(
+    answers: &Answers,
+    kind: Kind,
+    default: Value,
+) -> (Value, String, String) {
+    let (reason, error_code) = disabled(answers, kind);
     (default, reason, error_code)
 }
 

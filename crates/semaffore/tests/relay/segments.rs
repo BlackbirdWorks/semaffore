@@ -276,19 +276,7 @@ async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member(
     let flags = ["staff", "beta", "snap"]
         .into_iter()
         .map(|name| {
-            format!(
-                "{name}-or:
-  variations: {{a: A, b: B}}
-  targeting:
-    - {{query: 'company.id in segment(\"{name}\") or plan eq \"pro\"', variation: a}}
-  defaultRule: {{variation: b}}
-{name}-not:
-  variations: {{a: A, b: B}}
-  targeting:
-    - {{query: '{{\"!\":[{{\"inSegment\":[{{\"var\":\"company.id\"}},\"{name}\"]}}]}}', variation: a}}
-  defaultRule: {{variation: b}}
-"
-            )
+            include_str!("fixtures/segments_01.txt").replace("{name}", &format!("{}", name))
         })
         .collect::<Vec<_>>()
         .concat();

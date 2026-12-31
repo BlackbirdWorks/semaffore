@@ -1,0 +1,10 @@
+version: 2
+connections:
+  a: {type: file, path: .}
+  "a:other": {type: file, path: x}
+  {long}1: {type: file, path: .}
+  {long}2: {type: file, path: .}
+exporters:
+  e: {kind: valkey, connection: a, eventType: usage}
+  "e:other": {kind: valkey, connection: a, eventType: usage}
+flags: {sources: [{connection: a, key: f.yaml}, {connection: "a:other", key: g.yaml}]}

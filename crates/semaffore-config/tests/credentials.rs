@@ -26,10 +26,8 @@ fn sts_endpoint_is_an_http_url_of_the_types_that_ask_the_token_service(
     #[case] credentials: &str,
     #[case] refused: Option<&str>,
 ) {
-    let yaml = format!(
-        "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: b\n    region: us-east-1\n    \
-         credentials: {credentials}\nflags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: f.json}}\n"
-    );
+    let yaml = include_str!("fixtures/credentials_01.txt")
+        .replace("{credentials}", &format!("{}", credentials));
     let got = match semaffore_testhelpers::bootstrap(&yaml) {
         Ok(_) => None,
         Err(ConfigError::Invalid { path, .. }) => Some(path),

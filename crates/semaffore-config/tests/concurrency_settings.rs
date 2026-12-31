@@ -6,9 +6,8 @@ use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
 
 fn document(default: &str) -> String {
-    format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: flags}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\nsegments:\n  resolver:\n    default: {default}\n"
-    )
+    include_str!("fixtures/concurrency_settings_01.txt")
+        .replace("{default}", &format!("{}", default))
 }
 
 const BELOW: &str =

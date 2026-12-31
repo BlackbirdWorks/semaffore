@@ -1,0 +1,10 @@
+version: 2
+connections:
+  control: {type: file, path: {}}
+flags:
+  sources:
+    - {connection: control, key: s.yaml}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{port}"{protocols}}
+  shutdown: {drainDelay: {}s, timeout: {}s}

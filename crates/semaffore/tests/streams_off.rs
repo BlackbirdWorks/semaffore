@@ -52,9 +52,9 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
     #[case] sse: bool,
     #[case] websocket: bool,
 ) {
-    let bootstrap = semaffore_testhelpers::bootstrap(&format!(
-        "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {streams}\n"
-    ))
+    let bootstrap = semaffore_testhelpers::bootstrap(
+        &include_str!("fixtures/streams_off_01.txt").replace("{streams}", &format!("{}", streams)),
+    )
     .expect("bootstrap");
     let mut settings = Settings::default();
     let clients = prepare(&bootstrap, &mut settings);
@@ -196,9 +196,9 @@ async fn of_both_seen(
 
 /// The settings of a relay of the `server` block `server`.
 async fn wired(server: &str) -> (semaffore_config::Bootstrap, Settings) {
-    let bootstrap = semaffore_testhelpers::bootstrap(&format!(
-        "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n{server}"
-    ))
+    let bootstrap = semaffore_testhelpers::bootstrap(
+        &include_str!("fixtures/streams_off_02.txt").replace("{server}", &format!("{}", server)),
+    )
     .expect("bootstrap");
     let settings = from_bootstrap(&bootstrap, &|_| None, None)
         .await

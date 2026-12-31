@@ -235,11 +235,11 @@ async fn a_count_made_across_a_reload_is_not_lost() {
     let mut rig = Box::pin(rig_with(&ledger)).await;
     let address = rig.base.trim_start_matches("http://").to_owned();
     let mut socket = TcpStream::connect(&address).await.unwrap();
-    let head = format!(
-        "POST /ofrep/v1/evaluate/flags HTTP/1.1\r\nHost: {address}\r\nX-API-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
-        decode(TENANT),
-        CONTEXT.len()
-    );
+    let head = include_str!("fixtures/usage_01.txt")
+        .replace('\n', "\r\n")
+        .replace("{address}", &format!("{}", address))
+        .replacen("{}", &format!("{}", decode(TENANT)), 1)
+        .replacen("{}", &format!("{}", CONTEXT.len()), 1);
     socket.write_all(head.as_bytes()).await.unwrap();
     let mut read = [0_u8; 25];
     socket.read_exact(&mut read).await.unwrap();

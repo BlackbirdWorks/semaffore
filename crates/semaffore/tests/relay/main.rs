@@ -114,10 +114,10 @@ impl Rig {
             std::fs::write(target, text).unwrap();
         }
         let api_port = semaffore_testhelpers::free_port();
-        let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n{extra}",
-            dir.path().display()
-        );
+        let yaml = include_str!("fixtures/main_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{api_port}", &format!("{}", api_port))
+            .replace("{extra}", &format!("{}", extra));
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await

@@ -149,7 +149,7 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
 /// A repeated key of a `client` block keeps its first value, and so the place of the first.
 #[rstest]
 fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
-    let text = "version: 2\nconnections:\n  v:\n    type: valkey\n    addresses: ['h:1']\n    client:\n      typo: 1\n      typo: 2\n";
+    let text = include_str!("fixtures/secret_names_01.txt");
     let part = Bootstrap::check_rules(text, &Overrides::default())
         .part
         .expect("a mapping");

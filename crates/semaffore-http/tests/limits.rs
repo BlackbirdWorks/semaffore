@@ -1199,10 +1199,12 @@ mod rows {
             ..ListenLimits::api(true, DEFAULT_DRAIN)
         })
         .await;
-        let (asked, goaway) =
-            tokio::time::timeout(Duration::from_secs(60), idle_h2(server.address, ask_after))
-                .await
-                .expect("the connection is closed");
+        let (asked, goaway) = tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            idle_h2(server.address, ask_after),
+        )
+        .await
+        .expect("the connection is closed");
         assert_eq!(asked.is_some(), ask_after.is_some());
         let goaway = goaway.expect("a GOAWAY");
         assert!(

@@ -141,7 +141,11 @@ fn told(document: &str, root: &Node) -> String {
 
 /// No key written below a setting that takes no mapping of settings is named, however it stands there.
 #[rstest]
-fn keys_below_a_value_are_never_told() {
+#[case::bootstrap(BOOTSTRAP)]
+#[case::set_file(SET_FILE)]
+#[case::flag_file(FLAG_FILE)]
+#[case::segments_file(SEGMENTS_FILE)]
+fn keys_below_a_value_are_never_told(#[case] root: &'static Node) {
     let shapes = [
         format!("{{{MARK}: 1}}"),
         format!("{{{MARK}: 1, {MARK}: 2}}"),
@@ -150,17 +154,14 @@ fn keys_below_a_value_are_never_told() {
         format!("[[{{{MARK}: {{{MARK}: 1}}}}]]"),
         format!("{{a.b: {{{MARK}: 1, {MARK}: 2}}}}"),
     ];
-    let mut silent = Vec::new();
-    for root in [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE] {
-        // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
-        let quiet = places(root)
-            .into_iter()
-            .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }));
-        silent.extend(quiet.map(|place| (root, place)));
-    }
-    assert!(silent.len() > 150, "{}", silent.len());
-    let sampled = semaffore_testhelpers::sample(silent, 10);
-    for (at, (root, place)) in sampled.into_iter().enumerate() {
+    // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
+    let silent: Vec<_> = places(root)
+        .into_iter()
+        .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }))
+        .collect();
+    assert!(!silent.is_empty(), "{root:?}");
+    let sampled = semaffore_testhelpers::sample(silent, 4);
+    for (at, place) in sampled.into_iter().enumerate() {
         // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
         // as semaphore tells it, so only what stands below such a key is looked for
         let options = matches!(place.steps.last(), Some(Step::Key("client")))
@@ -180,43 +181,42 @@ fn keys_below_a_value_are_never_told() {
     }
 }
 
-/// The same below a key that no setting has: its own name is told, and nothing under it. So for a connection or an
-/// exporter named like a word of the schema.
+/// The same below a key that no setting has: its own name is told, and nothing under it.
 #[rstest]
-fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
+fn keys_below_a_mistyped_setting_are_never_told(
+    #[values("passwd", "Password", "adminKey", "apikeys", "headers", "secret")] name: &str,
+) {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
-    let mut documents = Vec::new();
-    for name in [
-        "passwd", "Password", "adminKey", "apikeys", "headers", "secret",
+    for document in [
+        format!("{{version: 2, {name}: {twice}}}"),
+        format!("{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"),
     ] {
-        documents.push(format!("{{version: 2, {name}: {twice}}}"));
-        documents.push(format!(
-            "{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"
-        ));
+        let told = told(&document, BOOTSTRAP);
+        assert!(!told.contains(MARK), "{document}\n{told}");
     }
-    for name in [
-        "connections",
-        "exporters",
-        "x.exporters",
-        "x.connections",
-        "a[0]",
+}
+
+/// The same for a connection or an exporter named like a word of the schema.
+#[rstest]
+fn keys_under_schema_words_are_never_told(
+    #[values("connections", "exporters", "x.exporters", "x.connections", "a[0]")] name: &str,
+    #[values("password", "endpoint", "addresses", "client")] setting: &str,
+) {
+    let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
+    // the keys directly in a `client` block are option names, which are told
+    let below = if setting == "client" {
+        format!("{{maxFlushDelay: {twice}}}")
+    } else {
+        twice.clone()
+    };
+    for document in [
+        format!(
+            "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
+        ),
+        format!(
+            "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"
+        ),
     ] {
-        for setting in ["password", "endpoint", "addresses", "client"] {
-            // the keys directly in a `client` block are option names, which are told
-            let below = if setting == "client" {
-                format!("{{maxFlushDelay: {twice}}}")
-            } else {
-                twice.clone()
-            };
-            documents.push(format!(
-                "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
-            ));
-            documents.push(format!(
-                "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"
-            ));
-        }
-    }
-    for document in semaffore_testhelpers::sample(documents, 18) {
         let told = told(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }

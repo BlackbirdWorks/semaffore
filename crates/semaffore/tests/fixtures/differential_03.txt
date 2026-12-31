@@ -1,0 +1,8 @@
+version: 2
+{start}connections:
+  s: {type: s3, region: us-east-1, endpoint: "http://127.0.0.1:{store_port}", pathStyle: true, bucket: diff, credentials: {type: static, accessKeyId: {fromEnvB64: DIFF_AK}, secretAccessKey: {fromEnvB64: DIFF_SK}}}
+flags: {sources: [{connection: s, key: flags.yaml}]}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{api}"}
+    - {name: ops, role: ops, address: "127.0.0.1:{ops}"}

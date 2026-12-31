@@ -67,11 +67,9 @@ pub fn answer(status: u16, headers: &str, body: &str) -> Vec<u8> {
 /// When the settings are not those of an `s3` connection.
 #[must_use]
 pub fn connection(endpoint: &str, settings: &str) -> S3Connection {
-    let yaml = format!(
-        "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: b\n    region: us-east-1\n    \
-         endpoint: {endpoint}\n    pathStyle: true\n{settings}\
-         flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: f.json}}\n"
-    );
+    let yaml = include_str!("../fixtures/common_mod_01.txt")
+        .replace("{endpoint}", &format!("{}", endpoint))
+        .replace("{settings}", &format!("{}", settings));
     let bootstrap =
         Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {

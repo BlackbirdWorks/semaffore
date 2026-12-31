@@ -431,9 +431,9 @@ async fn start(
         ("go.yaml", "/cfg", ports[0]),
         ("rs.yaml", &folder, ports[1]),
     ] {
-        let bootstrap = format!(
-            "version: 2\nconnections:\n  files: {{type: file, path: \"{root}\"}}\nflagSets:\n  sources: [{{connection: files, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-        );
+        let bootstrap = include_str!("../fixtures/common_random_differential_01.txt")
+            .replace("{root}", &format!("{}", root))
+            .replace("{port}", &format!("{}", port));
         std::fs::write(dir.path().join(name), bootstrap).unwrap();
         readable(&dir.path().join(name), 0o644);
     }

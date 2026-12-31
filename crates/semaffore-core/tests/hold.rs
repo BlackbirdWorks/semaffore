@@ -88,15 +88,19 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
 }
 
 #[rstest]
+#[case::alice("alice", Member)]
+#[case::carol("carol", Member)]
+#[case::bob("bob", NotMember)]
 #[tokio::test]
-async fn held_set_with_an_id_over_the_limit_answers_its_other_members() {
+async fn held_set_with_an_id_over_the_limit_answers_its_other_members(
+    #[case] id: &str,
+    #[case] want: SegmentState,
+) {
     let long = "x".repeat(600);
     let store = store_of(&["alice", &long, "carol"]);
     let (segments, _) = segments_on(DEFAULT, &store);
     assert_eq!(refresh_held(&segments, None).await, 0);
-    for (id, want) in [("alice", Member), ("carol", Member), ("bob", NotMember)] {
-        assert_eq!(ask(&segments, id).await, want, "{id}");
-    }
+    assert_eq!(ask(&segments, id).await, want, "{id}");
     assert_eq!(store.calls(), 0);
 }
 

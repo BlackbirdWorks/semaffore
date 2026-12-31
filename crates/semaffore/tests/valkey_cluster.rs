@@ -318,10 +318,10 @@ impl Relay {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, text).unwrap();
         }
-        let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n{more}",
-            dir.path().display()
-        );
+        let yaml = include_str!("fixtures/valkey_cluster_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{connection}", &format!("{}", connection))
+            .replace("{more}", &format!("{}", more));
         let parts = Box::pin(from_bootstrap(
             &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,

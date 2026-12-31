@@ -58,15 +58,21 @@ impl Relay {
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(
             &config,
-            format!(
-                "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflags:\n  sources:\n    - {{connection: control, key: s.yaml}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"{protocols}}}\n  shutdown: {{drainDelay: {}s, timeout: {}s}}\n",
-                dir.path().display(),
-                drain.as_secs(),
-                // within what the relay takes
-                test_timeout()
-                    .clamp(Duration::from_secs(1), Duration::from_mins(10))
-                    .as_secs(),
-            ),
+            include_str!("fixtures/rolling_deploy_01.txt")
+                .replacen("{}", &format!("{}", dir.path().display()), 1)
+                .replace("{port}", &format!("{}", port))
+                .replace("{protocols}", &format!("{}", protocols))
+                .replacen("{}", &format!("{}", drain.as_secs()), 1)
+                .replacen(
+                    "{}",
+                    &format!(
+                        "{}", // within what the relay takes
+                        test_timeout()
+                            .clamp(Duration::from_secs(1), Duration::from_mins(10))
+                            .as_secs()
+                    ),
+                    1,
+                ),
         )
         .unwrap();
         let log = dir.path().join("relay.log");

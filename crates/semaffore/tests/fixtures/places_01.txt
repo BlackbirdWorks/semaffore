@@ -1,0 +1,11 @@
+version: 2
+connections:
+  one: {type: file, path: {a}}
+  two: {type: file, path: {b}}
+flagSets:
+  sources:
+    - {connection: one, prefix: sets/}
+    - {connection: two, prefix: sets/}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{api_port}"}

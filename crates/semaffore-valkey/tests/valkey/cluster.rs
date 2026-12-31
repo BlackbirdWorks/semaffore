@@ -290,7 +290,7 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
             ..GlideOptions::default()
         };
         let store = connect(&nodes, atomic, &options).await;
-        assert!(store.wait_up(Duration::from_secs(30)).await, "{atomic}");
+        assert!(store.wait_up(test_timeout()).await, "{atomic}");
         stores.push((atomic, segments(store, &defs)));
     }
     let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
@@ -426,7 +426,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
         // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
-            store.wait_up(Duration::from_secs(30)).await,
+            store.wait_up(test_timeout()).await,
             "{atomic}: the cluster did not connect"
         );
         stores.push((atomic, store, segments));
@@ -514,7 +514,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     )
     .await;
     assert!(
-        store.wait_up(Duration::from_secs(20)).await,
+        store.wait_up(test_timeout()).await,
         "the hung node held the connect"
     );
     let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
@@ -924,7 +924,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         parties.empty_target(&nodes).await;
     }
     let store = connect(&seeds, extra, &GlideOptions::default()).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
 
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     // the page of the scan that meets the change
@@ -939,7 +939,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         );
         parties.wait_moved(&nodes).await;
         let later = connect(&seeds, extra, &GlideOptions::default()).await;
-        assert!(later.wait_up(Duration::from_secs(30)).await);
+        assert!(later.wait_up(test_timeout()).await);
         let read = later.members(&key).await.unwrap();
         // the store that met the change is not left on the old owner: it reads the slots again after its limit
         let recovered = wait_until(Duration::from_millis(200), async || {
@@ -1000,7 +1000,7 @@ async fn a_silent_node_connection_is_replaced_in_a_cluster() {
         .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
         .collect();
     let store = connect(&seeds, "", &GlideOptions::default()).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     assert_eq!(
         store.members(&key).await,
         Ok(Some(std::iter::once("alice").collect()))
@@ -1111,7 +1111,7 @@ async fn a_scan_of_one_run_id_goes_on_over_another_connection_id() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let key = default_key("", "big", semaffore_config::Layout::Set);
     server.cli(&[
         "EVAL",
@@ -1138,7 +1138,7 @@ async fn hostless(tag: &str) -> (Vec<Server>, Arc<ValkeyStore>) {
         ]);
     }
     let store = connect(&nodes, "", &GlideOptions::default()).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     (servers, store)
 }
 
@@ -1192,7 +1192,7 @@ async fn a_node_that_leaves_the_slot_table_is_not_made_again() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let key = default_key("", "held", semaffore_config::Layout::Set);
     let slot: u32 = servers[0]
         .cli(&["CLUSTER", "KEYSLOT", &key])

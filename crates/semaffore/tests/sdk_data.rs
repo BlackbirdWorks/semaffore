@@ -157,14 +157,14 @@ impl Relay {
         } else {
             format!(", keyPrefix: \"{}\"", setup.prefix)
         };
-        let text = format!(
-            "version: 2\nstartTimeout: 60s\nconnections:\n  files: {{type: file, path: \"{dir}\"}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey}\"]{prefix}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: files, prefix: sets/}}]\nsegments:\n  resolver:\n    default: {{normalize: {normalize}}}\nexporters:\n  usage: {{kind: valkey, connection: audiences, eventType: usage, keyPrefix: \"{usage}\", flushInterval: 500ms}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
-            dir = dir.display(),
-            normalize = setup.normalize,
-            usage = self.usage_prefix(),
-            api = self.api,
-            ops = self.ops,
-        );
+        let text = include_str!("fixtures/sdk_data_01.txt")
+            .replace("{dir}", &format!("{}", dir.display()))
+            .replace("{valkey}", &format!("{}", valkey))
+            .replace("{prefix}", &format!("{}", prefix))
+            .replace("{normalize}", &format!("{}", setup.normalize))
+            .replace("{usage}", &format!("{}", self.usage_prefix()))
+            .replace("{api}", &format!("{}", self.api))
+            .replace("{ops}", &format!("{}", self.ops));
         let path = dir.join(format!("config/{}.yaml", self.name));
         write(&path, &text);
         path

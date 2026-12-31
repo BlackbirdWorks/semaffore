@@ -12,10 +12,139 @@ const BULK_PATH: &str = "/ofrep/v1/evaluate/flags";
 
 const DOCUMENT_YAML: &str = include_str!("../../../../provider_tests/ofrep-document/document.yaml");
 
-fn document() -> Value {
-    let mut document: Value = yaml_serde::from_str(DOCUMENT_YAML).unwrap();
-    add_rules(&mut document);
-    document
+/// The parsed OFREP document, built once per test with the Go validator rules applied.
+pub struct Document {
+    value: Value,
+}
+
+impl Document {
+    /// Parse the pinned OFREP document once and apply the Go validator rules.
+    ///
+    /// # Panics
+    ///
+    /// The pinned document cannot be parsed or no longer matches the expected shape.
+    #[must_use]
+    pub fn load() -> Self {
+        let mut value: Value = yaml_serde::from_str(DOCUMENT_YAML).unwrap();
+        add_rules(&mut value);
+        Self { value }
+    }
+
+    /// What the document does not allow about `response`.
+    ///
+    /// # Errors
+    ///
+    /// The status, a header or the body is not as the document has it.
+    ///
+    /// # Panics
+    ///
+    /// One of the document's schemas does not compile.
+    pub fn check(&self, response: &Response<'_>) -> Result<(), Violation> {
+        let path = if response.single {
+            SINGLE_PATH
+        } else {
+            BULK_PATH
+        };
+        let document = &self.value;
+        let status = response.status.to_string();
+        let documented = document["paths"][path]["post"]["responses"]
+            .get(&status)
+            .ok_or(Violation::Status)?;
+        for name in documented["headers"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::keys)
+        {
+            match name.as_str() {
+                "ETag" if response.etag.is_some_and(is_entity_tag) => {}
+                _ => return Err(Violation::Header(name.clone())),
+            }
+        }
+        if response.status == 304 && !response.body.is_empty() {
+            return Err(Violation::BodyOn304);
+        }
+        let Some(schema) = documented.pointer("/content/application~1json/schema") else {
+            return Ok(());
+        };
+        let media_type = response
+            .content_type
+            .and_then(|value| value.split(';').next());
+        if media_type.map(str::trim) != Some("application/json") {
+            return Err(Violation::ContentType);
+        }
+        let body: Value = serde_json::from_slice(response.body).map_err(|_| Violation::NotJson)?;
+        let wrong: Vec<String> = compile(document, schema)
+            .iter_errors(&body)
+            .map(|error| error.instance_path().to_string())
+            .collect();
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(Violation::Schema(wrong))
+        }
+    }
+
+    /// What the document defines and an answer or a request can reach.
+    ///
+    /// Each response of each route, each header of those responses, each request parameter, each security scheme, each
+    /// value type of a result and each `reason` and `errorCode`. Port of the Go `Spec.Requirements`; a schema is
+    /// reached with its response.
+    ///
+    /// # Panics
+    ///
+    /// The pinned document is not of the shape this walks.
+    #[must_use]
+    pub fn requirements(&self) -> BTreeSet<String> {
+        fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+            value.as_object().into_iter().flatten()
+        }
+        let document = &self.value;
+        let mut ids = BTreeSet::new();
+        for (path, methods) in entries(&document["paths"]) {
+            for (status, response) in entries(&methods["post"]["responses"]) {
+                ids.insert(format!("response {path} {status}"));
+                for (name, _) in entries(&response["headers"]) {
+                    ids.insert(format!("header {path} {status} {name}"));
+                }
+            }
+            for parameter in methods["post"]["parameters"].as_array().unwrap() {
+                let name = parameter["name"].as_str().map_or_else(
+                    || {
+                        let reference = parameter["$ref"].as_str().unwrap();
+                        reference.rsplit('/').next().unwrap()
+                    },
+                    |name| name,
+                );
+                ids.insert(format!("param {name}"));
+            }
+        }
+        let components = &document["components"];
+        for (name, _) in entries(&components["securitySchemes"]) {
+            ids.insert(format!("security {name}"));
+        }
+        let schemas = &components["schemas"];
+        let success = &schemas["evaluationSuccess"]["allOf"];
+        for branch in success[1]["anyOf"].as_array().unwrap() {
+            let reference = branch["$ref"].as_str().unwrap();
+            ids.insert(format!("value {}", reference.rsplit('/').next().unwrap()));
+        }
+        for (property, values) in [
+            ("reason", &success[0]["properties"]["reason"]["enum"]),
+            (
+                "errorCode",
+                &schemas["evaluationFailure"]["properties"]["errorCode"]["enum"],
+            ),
+            (
+                "errorCode",
+                &schemas["flagNotFound"]["properties"]["errorCode"]["enum"],
+            ),
+        ] {
+            for value in values.as_array().unwrap() {
+                ids.insert(format!("{property} {}", value.as_str().unwrap()));
+            }
+        }
+        ids
+    }
 }
 
 /// The rules the Go validator adds to the document, written into its schemas.
@@ -104,122 +233,6 @@ fn compile(document: &Value, schema: &Value) -> jsonschema::Validator {
         .should_validate_formats(true)
         .build(&root)
         .unwrap()
-}
-
-/// What the document does not allow about `response`.
-///
-/// # Errors
-///
-/// The status, a header or the body is not as the document has it.
-///
-/// # Panics
-///
-/// The pinned document cannot be read or one of its schemas does not compile.
-pub fn check(response: &Response<'_>) -> Result<(), Violation> {
-    let path = if response.single {
-        SINGLE_PATH
-    } else {
-        BULK_PATH
-    };
-    let document = document();
-    let status = response.status.to_string();
-    let documented = document["paths"][path]["post"]["responses"]
-        .get(&status)
-        .ok_or(Violation::Status)?;
-    for name in documented["headers"]
-        .as_object()
-        .into_iter()
-        .flat_map(serde_json::Map::keys)
-    {
-        match name.as_str() {
-            "ETag" if response.etag.is_some_and(is_entity_tag) => {}
-            _ => return Err(Violation::Header(name.clone())),
-        }
-    }
-    if response.status == 304 && !response.body.is_empty() {
-        return Err(Violation::BodyOn304);
-    }
-    let Some(schema) = documented.pointer("/content/application~1json/schema") else {
-        return Ok(());
-    };
-    let media_type = response
-        .content_type
-        .and_then(|value| value.split(';').next());
-    if media_type.map(str::trim) != Some("application/json") {
-        return Err(Violation::ContentType);
-    }
-    let body: Value = serde_json::from_slice(response.body).map_err(|_| Violation::NotJson)?;
-    let wrong: Vec<String> = compile(&document, schema)
-        .iter_errors(&body)
-        .map(|error| error.instance_path().to_string())
-        .collect();
-    if wrong.is_empty() {
-        Ok(())
-    } else {
-        Err(Violation::Schema(wrong))
-    }
-}
-
-/// What the document defines and an answer or a request can reach.
-///
-/// Each response of each route, each header of those responses, each request parameter, each security scheme, each
-/// value type of a result and each `reason` and `errorCode`. Port of the Go `Spec.Requirements`; a schema is reached
-/// with its response.
-///
-/// # Panics
-///
-/// The pinned document cannot be read or is not of the shape this walks.
-#[must_use]
-pub fn requirements() -> BTreeSet<String> {
-    fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
-        value.as_object().into_iter().flatten()
-    }
-    let document = document();
-    let mut ids = BTreeSet::new();
-    for (path, methods) in entries(&document["paths"]) {
-        for (status, response) in entries(&methods["post"]["responses"]) {
-            ids.insert(format!("response {path} {status}"));
-            for (name, _) in entries(&response["headers"]) {
-                ids.insert(format!("header {path} {status} {name}"));
-            }
-        }
-        for parameter in methods["post"]["parameters"].as_array().unwrap() {
-            let name = parameter["name"].as_str().map_or_else(
-                || {
-                    let reference = parameter["$ref"].as_str().unwrap();
-                    reference.rsplit('/').next().unwrap()
-                },
-                |name| name,
-            );
-            ids.insert(format!("param {name}"));
-        }
-    }
-    let components = &document["components"];
-    for (name, _) in entries(&components["securitySchemes"]) {
-        ids.insert(format!("security {name}"));
-    }
-    let schemas = &components["schemas"];
-    let success = &schemas["evaluationSuccess"]["allOf"];
-    for branch in success[1]["anyOf"].as_array().unwrap() {
-        let reference = branch["$ref"].as_str().unwrap();
-        ids.insert(format!("value {}", reference.rsplit('/').next().unwrap()));
-    }
-    for (property, values) in [
-        ("reason", &success[0]["properties"]["reason"]["enum"]),
-        (
-            "errorCode",
-            &schemas["evaluationFailure"]["properties"]["errorCode"]["enum"],
-        ),
-        (
-            "errorCode",
-            &schemas["flagNotFound"]["properties"]["errorCode"]["enum"],
-        ),
-    ] {
-        for value in values.as_array().unwrap() {
-            ids.insert(format!("{property} {}", value.as_str().unwrap()));
-        }
-    }
-    ids
 }
 
 /// The requirements that `response` reaches.

@@ -29,10 +29,10 @@ async fn started(dir: &Path, tracing: &str, env: &[(&str, String)]) -> String {
     let config = dir.join("bootstrap.yaml");
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  tracing: {tracing}\nserver:\n  listeners:\n    - {{name: api, address: \"{busy}\"}}\n",
-            dir.display()
-        ),
+        include_str!("fixtures/otel_ca_01.txt")
+            .replacen("{}", &format!("{}", dir.display()), 1)
+            .replace("{tracing}", &format!("{}", tracing))
+            .replace("{busy}", &format!("{}", busy)),
     )
     .unwrap();
     let variables = Variables::read(|variable| {

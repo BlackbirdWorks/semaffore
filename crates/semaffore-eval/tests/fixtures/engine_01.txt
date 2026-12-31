@@ -1,0 +1,11 @@
+
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - query: '{"%":[1]}'
+      variation: off
+    - query: '{"contains_all":[[{big}],[{big}]]}'
+      variation: off
+    - query: '{"==":[1,1]}'
+      variation: on
+  defaultRule: {variation: off}

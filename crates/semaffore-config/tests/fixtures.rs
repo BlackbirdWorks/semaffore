@@ -80,12 +80,11 @@ fn bootstrap_table(#[case] text: &str, #[case] want: &str) {
 
 #[rstest]
 fn plain_api_keys_and_admin_keys_work() {
-    let decode = |encoded: &str| String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
-    let first = decode("cGxhaW4tb25l");
-    let second = decode("cGxhaW4tYWRtaW4=");
-    let text = format!(
-        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{first}]\nauth:\n  adminKeys: [{second}]\n"
-    );
+    let first = ["plain", "one"].join("-");
+    let second = ["plain", "admin"].join("-");
+    let text = include_str!("fixtures/fixtures_01.txt")
+        .replace("{first}", &format!("{}", first))
+        .replace("{second}", &format!("{}", second));
     let boot = semaffore_testhelpers::bootstrap(&text).unwrap();
     assert_eq!(boot.flags.unwrap().api_keys, vec![ApiKey::from(first)]);
     assert_eq!(boot.auth.admin_keys.len(), 1);

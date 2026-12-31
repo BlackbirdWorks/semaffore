@@ -11,9 +11,12 @@ fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
     } else {
         ""
     };
-    semaffore_testhelpers::bootstrap(&format!(
-        "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n{api}"
-    ))
+    semaffore_testhelpers::bootstrap(
+        &include_str!("fixtures/listener_tls_01.txt")
+            .replace("{role}", &format!("{}", role))
+            .replace("{extra}", &format!("{}", extra))
+            .replace("{api}", &format!("{}", api)),
+    )
 }
 
 fn refused_key(result: Result<Bootstrap, ConfigError>) -> Option<String> {

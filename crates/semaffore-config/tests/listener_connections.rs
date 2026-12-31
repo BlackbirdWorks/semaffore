@@ -6,9 +6,8 @@ use std::num::NonZeroUsize;
 use semaffore_config::{Bootstrap, ConfigError, Listener, Overrides};
 
 fn cap_of(keys: &str) -> Result<Option<NonZeroUsize>, ConfigError> {
-    let text = format!(
-        "version: 2\nconnections:\n  c: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: c}}]\nserver:\n  listeners:\n    - {{name: api, address: \":1031\"{keys}}}\n"
-    );
+    let text = include_str!("fixtures/listener_connections_01.txt")
+        .replace("{keys}", &format!("{}", keys));
     let bootstrap = Bootstrap::from_yaml_with(&text, &Overrides::default())?;
     Ok(bootstrap
         .server

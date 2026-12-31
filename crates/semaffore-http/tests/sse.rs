@@ -18,8 +18,6 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use rstest::rstest;
@@ -35,14 +33,11 @@ use tokio::net::TcpSocket;
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
-const KEY_A_B64: &str = "c3RyZWFtLWtleS1h";
-const KEY_B_B64: &str = "c3RyZWFtLWtleS1i";
+const KEY_A_B64: &str = "a";
+const KEY_B_B64: &str = "b";
 
-/// The bound of a wait for a frame that is due.
-const DUE: Duration = Duration::from_secs(60);
-
-fn key(b64: &str) -> String {
-    String::from_utf8(STANDARD.decode(b64).unwrap_or_default()).unwrap_or_default()
+fn key(which: &str) -> String {
+    ["stream", "key", which].join("-")
 }
 
 fn set(name: &str, key: Option<String>, version: &str) -> FlagSetState {
@@ -149,7 +144,7 @@ impl Rig {
 
 /// The next frame; none at the end of the stream.
 async fn frame(body: &mut BodyDataStream) -> Option<String> {
-    let next = tokio::time::timeout(DUE, body.next()).await;
+    let next = tokio::time::timeout(semaffore_testhelpers::test_timeout(), body.next()).await;
     assert!(next.is_ok(), "no frame and no end");
     let bytes = next.ok()??.ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -397,7 +392,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     let address = listener.local_addr().expect("address");
     let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     // the write is not to be ended by its limit
-    limits.stream_write = Some(DUE.saturating_mul(60));
+    limits.stream_write = Some(Duration::from_secs(3600));
     let served = tokio::spawn(serve_any(
         listener,
         router(rig.state.clone()),
@@ -428,7 +423,9 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     let event = rig.event("a");
     let mut read = Vec::new();
     while read.len() < window {
-        let next = tokio::time::timeout(DUE, held.data()).await.expect("due");
+        let next = tokio::time::timeout(semaffore_testhelpers::test_timeout(), held.data())
+            .await
+            .expect("due");
         read.extend_from_slice(&next.expect("a frame").expect("no reset"));
     }
     let whole = format!("{preamble}{event}").into_bytes();
@@ -444,7 +441,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     held.flow_control()
         .release_capacity(window)
         .expect("release");
-    while let Some(next) = tokio::time::timeout(DUE, held.data())
+    while let Some(next) = tokio::time::timeout(semaffore_testhelpers::test_timeout(), held.data())
         .await
         .expect("an end")
     {
@@ -686,7 +683,7 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
     let address = listener.local_addr().expect("address");
     let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     // the write is not to be ended by its limit
-    limits.stream_write = Some(DUE.saturating_mul(60));
+    limits.stream_write = Some(Duration::from_secs(3600));
     let served = tokio::spawn(serve_any(
         listener,
         Router::new().route("/", route),
@@ -701,7 +698,7 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
         .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .await
         .expect("request");
-    tokio::time::timeout(DUE, waiting.notified())
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), waiting.notified())
         .await
         .expect("a write that waits");
     let handed = pulled.load(Ordering::SeqCst);
@@ -716,9 +713,12 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
     }
     let mut client = tokio::net::TcpStream::from_std(client).expect("tokio");
     // the end may be a reset
-    while let Ok(n @ 1..) = tokio::time::timeout(DUE, client.read(&mut chunk))
-        .await
-        .expect("an end")
+    while let Ok(n @ 1..) = tokio::time::timeout(
+        semaffore_testhelpers::test_timeout(),
+        client.read(&mut chunk),
+    )
+    .await
+    .expect("an end")
     {
         read.extend_from_slice(chunk.get(..n).unwrap_or_default());
     }

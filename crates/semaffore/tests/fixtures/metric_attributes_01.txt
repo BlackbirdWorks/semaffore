@@ -1,0 +1,11 @@
+version: 2
+connections:
+  control: {type: file, path: {}}
+flagSets:
+  sources:
+    - {connection: control, prefix: sets/}
+observability:
+  tracing: {otlpEndpoint: "{collector}"}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:{port}"}

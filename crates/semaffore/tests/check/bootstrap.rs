@@ -188,9 +188,9 @@ async fn check_tells_what_it_cannot_check() {
     let marker = marker();
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("none").display().to_string();
-    let bootstrap = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: \"{missing}\"}}\n  s: {{type: s3, region: r, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnv: KEY_ID}}, secretAccessKey: {{fromEnv: KEY_SECRET}}}}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], password: {{fromEnv: PASSWORD}}, startup: wait, tls: {{enable: true, caBundleFile: /ca.pem}}}}\n{PLACES}server:\n  listeners:\n    - {{name: api, address: \":1\", tls: {{certFile: /c.pem, keyFile: /k.pem}}}}\nauth:\n  adminKeys: [{{fromEnv: ADMIN}}]\n"
-    );
+    let bootstrap = include_str!("fixtures/bootstrap_01.txt")
+        .replace("{missing}", &format!("{}", missing))
+        .replace("{PLACES}", &format!("{}", PLACES));
     write_file(dir.path(), "bootstrap.yaml", &bootstrap);
     let file = dir.path().join("bootstrap.yaml");
     let ran = run_with_variables(

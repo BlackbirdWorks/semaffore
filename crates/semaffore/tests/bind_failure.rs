@@ -48,10 +48,10 @@ async fn a_bind_failure_ends_through_the_bounded_telemetry_shutdown() {
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
         &config,
-        format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{endpoint}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"{busy}\"}}\n",
-            dir.path().display()
-        ),
+        include_str!("fixtures/bind_failure_01.txt")
+            .replacen("{}", &format!("{}", dir.path().display()), 1)
+            .replace("{endpoint}", &format!("{}", endpoint))
+            .replace("{busy}", &format!("{}", busy)),
     )
     .unwrap();
     let Err(error) = Box::pin(run_relay(&config, std::sync::Arc::new(|_: &str| None))).await else {

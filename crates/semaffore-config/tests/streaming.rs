@@ -629,9 +629,9 @@ fn a_server_block_tagged_null_is_unset() {
 #[case::the_upper_end_of_the_window("reconnectMax: 15s")]
 fn a_default_written_out_compares_equal_to_an_omitted_one(#[case] written: &str) {
     let streams = |extra: &str| {
-        let file = semaffore_testhelpers::bootstrap(&format!(
-            "version: 2\nconnections:\n  c: {{type: file, path: flags}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  streams: {{sse: {{enabled: true}}{extra}}}\n"
-        ));
+        let file = semaffore_testhelpers::bootstrap(
+            &include_str!("fixtures/streaming_01.txt").replace("{extra}", &format!("{}", extra)),
+        );
         file.expect("the file loads").server.streams
     };
     assert!(streams("").same_settings(&streams(&format!(", {written}"))));

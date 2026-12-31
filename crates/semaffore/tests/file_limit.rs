@@ -18,10 +18,10 @@ async fn refused(extra: &str) -> usize {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
     let port = semaffore_testhelpers::free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}{extra}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-        dir.path().display()
-    );
+    let yaml = include_str!("fixtures/file_limit_01.txt")
+        .replacen("{}", &format!("{}", dir.path().display()), 1)
+        .replace("{extra}", &format!("{}", extra))
+        .replace("{port}", &format!("{}", port));
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();

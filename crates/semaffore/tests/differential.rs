@@ -383,10 +383,11 @@ fn lookup_set_key() -> String {
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
-    format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\nauth: {{adminKeys: [{admin}]}}\n",
-        admin = decode(ADMIN_B64)
-    )
+    include_str!("fixtures/differential_01.txt")
+        .replace("{s3_port}", &format!("{}", s3_port))
+        .replace("{valkey_port}", &format!("{}", valkey_port))
+        .replace("{api_port}", &format!("{}", api_port))
+        .replace("{admin}", &format!("{}", decode(ADMIN_B64)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2225,9 +2226,9 @@ fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
     ] {
         replace_file(
             &dir.path().join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_02.txt")
+                .replace("{root}", &format!("{}", root))
+                .replace("{port}", &format!("{}", port)),
         );
     }
     dir
@@ -2427,9 +2428,11 @@ enum BlockRead {
 /// ports of their `ports` (api, ops).
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
-        let text = format!(
-            "version: 2\n{start}connections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{store_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nflags: {{sources: [{{connection: s, key: flags.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
-        );
+        let text = include_str!("fixtures/differential_03.txt")
+            .replace("{start}", &format!("{}", start))
+            .replace("{store_port}", &format!("{}", store_port))
+            .replace("{api}", &format!("{}", api))
+            .replace("{ops}", &format!("{}", ops));
         let file = dir.join(name);
         std::fs::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
@@ -2999,9 +3002,9 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     ] {
         replace_file(
             &dir.path().join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{sse: {{enabled: true}}, websocket: {{enabled: true}}, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_04.txt")
+                .replace("{root}", &format!("{}", root))
+                .replace("{port}", &format!("{}", port)),
         );
     }
     let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
@@ -3168,9 +3171,7 @@ fn other_flags(in_process: bool, value: u8) -> String {
     if !in_process {
         return String::new();
     }
-    format!(
-        "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
-    )
+    include_str!("fixtures/differential_05.txt").replace("{value}", &format!("{}", value))
 }
 
 /// `go.yaml` and `semaffore.yaml` in `dir`, at `ports`.
@@ -3197,9 +3198,12 @@ fn write_stream_bootstraps(
     ] {
         replace_file(
             &dir.join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}{streaming}  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_06.txt")
+                .replace("{root}", &format!("{}", root))
+                .replace("{audiences}", &format!("{}", audiences))
+                .replace("{extra}", &format!("{}", extra))
+                .replace("{streaming}", &format!("{}", streaming))
+                .replace("{port}", &format!("{}", port)),
         );
     }
 }
@@ -3554,10 +3558,12 @@ impl Behind {
             dir.join(format!("{name}-cache")).display().to_string()
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
-        let text = format!(
-            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
-            self.proxy.port()
-        );
+        let text = include_str!("fixtures/differential_07.txt")
+            .replace("{settings}", &format!("{}", settings))
+            .replace("{cache}", &format!("{}", cache))
+            .replacen("{}", &format!("{}", self.proxy.port()), 1)
+            .replace("{api}", &format!("{}", api))
+            .replace("{ops}", &format!("{}", ops));
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
         let go = go.then(|| {
             // the user of this process, so that what the Go relay writes into the cache directory can be removed
@@ -4929,9 +4935,10 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
         claim_file(
             root,
             name,
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {path}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n{sources}server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_08.txt")
+                .replace("{path}", &format!("{}", path))
+                .replace("{sources}", &format!("{}", sources))
+                .replace("{port}", &format!("{}", port)),
         );
     }
     let flags = claim_flags(1);

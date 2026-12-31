@@ -55,7 +55,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &options,
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(20)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let replica_before = replica.calls("smismember");
     assert_eq!(
@@ -263,7 +263,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
 async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retried() {
     let (primary, replica) = primary_and_replica("write").await;
     let store = read_only(&replica).await;
-    assert!(store.wait_up(Duration::from_secs(20)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let before = replica.calls("sadd");
     for _ in 0..3 {
         let add = ["SADD", "semaphore:segment:s", "dora"]
@@ -558,7 +558,7 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
     )
     .await;
     assert!(
-        store.wait_up(Duration::from_secs(20)).await,
+        store.wait_up(test_timeout()).await,
         "the hung replica held the connect"
     );
     let segments = segments(
@@ -617,7 +617,7 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
         "segments:\n  - {name: gone, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
     );
     assert_eq!(victim.cli(&["SADD", &key, "alice"]), "1");
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(store.wait_up(test_timeout()).await);
     let add = [vec!["INCR".to_owned(), count.to_owned()]];
     assert_eq!(store.transaction(&add).await, Ok(vec![None]));
     assert_eq!(victim.cli(&["SET", version, "1"]), "OK");

@@ -39,10 +39,9 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served(
     )
     .unwrap();
     let port = semaffore_testhelpers::free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-        dir.path().display()
-    );
+    let yaml = include_str!("fixtures/set_names_01.txt")
+        .replacen("{}", &format!("{}", dir.path().display()), 1)
+        .replace("{port}", &format!("{}", port));
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();

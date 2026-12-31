@@ -500,6 +500,9 @@ fn check_answer(
 macro_rules! replay_cases {
     ($($name:literal => $case:ident,)*) => {
         const REPLAY_NAMES: &[&str] = &[$($name),*];
+        const REPLAY_FIXTURES: &[(&str, &str)] = &[
+            $(($name, include_str!(concat!("../fixtures/answers/", $name, ".txt")))),*
+        ];
 
         #[rstest]
         $(#[case::$case($name, include_str!(concat!("../fixtures/answers/", $name, ".txt")))])*
@@ -530,6 +533,43 @@ macro_rules! replay_cases {
             assert!(problems.is_empty(), "{name}: {}", problems.join("; "));
         }
     };
+}
+
+/// Every recorded answer replayed in sequence against one shared relay, so any state carried between requests is
+/// still exercised.
+#[rstest]
+#[tokio::test]
+async fn fixtures_of_semaphore_are_replayed_on_one_relay() {
+    let all = cases();
+    let rig = Box::pin(standard()).await;
+    let mut failures = Vec::new();
+    for (name, fixture) in REPLAY_FIXTURES {
+        let case = all
+            .iter()
+            .find(|case| case.name == *name)
+            .unwrap_or_else(|| panic!("unknown replay case: {name}"));
+        let expected = parse_fixture(fixture);
+        let (status, headers, body) = match case.marker {
+            Marker::No => send(&rig, case, None).await,
+            Marker::Literal(tag) => send(&rig, case, Some(tag)).await,
+            Marker::Strong | Marker::Weak => {
+                let tag = expected.headers.get("etag").cloned().unwrap_or_default();
+                let tag = held_tag(&rig, case, tag).await;
+                let held = if case.marker == Marker::Weak {
+                    format!("W/{tag}")
+                } else {
+                    tag
+                };
+                send(&rig, case, Some(&held)).await
+            }
+        };
+        let problems = check_answer(case, &expected, status, &headers, &body);
+        if !problems.is_empty() {
+            failures.push(format!("{name}: {}", problems.join("; ")));
+        }
+    }
+    rig.stop().await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 replay_cases! {

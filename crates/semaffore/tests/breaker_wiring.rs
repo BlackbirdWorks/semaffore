@@ -14,9 +14,8 @@ use semaffore_testhelpers::MemoryStore;
 
 /// The calls that eight lookups against a failing store make, in a relay started with this `breaker`.
 async fn calls(breaker: &str) -> u64 {
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\n  one: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: src/}}\nsegments:\n  resolver:\n    default: {breaker}\n"
-    );
+    let yaml = include_str!("fixtures/breaker_wiring_01.txt")
+        .replace("{breaker}", &format!("{}", breaker));
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let mut setup = from_bootstrap(&bootstrap, &|_| None)
         .await

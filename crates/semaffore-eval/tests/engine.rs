@@ -203,20 +203,7 @@ sub-micro:
 /// Rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches.
 fn failing_rules() -> String {
     let big = vec!["0"; 400].join(",");
-    format!(
-        r#"
-f:
-  variations: {{on: true, off: false}}
-  targeting:
-    - query: '{{"%":[1]}}'
-      variation: off
-    - query: '{{"contains_all":[[{big}],[{big}]]}}'
-      variation: off
-    - query: '{{"==":[1,1]}}'
-      variation: on
-  defaultRule: {{variation: off}}
-"#
-    )
+    include_str!("fixtures/engine_01.txt").replace("{big}", &format!("{}", big))
 }
 
 /// Rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen).

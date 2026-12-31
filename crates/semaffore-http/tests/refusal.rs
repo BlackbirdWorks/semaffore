@@ -511,25 +511,24 @@ mod rows {
     /// reaches neither the segment store nor the ledger. The routes are the list the router is built from.
     #[rstest]
     #[tokio::test]
-    async fn no_route_of_the_main_port_gives_a_flag_without_a_key() {
+    async fn no_route_of_the_main_port_gives_a_flag_without_a_key(
+        #[values("GET", "POST", "PUT", "DELETE", "HEAD", "PATCH")] method: &str,
+        #[values(false, true)] with_wrong_key: bool,
+    ) {
         let relay = relay();
         let wrong = decoded(WRONG);
         for route in MainRoute::ALL {
             let path = route.path().replace("{flagKey}", "gated");
-            for method in ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH"] {
-                for credential in [None, Some(wrong.as_str())] {
-                    let mut request = Request::builder().method(method).uri(&path);
-                    if let Some(key) = credential {
-                        request = request.header("x-api-key", key);
-                    }
-                    let request = request.body(Body::from(CONTEXT)).expect("request");
-                    let (status, body) = answer(&relay.app, request).await;
-                    assert!(
-                        status == StatusCode::UNAUTHORIZED || !body.contains("gated"),
-                        "{method} {path}: {status} {body}"
-                    );
-                }
+            let mut request = Request::builder().method(method).uri(&path);
+            if with_wrong_key {
+                request = request.header("x-api-key", &wrong);
             }
+            let request = request.body(Body::from(CONTEXT)).expect("request");
+            let (status, body) = answer(&relay.app, request).await;
+            assert!(
+                status == StatusCode::UNAUTHORIZED || !body.contains("gated"),
+                "{method} {path}: {status} {body}"
+            );
         }
         assert_eq!(relay.store.calls(), 0);
         assert_eq!(relay.ledger.drain().len(), 0);

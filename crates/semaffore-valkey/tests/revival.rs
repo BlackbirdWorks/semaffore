@@ -38,10 +38,12 @@ impl Node {
     /// `CLUSTER SLOTS`: the upper half at the node that is gone, until the failover.
     fn slots(&self) -> String {
         let range = |from: u16, to: u16, port: u16, id: &str| {
-            format!(
-                "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
-                id.repeat(40)
-            )
+            include_str!("fixtures/revival_01.txt")
+                .replace('\n', "\r\n")
+                .replace("{from}", &format!("{}", from))
+                .replace("{to}", &format!("{}", to))
+                .replace("{port}", &format!("{}", port))
+                .replacen("{}", &format!("{}", id.repeat(40)), 1)
         };
         let upper = if self.failed_over.load(Ordering::SeqCst) {
             self.live
@@ -62,7 +64,7 @@ impl Node {
             received.push(words.join(" "));
         }
         match (command, words.get(1).map(String::as_str)) {
-            (Some("HELLO"), _) => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$7\r\ncluster\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
+            (Some("HELLO"), _) => include_str!("fixtures/revival_02.txt").replace('\n', "\r\n"),
             (Some("CLUSTER"), Some("SLOTS")) => self.slots(),
             (Some("PING"), _) => "+PONG\r\n".to_owned(),
             (Some("SMISMEMBER" | "EXISTS"), Some(key))

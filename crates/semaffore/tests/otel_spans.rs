@@ -886,10 +886,9 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     )
     .unwrap();
     let port = semaffore_testhelpers::free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
-        dir.display(),
-    );
+    let yaml = include_str!("fixtures/otel_spans_01.txt")
+        .replacen("{}", &format!("{}", dir.display()), 1)
+        .replace("{port}", &format!("{}", port));
     from_bootstrap::from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap()

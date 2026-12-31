@@ -215,10 +215,10 @@ async fn connected(store: Arc<ValkeyStore>) -> Arc<ValkeyStore> {
 
 /// `CLUSTER SLOTS` of a cluster of one node that owns all the slots.
 fn slots_of(port: u16) -> String {
-    format!(
-        "*1\r\n*3\r\n:0\r\n:16383\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
-        "0".repeat(40)
-    )
+    include_str!("fixtures/replies_01.txt")
+        .replace('\n', "\r\n")
+        .replace("{port}", &format!("{}", port))
+        .replacen("{}", &format!("{}", "0".repeat(40)), 1)
 }
 
 /// Is the reply of `script` meant for this command?
@@ -325,9 +325,9 @@ fn hello(cluster: bool) -> String {
     } else {
         "$10\r\nstandalone"
     };
-    format!(
-        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
-    )
+    include_str!("fixtures/replies_02.txt")
+        .replace('\n', "\r\n")
+        .replace("{mode}", &format!("{}", mode))
 }
 
 /// The refusal of a command that is queued in `MULTI`, if the row has one for it.
@@ -827,10 +827,12 @@ async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call(#[case] ext
 /// `CLUSTER SLOTS` of two nodes: the first owns the slots up to `end`, the second the rest.
 fn split_slots(first: u16, second: u16, end: u16) -> String {
     let range = |from: u16, to: u16, port: u16, id: char| {
-        format!(
-            "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
-            id.to_string().repeat(40)
-        )
+        include_str!("fixtures/replies_03.txt")
+            .replace('\n', "\r\n")
+            .replace("{from}", &format!("{}", from))
+            .replace("{to}", &format!("{}", to))
+            .replace("{port}", &format!("{}", port))
+            .replacen("{}", &format!("{}", id.to_string().repeat(40)), 1)
     };
     format!(
         "*2\r\n{}{}",
@@ -1382,7 +1384,7 @@ fn unversioned(client: Arc<dyn Store>) -> Segments {
 /// whole and the last good members stay; no refused cursor is ever sent back.
 #[rstest]
 #[case::the_reply_is_not_an_array(":1\r\n", 1)]
-#[case::three_parts("*3\r\n$1\r\n0\r\n*1\r\n$3\r\nbob\r\n$1\r\nx\r\n", 1)]
+#[case::three_parts(include_str!("fixtures/replies_04.txt"), 1)]
 #[case::the_cursor_is_not_a_string("*2\r\n:0\r\n*0\r\n", 1)]
 #[case::the_cursor_is_not_a_number("*2\r\n$3\r\nabc\r\n*0\r\n", 1)]
 #[case::the_cursor_has_a_sign("*2\r\n$2\r\n+5\r\n*0\r\n", 1)]
@@ -1404,8 +1406,9 @@ async fn a_refused_scan_page_keeps_the_last_good_members(
     segments.follow_meta().await;
     assert_eq!(segments.refresh().await, 0);
     let scans = Arc::new(AtomicUsize::new(0));
+    let wire = reply.replace("\r\n", "\n").replace('\n', "\r\n");
     fake.set(Script {
-        scan: Some(reply.as_bytes().to_vec()),
+        scan: Some(wire.into_bytes()),
         scans: Arc::clone(&scans),
         ..Script::default()
     });
@@ -1477,11 +1480,10 @@ async fn a_metadata_time_is_read_as_go_reads_it(
 ) {
     let fake = Fake::start().await;
     let client = connected(store(fake.port, "").await).await;
-    let hash = format!(
-        "*1\r\n*10\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n",
-        time.len(),
-        time
-    );
+    let hash = include_str!("fixtures/replies_05.txt")
+        .replace('\n', "\r\n")
+        .replacen("{}", &format!("{}", time.len()), 1)
+        .replacen("{}", &format!("{}", time), 1);
     // one command in the pipeline: the reply is the hash alone
     let reply = hash.strip_prefix("*1\r\n").unwrap().as_bytes().to_vec();
     fake.set(Script {
@@ -1838,11 +1840,10 @@ async fn a_scan_never_takes_a_cursor_to_another_server(#[case] row: ScanRow) {
         format!("${}\r\n{body}\r\n", body.len())
     };
     let unnamed = |node: &str| {
-        format!(
-            "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
-            fake.port,
-            node.repeat(40)
-        )
+        include_str!("fixtures/replies_06.txt")
+            .replace('\n', "\r\n")
+            .replacen("{}", &format!("{}", fake.port), 1)
+            .replacen("{}", &format!("{}", node.repeat(40)), 1)
     };
     fake.set(Script {
         slots: row.unnamed.then(|| unnamed("0")),
@@ -1918,11 +1919,10 @@ async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
     let log = capture_logs();
     let cluster = !matches!(by, Unnamed::Server);
     let fake = Fake::start_as(cluster).await;
-    let slots = format!(
-        "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
-        fake.port,
-        "0".repeat(40)
-    );
+    let slots = include_str!("fixtures/replies_06.txt")
+        .replace('\n', "\r\n")
+        .replacen("{}", &format!("{}", fake.port), 1)
+        .replacen("{}", &format!("{}", "0".repeat(40)), 1);
     let refused = || Arc::new(Mutex::new(VecDeque::from(vec![NO.to_owned(); 8])));
     let pages = if several {
         two_pages()
@@ -2041,11 +2041,10 @@ async fn a_refused_probe_command_is_no_failed_call(
     let fake = Fake::start_as(case.unnamed).await;
     let cursors = Arc::new(Mutex::new(Vec::new()));
     let queue = |items: Vec<String>| Arc::new(Mutex::new(VecDeque::from(items)));
-    let slots = format!(
-        "*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$0\r\n\r\n:{}\r\n$40\r\n{}\r\n",
-        fake.port,
-        "0".repeat(40)
-    );
+    let slots = include_str!("fixtures/replies_06.txt")
+        .replace('\n', "\r\n")
+        .replacen("{}", &format!("{}", fake.port), 1)
+        .replacen("{}", &format!("{}", "0".repeat(40)), 1);
     fake.set(Script {
         slots: case.unnamed.then_some(slots),
         ids: queue(case.id.into_iter().map(str::to_owned).collect()),

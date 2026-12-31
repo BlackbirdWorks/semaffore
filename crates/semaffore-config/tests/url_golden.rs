@@ -157,9 +157,8 @@ fn quoted(text: &str) -> Result<String, std::fmt::Error> {
 /// What is said of the setting at `path`, empty when the file with that server line is taken; `Err` when it is not one
 /// refusal of that setting.
 fn reason(path: &str, server: &str) -> Result<String, String> {
-    let file = format!(
-        "version: 2\nconnections:\n  c: {{type: file, path: flags}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  {server}\n"
-    );
+    let file =
+        include_str!("fixtures/url_golden_01.txt").replace("{server}", &format!("{}", server));
     let Err(err) = semaffore_testhelpers::bootstrap(&file) else {
         return Ok(String::new());
     };

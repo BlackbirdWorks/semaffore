@@ -1,0 +1,9 @@
+version: 2
+connections:
+  control: {type: file, path: {}}
+  v: {connection}
+flagSets:
+  jitter: 0
+  sources:
+    - {connection: control, prefix: flagsets/}
+{more}

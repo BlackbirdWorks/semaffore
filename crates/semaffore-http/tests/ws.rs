@@ -819,12 +819,14 @@ mod rows {
         #[case] nonce: String,
         #[case] want: &str,
     ) {
-        let request = format!(
-            "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
-             Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
-             Sec-WebSocket-Key: {nonce}\r\n\r\n",
-            key(KEY_A_B64)
-        );
+        let request = include_str!("fixtures/ws_01.txt")
+            .replace('\n', "\r\n")
+            .replace("{WS_PATH}", &format!("{}", WS_PATH))
+            .replacen("{}", &format!("{}", key(KEY_A_B64)), 1)
+            .replace("{connection}", &format!("{}", connection))
+            .replace("{upgrade}", &format!("{}", upgrade))
+            .replace("{version}", &format!("{}", version))
+            .replace("{nonce}", &format!("{}", nonce));
         let rig = Rig::new();
         let mut plain = sent(&rig, &request).await;
         let mut answer = Vec::new();
