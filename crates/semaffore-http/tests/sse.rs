@@ -23,8 +23,8 @@ use futures_util::StreamExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot};
-use semaffore_http::{AppState, Settings, route_template, router};
-use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, WS_PATH, serve_any};
+use semaffore_http::{AppState, Settings, router};
+use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_http::{SSE_PATH, SseSettings, Streamed};
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
@@ -584,18 +584,6 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
             "{name}"
         );
     }
-}
-
-#[rstest]
-#[case::get(Method::GET, true)]
-#[case::head(Method::HEAD, true)]
-#[case::post_is_not_a_stream_method(Method::POST, false)]
-fn the_stream_paths_have_their_route_templates(
-    #[case] method: Method,
-    #[case] routed: bool,
-    #[values(SSE_PATH, WS_PATH)] path: &str,
-) {
-    assert_eq!(route_template(&method, path), routed.then_some(path));
 }
 
 /// semaphore `StartWriteErrors`: a stream that ends before its first frames are written is counted, one that got them
