@@ -1,26 +1,12 @@
 //! Tests for OpenTelemetry resource construction, detector attributes, precedence, and privacy.
 #![cfg(test)]
 
-use base64::Engine;
+pub mod common;
+
+use common::{decoded, vars};
 use opentelemetry::Key;
 use rstest::rstest;
-use semaffore_otel::{Variables, build_resource, parse_resource_attributes};
-
-fn decode(text: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
-
-fn vars(pairs: &[(&str, &str)]) -> Variables {
-    Variables::read(|name| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| (*value).to_owned())
-    })
-}
+use semaffore_otel::{build_resource, parse_resource_attributes};
 
 fn attr(res: &opentelemetry_sdk::Resource, key: &str) -> Option<String> {
     res.get(&Key::new(key.to_owned()))
@@ -100,8 +86,8 @@ fn resource_attributes_never_expose_command_args_or_secrets(
     #[case] service: Option<&str>,
     #[case] include_endpoint: bool,
 ) {
-    let secret_header = decode("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
-    let secret_endpoint = decode("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
+    let secret_header = decoded("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
+    let secret_endpoint = decoded("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
     let header_pair = format!("x-api-key={secret_header}");
     let endpoint_url = format!("https://collector.invalid:4318?token={secret_endpoint}");
     let mut pairs = vec![("OTEL_EXPORTER_OTLP_HEADERS", header_pair.as_str())];

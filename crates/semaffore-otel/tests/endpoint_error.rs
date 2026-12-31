@@ -3,6 +3,7 @@
 
 pub mod common;
 
+use common::decoded;
 use rstest::rstest;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Settings};
 
@@ -17,12 +18,6 @@ fn settings(endpoint: &str) -> Settings {
 const USER: &str = "cHJvYmUtdXNlcg==";
 const PASS: &str = "cHJvYmUtcGFzcw==";
 const TOKEN: &str = "cHJvYmUtdG9rZW4=";
-
-fn decoded(encoded: &str) -> String {
-    let bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
-    String::from_utf8(bytes).unwrap()
-}
 
 fn with_user_information() -> String {
     let (user, pass, token) = (decoded(USER), decoded(PASS), decoded(TOKEN));

@@ -1,24 +1,17 @@
 //! Property and regression tests for `parse_headers`, `parse_resource_attributes`, and `build_propagator`.
 #![cfg(test)]
 
+pub mod common;
+
+use common::vars;
 use rstest::rstest;
 use std::collections::BTreeMap;
 
 use opentelemetry::Key;
 use opentelemetry::propagation::TextMapPropagator;
 use semaffore_otel::{
-    Variables, build_propagator, build_resource, parse_headers, parse_resource_attributes,
-    propagator_fields,
+    build_propagator, build_resource, parse_headers, parse_resource_attributes, propagator_fields,
 };
-
-fn vars(pairs: &[(&str, &str)]) -> Variables {
-    Variables::read(|name| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| (*value).to_owned())
-    })
-}
 
 #[rstest]
 #[case::empty_and_malformed_entries_skipped(" , =val, noequals, k = v ", &[("k", "v")])]

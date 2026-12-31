@@ -136,10 +136,15 @@ fn background_linked_records_root_span_with_request_link(#[case] with_link: bool
     assert_eq!(got, want);
 }
 
+#[rstest]
+#[case::a_zero_trace_id([0; 16], [1; 8])]
+#[case::a_zero_span_id([1; 16], [0; 8])]
+fn span_link_rejects_zero_ids(#[case] trace_id: [u8; 16], #[case] span_id: [u8; 8]) {
+    assert!(SpanLink::new(trace_id, span_id, 1).is_none());
+}
+
 #[test]
-fn span_link_rejects_zero_ids() {
-    assert!(SpanLink::new([0; 16], [1; 8], 1).is_none());
-    assert!(SpanLink::new([1; 16], [0; 8], 1).is_none());
+fn span_link_keeps_non_zero_ids_and_flags() {
     let link = SpanLink::new([2; 16], [3; 8], 0x01).expect("non-zero IDs are valid");
     assert_eq!(link.trace_id(), [2; 16]);
     assert_eq!(link.span_id(), [3; 8]);

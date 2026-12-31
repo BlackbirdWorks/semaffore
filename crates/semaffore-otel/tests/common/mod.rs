@@ -1,4 +1,4 @@
-//! The settings that the rows of this crate start from.
+//! The settings and helpers that the rows of this crate share.
 
 #![cfg(test)]
 
@@ -100,4 +100,26 @@ pub fn own_process() -> bool {
         "{text}"
     );
     false
+}
+
+/// The variables of a process that has `pairs` set and nothing else.
+#[must_use]
+pub fn vars(pairs: &[(&str, &str)]) -> Variables {
+    Variables::read(|name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+}
+
+/// The text behind a base64 constant.
+///
+/// # Panics
+/// When it is not base64 of a text.
+#[must_use]
+pub fn decoded(encoded: &str) -> String {
+    let bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
+    String::from_utf8(bytes).unwrap()
 }
