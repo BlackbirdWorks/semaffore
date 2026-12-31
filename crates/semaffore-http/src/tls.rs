@@ -30,6 +30,7 @@ use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
+use semaffore_config::is_dns_name;
 use semaffore_core::{Waiter, guarded, pause};
 use semaffore_eval::Clock;
 use serde::Serialize;
@@ -42,7 +43,6 @@ const RENEW_BEFORE_SECONDS: i64 = 30 * 24 * 60 * 60;
 const BACKDATE_SECONDS: i64 = 5 * 60;
 const COMMON_NAME: &str = "semaphore relay (self-signed)";
 const ORGANIZATION: &str = "Semaphore";
-const MAX_NAME_BYTES: usize = 253;
 
 /// Why a certificate could not be loaded or generated. No text holds key material.
 #[derive(Debug, thiserror::Error)]
@@ -820,19 +820,6 @@ fn names(spec: &SelfSignedSpec) -> (Vec<String>, Vec<IpAddr>) {
         add(host);
     }
     (dns, ips)
-}
-
-/// A DNS name of labels of at most 63 letters, digits and hyphens.
-fn is_dns_name(host: &str) -> bool {
-    host.len() <= MAX_NAME_BYTES
-        && !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
 }
 
 /// The DNS names as a certificate holds them.

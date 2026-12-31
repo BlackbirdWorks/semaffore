@@ -749,6 +749,22 @@ impl ValkeyStore {
         answer
     }
 
+    /// The values of a send of [`Self::reported`]; a send that the store did not answer is noted against its health.
+    fn answered(
+        &self,
+        sent: Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>,
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
+        let error = match sent {
+            Ok(Ok(values)) => return Ok(values),
+            Ok(Err(err)) => classify(&err),
+            Err(_) => StoreError::Unavailable,
+        };
+        if error == StoreError::Unavailable {
+            self.note(false);
+        }
+        Err(error)
+    }
+
     /// Reads a whole set with `SSCAN`. A cursor means something only to the server that gave it, so a scan that
     /// met another server is thrown away and started again from the first page, [`SCAN_ATTEMPTS`] times in all.
     async fn scan_all(&self, key: &str) -> Result<Option<Members>, StoreError> {
@@ -1328,27 +1344,13 @@ impl Store for ValkeyStore {
         Box::pin(async move {
             let words = [vec!["SCARD", key]];
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
-            match self.reported(&words, false, 0, send).await {
-                Ok(Ok(values)) => {
-                    self.note(true);
-                    match values.into_iter().next() {
-                        Some(ValkeyValue::Int(n)) => usize::try_from(n)
-                            .map(Some)
-                            .map_err(|_| StoreError::Protocol),
-                        _ => Err(StoreError::Protocol),
-                    }
-                }
-                Ok(Err(err)) => {
-                    let err = classify(&err);
-                    if err == StoreError::Unavailable {
-                        self.note(false);
-                    }
-                    Err(err)
-                }
-                Err(_) => {
-                    self.note(false);
-                    Err(StoreError::Unavailable)
-                }
+            let values = self.answered(self.reported(&words, false, 0, send).await)?;
+            self.note(true);
+            match values.into_iter().next() {
+                Some(ValkeyValue::Int(n)) => usize::try_from(n)
+                    .map(Some)
+                    .map_err(|_| StoreError::Protocol),
+                _ => Err(StoreError::Protocol),
             }
         })
     }
@@ -1364,24 +1366,12 @@ impl Store for ValkeyStore {
             // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
             let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
-            match self.reported(&words, false, 0, send).await {
-                Ok(Ok(values)) if values.len() == keys.len() => {
-                    self.note(true);
-                    Ok(values.iter().map(decode_meta).collect())
-                }
-                Ok(Ok(_)) => Err(StoreError::Protocol),
-                Ok(Err(err)) => {
-                    let err = classify(&err);
-                    if err == StoreError::Unavailable {
-                        self.note(false);
-                    }
-                    Err(err)
-                }
-                Err(_) => {
-                    self.note(false);
-                    Err(StoreError::Unavailable)
-                }
+            let values = self.answered(self.reported(&words, false, 0, send).await)?;
+            if values.len() != keys.len() {
+                return Err(StoreError::Protocol);
             }
+            self.note(true);
+            Ok(values.iter().map(decode_meta).collect())
         })
     }
 
@@ -1404,28 +1394,16 @@ impl Store for ValkeyStore {
             let words: Vec<Vec<&str>> =
                 gets.chain(meta.iter().map(|key| meta_words(key))).collect();
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
-            match self.reported(&words, false, 0, send).await {
-                Ok(Ok(values)) if values.len() == total => {
-                    self.note(true);
-                    let (gets, hashes) = values.split_at(versions.len());
-                    Ok(WatchRead {
-                        versions: gets.iter().map(decode_version).collect(),
-                        meta: hashes.iter().map(decode_meta).collect(),
-                    })
-                }
-                Ok(Ok(_)) => Err(StoreError::Protocol),
-                Ok(Err(err)) => {
-                    let err = classify(&err);
-                    if err == StoreError::Unavailable {
-                        self.note(false);
-                    }
-                    Err(err)
-                }
-                Err(_) => {
-                    self.note(false);
-                    Err(StoreError::Unavailable)
-                }
+            let values = self.answered(self.reported(&words, false, 0, send).await)?;
+            if values.len() != total {
+                return Err(StoreError::Protocol);
             }
+            self.note(true);
+            let (gets, hashes) = values.split_at(versions.len());
+            Ok(WatchRead {
+                versions: gets.iter().map(decode_version).collect(),
+                meta: hashes.iter().map(decode_meta).collect(),
+            })
         })
     }
 

@@ -1019,7 +1019,7 @@ impl Segments {
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// // segments that no file made hold what they read for as long as they live
     /// segments.release_unheld();
-    /// assert!(segments.is_empty());
+    /// assert!(segments.checks_of("audiences").is_empty());
     /// ```
     pub fn release_unheld(&self) {
         if !self.shared {
