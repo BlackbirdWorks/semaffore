@@ -1791,20 +1791,38 @@ mod rows {
         running.stop().await;
     }
 
+    /// `speaks`: a client that does its handshake, or one that says nothing.
     #[rstest]
-    #[case::time_to_finish(test_timeout(), true)]
-    #[case::no_time_at_all(Duration::ZERO, false)]
+    #[case::a_client_with_time_to_finish(test_timeout(), true)]
+    #[case::a_silent_client_with_no_time_at_all(Duration::ZERO, false)]
+    #[case::a_silent_client_past_a_short_limit(Duration::from_millis(50), false)]
     #[tokio::test]
-    async fn tls_listener_with_handshake_timeout(#[case] limit: Duration, #[case] served: bool) {
+    async fn tls_listener_with_handshake_timeout(#[case] limit: Duration, #[case] speaks: bool) {
         let pki = pki();
         let running = shaped(pki.files.source(), true, |tls| {
             tls.with_handshake_timeout(limit)
         })
         .await;
-        let client = client(&pki.authority.pem, running.address, false);
-        let answer = client.get(url(running.address, "/ping")).send().await;
-        assert_eq!(answer.is_ok(), served);
-        assert_eq!(running.failures.load(Ordering::SeqCst) == 0, served);
+        if speaks {
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, "/ping")).send().await;
+            assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
+        } else {
+            let mut silent = TcpStream::connect(running.address).await.expect("connect");
+            let mut rest = Vec::new();
+            let read = within_test_timeout(
+                "the server closes the connection",
+                silent.read_to_end(&mut rest),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(read, Ok(0)), "{read:?}");
+        }
+        let cut = u64::from(!speaks);
+        until("the failures are counted", || {
+            running.failures.load(Ordering::SeqCst) == cut
+        })
+        .await;
         running.stop().await;
     }
 

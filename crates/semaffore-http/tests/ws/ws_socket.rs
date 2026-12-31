@@ -542,7 +542,7 @@ mod rows {
         let mut client = rig.client(Mode::Healthy).await;
         rig.publish(name, 0);
         rig.change();
-        rig.written(1).await;
+        rig.written(want).await;
         assert_eq!(taken(&mut client), want);
     }
 
