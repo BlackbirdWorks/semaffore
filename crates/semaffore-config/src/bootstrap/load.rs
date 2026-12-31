@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use yaml_serde::Value;
 
 use super::{
-    AdminKey, AnyKeys, Bootstrap, CONFIG_SYNC_WAIT, MAX_JITTER, MIN_POLL_INTERVAL, VERSION,
-    Written, valid_name,
+    AdminKey, AnyKeys, Bootstrap, CONFIG_SYNC_WAIT, FlagSets, MAX_JITTER, MIN_POLL_INTERVAL,
+    VERSION, Written, valid_name,
 };
 use crate::connection::Connection;
 use crate::error::ConfigError;
@@ -150,26 +150,13 @@ impl Bootstrap {
         errs.extend(refused.into_iter().chain(rules));
         parsed.layout_without_refused_roles(&lost, &places, &mut errs);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
-        let sources_lost = lost.iter().any(|path| {
-            ["flagSets", "flags"]
-                .iter()
-                .any(|block| path == block || within(path, &format!("{block}.sources")))
-        });
-        if !parsed.has_flag_sources() && !sources_lost && !cut {
+        if !parsed.has_flag_sources() && !sources_lost(&lost) && !cut {
             errs.push(ConfigError::invalid(
                 "flagSets",
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
-        // the reader names no path for a connection that is not declared
-        let unknown: Vec<String> = parsed
-            .connection_refs()
-            .filter(|(_, name)| !parsed.connections.contains_key(*name) && !declared.contains(name))
-            .filter(|(_, name)| *name != UNWRITTEN)
-            .map(|(path, _)| written_places(&path, &places))
-            .collect();
-        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
-        let mut unknown = unknown.into_iter().zip(lines);
+        let mut unknown = parsed.unknown_places(text, &declared, &places).into_iter();
         // a rule that reads the credential type is not one of the file when the type is refused
         let mut together = together;
         together
@@ -179,24 +166,8 @@ impl Bootstrap {
             .into_iter()
             .map(|error| error.naming(&sources).to_string())
             .map(|line| written_places(&line, &places))
-            .filter(|line| {
-                !line.contains(UNWRITTEN)
-                    && if of_presence(line) {
-                        together.contains(line)
-                    } else {
-                        !unjudged(line, &lost)
-                    }
-            })
-            .filter_map(|line| {
-                if !line.starts_with("connection: ") {
-                    return Some(line);
-                }
-                match unknown.next() {
-                    _ if no_connections => None,
-                    Some((path, Some(at))) => Some(format!("{line} ({path}, line {at})")),
-                    Some((_, None)) | None => Some(line),
-                }
-            })
+            .filter(|line| stands(line, &together, &lost))
+            .filter_map(|line| with_place(line, &mut unknown, no_connections))
             .collect();
         // one that only the stand-ins show
         let shown: BTreeSet<String> = rules.iter().cloned().collect();
@@ -214,6 +185,24 @@ impl Bootstrap {
             lost,
             places,
         }
+    }
+
+    /// The key path and line of each reference to a connection that is not declared, for which the reader names no
+    /// path.
+    fn unknown_places(
+        &self,
+        text: &str,
+        declared: &BTreeSet<&str>,
+        places: &BTreeMap<String, Vec<usize>>,
+    ) -> Vec<(String, Option<usize>)> {
+        let unknown: Vec<String> = self
+            .connection_refs()
+            .filter(|(_, name)| !self.connections.contains_key(*name) && !declared.contains(name))
+            .filter(|(_, name)| *name != UNWRITTEN)
+            .map(|(path, _)| written_places(&path, places))
+            .collect();
+        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
+        unknown.into_iter().zip(lines).collect()
     }
 
     /// A listener whose role is refused stands as `api`, so two of one role among the others would be told of it
@@ -409,10 +398,29 @@ impl Bootstrap {
         if self.version != VERSION {
             errs.push(ConfigError::invalid("version", "version 2 required"));
         }
-        let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
             connection.check_declared(self.connection_name(name), &mut errs, &mut refused);
         }
+        self.validate_references(declared, places, &mut errs);
+        self.validate_sections(&mut errs);
+        self.evaluation.check(&mut errs);
+        self.validate_flag_sets(&mut errs);
+        self.server.check_streaming(&mut errs);
+        self.validate_config_sync(&mut errs);
+        self.validate_listener_settings(&mut errs);
+        self.validate_served_keys(&mut errs, every);
+        self.validate_admin_keys(&mut errs);
+        (refused, errs)
+    }
+
+    /// Every connection that a value names is declared.
+    fn validate_references(
+        &self,
+        declared: &BTreeSet<&str>,
+        places: &BTreeMap<String, Vec<usize>>,
+        errs: &mut Vec<ConfigError>,
+    ) {
+        let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (path, connection) in self.connection_refs() {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
@@ -425,11 +433,10 @@ impl Bootstrap {
                 ));
             }
         }
-        self.validate_sections(&mut errs);
-        self.evaluation.check(&mut errs);
-        self.validate_flag_sets(&mut errs);
-        self.server.check_streaming(&mut errs);
-        self.validate_config_sync(&mut errs);
+    }
+
+    /// The cap and the name of each listener.
+    fn validate_listener_settings(&self, errs: &mut Vec<ConfigError>) {
         for (index, listener) in self.server.listeners.iter().enumerate() {
             if listener.max_connections.is_some_and(|max| max < 0) {
                 errs.push(ConfigError::invalid(
@@ -444,7 +451,10 @@ impl Bootstrap {
                 ));
             }
         }
-        self.validate_served_keys(&mut errs, every);
+    }
+
+    /// `auth.adminKeys`.
+    fn validate_admin_keys(&self, errs: &mut Vec<ConfigError>) {
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(key) if key.expose().is_empty() => {
@@ -454,14 +464,11 @@ impl Bootstrap {
                     ));
                 }
                 AdminKey::Secret(secret) => {
-                    if let Err(err) = secret.check(&format!("auth.adminKeys[{index}]")) {
-                        errs.push(err);
-                    }
+                    errs.extend(secret.check(&format!("auth.adminKeys[{index}]")).err());
                 }
                 AdminKey::Plain(_) => {}
             }
         }
-        (refused, errs)
     }
 
     /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
@@ -469,28 +476,7 @@ impl Bootstrap {
         let Some(sets) = &self.flag_sets else {
             return;
         };
-        if let Some(jitter) = sets.jitter
-            && !(0.0..MAX_JITTER).contains(&jitter)
-        {
-            errs.push(ConfigError::invalid(
-                "flagSets.jitter",
-                "expected a number from 0 up to, not including, 1",
-            ));
-        }
-        if let Some(interval) = sets.poll_interval
-            && interval.get() < MIN_POLL_INTERVAL
-        {
-            errs.push(ConfigError::invalid(
-                "flagSets.pollInterval",
-                "expected at least 1s",
-            ));
-        }
-        if sets.max_objects.is_some_and(|n| n < 1) {
-            errs.push(ConfigError::invalid(
-                "flagSets.maxObjects",
-                "expected a positive integer",
-            ));
-        }
+        polling_bounds(sets, errs);
         if sets.sources.is_empty() && self.flags.is_none() {
             errs.push(ConfigError::invalid(
                 "flagSets.sources",
@@ -733,60 +719,13 @@ fn client_places(bootstrap: &mut Bootstrap) {
 ///
 /// Returns what was renamed among the declared connections, written name to told form.
 fn hide_refused(bootstrap: &mut Bootstrap, places: &BTreeMap<String, Vec<usize>>) -> Renamed {
-    let names = bootstrap.names.clone();
-    let told = |name: &str, how: &dyn Fn() -> String| {
-        if name.is_empty() || name == UNWRITTEN {
-            name.to_owned()
-        } else {
-            how()
-        }
+    let telling = Telling {
+        names: bootstrap.names.clone(),
+        places,
     };
-    let connection = |name: &str| told(name, &|| names.connection(name).to_string());
-    // a reference to no declared connection is told by where it stands itself
-    let reference = |path: &str, name: &str| {
-        told(name, &|| {
-            let written = written_places(path, places);
-            names.reference(&written, name).to_string()
-        })
-    };
-    let exporter = |name: &str| names.exporter(name).to_string();
-    // each written name once, told apart by its copy: aliases name one long text any number of times
-    let mut seen = BTreeSet::new();
-    let renamed = names
-        .connections
-        .iter()
-        .filter(|(name, _)| seen.insert(name.as_ptr()))
-        .map(|(name, _)| (name.to_string(), connection(name)))
-        .filter(|(written, told)| written != told)
-        .collect();
-    for map in [
-        &mut bootstrap.connections,
-        &mut bootstrap.written.connections,
-    ] {
-        *map = std::mem::take(map)
-            .into_iter()
-            .map(|(name, one)| (connection(&name), one))
-            .collect();
-    }
-    bootstrap.unusable_connections = std::mem::take(&mut bootstrap.unusable_connections)
-        .into_iter()
-        .map(|(name, kind)| (connection(&name), kind))
-        .collect();
-    bootstrap.exporters = std::mem::take(&mut bootstrap.exporters)
-        .into_iter()
-        .map(|(name, mut one)| {
-            let name = exporter(&name);
-            for (key, value) in [
-                ("connection", &mut one.connection),
-                ("readConnection", &mut one.read_connection),
-            ] {
-                if let Some(value) = value {
-                    *value = reference(&format!("exporters.{name}.{key}"), value);
-                }
-            }
-            (name, one)
-        })
-        .collect();
+    let renamed = telling.renamed_connections();
+    telling.rename_connections(bootstrap);
+    telling.rename_exporters(bootstrap);
     if let Some(flags) = &mut bootstrap.flags {
         for (list, entries) in [
             ("sources", &mut flags.sources),
@@ -794,20 +733,124 @@ fn hide_refused(bootstrap: &mut Bootstrap, places: &BTreeMap<String, Vec<usize>>
         ] {
             for (at, entry) in entries.iter_mut().enumerate() {
                 let path = format!("flags.{list}[{at}].connection");
-                entry.connection = reference(&path, &entry.connection);
+                entry.connection = telling.reference(&path, &entry.connection);
             }
         }
     }
     if let Some(sets) = &mut bootstrap.flag_sets {
         for (at, source) in sets.sources.iter_mut().enumerate() {
             let path = format!("flagSets.sources[{at}].connection");
-            source.connection = reference(&path, &source.connection);
+            source.connection = telling.reference(&path, &source.connection);
         }
     }
     for key in &mut bootstrap.ignored {
         key.drop_written();
     }
     Renamed(renamed)
+}
+
+/// How each name of a refused file is told.
+struct Telling<'a> {
+    names: Names,
+    places: &'a BTreeMap<String, Vec<usize>>,
+}
+
+impl Telling<'_> {
+    fn connection(&self, name: &str) -> String {
+        told(name, || self.names.connection(name).to_string())
+    }
+
+    /// A reference to no declared connection is told by where it stands itself.
+    fn reference(&self, path: &str, name: &str) -> String {
+        told(name, || {
+            let written = written_places(path, self.places);
+            self.names.reference(&written, name).to_string()
+        })
+    }
+
+    /// The declared connections that are told other than written.
+    fn renamed_connections(&self) -> BTreeMap<String, String> {
+        // each written name once, told apart by its copy: aliases name one long text any number of times
+        let mut seen = BTreeSet::new();
+        self.names
+            .connections
+            .iter()
+            .filter(|(name, _)| seen.insert(name.as_ptr()))
+            .map(|(name, _)| (name.to_string(), self.connection(name)))
+            .filter(|(written, told)| written != told)
+            .collect()
+    }
+
+    /// The names of the connection maps.
+    fn rename_connections(&self, bootstrap: &mut Bootstrap) {
+        for map in [
+            &mut bootstrap.connections,
+            &mut bootstrap.written.connections,
+        ] {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(name, one)| (self.connection(&name), one))
+                .collect();
+        }
+        bootstrap.unusable_connections = std::mem::take(&mut bootstrap.unusable_connections)
+            .into_iter()
+            .map(|(name, kind)| (self.connection(&name), kind))
+            .collect();
+    }
+
+    /// The names of the exporters and the connections they name.
+    fn rename_exporters(&self, bootstrap: &mut Bootstrap) {
+        bootstrap.exporters = std::mem::take(&mut bootstrap.exporters)
+            .into_iter()
+            .map(|(name, mut one)| {
+                let name = self.names.exporter(&name).to_string();
+                for (key, value) in [
+                    ("connection", &mut one.connection),
+                    ("readConnection", &mut one.read_connection),
+                ] {
+                    if let Some(value) = value {
+                        *value = self.reference(&format!("exporters.{name}.{key}"), value);
+                    }
+                }
+                (name, one)
+            })
+            .collect();
+    }
+}
+
+/// The empty name and the one that stands in for a value that is not written stay; any other is told by `how`.
+fn told(name: &str, how: impl FnOnce() -> String) -> String {
+    if name.is_empty() || name == UNWRITTEN {
+        name.to_owned()
+    } else {
+        how()
+    }
+}
+
+/// `flagSets`: the bounds of the polling.
+fn polling_bounds(sets: &FlagSets, errs: &mut Vec<ConfigError>) {
+    if let Some(jitter) = sets.jitter
+        && !(0.0..MAX_JITTER).contains(&jitter)
+    {
+        errs.push(ConfigError::invalid(
+            "flagSets.jitter",
+            "expected a number from 0 up to, not including, 1",
+        ));
+    }
+    if let Some(interval) = sets.poll_interval
+        && interval.get() < MIN_POLL_INTERVAL
+    {
+        errs.push(ConfigError::invalid(
+            "flagSets.pollInterval",
+            "expected at least 1s",
+        ));
+    }
+    if sets.max_objects.is_some_and(|n| n < 1) {
+        errs.push(ConfigError::invalid(
+            "flagSets.maxObjects",
+            "expected a positive integer",
+        ));
+    }
 }
 
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
@@ -963,72 +1006,142 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     if lost.iter().any(|at| within(path, at)) {
         return true;
     }
-    let any = |part: &str| lost.iter().any(|at| within(at, part));
-    let field = |name: &str| any(&format!("{path}.{name}"));
-    // an element of the list itself
-    let element = |list: &str| {
-        lost.iter().any(|at| {
+    let rule = RuleLine { path, what, lost };
+    if what.starts_with("the bootstrap file has neither") {
+        return rule.flag_sources_lost();
+    }
+    if what.starts_with("name at least one")
+        || what.contains("name at least one flag file")
+        || what.contains("at least one listener has role api")
+    {
+        return rule.element_lost(path);
+    }
+    if rule.other_listener_lost() {
+        return true;
+    }
+    if let Some(fields) = fields_read(what) {
+        return fields.iter().any(|name| rule.field_lost(name));
+    }
+    if rule.connection_setting_lost() {
+        return true;
+    }
+    if let Some(name) = bucketless_connection(what) {
+        return rule.any_lost(&format!("connections.{name}.bucket"));
+    }
+    if what.contains("flagFiles") {
+        return rule.of_connection_lost("flagFiles");
+    }
+    what.starts_with("required value missing") && rule.any_lost(path)
+}
+
+/// The settings below its own path that the rule `what` reads.
+fn fields_read(what: &str) -> Option<&'static [&'static str]> {
+    if what.contains("needs addresses or sentinel") {
+        return Some(&["addresses", "sentinel"]);
+    }
+    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
+        return Some(&["key", "prefix"]);
+    }
+    what.starts_with("same connection and prefix")
+        .then_some(&["connection", "key", "prefix"])
+}
+
+/// The connection of the rule that it sets no bucket.
+fn bucketless_connection(what: &str) -> Option<&str> {
+    let (name, _) = what.strip_prefix("connection \"")?.split_once('"')?;
+    what.ends_with("sets no bucket").then_some(name)
+}
+
+/// The line of one rule, beside the paths that are not read.
+struct RuleLine<'a> {
+    path: &'a str,
+    what: &'a str,
+    lost: &'a [String],
+}
+
+impl RuleLine<'_> {
+    fn any_lost(&self, part: &str) -> bool {
+        self.lost.iter().any(|at| within(at, part))
+    }
+
+    fn field_lost(&self, name: &str) -> bool {
+        self.any_lost(&format!("{}.{name}", self.path))
+    }
+
+    /// Is an element of the list itself not read?
+    fn element_lost(&self, list: &str) -> bool {
+        self.lost.iter().any(|at| {
             at.strip_prefix(list)
                 .and_then(|rest| rest.strip_prefix('['))
                 .and_then(|rest| rest.split_once(']'))
                 .is_some_and(|(_, tail)| tail.is_empty() || tail == ".role")
         })
-    };
-    let connection = path
-        .strip_prefix("connections.")
-        .map(|rest| format!("connections.{}", rest.split('.').next().unwrap_or(rest)));
-    let of_connection = |name: &str| {
-        connection
-            .as_ref()
-            .is_some_and(|c| any(&format!("{c}.{name}")))
-    };
-    if what.starts_with("the bootstrap file has neither") {
-        return ["flags", "flagSets"]
+    }
+
+    fn flag_sources_lost(&self) -> bool {
+        ["flags", "flagSets"]
             .iter()
-            .any(|block| lost.iter().any(|at| at == block))
-            || element("flags.sources")
-            || element("flagSets.sources");
+            .any(|block| self.lost.iter().any(|at| at == block))
+            || self.element_lost("flags.sources")
+            || self.element_lost("flagSets.sources")
     }
-    if what.starts_with("name at least one") || what.contains("name at least one flag file") {
-        return element(path);
+
+    /// The layout rules name the other listener, whose refused role stands as `api`.
+    fn other_listener_lost(&self) -> bool {
+        ["listener, ", "also bound by "]
+            .iter()
+            .find_map(|words| self.what.split_once(words))
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .is_some_and(|(other, _)| self.lost.iter().any(|at| *at == format!("{other}].role")))
     }
-    if what.contains("at least one listener has role api") {
-        return element(path);
+
+    /// Is the setting `name` of the connection of this line not read?
+    fn of_connection_lost(&self, name: &str) -> bool {
+        self.path
+            .strip_prefix("connections.")
+            .map(|rest| format!("connections.{}", rest.split('.').next().unwrap_or(rest)))
+            .is_some_and(|connection| self.any_lost(&format!("{connection}.{name}")))
     }
-    // the layout rules name the other listener, whose refused role stands as `api`
-    if let Some(other) = ["listener, ", "also bound by "]
-        .iter()
-        .find_map(|words| what.split_once(words))
-        .and_then(|(_, rest)| rest.split_once(']'))
-        && lost.iter().any(|at| *at == format!("{}].role", other.0))
-    {
-        return true;
+
+    /// Does the rule read a setting of its connection that is not read?
+    fn connection_setting_lost(&self) -> bool {
+        (self.what.contains("lookupTimeout") && self.of_connection_lost("lookupTimeout"))
+            || (self.path.contains(".credentials.") && self.of_connection_lost("credentials.type"))
     }
-    if what.contains("needs addresses or sentinel") {
-        return field("addresses") || field("sentinel");
+}
+
+/// Is one of the two lists of flag sources written and not read?
+fn sources_lost(lost: &[String]) -> bool {
+    lost.iter().any(|path| {
+        ["flagSets", "flags"]
+            .iter()
+            .any(|block| path == block || within(path, &format!("{block}.sources")))
+    })
+}
+
+/// Is `line` a rule of the file as it was read?
+fn stands(line: &str, together: &[String], lost: &[String]) -> bool {
+    !line.contains(UNWRITTEN)
+        && if of_presence(line) {
+            together.iter().any(|one| one == line)
+        } else {
+            !unjudged(line, lost)
+        }
+}
+
+/// The line of a reference to no connection with its key path and line, the next one of `unknown`; none without a
+/// `connections` block to name one.
+fn with_place(
+    line: String,
+    unknown: &mut impl Iterator<Item = (String, Option<usize>)>,
+    no_connections: bool,
+) -> Option<String> {
+    if !line.starts_with("connection: ") {
+        return Some(line);
     }
-    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
-        return field("key") || field("prefix");
+    match unknown.next() {
+        _ if no_connections => None,
+        Some((path, Some(at))) => Some(format!("{line} ({path}, line {at})")),
+        Some((_, None)) | None => Some(line),
     }
-    if what.starts_with("same connection and prefix") {
-        return field("connection") || field("key") || field("prefix");
-    }
-    if what.contains("lookupTimeout") && of_connection("lookupTimeout") {
-        return true;
-    }
-    if path.contains(".credentials.") && of_connection("credentials.type") {
-        return true;
-    }
-    if let Some(name) = what
-        .strip_prefix("connection \"")
-        .and_then(|rest| rest.split_once('"'))
-        .map(|(name, _)| name)
-        && what.ends_with("sets no bucket")
-    {
-        return any(&format!("connections.{name}.bucket"));
-    }
-    if what.contains("flagFiles") {
-        return of_connection("flagFiles");
-    }
-    what.starts_with("required value missing") && any(path)
 }
