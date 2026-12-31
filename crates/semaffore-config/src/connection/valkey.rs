@@ -177,6 +177,31 @@ impl ValkeyConnection {
                 Told::accepted(key)
             )));
         }
+        self.check_own_settings(name, errs);
+        valkey_options::check(
+            &format!("connections.{name}.client"),
+            self.client
+                .iter()
+                .map(|(key, value)| (self.client.place(key), key.as_str(), value)),
+            &self.client,
+            errs,
+        );
+        self.check_dialer_timeout(name, errs);
+        if self.addresses.is_empty() && self.sentinel.is_none() {
+            errs.push(ConfigError::invalid(
+                format!("connections.{name}"),
+                "a valkey connection needs addresses or sentinel",
+            ));
+        }
+        if let Some(password) = &self.password
+            && let Err(err) = password.check(&format!("connections.{name}.password"))
+        {
+            errs.push(err);
+        }
+    }
+
+    /// The options of the client block that the connection has settings of its own for.
+    fn check_own_settings(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
         for key in self.client.keys() {
             if let Some((_, reason)) = OWN_SETTINGS
                 .iter()
@@ -188,43 +213,28 @@ impl ValkeyConnection {
                 ));
             }
         }
-        valkey_options::check(
-            &format!("connections.{name}.client"),
-            self.client
-                .iter()
-                .map(|(key, value)| (self.client.place(key), key.as_str(), value)),
-            &self.client,
-            errs,
-        );
-        // `Dialer.Timeout` is written as a mapping in the block
-        for (dialer, value) in self.client.iter() {
-            let Some(options) = value.as_mapping() else {
-                continue;
-            };
-            if !dialer.eq_ignore_ascii_case("Dialer") {
-                continue;
+    }
+
+    /// `Dialer.Timeout` is written as a mapping in the block.
+    fn check_dialer_timeout(&self, name: Told<'_>, errs: &mut Vec<ConfigError>) {
+        let dialers = self
+            .client
+            .iter()
+            .filter_map(|(dialer, value)| Some((dialer, value.as_mapping()?)))
+            .filter(|(dialer, _)| dialer.eq_ignore_ascii_case("Dialer"));
+        for (dialer, options) in dialers {
+            for key in options
+                .keys()
+                .filter_map(Value::as_str)
+                .filter(|key| key.eq_ignore_ascii_case("Timeout"))
+            {
+                // both are options of the client library, however their letters are cased
+                let (block, refused) = (Told::accepted(dialer), Told::accepted(key));
+                errs.push(ConfigError::invalid(
+                    format!("connections.{name}.client.{block}.{refused}"),
+                    "use timeouts.connect",
+                ));
             }
-            for key in options.keys().filter_map(Value::as_str) {
-                if key.eq_ignore_ascii_case("Timeout") {
-                    // both are options of the client library, however their letters are cased
-                    let (block, refused) = (Told::accepted(dialer), Told::accepted(key));
-                    errs.push(ConfigError::invalid(
-                        format!("connections.{name}.client.{block}.{refused}"),
-                        "use timeouts.connect",
-                    ));
-                }
-            }
-        }
-        if self.addresses.is_empty() && self.sentinel.is_none() {
-            errs.push(ConfigError::invalid(
-                format!("connections.{name}"),
-                "a valkey connection needs addresses or sentinel",
-            ));
-        }
-        if let Some(password) = &self.password
-            && let Err(err) = password.check(&format!("connections.{name}.password"))
-        {
-            errs.push(err);
         }
     }
 

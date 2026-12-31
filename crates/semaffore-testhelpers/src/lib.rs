@@ -1,6 +1,7 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
 mod body;
+pub mod complexity;
 mod config_forms;
 pub mod conformance;
 pub mod containers;
