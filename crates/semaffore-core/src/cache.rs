@@ -16,10 +16,29 @@ use tokio::sync::watch;
 
 use crate::guard::guarded;
 use crate::{
-    BOOTSTRAP_CONNECTION, ReloadedPlaces, Restored, Watched,
+    ReloadedPlaces,
     source::BoxFuture,
     state::{Registry, Status},
 };
+
+/// What the start brought back from the cache directory.
+#[derive(Default)]
+pub(crate) struct Restored {
+    /// What was restored, so that the removal of the last flag set is written too (semaphore writes every changed
+    /// generation, also an empty one).
+    pub(crate) saved: Vec<Arc<SetRecord>>,
+    /// The copy of the flag set `default` that was refused for its definition.
+    pub(crate) refused: Vec<Arc<SetRecord>>,
+}
+
+/// What the writer is told while it runs.
+pub(crate) struct Watched {
+    pub(crate) stop: watch::Receiver<bool>,
+    pub(crate) reload: Option<watch::Receiver<ReloadedPlaces>>,
+}
+
+/// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
+pub(crate) const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]

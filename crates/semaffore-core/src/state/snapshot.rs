@@ -14,10 +14,21 @@ use semaffore_rules::SegmentTerm;
 use super::flag_set::{Counted, WholeTerms};
 use super::{Collisions, FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME};
 use crate::{
-    AwaitedSegments, Captured, ContentSum, Dates, Followed, InProcessForms, Looked, PreTags,
-    changes::ConfigIdentity, changes::ContentTag, inprocess::InlineLimits,
-    rulefail::RuleFailureLog, usage::UsageLedger,
+    changes::ConfigIdentity, changes::ContentSum, changes::ContentTag, inprocess::AwaitedSegments,
+    inprocess::Captured, inprocess::InProcessForms, inprocess::InlineLimits, inprocess::Looked,
+    pretag::PreTags, rulefail::RuleFailureLog, scheduled::Dates, usage::UsageLedger,
 };
+
+/// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
+#[derive(Debug)]
+pub(crate) struct Followed {
+    /// The snapshot to publish; none when the served one says all of it already.
+    pub(crate) next: Option<Snapshot>,
+    /// The flag sets that keep their state object.
+    pub(crate) reused: usize,
+    /// The flag sets that got a new state object.
+    pub(crate) rebuilt: usize,
+}
 
 /// A flag set key of the lookup table.
 #[derive(Debug, Clone)]

@@ -8,8 +8,8 @@ use super::{
 };
 use crate::report::UnreadFiles;
 use crate::{
-    ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
-    source::ObjectInfo, source::SourceError, source::Version,
+    lanes::Listing, lanes::Missed, loader::ObjectId, report::IncompleteSource,
+    source::MAX_OBJECT_BYTES, source::ObjectInfo, source::SourceError, source::Version,
 };
 use futures_util::StreamExt as _;
 use semaffore_config::Entry;

@@ -29,12 +29,14 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::{
-    RebuiltSets, Restored, Watched,
+    cache::Restored,
     cache::SnapshotCache,
+    cache::Watched,
     lanes::{Coverage, Gather, LaneKey, LaneOut, Listing, source_name},
     loader::DefaultSet,
     loader::Loader,
     loader::PassReport,
+    loader::RebuiltSets,
     loader::ReloadedPlaces,
     loader::Unconfirmed,
     poll::{PollSettings, Spread, Waiter},

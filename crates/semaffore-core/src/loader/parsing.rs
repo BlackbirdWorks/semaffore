@@ -9,7 +9,7 @@ use super::problems::flagspec_code;
 use super::problems::named_flags;
 use super::problems::redact;
 use super::stem;
-use crate::Parsed;
+use crate::loader::Parsed;
 use crate::source::Object;
 use crate::state::FlagMap;
 use semaffore_config::ApiKey;

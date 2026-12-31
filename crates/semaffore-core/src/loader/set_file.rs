@@ -9,7 +9,8 @@ use semaffore_config::SetFile;
 
 use super::KeptSegments;
 use crate::{
-    ContentDigest, ObjectId,
+    loader::ObjectId,
+    report::ContentDigest,
     source::{ObjectInfo, Version},
 };
 

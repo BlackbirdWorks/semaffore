@@ -19,12 +19,15 @@ use super::{
     unusable_reason, without_files_reason,
 };
 use crate::{
-    DEFINED_TWICE, ObjectId, Refusal, Segments,
+    Segments,
     lanes::Gather,
+    loader::ObjectId,
+    loader::Refusal,
     poll::Waiter,
     source::{
         MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
     },
+    state::DEFINED_TWICE,
 };
 
 const LEFT_OUT_WARNING: &str =

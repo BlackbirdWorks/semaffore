@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{CachedFlags, Parse, source::Version};
+use crate::{loader::CachedFlags, loader::Parse, source::Version};
 
 /// An object whose content was refused: nothing of it is held, it is only not read again until it changes.
 #[derive(Debug)]

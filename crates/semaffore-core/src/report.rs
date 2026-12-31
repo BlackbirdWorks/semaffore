@@ -70,7 +70,6 @@
 //! }]);
 //! ```
 
-use crate::{ContentDigest, Counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -83,6 +82,21 @@ use crate::{
     ratelimit::Limit,
     state::{FlagSetState, Snapshot},
 };
+
+/// The checksum and size of a content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ContentDigest {
+    checksum: String,
+    size: u64,
+}
+
+/// What the merge of the places counted, between passes.
+#[derive(Debug, Default)]
+pub(crate) struct Counter {
+    report: LoadReport,
+    /// The API keys of the flag sets of the report, in its order: compared, never shown.
+    keys: Vec<Vec<ApiKey>>,
+}
 
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]
