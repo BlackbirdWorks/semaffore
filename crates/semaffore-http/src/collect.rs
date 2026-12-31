@@ -697,6 +697,19 @@ pub fn decode_events(body: &[u8], admission: &Admission<'_>) -> Result<Batch, Co
     }
 }
 
+/// Put the metadata of the request on every feature event of the batch, in place of its own.
+fn share_metadata(meta: Value, batch: Option<&mut Batch>) {
+    if let (Value::Object(meta), Some(batch)) = (meta, batch) {
+        // one map for all events: a copy for each would multiply the size of the body by their number
+        let meta = Arc::new(meta);
+        for event in &mut batch.events {
+            if let ClientEvent::Feature(event) = event {
+                event.metadata = Some(Arc::clone(&meta));
+            }
+        }
+    }
+}
+
 /// `name` spells `member`: case, `_` and `-` are left out, as `encoding/json/v2` matches the names of a struct. The
 /// two letters outside ASCII that fold to one inside count as it, as in `strings.EqualFold`.
 fn spells(name: &str, member: &str) -> bool {
@@ -758,15 +771,7 @@ impl<'de> Visitor<'de> for Top<'_> {
             // every feature event would carry the metadata that did not fit
             batch.drop_features();
         }
-        if let (Value::Object(meta), Some(batch)) = (meta, batch.as_mut()) {
-            // one map for all events: a copy for each would multiply the size of the body by their number
-            let meta = Arc::new(meta);
-            for event in &mut batch.events {
-                if let ClientEvent::Feature(event) = event {
-                    event.metadata = Some(Arc::clone(&meta));
-                }
-            }
-        }
+        share_metadata(meta, batch.as_mut());
         Ok(batch)
     }
 }
@@ -1357,10 +1362,98 @@ impl<'k> Keep<'k> {
         }
     }
 
+    /// Make the slot an object, unless it is one already.
+    fn make_object(&mut self) {
+        if !self.slot.is_object() {
+            *self.slot = Value::Object(Map::new());
+        }
+    }
+
+    /// The name under which the member `name` of this object is copied, with its room taken; none when it is not.
+    /// `taken` is the room of what stands under the name, which is left in `merged` when the two are merged.
+    fn entry_name(
+        &mut self,
+        tally: &mut Tally,
+        name: &str,
+        taken: usize,
+        merged: &mut usize,
+    ) -> Option<String> {
+        let Value::Object(entries) = &*self.slot else {
+            return None;
+        };
+        // nothing is looked up for a repeat once the room is used up
+        if tally.cut {
+            return None;
+        }
+        let node = if entries.is_empty() {
+            OBJECT_BYTES
+        } else {
+            ENTRY_COPY_BYTES
+        };
+        let old = entries.get(name).map(Value::is_object);
+        let fits = (old.is_some() || self.has_room(entries.len()))
+            && tally.copy(node.saturating_add(name.len()));
+        fits.then(|| {
+            // the entry is charged again; its value too, except an object
+            let entry = ENTRY_BYTES.saturating_add(name.len());
+            if let Some(object) = old {
+                let value = if object { 0 } else { taken };
+                self.give_back(entry.saturating_add(value));
+            }
+            if old == Some(true) {
+                *merged = taken;
+            }
+            self.charge(entry);
+            name.to_owned()
+        })
+    }
+
+    /// The copy of the entry `name` of this object, which holds `taken` already.
+    fn named_entry(&mut self, name: String, taken: usize) -> Option<Keep<'_>> {
+        let Keep {
+            slot,
+            depth,
+            entries,
+            text,
+            room,
+            taken: _,
+        } = self;
+        slot.as_object_mut().map(|map| Keep {
+            slot: map.entry(name).or_insert(Value::Null),
+            depth: depth.saturating_sub(1),
+            entries: *entries,
+            text: *text,
+            room,
+            taken,
+        })
+    }
+
     /// Whether one more entry is copied to a value that has `len`.
     const fn has_room(&self, len: usize) -> bool {
         self.depth > 0 && len <= self.entries && *self.room > 0
     }
+}
+
+/// The number of the object that a value of kind `kind` is read into: its own, or a new one for `null`.
+fn object_number<E: de::Error>(kind: &mut Kind, members: &mut Members<'_>) -> Result<u32, E> {
+    match *kind {
+        Kind::Object(object) => Ok(object),
+        Kind::Null => {
+            members.objects = members.objects.saturating_add(1);
+            *kind = Kind::Object(members.objects);
+            Ok(members.objects)
+        }
+        Kind::Bool | Kind::Number | Kind::Text | Kind::List => {
+            Err(E::custom("a repeated member has another kind of value"))
+        }
+    }
+}
+
+/// The room a merged member takes: what it held, and the difference that the new value made to the room left.
+const fn taken_by(merged: usize, before: usize, after: usize) -> usize {
+    merged
+        .saturating_add(before.saturating_sub(after))
+        .saturating_sub(after.saturating_sub(before))
 }
 
 /// Reads a JSON value over what was read before into the same place, with the answers of `Merge` of an evaluation
@@ -1498,24 +1591,10 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
-        let object = match *self.kind {
-            Kind::Object(object) => object,
-            Kind::Null => {
-                self.members.objects = self.members.objects.saturating_add(1);
-                *self.kind = Kind::Object(self.members.objects);
-                self.members.objects
-            }
-            Kind::Bool | Kind::Number | Kind::Text | Kind::List => {
-                return Err(de::Error::custom(
-                    "a repeated member has another kind of value",
-                ));
-            }
-        };
+        let object = object_number(self.kind, self.members)?;
         let mut keep = self.keep;
-        if let Some(keep) = keep.as_mut()
-            && !keep.slot.is_object()
-        {
-            *keep.slot = Value::Object(Map::new());
+        if let Some(keep) = keep.as_mut() {
+            keep.make_object();
         }
         while let Some(Name(name)) = access.next_key::<Name<'de>>()? {
             let member = (object, name);
@@ -1527,57 +1606,12 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
             // what an object already holds under this name: the new one is merged into it
             let mut merged = 0;
             let copy = keep.as_mut().and_then(|keep| {
-                let Value::Object(entries) = &*keep.slot else {
-                    return None;
-                };
-                // nothing is looked up for a repeat once the room is used up
-                if self.tally.cut {
-                    return None;
-                }
-                let name = member.1.as_ref();
-                let node = if entries.is_empty() {
-                    OBJECT_BYTES
-                } else {
-                    ENTRY_COPY_BYTES
-                };
-                let old = entries.get(name).map(Value::is_object);
-                let fits = (old.is_some() || keep.has_room(entries.len()))
-                    && self.tally.copy(node.saturating_add(name.len()));
-                fits.then(|| {
-                    // the entry is charged again; its value too, except an object
-                    let entry = ENTRY_BYTES.saturating_add(name.len());
-                    if let Some(object) = old {
-                        let value = if object { 0 } else { taken };
-                        keep.give_back(entry.saturating_add(value));
-                    }
-                    if old == Some(true) {
-                        merged = taken;
-                    }
-                    keep.charge(entry);
-                    name.to_owned()
-                })
+                keep.entry_name(self.tally, member.1.as_ref(), taken, &mut merged)
             });
             let before = keep.as_ref().map_or(0, |keep| *keep.room);
             let copied = copy.is_some();
             let entry = match (copy, keep.as_mut()) {
-                (Some(copy), Some(keep)) => {
-                    let Keep {
-                        slot,
-                        depth,
-                        entries,
-                        text,
-                        room,
-                        taken: _,
-                    } = keep;
-                    slot.as_object_mut().map(|map| Keep {
-                        slot: map.entry(copy).or_insert(Value::Null),
-                        depth: depth.saturating_sub(1),
-                        entries: *entries,
-                        text: *text,
-                        room,
-                        taken: merged,
-                    })
-                }
+                (Some(copy), Some(keep)) => keep.named_entry(copy, merged),
                 _ => None,
             };
             access.next_value_seed(Check {
@@ -1587,10 +1621,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                 keep: entry,
             })?;
             if copied && let Some(keep) = keep.as_ref() {
-                let after = *keep.room;
-                taken = merged
-                    .saturating_add(before.saturating_sub(after))
-                    .saturating_sub(after.saturating_sub(before));
+                taken = taken_by(merged, before, *keep.room);
             }
             self.members.kinds.insert(member, (kind, taken));
         }

@@ -810,6 +810,15 @@ fn remember_socket(requests: &Requests, stream: &impl Socket) {
     }
 }
 
+/// `net/http` ends a connection whose body it could not read; an HTTP/2 connection serves its other streams.
+fn close_if_late(response: &mut Response, h2: bool, late: &std::sync::atomic::AtomicBool) {
+    if !h2 && late.load(Ordering::Acquire) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+}
+
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
@@ -868,12 +877,7 @@ where
                 until,
             )
             .await?;
-            // `net/http` ends a connection whose body it could not read; an HTTP/2 connection serves its other streams
-            if !h2 && late.load(Ordering::Acquire) {
-                response
-                    .headers_mut()
-                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
-            }
+            close_if_late(&mut response, h2, &late);
             if !h2 {
                 let request = (declared, expects_continue, read_until);
                 let unread = close_or_take(&mut response, request, body_read.as_ref(), left).await;

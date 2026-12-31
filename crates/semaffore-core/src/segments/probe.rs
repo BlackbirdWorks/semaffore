@@ -136,6 +136,18 @@ impl ProbePlan {
     }
 }
 
+/// Add `probe` to the list of its layout, unless a list has it.
+fn add_probe(layout: Layout, probe: String, sets: &mut Vec<String>, members: &mut Vec<String>) {
+    if sets.contains(&probe) || members.contains(&probe) {
+        return;
+    }
+    if layout == Layout::Keys {
+        members.push(probe);
+    } else {
+        sets.push(probe);
+    }
+}
+
 /// `ProbeKeys`: the probe key of each distinct namespace, the first of each class first.
 fn namespaces(ordered: &[&ProbeSegment]) -> (Vec<String>, Vec<String>) {
     let mut sets: Vec<String> = Vec::new();
@@ -153,14 +165,7 @@ fn namespaces(ordered: &[&ProbeSegment]) -> (Vec<String>, Vec<String>) {
             }
             seen.insert(id);
             seen.insert(class);
-            if sets.contains(&probe) || members.contains(&probe) {
-                continue;
-            }
-            if segment.layout == Layout::Keys {
-                members.push(probe);
-            } else {
-                sets.push(probe);
-            }
+            add_probe(segment.layout, probe, &mut sets, &mut members);
         }
     }
     (sets, members)

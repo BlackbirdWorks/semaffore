@@ -5,6 +5,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use semaffore_config::Entry;
+
 use super::listing::MAX_PREFIX_KEYS;
 use super::passes::in_turn;
 use super::{Loader, ObjectId, SetDef, is_listed, is_set_file};
@@ -112,32 +114,42 @@ impl Loader {
             let flags = def.entries.iter().map(|entry| (false, entry));
             let segments = segments.into_iter().flatten().map(|entry| (true, entry));
             for (segments, entry) in flags.chain(segments) {
-                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
-                let listed = match (&entry.key, &entry.prefix) {
-                    (Some(key), _) => self.round.listing(connection, key, true),
-                    (None, Some(prefix)) => self.round.listing(connection, prefix, false),
-                    (None, None) => None,
-                };
-                // a prefix gives only the files that a build reads; a named key is read whatever it is called
-                let read = listed.into_iter().flatten();
-                for info in read.filter(|info| entry.key.is_some() || is_listed(&info.key)) {
-                    let id = (connection.clone(), info.key.clone());
-                    let version = if segments {
-                        self.objects.segments(&id).map(|read| read.0.clone())
-                    } else {
-                        self.objects.flags(&id).map(|held| held.version().clone())
-                    };
-                    let refused =
-                        segments && self.objects.segments_refused(&id) == Some(&info.version);
-                    if refused || version.as_ref() == Some(&info.version) {
-                        continue;
-                    }
-                    wants.push((id, info, (segments, def.reads_under_keys())));
-                }
+                self.named_by(def, segments, entry, &mut wants);
             }
         }
         for (id, info, read_as) in wants {
             self.want(id, info, MAX_OBJECT_BYTES, read_as);
+        }
+    }
+
+    /// Add to `wants` the files that the entry names and that are not read in their listed version yet.
+    fn named_by(
+        &self,
+        def: &SetDef,
+        segments: bool,
+        entry: &Entry,
+        wants: &mut Vec<(ObjectId, ObjectInfo, (bool, bool))>,
+    ) {
+        let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+        let listed = match (&entry.key, &entry.prefix) {
+            (Some(key), _) => self.round.listing(connection, key, true),
+            (None, Some(prefix)) => self.round.listing(connection, prefix, false),
+            (None, None) => None,
+        };
+        // a prefix gives only the files that a build reads; a named key is read whatever it is called
+        let read = listed.into_iter().flatten();
+        for info in read.filter(|info| entry.key.is_some() || is_listed(&info.key)) {
+            let id = (connection.clone(), info.key.clone());
+            let version = if segments {
+                self.objects.segments(&id).map(|read| read.0.clone())
+            } else {
+                self.objects.flags(&id).map(|held| held.version().clone())
+            };
+            let refused = segments && self.objects.segments_refused(&id) == Some(&info.version);
+            if refused || version.as_ref() == Some(&info.version) {
+                continue;
+            }
+            wants.push((id, info, (segments, def.reads_under_keys())));
         }
     }
 

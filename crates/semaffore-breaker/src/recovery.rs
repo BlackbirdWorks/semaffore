@@ -627,24 +627,8 @@ impl<P: Clone> Claim<P> {
             return true;
         }
         loop {
-            let asked = self.recovery.to_ask();
-            // the answers that are there together are settled together; none waits for a slower one
-            let mut tries = asked
-                .into_iter()
-                .map(|(node, probe)| try_one(link, node, probe))
-                .collect::<FuturesUnordered<_>>()
-                .ready_chunks(MAX_ASKED);
-            loop {
-                let Some(next) = before(tries.next(), &mut over).await else {
-                    return false;
-                };
-                let Some(answers) = next else {
-                    break;
-                };
-                let mut due = self.recovery.settle(&answers);
-                while due {
-                    due = self.publish_beside(link, &mut tries).await;
-                }
+            if !self.ask_once(link, &mut over).await {
+                return false;
             }
             if self.recovery.idle() {
                 return true;
@@ -656,6 +640,29 @@ impl<P: Clone> Claim<P> {
                 over = link.round_over();
             } else if before(gap, &mut over).await.is_none() {
                 return false;
+            }
+        }
+    }
+
+    /// Ask every node that is to be asked once and settle the answers; false when the time of the round is over first.
+    async fn ask_once<'l>(&self, link: &'l dyn Lifeline<P>, over: &mut Pending<'l, ()>) -> bool {
+        let asked = self.recovery.to_ask();
+        // the answers that are there together are settled together; none waits for a slower one
+        let mut tries = asked
+            .into_iter()
+            .map(|(node, probe)| try_one(link, node, probe))
+            .collect::<FuturesUnordered<_>>()
+            .ready_chunks(MAX_ASKED);
+        loop {
+            let Some(next) = before(tries.next(), over).await else {
+                return false;
+            };
+            let Some(answers) = next else {
+                return true;
+            };
+            let mut due = self.recovery.settle(&answers);
+            while due {
+                due = self.publish_beside(link, &mut tries).await;
             }
         }
     }

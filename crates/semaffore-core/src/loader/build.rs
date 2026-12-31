@@ -383,14 +383,19 @@ impl Loader {
             .iter()
             .map(|(connection, key)| set_id(Some((connection, key))))
             .collect();
-        let record = self.restored_records.get(name);
-        if record.is_some_and(|record| !theirs.contains(&record.id)) {
-            self.restored_records.remove(name);
-        }
+        self.forget_record(name, &theirs);
         if let Some((connection, key)) = &def.file {
             self.restored.remove(&set_id(Some((connection, key))));
         }
         self.set_files.forget_kept_of(name, others);
+    }
+
+    /// Forget the restored record of the flag set `name`, unless it is of one of the files of `theirs`.
+    fn forget_record(&mut self, name: &str, theirs: &[String]) {
+        let record = self.restored_records.get(name);
+        if record.is_some_and(|record| !theirs.contains(&record.id)) {
+            self.restored_records.remove(name);
+        }
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
@@ -513,13 +518,7 @@ impl Loader {
         build.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        build.lacks.unlisted = if prefix_unlisted {
-            NotListed::Prefix
-        } else if !all_listed && parts.is_empty() {
-            NotListed::Files
-        } else {
-            NotListed::No
-        };
+        build.lacks.unlisted = not_listed(prefix_unlisted, all_listed, parts.is_empty());
         let (shared, terms) = self.merged_parts(def, &version, parts);
         self.refuse_entries(def, &owner, &mut build.lacks);
         let segments = Box::pin(self.build_segments(def, &owner, failures, &mut build)).await;
@@ -843,5 +842,16 @@ impl Loader {
         {
             Arc::make_mut(record).definition = None;
         }
+    }
+}
+
+/// What of the entries of a flag set could not be listed.
+const fn not_listed(prefix_unlisted: bool, all_listed: bool, no_parts: bool) -> NotListed {
+    if prefix_unlisted {
+        NotListed::Prefix
+    } else if !all_listed && no_parts {
+        NotListed::Files
+    } else {
+        NotListed::No
     }
 }

@@ -31,6 +31,7 @@ fn same(first: Write, second: Write) -> bool {
 #[case::the_same_purpose("flag", "flag", true)]
 #[case::another_purpose("flag", "set", false)]
 #[case::no_purpose_is_one_too("", "", true)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn new(#[case] first: &str, #[case] second: &str, #[case] want: bool) {
     assert_eq!(
         Framed::new(first).finish() == Framed::new(second).finish(),
@@ -42,6 +43,7 @@ fn new(#[case] first: &str, #[case] second: &str, #[case] want: bool) {
 #[case::the_same(|f: &mut Framed| f.tag(1), |f: &mut Framed| f.tag(1), true)]
 #[case::another(|f: &mut Framed| f.tag(1), |f: &mut Framed| f.tag(2), false)]
 #[case::none(|f: &mut Framed| f.tag(0), |_: &mut Framed| {}, false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn tag(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -50,6 +52,7 @@ fn tag(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[case::the_same(|f: &mut Framed| f.number(7), |f: &mut Framed| f.number(7), true)]
 #[case::another(|f: &mut Framed| f.number(7), |f: &mut Framed| f.number(8), false)]
 #[case::not_the_signed_one(|f: &mut Framed| f.number(7), |f: &mut Framed| f.signed(7), false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn number(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -57,6 +60,7 @@ fn number(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[rstest]
 #[case::is_a_number(|f: &mut Framed| f.count(3), |f: &mut Framed| f.number(3), true)]
 #[case::another(|f: &mut Framed| f.count(0), |f: &mut Framed| f.count(1), false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn count(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -65,6 +69,7 @@ fn count(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[case::the_same(|f: &mut Framed| f.signed(-1), |f: &mut Framed| f.signed(-1), true)]
 #[case::the_sign(|f: &mut Framed| f.signed(-1), |f: &mut Framed| f.signed(1), false)]
 #[case::the_ends(|f: &mut Framed| f.signed(i128::MIN), |f: &mut Framed| f.signed(i128::MAX), false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn signed(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -76,6 +81,7 @@ fn signed(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[case::every_not_a_number_is_one_value(f64::NAN, -f64::NAN, true)]
 #[case::the_zeros_differ(0.0, -0.0, false)]
 #[case::the_same_value(1.5, 1.5, true)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn float(#[case] first: f64, #[case] second: f64, #[case] want: bool) {
     let framed = |value: f64| {
         let mut framed = Framed::new("float");
@@ -88,6 +94,7 @@ fn float(#[case] first: f64, #[case] second: f64, #[case] want: bool) {
 #[rstest]
 #[case::the_same(|f: &mut Framed| f.truth(true), |f: &mut Framed| f.truth(true), true)]
 #[case::the_two_values(|f: &mut Framed| f.truth(true), |f: &mut Framed| f.truth(false), false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn truth(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -100,6 +107,7 @@ fn truth(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     false
 )]
 #[case::an_empty_part_is_a_part(|f: &mut Framed| f.bytes(b""), |_: &mut Framed| {}, false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn bytes(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -107,6 +115,7 @@ fn bytes(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[rstest]
 #[case::is_its_bytes(|f: &mut Framed| f.text("é"), |f: &mut Framed| f.bytes("é".as_bytes()), true)]
 #[case::another(|f: &mut Framed| f.text("a"), |f: &mut Framed| f.text("A"), false)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn text(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -124,6 +133,7 @@ fn text(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     |f: &mut Framed| f.option(Some("b"), Framed::text),
     false
 )]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn option(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
@@ -132,6 +142,7 @@ fn option(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
 #[rstest]
 #[case::nothing_written(|_: &mut Framed| {})]
 #[case::a_part(|f: &mut Framed| f.text("a"))]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn finish(#[case] write: Write) {
     let first = digest(write);
     let mut longer = Framed::new("parts");
