@@ -1,7 +1,13 @@
-//! The values of the TLS settings: `Redacted`, `SelfSignedSpec` and `CertRegistry`.
+//! The values of the TLS settings (`Redacted`, `SelfSignedSpec`, `CertRegistry`) and the `Identity` made of them.
+
+use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_http::{CertOrigin, CertRegistry, ListenerInfo, Redacted, SelfSignedSpec};
+use semaffore_http::{
+    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, Redacted, SelfSignedSpec,
+    TlsError, TlsSettings,
+};
+use semaffore_testhelpers::FixedClock;
 
 #[rstest]
 #[case::text(b"plain words".to_vec())]
@@ -65,4 +71,48 @@ fn cert_registry_snapshot(#[case] count: usize) {
     registry.set(&info("ops", "b"));
     assert_eq!(taken.len(), count);
     assert_eq!(registry.snapshot().len(), count.saturating_add(1));
+}
+
+async fn loaded(source: CertSource, http2: bool) -> Result<Identity, TlsError> {
+    let settings = TlsSettings {
+        name: "api".to_owned(),
+        source,
+        min_tls13: false,
+        http2,
+    };
+    let clock = Arc::new(FixedClock::epoch());
+    Identity::load(settings, Arc::new(CertRegistry::default()), clock).await
+}
+
+fn missing_files() -> CertSource {
+    CertSource::Files {
+        cert_file: "no-such-certificate".into(),
+        key_file: "no-such-key".into(),
+    }
+}
+
+fn not_a_pair() -> CertSource {
+    CertSource::Pem {
+        cert: b"plain words".to_vec(),
+        key: Redacted::new(b"plain words".to_vec()),
+    }
+}
+
+#[rstest]
+#[case::a_self_signed_certificate(CertSource::SelfSigned(SelfSignedSpec::default()), true)]
+#[case::files_that_are_not_there(missing_files(), false)]
+#[case::bytes_that_are_no_pair(not_a_pair(), false)]
+#[tokio::test]
+async fn identity_load(#[case] source: CertSource, #[case] ok: bool) {
+    assert_eq!(loaded(source, false).await.is_ok(), ok);
+}
+
+#[rstest]
+#[case::offered(true)]
+#[case::not_offered(false)]
+#[tokio::test]
+async fn identity_http2(#[case] http2: bool) {
+    let source = CertSource::SelfSigned(SelfSignedSpec::default());
+    let identity = loaded(source, http2).await.expect("identity");
+    assert_eq!(identity.http2(), http2);
 }
