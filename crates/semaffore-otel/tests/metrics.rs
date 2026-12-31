@@ -16,7 +16,7 @@ use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, Temporality};
 use rstest::rstest;
 use semaffore_core::EventIntake;
-use semaffore_otel::{RuntimeMetrics, ShutdownError, Variables};
+use semaffore_otel::{RuntimeMetrics, Settings, ShutdownError, Variables};
 
 #[rstest]
 #[case::zero(0, 0.0)]
@@ -240,4 +240,35 @@ fn metrics_enabled(#[case] set: &[&str], #[case] want: bool) {
     let variables =
         Variables::read(|name| set.contains(&name).then(|| "http://c.invalid".to_owned()));
     assert_eq!(semaffore_otel::metrics_enabled(None, &variables), want);
+}
+
+/// Where the metrics are posted to.
+#[rstest]
+#[case::the_base_of_the_file(Some(""), None, "POST /v1/metrics HTTP/1.1")]
+#[case::a_base_with_a_path(Some("/base"), None, "POST /base/v1/metrics HTTP/1.1")]
+#[case::the_variable_of_the_signal(None, Some("/own"), "POST /own HTTP/1.1")]
+fn otlp(#[case] file: Option<&str>, #[case] variable: Option<&str>, #[case] want: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (address, sent, handle) = common::collector("POST ", "200 OK", "");
+    let variable = variable.map(|path| format!("{address}{path}"));
+    let settings = Settings {
+        endpoint: file.map(|path| format!("{address}{path}")),
+        variables: Variables::read(|name| {
+            variable
+                .clone()
+                .filter(|_| name == "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+        }),
+        ..common::settings()
+    };
+    let metrics = RuntimeMetrics::otlp(&settings, runtime.handle()).unwrap();
+    metrics
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    let head = sent
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(head.lines().next(), Some(want));
 }

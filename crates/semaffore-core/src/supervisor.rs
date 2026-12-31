@@ -24,25 +24,37 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::{
     RebuiltSets, Restored, Watched,
     cache::SnapshotCache,
-    lanes::{Coverage, Gather, LaneKey, LaneOut, Listing},
+    lanes::{Coverage, Gather, LaneKey, LaneOut, Listing, source_name},
     loader::DefaultSet,
     loader::Loader,
     loader::PassReport,
     loader::ReloadedPlaces,
+    loader::Unconfirmed,
     poll::{PollSettings, Spread, Waiter},
     refresh::{Places, Refresher},
-    report::PlaceReport,
+    report::{IncompleteSource, PlaceReport},
 };
 
 /// The longest the stop waits for the lanes to end before it aborts what is left.
 pub const JOIN_BOUND: Duration = Duration::from_secs(5);
+
+/// The wait before a lane is started again, doubled for each end in a row (semaphore has no such state: its lanes are
+/// goroutines that recover every panic).
+const RESTART_WAIT: Duration = Duration::from_secs(1);
+
+/// The wait before the restart that follows `ends` ends in a row, at most the poll interval.
+fn restart_wait(ends: u32, settings: &PollSettings) -> Duration {
+    RESTART_WAIT
+        .saturating_mul(2_u32.saturating_pow(ends))
+        .min(settings.interval.max(RESTART_WAIT))
+}
 
 /// What every lane shares.
 struct Env {
@@ -166,7 +178,18 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     // what the merge holds, not what the lane sent last: it has the keys in force, also those of a reload that the lane
     // never looked at, and nothing of an answer that was dropped
     let held = tools.answered.then(|| tools.gather.answer_of(&key));
-    let mut out = held.flatten().map_or_else(
+    let mut out = failed_answer(&key, held.flatten());
+    // what was kept since it was delivered is what the place served, not a build that waits for a merge
+    lane.forget_committed(&mut out);
+    !matches!(send_out(key, out, true, tools).await, Merge::Stopped)
+}
+
+/// The code of a place whose lane task ended and was not started again yet.
+const NO_READER: &str = "reader-ended";
+
+/// What stands for a pass of the place `key` that gave no answer: what the merge `held` of it, told as incomplete.
+fn failed_answer(key: &LaneKey, held: Option<LaneOut>) -> LaneOut {
+    let mut out = held.map_or_else(
         || LaneOut {
             listed: crate::lanes::Listed::Nothing,
             entries: Vec::new(),
@@ -189,6 +212,13 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             coverage: Coverage::Part,
             report: PlaceReport {
                 start_cut: None,
+                // a lane answers, so the place has a reader again
+                incomplete: held
+                    .report
+                    .incomplete
+                    .into_iter()
+                    .filter(|source| source.code != NO_READER)
+                    .collect(),
                 ..held.report
             },
             ..held
@@ -196,12 +226,10 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     );
     // a pass of this definition ended: what is held takes its added keys (the merge still keeps them from content that
     // was read from the files of an earlier one)
-    if let LaneKey::Default(block) = &key {
+    if let LaneKey::Default(block) = key {
         out.rekey_served(&block.api_keys, None);
     }
-    // what was kept since it was delivered is what the place served, not a build that waits for a merge
-    lane.forget_committed(&mut out);
-    !matches!(send_out(key, out, true, tools).await, Merge::Stopped)
+    out
 }
 
 /// Send `out` and wait for the merge.
@@ -447,8 +475,12 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
 /// A lane that runs, as the supervisor knows it.
 struct Entry {
     stop: watch::Sender<bool>,
-    id: Id,
-    abort: AbortHandle,
+    /// None while the task of the lane ended and its restart waits.
+    task: Option<(Id, AbortHandle)>,
+    /// How often the task of this place ended without being told to.
+    ends: u32,
+    /// The same, since the last pass that read everything: what the wait before a restart grows with.
+    ends_in_a_row: u32,
     gate: Option<Refresher>,
     key: Option<LaneKey>,
     place: Option<usize>,
@@ -501,10 +533,21 @@ struct Supervisor {
     set: JoinSet<()>,
     running: Vec<Entry>,
     count: LaneCount,
+    /// The waits of the restarts, each gives its place number.
+    restarts: FuturesUnordered<BoxFuture<'static, usize>>,
+    /// What the restore gave each lane that no place has confirmed yet: a lane that is started again gets it.
+    restored: Vec<(LaneKey, Unconfirmed)>,
 }
 
 impl Supervisor {
     fn spawn_lane(&mut self, lane: Loader) {
+        let entry = self.spawned(lane, false);
+        self.running.push(entry);
+        self.note_live();
+    }
+
+    /// Spawn the task of `lane`; `answered` says that the merge holds an answer of its place already.
+    fn spawned(&mut self, lane: Loader, answered: bool) -> Entry {
         let gate = gate_of(&lane, &self.env);
         let (stop, stopped) = watch::channel(false);
         let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
@@ -517,23 +560,23 @@ impl Supervisor {
             wake: Arc::clone(&wake),
             definition: defined,
             gather: Arc::clone(&self.gather),
-            answered: false,
+            answered,
             failed_sent: false,
         };
         let spread = self.spread.fork();
         let abort = self.set.spawn(run_lane(lane, tools, spread));
         self.count.started.fetch_add(1, Ordering::SeqCst);
-        self.running.push(Entry {
+        Entry {
             stop,
-            id: abort.id(),
-            abort,
+            task: Some((abort.id(), abort)),
+            ends: 0,
+            ends_in_a_row: 0,
             gate,
             key,
             place,
             wake,
             definition,
-        });
-        self.note_live();
+        }
     }
 
     /// The lane tasks that have not ended, those left behind at a reload too: the set holds each until it is joined.
@@ -541,8 +584,7 @@ impl Supervisor {
         self.count.live.send_replace(self.set.len());
     }
 
-    /// A lane task ended. The pass catches its own panics, so an end that is a panic is a fault outside a pass: it is
-    /// logged, and the place is not read again (a restart would lose the state the lane holds).
+    /// A lane task ended. One that was not told to is started again after a wait: a place is never left unread.
     fn joined(&mut self, ended: Result<(Id, ()), JoinError>) {
         let (id, panicked) = match ended {
             Ok((id, ())) => (id, false),
@@ -559,15 +601,108 @@ impl Supervisor {
         };
         // before the lane is looked for: one that was left behind is no longer in `running`
         self.note_live();
-        let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
+        let ended = self
+            .running
+            .iter_mut()
+            .find(|entry| entry.task.as_ref().is_some_and(|(of, _)| *of == id));
+        let Some(entry) = ended else {
             return;
         };
-        let entry = self.running.remove(position);
+        entry.task = None;
+        entry.ends = entry.ends.saturating_add(1);
+        let wait = restart_wait(entry.ends_in_a_row, &self.env.settings);
+        entry.ends_in_a_row = entry.ends_in_a_row.saturating_add(1);
+        let (Some(key), Some(place)) = (entry.key.clone(), entry.place) else {
+            return;
+        };
+        let source = source_name(&key);
+        let restarts = entry.ends;
+        // before the lines and the publication, each of which may panic: the restart must not depend on them
+        if let Some(gate) = &entry.gate {
+            gate.lose_reader();
+        }
+        self.queue_restart(place, wait);
         if panicked {
-            tracing::error!("a flag source lane task panicked outside a pass and ended");
-            if let Some(gate) = &entry.gate {
-                gate.abandon();
-            }
+            tracing::error!(source = %source, restarts, "a flag source lane task panicked outside a pass and ended; it is started again");
+        } else {
+            tracing::error!(source = %source, restarts, "a flag source lane task ended without being told to; it is started again");
+        }
+        tracing::warn!(source = %source, wait = ?wait, "a flag source has no reader until it is started again");
+        self.tell_no_reader(&key, source);
+    }
+
+    /// Start the lane of `place` again after `wait`.
+    fn queue_restart(&self, place: usize, wait: Duration) {
+        let waiter = Arc::clone(&self.env.waiter);
+        self.restarts.push(Box::pin(async move {
+            pause("flag source supervisor", waiter.as_ref(), wait).await;
+            place
+        }));
+    }
+
+    /// Drop what was restored for the flag set files that a place has confirmed since.
+    fn forget_confirmed(&mut self) {
+        if self.restored.is_empty() {
+            return;
+        }
+        let ghosts = self.gather.unconfirmed();
+        self.restored.retain_mut(|(_, kept)| kept.retain(&ghosts));
+    }
+
+    /// The place `key` shows as incomplete: what it served stays served.
+    fn tell_no_reader(&self, key: &LaneKey, source: String) {
+        let mut out = failed_answer(key, self.gather.answer_of(key));
+        out.report.listing_error = None;
+        out.report.incomplete = vec![IncompleteSource {
+            source,
+            code: NO_READER,
+            detail: "the task that reads the source ended; it is started again".to_owned(),
+        }];
+        let _ = self.gather.publish_failed(key, out);
+    }
+
+    /// The wait of a restart is over: a new lane takes the place, holding what the merge serves of it. A place that a
+    /// reload removed meanwhile is left alone.
+    fn restart(&mut self, template: &Loader, place: usize) {
+        let waits = |entry: &Entry| entry.task.is_none() && entry.place == Some(place);
+        let Some(position) = self.running.iter().position(waits) else {
+            return;
+        };
+        let Some(key) = self
+            .running
+            .get(position)
+            .and_then(|entry| entry.key.clone())
+        else {
+            return;
+        };
+        let held = self.gather.answer_of(&key);
+        let mut lane = template.lane_of(key.clone(), place);
+        lane.take_held(self.gather.served_by(&key));
+        if let Some((_, kept)) = self.restored.iter().find(|(of, _)| *of == key) {
+            lane.take_unconfirmed(kept, &self.gather.unconfirmed());
+        }
+        // a listing that fails keeps what was published after the last one; a place never read has nothing to keep
+        if let Some(held) = held.as_ref().filter(|held| !held.unread) {
+            lane.answered(held);
+            lane.mark_place_read();
+        }
+        self.gather.lane_restarted(&key);
+        let mut entry = self.spawned(lane, held.is_some());
+        if let Some(old) = self.running.get_mut(position) {
+            (entry.ends, entry.ends_in_a_row) = (old.ends, old.ends_in_a_row);
+            *old = entry;
+        }
+        self.note_live();
+    }
+
+    /// A pass of the place `key` read everything.
+    fn read_well(&mut self, key: &LaneKey) {
+        let entry = self
+            .running
+            .iter_mut()
+            .find(|entry| entry.key.as_ref() == Some(key));
+        if let Some(entry) = entry {
+            entry.ends_in_a_row = 0;
         }
     }
 
@@ -690,7 +825,7 @@ impl Supervisor {
         let mut pending = Vec::new();
         for entry in &gone {
             entry.stop.send_replace(true);
-            pending.push((entry.id, entry.abort.clone()));
+            pending.extend(entry.task.clone());
         }
         self.join(pending).await;
         self.note_live();
@@ -737,7 +872,7 @@ impl Supervisor {
         let mut pending = Vec::new();
         for entry in std::mem::take(&mut self.running) {
             entry.stop.send_replace(true);
-            pending.push((entry.id, entry.abort));
+            pending.extend(entry.task);
         }
         self.join(pending).await;
         self.note_live();
@@ -832,16 +967,7 @@ pub async fn run_lanes(
             let caught =
                 AssertUnwindSafe(restore_places(cache.as_mut(), &gather, &mut lanes, waiting))
                     .catch_unwind()
-                    .map(|restored| {
-                        restored
-                            .map_err(|payload| {
-                                crate::guard::discard_panic(payload);
-                                tracing::error!(
-                                    "the restore from the cache directory panicked, nothing is saved until a restart"
-                                );
-                            })
-                            .ok()
-                    });
+                    .map(|restored| restored.map_err(restore_panicked).ok());
             let mut restore = std::pin::pin!(caught);
             status.set_restoring(true);
             tokio::select! {
@@ -874,6 +1000,8 @@ pub async fn run_lanes(
         set: JoinSet::new(),
         running: Vec::new(),
         count,
+        restarts: FuturesUnordered::new(),
+        restored: unconfirmed_of(&lanes),
     };
     for lane in lanes {
         supervisor.spawn_lane(lane);
@@ -934,6 +1062,22 @@ async fn restore_places(
     }
 }
 
+/// Tells of a restore that panicked; the payload is not read.
+fn restore_panicked(payload: Box<dyn std::any::Any + Send>) {
+    crate::guard::discard_panic(payload);
+    tracing::error!(
+        "the restore from the cache directory panicked, nothing is saved until a restart"
+    );
+}
+
+/// What the restore gave each lane that waits for a listing.
+fn unconfirmed_of(lanes: &[Loader]) -> Vec<(LaneKey, Unconfirmed)> {
+    lanes
+        .iter()
+        .filter_map(|lane| Some((lane.lane_key()?.clone(), lane.unconfirmed())))
+        .collect()
+}
+
 /// How long after a panic of a change of the places it is applied again.
 const FOLLOW_RETRY: Duration = Duration::from_secs(1);
 
@@ -980,6 +1124,10 @@ async fn supervise(
                     // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
                     // since then may have the same key
                     if let Some(Sent { key, out, failed, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
+                        let whole = out.coverage == Coverage::All;
+                    if whole && !(failed || out.incomplete || out.unread) {
+                            supervisor.read_well(&key);
+                        }
                         // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
                         guarded_call("flag source supervisor", || {
                             let gather = &supervisor.gather;
@@ -988,7 +1136,14 @@ async fn supervise(
                             } else {
                                 gather.publish(&key, out)
                             });
+                            supervisor.forget_confirmed();
                         });
+                    }
+                }
+                Some(place) = supervisor.restarts.next(), if !supervisor.restarts.is_empty() => {
+                    // nothing else would start it: a start that panics is tried again
+                    if guarded_call("flag source supervisor", || supervisor.restart(loader, place)).is_none() {
+                        supervisor.queue_restart(place, RESTART_WAIT);
                     }
                 }
                 ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {

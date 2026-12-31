@@ -272,7 +272,7 @@ fn two_places() -> LoadReport {
 
 #[rstest]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_state_of_the_relay_is_exported() {
+async fn observe_relay() {
     let settings = crate::common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
@@ -374,7 +374,7 @@ async fn the_state_of_the_relay_is_exported() {
 /// The durations of the calls to the stores, under the names of the client libraries of semaphore.
 #[rstest]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_calls_to_the_stores_are_timed() {
+async fn call_timer() {
     let settings = crate::common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
@@ -682,7 +682,7 @@ fn rig_with(call: CallBound) -> Rig {
 /// memory is not timed.
 #[rstest]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_events_of_the_lookups_are_counted_and_timed() {
+async fn observe_lookups() {
     let Rig {
         metrics,
         exporter,
@@ -786,7 +786,7 @@ fn assert_event_names(exporter: &InMemoryMetricExporter) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_requests_and_waits_of_each_s3_connection_are_exported() {
+async fn observe_s3() {
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &crate::common::settings(),

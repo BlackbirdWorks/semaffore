@@ -218,7 +218,6 @@ impl Loader {
 
     /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
     pub(super) fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
-        def.file.as_ref()?;
         self.sets.of(&def.name, def.file.as_ref())?.taken.as_deref()
     }
 
