@@ -15,11 +15,15 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::{CachedFlags, DatedBody, ObjectId, ReadFile, RebuiltSets, Refusal, ToldUnknown};
 mod ahead;
 mod build;
 mod check;
+mod content;
 pub use check::{Finding, Severity};
+pub(crate) use content::{
+    CachedFlags, Content, DatedBody, ObjectId, Parse, Parsed, Parses, ReadFile, Refusal,
+    ToldUnknown,
+};
 mod cut;
 mod files;
 mod flags_entry;
@@ -44,12 +48,12 @@ mod served;
 mod slow;
 
 use crate::{
-    BOOTSTRAP_CONNECTION, ContentDigest, Elapsed, LaneLink, Parsed, cache::SetRecord,
-    cache::SnapshotCache, inprocess::InProcess, lanes::Gather, lanes::LaneKey, poll::TimerWaiter,
-    poll::Waiter, refresh::PlaceMap, report::UnknownSummary, report::UnreadFiles, round::Round,
-    segments::SegmentSetup, source::Object, source::ObjectInfo, source::Source,
-    source::SourceError, source::Version, state::FlagMap, state::FlagSetState, state::Registry,
-    state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
+    Elapsed, cache::BOOTSTRAP_CONNECTION, cache::SetRecord, cache::SnapshotCache,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneLink, poll::TimerWaiter,
+    poll::Waiter, refresh::PlaceMap, report::ContentDigest, report::UnknownSummary,
+    report::UnreadFiles, round::Round, segments::SegmentSetup, source::Object, source::ObjectInfo,
+    source::Source, source::SourceError, source::Version, state::FlagMap, state::FlagSetState,
+    state::Registry, state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
@@ -77,6 +81,7 @@ use problems::Told;
 use problems::named_flags;
 use problems::told_as;
 use publish::Publishing;
+pub(crate) use restore::RebuiltSets;
 pub(crate) use restore::Unconfirmed;
 use restore::Unlisted;
 use semaffore_config::ApiKey;

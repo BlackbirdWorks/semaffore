@@ -9,11 +9,9 @@
 //! ([`FlagSetState::flag_change_once`], [`FlagSetState::flag_configuration_once`]): requests that find it under way wait
 //! without a thread, and one that comes after many changes makes only the newest.
 
-use crate::{
-    AwaitedSegments, BuiltForm, Captured, Flight, Forms, Heard, InProcessForms, Kept, Looked,
-    MadeForms,
-};
 mod held;
+use arc_swap::ArcSwapOption;
+use held::{Held, Seen};
 mod inline;
 
 use std::borrow::Cow;
@@ -31,7 +29,6 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
 
-use crate::Held;
 use inline::Inliner;
 
 pub use inline::InlineLimits;
@@ -42,6 +39,57 @@ use crate::{
     state::{FlagSetState, SegmentsHandle},
     text::hex,
 };
+
+/// The members that one publication gives a flag set (semaphore `captureSnapshots`): what its changes and its tag are
+/// made of, so that the earlier side of a change still shows the members it had.
+#[derive(Debug)]
+pub(crate) struct Captured {
+    held: Held,
+    configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
+    content: OnceLock<u64>,
+}
+
+/// The members that were last looked at, to see whether a segment holds others since.
+#[derive(Debug)]
+pub(crate) struct Looked(Seen);
+
+/// The [`FlagSetState::awaitable`] of a published flag set. A copy, which may be changed, has none.
+#[derive(Debug, Default)]
+pub(crate) struct AwaitedSegments(OnceLock<Box<[(SegmentsHandle, String)]>>);
+
+/// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
+/// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
+#[derive(Debug, Default)]
+pub(crate) struct InProcessForms(Arc<Kept>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    forms: ArcSwapOption<Forms>,
+    change: Flight<FlagChange>,
+    configuration: Flight<Configuration>,
+}
+
+/// What the first request made, of the members that the snapshot segments held then.
+#[derive(Debug)]
+struct Forms {
+    seen: Seen,
+    made: Arc<MadeForms>,
+}
+
+#[derive(Debug, Default)]
+struct MadeForms {
+    change: OnceLock<Result<Arc<FlagChange>, EncodeError>>,
+    configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
+}
+
+/// What a build has published: nothing until it is done.
+type BuiltForm<T> = Option<Result<Arc<T>, EncodeError>>;
+
+/// The build under way of one of the two answers, none between two builds. It is swapped without a lock.
+type Flight<T> = ArcSwapOption<Heard<T>>;
+
+/// What the requests that wait for a build hear of it.
+type Heard<T> = watch::Receiver<BuiltForm<T>>;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;

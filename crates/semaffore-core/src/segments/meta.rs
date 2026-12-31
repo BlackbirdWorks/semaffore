@@ -23,7 +23,8 @@ use super::{
     PassLines, SdkMeta, Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, lock,
 };
 use crate::{
-    PassLine, ReadClass,
+    segments::PassLine,
+    segments::ReadClass,
     trace::{Attr, BackgroundSpan, Component, SharedTracer},
 };
 

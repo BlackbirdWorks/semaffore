@@ -8,9 +8,14 @@ use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
 use crate::{
-    AwaitedSegments, ContentSum, Dates, Groups, InProcessForms, PreTags,
     cache::SetRecord,
+    changes::ContentSum,
+    evaluation::Groups,
+    inprocess::AwaitedSegments,
+    inprocess::InProcessForms,
+    pretag::PreTags,
     rulefail::RuleFailureLog,
+    scheduled::Dates,
     segments::Segments,
     usage::{SetCounters, UsageLedger},
 };

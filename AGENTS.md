@@ -49,8 +49,8 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
 1. New crate `crates/semaffore-foo`, listed in `members` of the root `Cargo.toml`, depending on `semaffore-core` (and
    `semaffore-config` for its settings), nothing else from the workspace; the client library stays inside it.
 2. Implement the port: `Source` (`semaffore-core/src/source.rs`, flags), `Store` (`core/src/segments/store.rs`,
-   segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters). `crates/semaffore-core/tests/
-   new_adapter.rs` is a source and a store written from the public API alone.
+   segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters).
+   `crates/semaffore-core/tests/segments/new_adapter.rs` is a source and a store written from the public API alone.
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
    keys, ids or credentials. A source answers `SourceError::failed(words)`; a used-up request limit is
    `SourceError::Throttled`, which `Limit::take` returns.
@@ -135,7 +135,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
     the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher is run again after one
     flush interval, and the counts it had in hand at the panic are counted as dropped and are not sent again
-    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll.rs`,
+    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll/`,
     `crates/semaffore-core/src/guard.rs`, `panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers

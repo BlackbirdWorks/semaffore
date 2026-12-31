@@ -5,7 +5,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use semaffore_config::ApiKey;
 
 use super::{LaneEntry, LaneKey, keys_of};
-use crate::{Claimed, loader::MAX_PROBLEMS, report::IncompleteSource, report::InvalidFile};
+use crate::{loader::MAX_PROBLEMS, report::IncompleteSource, report::InvalidFile};
+
+/// What a flag set file lost to another one.
+#[derive(Clone, Copy)]
+pub(crate) enum Claimed<'a> {
+    Name(&'a str),
+    ApiKey,
+    PublicFlag,
+}
 
 /// semaphore `msgLostClaim`.
 const MSG_LOST_CLAIM: &str =

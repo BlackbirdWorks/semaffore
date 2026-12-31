@@ -1,13 +1,41 @@
 //! The sets of the snapshot segments that one answer is made of, so that its flags, its tag and its hashes tell of the
 //! same members (port of semaphore `captureSnapshots` and `snapshotsMoved`).
 
-use crate::{Group, Held, HeldBy, HeldMemberSet, Seen};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::Arc;
+use std::sync::Weak;
 
 use super::{FNV_OFFSET, count, inline::InlineLimits, mix_text};
-use crate::{HeldMembers, segments::Segments, state::FlagSetState};
+use crate::{segments::HeldMembers, segments::Segments, state::FlagSetState};
+
+/// The sets of the snapshot segments that the flags of a flag set use, as they were at one time. `M` holds a set:
+/// [`Held`] keeps it alive, [`Seen`] does not.
+pub(super) struct HeldBy<M> {
+    /// None while in-process evaluation is off: then no set is looked at.
+    limits: Option<InlineLimits>,
+    groups: Vec<Group<M>>,
+}
+
+/// The sets as an answer is made of them.
+pub(super) type Held = HeldBy<Arc<HeldMembers>>;
+
+/// The sets that something was made of, without keeping one that a newer one replaced. A weak pointer keeps its
+/// address taken, so no newer set is ever found at it.
+pub(super) type Seen = HeldBy<Weak<HeldMembers>>;
+
+struct Group<M> {
+    segments: Arc<Segments>,
+    sets: BTreeMap<String, HeldMemberSet<M>>,
+}
+
+struct HeldMemberSet<M> {
+    members: M,
+    /// What the answers tell of the members.
+    hash: u64,
+    /// A second hash of them under the key of their table, which tells the same members without keeping the old set.
+    identity: u64,
+}
 
 impl<M> std::fmt::Debug for HeldBy<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

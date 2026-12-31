@@ -4,7 +4,7 @@
 //! A [`ScheduleTicks`] is ticked by one task. Each tick looks only at the flags that have dates, and costs one search for a
 //! flag set with no date since the tick before.
 
-use crate::{Dated, Dates};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -12,6 +12,18 @@ use radix_fmt::radix_36;
 use semaffore_eval::schedule::{boundaries, depends_on_date};
 
 use crate::state::{FlagSetState, Registry};
+
+/// The dated flags of a flag set, found once. A copy of a flag set, which may be changed, has none.
+#[derive(Debug, Default)]
+pub(crate) struct Dates(OnceLock<Dated>);
+
+#[derive(Debug, Default)]
+pub(crate) struct Dated {
+    /// The keys of the flags that have dates.
+    pub(crate) keys: Box<[String]>,
+    /// Their dates in nanoseconds since the epoch, in order, each once.
+    bounds: Box<[i128]>,
+}
 
 /// How often the relay looks at the clock (semaphore `scheduleTick`).
 pub const SCHEDULE_TICK: Duration = Duration::from_secs(1);
