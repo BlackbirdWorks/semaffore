@@ -8,9 +8,11 @@ use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::ManualTicker;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use opentelemetry::Key;
+use opentelemetry_http::HttpClient;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::metrics::Temporality;
@@ -19,7 +21,9 @@ use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use rstest::rstest;
 use semaffore_core::{Component, Elapsed, Tracer};
-use semaffore_otel::export_state::{Observed, StateMetricExporter, StateSpanExporter};
+use semaffore_otel::export_state::{
+    Observed, ObservingClient, StateMetricExporter, StateSpanExporter,
+};
 use semaffore_otel::{OtelTracer, Settings};
 
 #[derive(Debug)]
@@ -500,4 +504,52 @@ fn metric_exporter_temporality(#[case] delta: bool, #[case] want: Temporality) {
         ..Inner::default()
     });
     assert_eq!(exporter.temporality(), want);
+}
+
+/// The answer of a future that does its work when polled: the blocking client is called outside any runtime.
+fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(answer) => Some(answer),
+        Poll::Pending => None,
+    }
+}
+
+// want: the status that the client passes on, and what the state line of the export then says of it
+#[rstest]
+#[case::not_found("404 Not Found", 404, "httpStatus=404")]
+#[case::redirect("307 Temporary Redirect", 307, "error=\"redirect\"")]
+#[case::delivered("200 OK", 200, "error=\"other\"")]
+fn observing_client_new(
+    #[case] status_line: &'static str,
+    #[case] status: u16,
+    #[case] field: &str,
+) {
+    let (endpoint, _head, handle) = common::collector(status_line, "");
+    let inner = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(semaffore_testhelpers::test_timeout())
+        .build()
+        .unwrap();
+    let observed = Arc::new(Observed::default());
+    let client = ObservingClient::new(inner, Arc::clone(&observed));
+    let request = http::Request::post(endpoint)
+        .body(bytes::Bytes::new())
+        .unwrap();
+    let response = ready(client.send_bytes(request)).unwrap().unwrap();
+    handle.join().unwrap();
+    assert_eq!(response.status().as_u16(), status);
+
+    // the exporter that shares what was seen tells it when a batch then fails
+    let (log, _guard) = captured();
+    let exporter = StateSpanExporter::new(
+        Inner {
+            fails: true,
+            ..Inner::default()
+        },
+        observed,
+    );
+    assert!(ready(exporter.export(Vec::new())).unwrap().is_ok());
+    let text = log.text();
+    assert!(text.contains(field), "{text}");
+    assert_eq!(text.contains("httpStatus"), status != 200, "{text}");
 }
