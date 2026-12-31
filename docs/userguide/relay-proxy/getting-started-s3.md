@@ -32,6 +32,8 @@ What credentials need depends on how you reference objects:
 | `prefix: flags/` (in `flagSets.sources`, `flags`, or a flag set file) | `s3:ListBucket` and `s3:GetObject` |
 | Start-up connection check (`HeadBucket`) | `s3:ListBucket` |
 
+At start the relay sends one `HeadBucket` for each S3 connection and logs `connection check passed` or `connection check failed`. A failed check is only a warning: it never stops the start. With `key` entries alone and no `s3:ListBucket`, the check fails with `permission` and your flags are still read.
+
 A minimal read-only IAM policy for one bucket:
 
 ```json

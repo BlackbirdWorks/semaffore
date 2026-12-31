@@ -13,7 +13,7 @@ use semaffore_core::{
     Parent, RetrySettings, ServerStart, Settlement, Span, SpanEnd, SpanKind, SpanLink, Trace,
     Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
-use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
+use semaffore_testhelpers::{FixedClock, ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 
 fn flusher(
@@ -1071,4 +1071,21 @@ async fn a_flush_runs_inside_its_own_span() {
     // the line of the sink, that of the first delivered batch, and the one after
     let inside: Vec<bool> = lines.iter().map(|line| line.contains(&ids)).collect();
     assert_eq!(inside, [true, true, false], "{text}");
+}
+
+#[tokio::test]
+async fn no_last_use_is_later_than_the_clock_of_the_flusher() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher =
+        flusher(&ledger, &sink, FlushSettings::default()).with_clock(Arc::new(FixedClock::epoch()));
+    count(&ledger, "tenant", "a", 86_400);
+    flusher.flush(&ManualWaiter::new()).await;
+    let dates: Vec<i64> = sink
+        .batches()
+        .iter()
+        .flatten()
+        .map(|r| r.last_used)
+        .collect();
+    assert_eq!(dates, [0]);
 }

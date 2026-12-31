@@ -224,6 +224,9 @@ struct SnapshotVersionInfo {
     version_source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sdk: Option<SdkInfo>,
+    /// Why the metadata of the segment cannot be used; an addition of this relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_error: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -385,6 +388,7 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
         name: state.name,
         version_source,
         sdk,
+        metadata_error: state.fault.map(|fault| fault.to_string()),
     }
 }
 

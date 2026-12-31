@@ -4,16 +4,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, BoxFuture, CallBound, Component, ConnStates, Elapsed, Loader, LoaderConfig, Normalize,
-    Object, ObjectInfo, Places, PollSettings, Polling, Readiness, RefreshError, Registry,
-    SegmentSetup, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, Spread, Status,
-    SystemTicker, Trace, Tracer, Version, Waiter, run_refreshable,
+    Asked, Attr, BoxFuture, CallBound, Component, ConnStates, Elapsed, Loader, LoaderConfig,
+    Normalize, Object, ObjectInfo, Places, PollSettings, Polling, Readiness, RefreshError,
+    Registry, SegmentSetup, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, Spread,
+    Status, SystemTicker, Trace, Tracer, Version, Waiter, run_refreshable,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 use tokio::sync::watch;
@@ -27,6 +27,24 @@ const WITH_SEGMENTS: &str =
     "name: s\npublic: true\nflags: [{key: good.yaml}]\nsegments: [{key: segs/s.yaml}]\n";
 const WITH_SEGMENT_PREFIX: &str =
     "name: s\npublic: true\nflags: [{key: good.yaml}]\nsegments: [{prefix: segs/}]\n";
+
+const WITH_FILE_AND_SEGMENTS: &str = "name: s\npublic: true\nflags: [{key: good.yaml}, {key: bad/f.yaml}]\nsegments: [{key: segs/s.yaml}]\n";
+const WITH_PREFIX_AND_SEGMENTS: &str = "name: s\npublic: true\nflags: [{key: good.yaml}, {prefix: bad/}]\nsegments: [{key: segs/s.yaml}]\n";
+
+/// The wait that the throttled read asks for: longer than any backoff of the first pass.
+const ASKED: u64 = 600;
+
+fn refused_listing() -> SourceError {
+    SourceError::ListingDenied {
+        answer: "AccessDenied: Access Denied".to_owned(),
+    }
+}
+
+fn held_until() -> SourceError {
+    SourceError::Waiting {
+        until: jiff::Timestamp::UNIX_EPOCH,
+    }
+}
 
 const AT_THE_INTERVAL: [u64; 4] = [60, 60, 60, 60];
 const BACKED_OFF: [u64; 4] = [120, 240, 300, 300];
@@ -96,6 +114,10 @@ enum Broken {
     Read(&'static str, SourceError),
     Text(&'static str, &'static str),
     Listing(&'static str, SourceError),
+    /// The first read of this key is throttled with `Retry-After`: the source holds until the lane has waited.
+    Throttled(&'static str),
+    /// These, in every pass.
+    Always(Vec<Self>),
     /// These, from the second pass on: the first loads all.
     Later(Vec<Self>),
 }
@@ -106,6 +128,7 @@ impl Broken {
         match self {
             Self::Later(faults) if changed => faults,
             Self::Later(_) => &[],
+            Self::Always(faults) => faults,
             one => std::slice::from_ref(one),
         }
     }
@@ -115,9 +138,18 @@ struct Store {
     broken: Broken,
     of_s: &'static str,
     changed: AtomicBool,
+    held: AtomicBool,
+    throttled_reads: AtomicUsize,
 }
 
 impl Source for Store {
+    fn asked_wait(&self) -> Option<Asked> {
+        self.held.load(Ordering::SeqCst).then_some(Asked {
+            left: Duration::from_secs(ASKED),
+            until: jiff::Timestamp::UNIX_EPOCH,
+        })
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             let now = self.broken.now(self.changed.load(Ordering::SeqCst));
@@ -168,6 +200,13 @@ impl Source for Store {
                 match fault {
                     Broken::Read(at, error) if *at == key => return Err(error.clone()),
                     Broken::Text(at, text) if *at == key => body = text,
+                    Broken::Throttled(at)
+                        if *at == key
+                            && self.throttled_reads.fetch_add(1, Ordering::SeqCst) == 0 =>
+                    {
+                        self.held.store(true, Ordering::SeqCst);
+                        return Err(held_until());
+                    }
                     _ => {}
                 }
             }
@@ -212,6 +251,8 @@ impl Waiter for Waits {
             ));
         }
         drop(seen);
+        // the wait is over when the lane has waited it
+        self.store.held.store(false, Ordering::SeqCst);
         Box::pin(async move {
             if at >= 4 {
                 self.stop.send_replace(true);
@@ -236,6 +277,18 @@ async fn polled_asked(
     statuses: &Statuses,
     places: Option<Arc<Places>>,
 ) -> (Seen, Result<(), RefreshError>) {
+    let (waits, checked) = run(of_s, broken, statuses, places).await;
+    let seen = waits.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    (seen.clone(), checked)
+}
+
+/// The lane until it stops, and what it left.
+async fn run(
+    of_s: &'static str,
+    broken: Broken,
+    statuses: &Statuses,
+    places: Option<Arc<Places>>,
+) -> (Arc<Waits>, Result<(), RefreshError>) {
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -248,6 +301,8 @@ async fn polled_asked(
         broken,
         of_s,
         changed: AtomicBool::new(false),
+        held: AtomicBool::new(false),
+        throttled_reads: AtomicUsize::new(0),
     });
     let source: Arc<dyn Source> = Arc::<Store>::clone(&store);
     let registry = Arc::new(Registry::new());
@@ -296,8 +351,7 @@ async fn polled_asked(
         }
     };
     let (checked, ()) = tokio::join!(biased; ask, lane);
-    let seen = waits.seen.lock().unwrap_or_else(PoisonError::into_inner);
-    (seen.clone(), checked)
+    (waits, checked)
 }
 
 #[rstest]
@@ -318,6 +372,19 @@ async fn polled_asked(
 #[case::refused_segments_key_listing(
     WITH_SEGMENTS,
     Broken::Listing("segs/s.yaml", SourceError::Denied)
+)]
+#[case::refused_flag_prefix_with_words(WITH_PREFIX, Broken::Listing("bad/", refused_listing()))]
+#[case::refused_flag_key_listing_with_words(
+    WITH_FILE,
+    Broken::Listing("bad/f.yaml", refused_listing())
+)]
+#[case::refused_segments_prefix_with_words(
+    WITH_SEGMENT_PREFIX,
+    Broken::Listing("segs/", refused_listing())
+)]
+#[case::refused_segments_key_listing_with_words(
+    WITH_SEGMENTS,
+    Broken::Listing("segs/s.yaml", refused_listing())
 )]
 #[tokio::test]
 async fn the_other_flag_sets_follow_at_the_interval(
@@ -369,6 +436,10 @@ async fn a_store_that_fails_is_polled_less_often(
     WITH_SEGMENTS,
     vec![Broken::Listing("segs/s.yaml", SourceError::Denied), Broken::Read("segs/s.yaml", failed())]
 )]
+#[case::a_refused_listing_of_a_key_that_is_held(
+    WITH_FILE,
+    vec![Broken::Listing("bad/f.yaml", refused_listing()), Broken::Read("bad/f.yaml", held_until())]
+)]
 #[tokio::test]
 async fn a_failed_read_beside_a_refusal_delays_the_next_pass(
     #[case] of_s: &'static str,
@@ -400,4 +471,54 @@ async fn a_refused_file_fails_neither_the_poll_span_nor_a_check(
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!((spans.first(), checked.is_err()), (Some(&fails), fails));
+}
+
+/// One pass holds a refused object, a read that the store throttles with `Retry-After`, and a healthy file: the next
+/// pass comes at the end of the asked wait, serves the change of the healthy file and reads the throttled one again.
+/// The refusal delays no pass after that.
+#[rstest]
+#[case::a_refused_object(
+    WITH_FILE_AND_SEGMENTS,
+    Broken::Read("bad/f.yaml", SourceError::Denied),
+    false
+)]
+#[case::a_refused_listing(
+    WITH_PREFIX_AND_SEGMENTS,
+    Broken::Listing("bad/", refused_listing()),
+    true
+)]
+#[tokio::test]
+async fn a_refusal_and_an_asked_wait_in_one_pass(
+    #[case] of_s: &'static str,
+    #[case] refused: Broken,
+    #[case] tells_the_code: bool,
+) {
+    let faults = Broken::Always(vec![refused, Broken::Throttled("segs/s.yaml")]);
+    let (lane, _) = run(of_s, faults, &Statuses::default(), None).await;
+    let (waits, keys) = lane
+        .seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let told = lane
+        .status
+        .report()
+        .sources
+        .first()
+        .and_then(|source| source.last_error.clone())
+        .is_some_and(|error| error.contains("AccessDenied: Access Denied"));
+    assert_eq!(
+        (
+            waits.as_slice(),
+            keys,
+            lane.store.throttled_reads.load(Ordering::SeqCst),
+            told
+        ),
+        (
+            &[ASKED, 60, 60, 60][..],
+            Some((false, true, Readiness::Ready("degraded"))),
+            2,
+            tells_the_code
+        )
+    );
 }

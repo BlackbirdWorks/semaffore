@@ -65,8 +65,8 @@ pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
-    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
-    WriterHints,
+    Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
+    WatchRead, WriterHints,
 };
 
 /// The key prefix of a segment that names no key.
@@ -840,7 +840,7 @@ struct MetaTable {
     seen: HashMap<String, SdkMeta>,
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
-    bad: HashSet<String>,
+    bad: HashMap<String, MetaFault>,
     /// The formats told as not read, to tell each change once.
     unsupported: HashMap<String, (Option<u64>, bool)>,
     /// The writer settings that differ, as told, to tell each change once.
