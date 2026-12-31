@@ -665,6 +665,105 @@ impl SetSource {
     }
 }
 
+/// Flag sets by their name and file.
+type ByName<'a> = HashMap<(&'a str, Option<&'a (String, String)>), &'a Arc<LaneEntry>>;
+
+/// What is served, by flag set name and file.
+fn by_name_and_file(entries: &[Arc<LaneEntry>]) -> ByName<'_> {
+    let mut served_by = HashMap::new();
+    for held in entries {
+        served_by
+            .entry((held.name.as_str(), held.file.as_ref()))
+            .or_insert(held);
+    }
+    served_by
+}
+
+/// Where each flag set name stands in an answer.
+fn positions_by_name(entries: &[Arc<LaneEntry>]) -> HashMap<String, Vec<usize>> {
+    let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, entry) in entries.iter().enumerate() {
+        places.entry(entry.name.clone()).or_default().push(at);
+    }
+    places
+}
+
+/// The keys under which what is served stands in for the answer `entry`; none when it is not put back.
+fn keys_to_keep(entry: &LaneEntry, served: &LaneEntry) -> Option<Vec<ApiKey>> {
+    // a file that cannot be read and was never served in the eyes of the lane says nothing of keys
+    let unsaid = entry.unreadable && entry.state.is_none() && entry.claim.is_empty();
+    let keys = if unsaid {
+        keys_of(served)
+    } else {
+        keys_of(entry)
+    }
+    .to_vec();
+    // what was served under keys is not put back for a flag set that has none now
+    let lost_its_keys = keys.is_empty() && !keys_of(served).is_empty();
+    (!lost_its_keys).then_some(keys)
+}
+
+/// The new build stays, and hands on what was served since it was made. True when it took it.
+fn hand_on(
+    served: &LaneEntry,
+    modified: Option<jiff::Timestamp>,
+    entry: &mut Arc<LaneEntry>,
+    keys: &[ApiKey],
+) -> bool {
+    let mut kept = served.clone();
+    kept.rekey(keys);
+    let Some(unkept) = &mut Arc::make_mut(entry).unkept else {
+        return false;
+    };
+    unkept.kept = Some(Box::new((kept, modified)));
+    true
+}
+
+/// Put what is served in the place of the answer of a pass, under the keys of that pass.
+fn go_back(served: &Arc<LaneEntry>, entry: &mut Arc<LaneEntry>, keys: &[ApiKey]) {
+    let yields = entry.yields || entry.unreadable;
+    let unreadable = entry.unreadable;
+    let mine = entry.content;
+    entry.clone_from(served);
+    let entry = Arc::make_mut(entry);
+    // the content goes back, under the keys and in the turn that the pass found
+    if mine == Content::Carried {
+        entry.content = mine;
+    }
+    entry.yields = yields;
+    entry.unreadable = unreadable;
+    entry.state = entry
+        .state
+        .take()
+        .and_then(|state| Loader::rekeyed(&state, keys));
+}
+
+/// Whether a source is unread by more than waiting: its pass was degraded, or it listed its place.
+fn failed_while_unread(slots: &Slots) -> bool {
+    slots.order.iter().zip(&slots.outs).any(|((key, _), out)| {
+        matches!(key, LaneKey::Source(_))
+            && out
+                .as_ref()
+                .is_some_and(|out| out.unread && (out.degraded || out.listing != Listing::Failed))
+    })
+}
+
+/// The file of a flag set that is served without an API key, as the log names it.
+fn public_file(slots: &Slots, entry: &LaneEntry, place: usize) -> String {
+    // a flag set file of the saved copy is known by its connection alone until its place reads it
+    let source = slots.order.iter().find_map(|(key, of)| match key {
+        LaneKey::Source(source) if *of == place => Some(&source.connection),
+        _ => None,
+    });
+    match (&entry.file, source) {
+        (Some((connection, key)), _) => format!("{connection}/{key}"),
+        (None, Some(connection)) => {
+            format!("a flag set file of {connection} in the saved copy")
+        }
+        (None, None) => "the flags section of the bootstrap file".to_owned(),
+    }
+}
+
 impl std::fmt::Debug for Gather {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gather").finish_non_exhaustive()
@@ -866,16 +965,8 @@ impl Gather {
         }
         // by name and file, so that many builds that stood do not cost a scan of both answers each: two files may
         // define one name, and only one of them is served
-        let mut served_by: HashMap<_, &Arc<LaneEntry>> = HashMap::new();
-        for held in &before.entries {
-            served_by
-                .entry((held.name.as_str(), held.file.as_ref()))
-                .or_insert(held);
-        }
-        let mut places: HashMap<String, Vec<usize>> = HashMap::new();
-        for (at, entry) in out.entries.iter().enumerate() {
-            places.entry(entry.name.clone()).or_default().push(at);
-        }
+        let served_by = by_name_and_file(&before.entries);
+        let places = positions_by_name(&out.entries);
         for Stood { name, file, .. } in stood {
             let Some(&served) = served_by.get(&(name.as_str(), file.as_ref())) else {
                 continue;
@@ -889,48 +980,18 @@ impl Gather {
             let Some(entry) = found.and_then(|at| out.entries.get_mut(at)) else {
                 continue;
             };
-            // a file that cannot be read and was never served in the eyes of the lane says nothing of keys
-            let unsaid = entry.unreadable && entry.state.is_none() && entry.claim.is_empty();
-            let keys = if unsaid {
-                keys_of(served)
-            } else {
-                keys_of(entry)
-            }
-            .to_vec();
-            // what was served under keys is not put back for a flag set that has none now
-            if keys.is_empty() && !keys_of(served).is_empty() {
+            let Some(keys) = keys_to_keep(entry, served) else {
                 continue;
-            }
+            };
             // semaphore `onSet`, then `choose`: a new build that read every file stands, as does one under other keys.
             // One that could not goes back to what is served: it was made without it, and a file that it could not
             // read stands in with that, so the next pass builds from there
             let other = keys != keys_of(served);
             if entry.unkept.as_ref().is_some_and(|new| new.whole || other) {
-                // the new build stays, and hands on what was served since it was made
-                let mut kept = LaneEntry::clone(served);
-                kept.rekey(&keys);
-                let Some(unkept) = &mut Arc::make_mut(entry).unkept else {
-                    continue;
-                };
-                unkept.kept = Some(Box::new((kept, before.modified.get(name).copied())));
-                put_back = true;
+                put_back |= hand_on(served, before.modified.get(name).copied(), entry, &keys);
                 continue;
             }
-            let yields = entry.yields || entry.unreadable;
-            let unreadable = entry.unreadable;
-            let mine = entry.content;
-            entry.clone_from(served);
-            let entry = Arc::make_mut(entry);
-            // the content goes back, under the keys and in the turn that the pass found
-            if mine == Content::Carried {
-                entry.content = mine;
-            }
-            entry.yields = yields;
-            entry.unreadable = unreadable;
-            entry.state = entry
-                .state
-                .take()
-                .and_then(|state| Loader::rekeyed(&state, &keys));
+            go_back(served, entry, &keys);
             match before.modified.get(name) {
                 Some(date) => out.modified.insert(name.clone(), *date),
                 None => out.modified.remove(name),
@@ -1514,13 +1575,7 @@ impl Gather {
         }
         // a pass that did not read its place says it was degraded, or that it listed it; what was only restored says
         // neither, and semaphore names no failure for it
-        self.status
-            .unread_only_waits(!slots.order.iter().zip(&slots.outs).any(|((key, _), out)| {
-                matches!(key, LaneKey::Source(_))
-                    && out.as_ref().is_some_and(|out| {
-                        out.unread && (out.degraded || out.listing != Listing::Failed)
-                    })
-            }));
+        self.status.unread_only_waits(!failed_while_unread(slots));
         self.status.pass_done(unread, degraded, empty && !invalid);
         // against a read of every place only; a place that failed later keeps what it read last. The `flags` block
         // that the start bound cut is not waited for: it is unread until a read works, which may be never
@@ -1775,19 +1830,7 @@ impl Gather {
                 modified.insert(entry.name.clone(), date);
             }
             if state.api_keys.is_empty() {
-                // a flag set file of the saved copy is known by its connection alone until its place reads it
-                let source = slots.order.iter().find_map(|(key, of)| match key {
-                    LaneKey::Source(source) if *of == place => Some(&source.connection),
-                    _ => None,
-                });
-                let file = match (&entry.file, source) {
-                    (Some((connection, key)), _) => format!("{connection}/{key}"),
-                    (None, Some(connection)) => {
-                        format!("a flag set file of {connection} in the saved copy")
-                    }
-                    (None, None) => "the flags section of the bootstrap file".to_owned(),
-                };
-                public.push((file, entry.name.clone()));
+                public.push((public_file(slots, entry, place), entry.name.clone()));
             }
             states.push(state);
         }

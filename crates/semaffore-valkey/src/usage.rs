@@ -263,16 +263,12 @@ impl ValkeyUsageSink {
         }
     }
 
-    /// The commands of one chunk (Go `buildOps`): per bucket key in key order `HINCRBY` of each flag in flag order and
-    /// `EXPIREAT`; `ZADD GT` of the last uses; with a last-use retention `ZREMRANGEBYSCORE -inf (cutoff` and `EXPIREAT`,
-    /// else `PERSIST`; the marker `SET ... EX`.
-    fn commands(
+    /// The counts of a chunk by bucket key, and the last use of each flag.
+    fn fold<'a>(
         &self,
         flag_set: &str,
-        records: &[UsageRecord],
-        now: i64,
-        marker: Option<&Marker>,
-    ) -> Built {
+        records: &'a [UsageRecord],
+    ) -> (BTreeMap<String, Bucket>, BTreeMap<&'a str, i64>) {
         let mut buckets: BTreeMap<String, Bucket> = BTreeMap::new();
         let mut last: BTreeMap<&str, i64> = BTreeMap::new();
         for record in records.iter().filter(|r| r.count > 0) {
@@ -316,6 +312,20 @@ impl ValkeyUsageSink {
             let slot = last.entry(&record.flag).or_insert(used);
             *slot = (*slot).max(used);
         }
+        (buckets, last)
+    }
+
+    /// The commands of one chunk (Go `buildOps`): per bucket key in key order `HINCRBY` of each flag in flag order and
+    /// `EXPIREAT`; `ZADD GT` of the last uses; with a last-use retention `ZREMRANGEBYSCORE -inf (cutoff` and `EXPIREAT`,
+    /// else `PERSIST`; the marker `SET ... EX`.
+    fn commands(
+        &self,
+        flag_set: &str,
+        records: &[UsageRecord],
+        now: i64,
+        marker: Option<&Marker>,
+    ) -> Built {
+        let (buckets, last) = self.fold(flag_set, records);
         let mut ops = Vec::new();
         let mut uses = Vec::new();
         for (key, bucket) in &buckets {

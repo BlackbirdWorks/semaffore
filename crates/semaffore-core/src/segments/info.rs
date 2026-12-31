@@ -7,8 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, BreakerTuning, ConnState, FileId, LookupSegment, Members, MetaFault, MetaStatus,
-    SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
+    Breaker, BreakerState, BreakerTuning, ConnState, FileId, LookupSegment, Members, MetaFault,
+    MetaStatus, SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion,
+    Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -515,29 +516,7 @@ pub fn connection_counts<'a, S: Borrow<Segments> + 'a>(
     let mut seen = HashSet::new();
     let mut unsupported: HashSet<(&str, &str)> = HashSet::new();
     for segments in sets {
-        let segments: &Segments = segments.borrow();
-        for (name, seg) in &segments.lookups {
-            let counts = entry(&mut found, &seg.spec.connection, &seg.state);
-            if seg.unsupported.load(Ordering::Acquire) {
-                unsupported.insert((&seg.spec.connection, name));
-            }
-            if let Some(breaker) = &seg.breaker
-                && seen.insert(Arc::as_ptr(breaker))
-            {
-                let slot = match breaker.state() {
-                    BreakerState::Closed => &mut counts.closed,
-                    BreakerState::Open => &mut counts.open,
-                    BreakerState::HalfOpen => &mut counts.half_open,
-                };
-                *slot = slot.saturating_add(1);
-            }
-        }
-        for (name, snap) in &segments.snapshots {
-            entry(&mut found, &snap.spec.connection, &snap.state);
-            if snap.unsupported.load(Ordering::Acquire) {
-                unsupported.insert((&snap.spec.connection, name));
-            }
-        }
+        count_set(segments.borrow(), &mut found, &mut seen, &mut unsupported);
     }
     for (connection, _) in unsupported {
         if let Some(counts) = found.get_mut(connection) {
@@ -545,6 +524,37 @@ pub fn connection_counts<'a, S: Borrow<Segments> + 'a>(
         }
     }
     found
+}
+
+/// Add the segments of one set: their connections, the breakers not seen yet and the sets in a format not read.
+fn count_set<'s>(
+    segments: &'s Segments,
+    found: &mut BTreeMap<String, ConnectionCounts>,
+    seen: &mut HashSet<*const Breaker>,
+    unsupported: &mut HashSet<(&'s str, &'s str)>,
+) {
+    for (name, seg) in &segments.lookups {
+        let counts = entry(found, &seg.spec.connection, &seg.state);
+        if seg.unsupported.load(Ordering::Acquire) {
+            unsupported.insert((&seg.spec.connection, name));
+        }
+        if let Some(breaker) = &seg.breaker
+            && seen.insert(Arc::as_ptr(breaker))
+        {
+            let slot = match breaker.state() {
+                BreakerState::Closed => &mut counts.closed,
+                BreakerState::Open => &mut counts.open,
+                BreakerState::HalfOpen => &mut counts.half_open,
+            };
+            *slot = slot.saturating_add(1);
+        }
+    }
+    for (name, snap) in &segments.snapshots {
+        entry(found, &snap.spec.connection, &snap.state);
+        if snap.unsupported.load(Ordering::Acquire) {
+            unsupported.insert((&snap.spec.connection, name));
+        }
+    }
 }
 
 fn entry<'a>(
