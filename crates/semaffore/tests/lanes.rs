@@ -65,7 +65,7 @@ struct Double {
     panics: AtomicBool,
     /// Every listing raises a panic that ends the task of its lane, as the subscriber panics at the line of the pass and
     /// at the line of the lane loop, both outside what is caught: at 3 the payload of the ended task panics when dropped
-    /// too; no panic at 0.
+    /// too, at 4 the subscriber panics at the line that tells of the end too; no panic at 0.
     ends: AtomicU8,
     gated: AtomicBool,
     gate: Semaphore,
@@ -136,12 +136,17 @@ impl Drop for Fatal {
 
 /// Raises a panic that the task of the caller does not outlive: see [`Double::ends`].
 fn end_the_task(ends: u8) -> ! {
-    let last: Box<dyn std::any::Any + Send> = if ends > 2 {
+    let last: Box<dyn std::any::Any + Send> = if ends == 3 {
         Box::new(Fatal(1))
     } else {
         Box::new(())
     };
-    panic_at_logs("panicked", vec![Box::new(()), last]);
+    let mut payloads: Vec<Box<dyn std::any::Any + Send>> = vec![Box::new(()), last];
+    if ends > 3 {
+        // at the line that tells of the end, too
+        payloads.push(Box::new(()));
+    }
+    panic_at_logs("panicked", payloads);
     std::panic::resume_unwind(Box::new(()))
 }
 
@@ -11332,6 +11337,26 @@ async fn a_lane_whose_task_ends_is_started_again(#[case] case: EndedCase) {
     rig.stopped().await;
 }
 
+/// The restart is queued before the lines that tell of the end: a subscriber that panics at one of them loses the
+/// lines, not the reader.
+#[rstest]
+#[tokio::test]
+async fn a_log_that_panics_at_the_end_of_a_lane_does_not_leave_the_place_unread() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.waited(1).await;
+    double.ends.store(4, Ordering::SeqCst);
+    rig.schedule.tick();
+    rig.live(0).await;
+    rig.waited(2).await;
+    double.put("f.yaml", TWO);
+    rig.restart(&double);
+    rig.passes(2).await;
+    assert_eq!((rig.lane_counts(), rig.serves("x")), ((2, 1), Some(2)));
+    rig.stopped().await;
+}
+
 #[rstest]
 #[tokio::test]
 async fn the_wait_before_a_restart_doubles_up_to_the_poll_interval() {
@@ -11525,6 +11550,7 @@ async fn a_restarted_lane_whose_first_pass_fails_keeps_what_was_served(#[case] f
         rig.bound.tick();
     }
     rig.passes(3).await;
+    assert_eq!(rig.missing(), Vec::new(), "there is a reader again");
     double.panics.store(false, Ordering::SeqCst);
     double.hang.store(false, Ordering::SeqCst);
     double.put("sets/x.yaml", &format!("{SET}# changed\n"));

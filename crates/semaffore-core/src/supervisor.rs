@@ -184,6 +184,9 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     !matches!(send_out(key, out, true, tools).await, Merge::Stopped)
 }
 
+/// The code of a place whose lane task ended and was not started again yet.
+const NO_READER: &str = "reader-ended";
+
 /// What stands for a pass of the place `key` that gave no answer: what the merge `held` of it, told as incomplete.
 fn failed_answer(key: &LaneKey, held: Option<LaneOut>) -> LaneOut {
     let mut out = held.map_or_else(
@@ -209,6 +212,13 @@ fn failed_answer(key: &LaneKey, held: Option<LaneOut>) -> LaneOut {
             coverage: Coverage::Part,
             report: PlaceReport {
                 start_cut: None,
+                // a lane answers, so the place has a reader again
+                incomplete: held
+                    .report
+                    .incomplete
+                    .into_iter()
+                    .filter(|source| source.code != NO_READER)
+                    .collect(),
                 ..held.report
             },
             ..held
@@ -607,17 +617,17 @@ impl Supervisor {
         };
         let source = source_name(&key);
         let restarts = entry.ends;
+        // before the lines and the publication, each of which may panic: the restart must not depend on them
+        if let Some(gate) = &entry.gate {
+            gate.lose_reader();
+        }
+        self.queue_restart(place, wait);
         if panicked {
             tracing::error!(source = %source, restarts, "a flag source lane task panicked outside a pass and ended; it is started again");
         } else {
             tracing::error!(source = %source, restarts, "a flag source lane task ended without being told to; it is started again");
         }
         tracing::warn!(source = %source, wait = ?wait, "a flag source has no reader until it is started again");
-        if let Some(gate) = &entry.gate {
-            gate.lose_reader();
-        }
-        // before the publication, which may panic: the restart must not depend on it
-        self.queue_restart(place, wait);
         self.tell_no_reader(&key, source);
     }
 
@@ -645,7 +655,7 @@ impl Supervisor {
         out.report.listing_error = None;
         out.report.incomplete = vec![IncompleteSource {
             source,
-            code: "reader-ended",
+            code: NO_READER,
             detail: "the task that reads the source ended; it is started again".to_owned(),
         }];
         let _ = self.gather.publish_failed(key, out);
