@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use semaffore_core::{
     Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class,
-    TlsFault, Verdict, Waiter, run_bounded, run_check,
+    TlsFault, Verdict, Waiter,
 };
 use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout, wait_until};
 use tokio::sync::watch;
@@ -100,7 +100,7 @@ async fn check_one(
         bound,
         used_elsewhere: false,
     };
-    run_check(checked, waiter, stop, &CheckTally::new(1)).await;
+    semaffore_core::run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
 // `after`: what the check waited on the injected timer
@@ -110,15 +110,11 @@ async fn check_one(
 #[case::permission_is_not_cured_by_waiting(vec![Check::Failed(Class::Permission, "SSCAN")], 1, Duration::ZERO)]
 #[case::a_store_that_recovers_passes(vec![REFUSED, REFUSED, Check::Passed], 3, CHECK_RETRY_EVERY.saturating_mul(2))]
 #[tokio::test]
-async fn a_wait_check_ends_with_the_first_answer_that_waiting_does_not_cure(
-    #[case] answers: Vec<Check>,
-    #[case] attempts: u32,
-    #[case] after: Duration,
-) {
+async fn run_bounded(#[case] answers: Vec<Check>, #[case] attempts: u32, #[case] after: Duration) {
     let check = answers.last().copied().unwrap_or(Check::Passed);
     let store = Scripted::new(answers);
     let timer = Virtual::default();
-    let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+    let verdict = semaffore_core::run_bounded(&store, Duration::from_secs(30), true, &timer).await;
     assert_eq!(
         verdict,
         Verdict {
@@ -136,12 +132,10 @@ async fn a_wait_check_ends_with_the_first_answer_that_waiting_does_not_cure(
 #[case::dns(Class::Dns)]
 #[case::other(Class::Other)]
 #[tokio::test]
-async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected_timer(
-    #[case] class: Class,
-) {
+async fn run_bounded_retries_until_the_bound(#[case] class: Class) {
     let store = Scripted::new(vec![Check::Failed(class, "")]);
     let timer = Virtual::default();
-    let verdict = run_bounded(&store, Duration::from_secs(3), true, &timer).await;
+    let verdict = semaffore_core::run_bounded(&store, Duration::from_secs(3), true, &timer).await;
     assert_eq!(verdict.check, Check::Failed(class, ""));
     assert!(
         timer.elapsed() >= Duration::from_secs(3),
@@ -153,11 +147,12 @@ async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected
 }
 
 #[rstest]
+#[case::a_connection_nothing_uses_is_passed_when_the_bound_ends(Check::Failed(Class::NotUsed, ""))]
 #[tokio::test]
-async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
-    let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
+async fn run_bounded_unused(#[case] answer: Check) {
+    let store = Scripted::new(vec![answer]);
     let timer = Virtual::default();
-    let verdict = run_bounded(&store, Duration::from_secs(2), true, &timer).await;
+    let verdict = semaffore_core::run_bounded(&store, Duration::from_secs(2), true, &timer).await;
     assert_eq!(verdict.check, Check::Passed);
 }
 
@@ -212,7 +207,7 @@ struct Skipped {
     Skipped { tries: 0..=1, waited: Duration::ZERO, lines: [0, 0, 0], said: None }
 )]
 #[tokio::test]
-async fn a_skip_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[case] want: Skipped) {
+async fn run_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[case] want: Skipped) {
     let log = capture_logs();
     let (stop, stopped) = watch::channel(false);
     if stopping {
@@ -242,7 +237,7 @@ async fn a_skip_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[cas
     Class::Auth,
     "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key"
 )]
-fn the_error_of_the_start_is_the_text_of_gate_record(#[case] class: Class, #[case] want: &str) {
+fn text(#[case] class: Class, #[case] want: &str) {
     let target = Scripted::new(vec![]).target();
     let failed = semaffore_core::StartFailed {
         name: "store".to_owned(),
@@ -260,7 +255,7 @@ fn the_error_of_the_start_is_the_text_of_gate_record(#[case] class: Class, #[cas
 #[case::refused(vec![REFUSED], "connection check failed connection=c kind=valkey endpoint=db:6379", Some("error=refused"))]
 #[case::other_with_detail(vec![Check::Failed(Class::Other, "reply MOVED")], "connection check failed connection=c kind=valkey endpoint=db:6379", Some("cause=\"the check failed (reply MOVED)\""))]
 #[tokio::test]
-async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_summary(
+async fn run_check_line(
     #[case] answers: Vec<Check>,
     #[case] want: &str,
     #[case] class: Option<&str>,
@@ -284,16 +279,28 @@ async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_su
 
 /// The summary counts every connection of the start and comes once, after the last one.
 #[rstest]
-fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
+#[case::the_summary_comes_once_after_the_last_connection_with_the_counts(3)]
+fn record(#[case] total: u32) {
     use semaffore_core::{CheckOutcome, CheckTally};
     let log = capture_logs();
-    let tally = CheckTally::new(3);
+    let tally = CheckTally::new(total);
     tally.record(CheckOutcome::Passed);
     tally.record(CheckOutcome::Skipped);
     assert_eq!(log.lines_with("connections checked"), 0);
     tally.record(CheckOutcome::Failed);
     assert_eq!(log.lines_with("connections checked"), 1);
     assert_eq!(log.lines_with("passed=1 failed=1 skipped=1"), 1);
+}
+
+/// The summary tells once the connections of the start are all counted.
+#[rstest]
+#[case::one_connection(1, 1)]
+#[case::one_of_two(2, 0)]
+#[case::more_counted_than_asked(0, 0)]
+fn new(#[case] total: u32, #[case] summaries: usize) {
+    let log = capture_logs();
+    CheckTally::new(total).record(semaffore_core::CheckOutcome::Passed);
+    assert_eq!(log.lines_with("connections checked"), summaries);
 }
 
 /// A store whose first check panics; the next ones pass.
@@ -316,14 +323,15 @@ impl Awaited for PanicsOnce {
 
 /// The start wait runs in the poller task: a panic that left it would stop flag loading.
 #[rstest]
+#[case::a_check_that_panics_is_told_and_tried_again(true)]
 #[tokio::test]
-async fn a_check_that_panics_is_told_and_tried_again() {
+async fn run_bounded_panic(#[case] gated: bool) {
     let log = capture_logs();
     let timer = Virtual::default();
-    let verdict = run_bounded(
+    let verdict = semaffore_core::run_bounded(
         &PanicsOnce::default(),
         Duration::from_secs(30),
-        true,
+        gated,
         &timer,
     )
     .await;
@@ -382,7 +390,7 @@ impl Awaited for UsedLater {
 #[case::an_exporter_alone_uses_it(true, false, "passed=2 failed=0 skipped=0", 1)]
 #[case::the_stop_comes_first(false, false, "passed=1 failed=0 skipped=1", 0)]
 #[tokio::test]
-async fn a_connection_first_used_after_the_bound_is_checked_then(
+async fn run_check_late_use(
     #[case] used_elsewhere: bool,
     #[case] segments_use_it: bool,
     #[case] counts: &str,
@@ -420,7 +428,12 @@ async fn a_connection_first_used_after_the_bound_is_checked_then(
             stopper.send_replace(true);
         }
     };
-    let ran = async { tokio::join!(run_check(checked, &clock, stop, &tally), driven) };
+    let ran = async {
+        tokio::join!(
+            semaffore_core::run_check(checked, &clock, stop, &tally),
+            driven
+        )
+    };
     tokio::time::timeout(test_timeout(), ran)
         .await
         .expect("the check ends");
@@ -439,8 +452,9 @@ async fn a_connection_first_used_after_the_bound_is_checked_then(
 /// The bound of a check beside the start is its own, from the first use on: a connection first used just before the
 /// bound of the wait for a use has ended is not reported as timed out for the time it was not used.
 #[rstest]
+#[case::a_check_has_its_whole_bound_from_the_first_use(Check::Passed)]
 #[tokio::test(start_paused = true)]
-async fn a_check_has_its_whole_bound_from_the_first_use() {
+async fn run_check_first_use(#[case] answer: Check) {
     struct Late(Scripted);
     impl Awaited for Late {
         fn check(&self) -> BoxFuture<'_, Check> {
@@ -453,7 +467,7 @@ async fn a_check_has_its_whole_bound_from_the_first_use() {
             self.0.target()
         }
     }
-    let store = Late(Scripted::new(vec![Check::Passed]));
+    let store = Late(Scripted::new(vec![answer]));
     let timer = ManualWaiter::new();
     let log = capture_logs();
     let (_stopper, stop) = watch::channel(false);
