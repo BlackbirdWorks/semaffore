@@ -212,7 +212,7 @@ func (r running) answered(ctx context.Context, want jsontext.Value) (jsontext.Va
 	)
 
 	// the limit is not a failure: what the relay said last is then recorded
-	pollErr := relay.Poll(ctx, time.Minute, 100*time.Millisecond, func(ctx context.Context) bool {
+	_ = relay.Poll(ctx, time.Minute, 100*time.Millisecond, func(ctx context.Context) bool {
 		config, err := r.config(ctx)
 		if err == nil {
 			last, partErr = part(config, want)
@@ -225,8 +225,9 @@ func (r running) answered(ctx context.Context, want jsontext.Value) (jsontext.Va
 		return nil, partErr
 	}
 
-	if errors.Is(pollErr, context.Canceled) {
-		return nil, pollErr
+	// an interrupt also ends the relay, and Poll then returns nil: ask the context itself
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	if last == nil {

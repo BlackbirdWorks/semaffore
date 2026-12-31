@@ -95,8 +95,8 @@ What makes a client read the flags again (`200`):
 
 Relay instances agree on the tag: with the same release, settings and content, any of them answers `304`, also one that
 never saw your context. During a rolling update or while a change spreads, instances can differ and you get a `200`.
-Flags that a date decides (a scheduled rollout, an experimentation window) use another tag form, which the relay checks by
-evaluating.
+A request that includes a flag that a date decides (a scheduled rollout, an experimentation window) uses another tag
+form: the relay evaluates it and answers `200` only when the response body differs, so the list above does not apply to it.
 
 To refetch when flags change instead of polling often, turn on the SSE stream (`server.streams.sse.enabled: true`) and
 listen on `GET /stream/v1/sse/flag/change`. See [Change streams](../relay-proxy/streams.md).
