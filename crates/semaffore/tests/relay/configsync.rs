@@ -270,6 +270,31 @@ async fn the_tag_of_the_served_configuration_is_not_behind() {
     relay.finish().await;
 }
 
+/// A pod that lags: the tag the client holds is that of what this pod still serves, and the request names a newer
+/// configuration. The pod looks first and answers in full.
+#[tokio::test]
+async fn a_lagging_pod_refreshes_before_it_compares_the_tag() {
+    let relay = Box::pin(Sync::start(true)).await;
+    let ask = |query: &str| {
+        let url = format!("{}/ofrep/v1/evaluate/flags{query}", relay.base);
+        relay
+            .client
+            .post(url)
+            .header("content-type", "application/json")
+            .body("{\"context\":{\"targetingKey\":\"u\"}}")
+    };
+    let first = ask("").send().await.unwrap();
+    let tag = first.headers().get("etag").unwrap().clone();
+    let held = ask("").header("if-none-match", &tag).send().await.unwrap();
+    assert_eq!(held.status().as_u16(), 304);
+    relay.write(22);
+    let named = ask("?flagConfigEtag=made-up").header("if-none-match", &tag);
+    let answered = named.send().await.unwrap();
+    assert_eq!(answered.status().as_u16(), 200);
+    assert_ne!(answered.headers().get("etag"), Some(&tag));
+    relay.finish().await;
+}
+
 /// The check does not end within the bound: the answer is what the relay holds, 200, no error, after the timer of the
 /// bound (ticked here) and not after real seconds.
 #[tokio::test]

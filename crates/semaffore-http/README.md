@@ -16,7 +16,7 @@ flowchart TB
   OpsClient["Ops callers (probes / /info)"] --> Listen
   Listen --> MW["Middleware (panic catch, traced.rs / spanattr.rs, access.rs, cors.rs)"]
   MW --> Auth["auth.rs (X-API-Key / Bearer / ?apiKey=, fixed 401 texts)"]
-  Auth --> Ofrep["ofrep.rs (single & bulk, etag.rs, pretag.rs, configsync.rs)"]
+  Auth --> Ofrep["ofrep.rs (single & bulk, etag.rs, tag.rs, configsync.rs)"]
   Auth --> Streams["sse.rs, ws.rs, streams.rs (opt-in)"]
   Auth --> InProc["flag_routes.rs (opt-in)"]
   Auth --> Collect["collect.rs (opt-in, bounded buffers)"]
@@ -34,14 +34,14 @@ flowchart TB
 - **Panic catching & fixed `401` bodies**: handler panics are caught, logged, and returned as `500`. `401` responses use fixed JSON messages without echoing keys, distinguishing missing/malformed headers from unknown, disabled-colliding, or admin keys.
 - **Opt-in routes**: only OFREP and probes register by default; `server.inProcessEvaluation: true` mounts `/v1/flag/change`, `/v1/flag/configuration`, and `/v1/data/collector`, and `server.streams.{sse,websocket}.enabled: true` mount the change streams.
 - **Bounded collector memory (`collect.rs`)**: enforces `maxBodySize` per request and per flag set, `4 * maxBodySize` globally for read buffers, and `maxBodySize` decoding at once (returning `503` when read buffers fill; `<45 * maxBodySize` worst-case transient memory derived from types). No event exporter exists yet, so accepted events are validated and dropped (`{"ingestedContentCount":0}`).
-- **Sharded `pretag` memo**: documented exception using a bounded sharded-lock LRU (`pretag.rs`) for bulk ETag pre-tagging without holding locks across `.await`.
+- **Bulk tags from inputs** (`tag.rs`, `build.rs`): no memo; the tag is the SHA-256 of the inputs of the answer and of the answering sources, so any relay confirms it.
 - **Hygiene in access logs & spans**: `access.rs` logs route templates only (no raw path, query, key, targeting key, flag key, or client address). `spanattr.rs` enforces the opt-in allowlist, 8 values/header, and 256 bytes/value cap.
 
 | Module | Responsibility |
 | --- | --- |
 | `src/server.rs`, `src/server/cors.rs` | Router construction, probe routes, panic catching, CORS |
 | `src/listen.rs`, `src/listen/`, `src/tls.rs` | TCP/TLS listeners, `body`, `guarded`, `handshake` eviction, `limits`, live cert reload |
-| `src/ofrep.rs`, `src/etag.rs`, `src/pretag.rs`, `src/configsync.rs`, `src/request.rs`, `src/cleanpath.rs` | OFREP single/bulk routes, `ETag`/`If-None-Match`, bulk memo, `configSync`, body/path helpers |
+| `src/ofrep.rs`, `src/etag.rs`, `src/tag.rs`, `src/configsync.rs`, `src/request.rs`, `src/cleanpath.rs` | OFREP single/bulk routes, `ETag`/`If-None-Match`, bulk tags, `configSync`, body/path helpers |
 | `src/sse.rs`, `src/ws.rs`, `src/streams.rs` | Opt-in SSE and WebSocket change streams backed by `semaffore-stream` |
 | `src/flag_routes.rs`, `src/collect.rs` | Opt-in in-process flag routes and bounded data collector |
 | `src/auth.rs`, `src/access.rs`, `src/traced.rs`, `src/spanattr.rs` | API key auth, route-template access log, server spans, opt-in span attributes |

@@ -605,6 +605,21 @@ async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
     );
 }
 
+/// The digest is of the content alone: a second read of the same files shows the same one.
+#[tokio::test]
+async fn info_shows_the_content_digest_of_each_flag_set() {
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    let read = || answer(vec![entry("one", "a/1.yaml")]);
+    gather.publish(&place("a/"), read());
+    let (_, first) = get(&state, "/info").await;
+    gather.publish(&place("a/"), read());
+    let (_, second) = get(&state, "/info").await;
+    let digest = first["flagsetDigests"]["one"].as_str().map(str::len);
+    assert_eq!(digest, Some(64));
+    assert_eq!(first["flagsetDigests"], second["flagsetDigests"]);
+}
+
 #[tokio::test]
 async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
     let state = state();
