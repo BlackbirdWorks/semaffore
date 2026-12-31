@@ -45,42 +45,64 @@ fn read_until(stream: &mut TcpStream, mut head: Vec<u8>, end: &[u8]) -> String {
     String::from_utf8_lossy(&head).into_owned()
 }
 
+/// What a double was sent: an export with its head, or None for the `END` of the test.
+type Arrival = Option<(TcpStream, String)>;
+
 /// The connection of the next export on `listener`, with the head of its request; its body is read off.
 ///
-/// The port of a test is open to every process of the machine, so whatever is not an export request is dropped.
+/// The port of a test is open to every process of the machine, so a connection whose request line does not start with
+/// `expected` (method and path) is dropped. Every connection is read on a thread of its own: one that stays silent
+/// holds no other. The listener lives as long as the thread that accepts on it, which ends with the test process.
+///
 /// None when the test itself sends `END`: there is nothing more to wait for.
 #[must_use]
-pub fn next_export(listener: &TcpListener) -> Option<(TcpStream, String)> {
-    loop {
-        let (mut stream, _) = listener.accept().ok()?;
-        let line = request_line(&mut stream);
-        if line.starts_with("END") {
-            return None;
-        }
-        if !line.starts_with("POST /v1/") {
-            continue;
-        }
-        let head = read_until(&mut stream, line.into_bytes(), b"\r\n\r\n");
-        let len = head
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let mut sent = vec![0_u8; len];
-        let _ = stream.read_exact(&mut sent);
-        return Some((stream, head));
+pub fn next_export(listener: TcpListener, expected: &'static str) -> Arrival {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || accept_each(&listener, expected, &tx));
+    rx.recv().ok().flatten()
+}
+
+fn accept_each(listener: &TcpListener, expected: &'static str, tx: &mpsc::Sender<Arrival>) {
+    while let Ok((stream, _)) = listener.accept() {
+        let tx = tx.clone();
+        std::thread::spawn(move || read_arrival(stream, expected, &tx));
     }
 }
 
-/// Takes one export request, answers `status_line` with `body`, and sends the head of the request.
+/// Reports what `stream` sends, unless it is a stray. A test that took its export is gone and hears no more.
+fn read_arrival(mut stream: TcpStream, expected: &str, tx: &mpsc::Sender<Arrival>) {
+    let line = request_line(&mut stream);
+    if line.starts_with("END") {
+        let _ = tx.send(None);
+        return;
+    }
+    if !line.starts_with(expected) {
+        return;
+    }
+    let head = read_until(&mut stream, line.into_bytes(), b"\r\n\r\n");
+    let len = head
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    let mut sent = vec![0_u8; len];
+    let _ = stream.read_exact(&mut sent);
+    let _ = tx.send(Some((stream, head)));
+}
+
+/// The start of the request line of a span export.
+pub const TRACES: &str = "POST /v1/traces ";
+
+/// Takes one request that starts with `expected`, answers `status_line` with `body`, and sends the head of it.
 ///
 /// # Panics
 /// When it cannot listen.
 #[must_use]
 pub fn collector(
+    expected: &'static str,
     status_line: &'static str,
     body: &'static str,
 ) -> (String, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
@@ -88,7 +110,7 @@ pub fn collector(
     let address = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     let handle = std::thread::spawn(move || {
-        let Some((mut stream, text)) = next_export(&listener) else {
+        let Some((mut stream, text)) = next_export(listener, expected) else {
             return;
         };
         let reply = format!(

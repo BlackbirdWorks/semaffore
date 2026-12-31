@@ -57,7 +57,7 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     #[case] sent: &[&str],
     #[case] absent: &[&str],
 ) {
-    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
     let pairs: Vec<(&str, String)> = pairs.iter().map(|(k, v)| (*k, filled(v))).collect();
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
@@ -82,10 +82,11 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
 
 /// Another process of the machine may reach the port of the collector first: it is not read as the export.
 #[rstest]
+#[case::a_client_that_says_nothing("")]
 #[case::a_client_of_another_protocol("*2\r\n$5\r\nhello\r\n$1\r\n3\r\n")]
 #[case::a_request_to_another_server("POST /ofrep/v1/evaluate/flags/beta HTTP/1.1\r\n\r\n")]
 fn a_stray_connection_is_not_read_as_the_export(#[case] bytes: &str) {
-    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
     let mut stray = std::net::TcpStream::connect(endpoint.trim_start_matches("http://")).unwrap();
     std::io::Write::write_all(&mut stray, bytes.as_bytes()).unwrap();
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&[]))).unwrap();
@@ -111,7 +112,7 @@ fn a_stray_connection_is_not_read_as_the_export(#[case] bytes: &str) {
 #[case::an_escape_with_a_plus_sign("%+5", false)]
 #[case::bytes_that_are_no_utf8("%FF", true)]
 fn the_collector_gets_the_headers_that_are_counted(#[case] value: &str, #[case] arrives: bool) {
-    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
     let value = filled(value);
     let headers = format!("x-asked={value}");
     let pairs = [("OTEL_EXPORTER_OTLP_HEADERS", headers.as_str())];

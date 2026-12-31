@@ -21,7 +21,8 @@ fn redirecting_collector(
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
-        let Some((mut stream, head)) = crate::common::next_export(&listener) else {
+        let Some((mut stream, head)) = crate::common::next_export(listener, crate::common::TRACES)
+        else {
             return String::new();
         };
         let reply = format!(
@@ -47,7 +48,8 @@ fn followed(listener: &TcpListener) -> Vec<String> {
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
-                stream.set_nonblocking(false).unwrap();
+                // what a followed redirect sent is here already, so nothing is waited for: a silent stray holds nothing
+                stream.set_nonblocking(true).unwrap();
                 lines.push(crate::common::request_line(&mut stream));
             }
             Err(error) => {
@@ -67,6 +69,7 @@ fn followed(listener: &TcpListener) -> Vec<String> {
 #[case::status_303("303 See Other", &[])]
 #[case::status_307("307 Temporary Redirect", &[])]
 #[case::status_308("308 Permanent Redirect", &[])]
+#[case::status_308_after_silent_connections("308 Permanent Redirect", &[""])]
 #[case::status_308_after_stray_connections(
     "308 Permanent Redirect",
     &["*2\r\n$5\r\nhello\r\n$1\r\n3\r\n", "POST /ofrep/v1/evaluate/flags/beta HTTP/1.1\r\n\r\n"]
@@ -108,7 +111,7 @@ fn a_redirect_is_refused_and_told(#[case] status_line: &'static str, #[case] str
     drop(tracer.background(Component::FlagSource, "poll"));
     let _ = tracer.shutdown(semaffore_testhelpers::test_timeout());
     // the export is over: a relay that sent none leaves the collector in `accept`, which this marker ends, so the
-    // test fails on the head instead of waiting for ever; a collector that answered is gone and refuses it
+    // test fails on the head instead of waiting for ever; a collector that answered no longer listens to it
     if let Ok(mut end) = TcpStream::connect(endpoint.trim_start_matches("http://")) {
         let _ = end.write_all(b"END\r\n");
     }
