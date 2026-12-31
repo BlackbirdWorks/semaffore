@@ -101,10 +101,7 @@ fn client_key_told(input: &str, written: &str) -> String {
 #[case::more_than_twenty_the_fixed_settings_among_them(25, " total=25 more=0")]
 #[case::more_than_the_bound(205, " total=205 more=5")]
 #[tokio::test]
-async fn the_start_logs_one_warning_with_every_path_sorted(
-    #[case] keys: usize,
-    #[case] totals: &str,
-) {
+async fn warn(#[case] keys: usize, #[case] totals: &str) {
     let client: Vec<String> = (100..100_usize.saturating_add(keys))
         .map(|n| format!("k{n}: value-{n}"))
         .collect();

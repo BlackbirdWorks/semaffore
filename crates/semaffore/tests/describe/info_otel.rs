@@ -28,13 +28,16 @@ fn yaml(tracing: &str) -> String {
     )
 }
 
-#[rstest]
-#[case::the_file_sets_endpoint_service_and_sampler(
+mod describe {
+    use super::{describe, rstest, token, variables, yaml};
+
+    #[rstest]
+    #[case::the_file_sets_endpoint_service_and_sampler(
     "tracing: {otlpEndpoint: \"http://127.0.0.1:1/x?token=@TOKEN@\", serviceName: svc, sampler: traceidratio}",
     &[("OTEL_TRACES_SAMPLER_ARG", "0.5")],
     include_str!("../fixtures/info_otel_bootstrap.json")
 )]
-#[case::the_environment_sets_endpoint_and_service(
+    #[case::the_environment_sets_endpoint_and_service(
     "tracing: {}",
     &[
         ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
@@ -42,23 +45,24 @@ fn yaml(tracing: &str) -> String {
     ],
     include_str!("../fixtures/info_otel_environment.json")
 )]
-#[case::nothing_is_configured("tracing: {}", &[], include_str!("../fixtures/info_otel_off.json"))]
-fn open_telemetry_is_described_as_semaphore_describes_it(
-    #[case] tracing: &str,
-    #[case] env: &[(&str, &str)],
-    #[case] want: &str,
-) {
-    let text = yaml(&tracing.replace("@TOKEN@", &token()));
-    let bootstrap = semaffore_testhelpers::bootstrap(&text).unwrap();
-    let tracing = bootstrap.observability.tracing.as_ref();
-    let variables = variables(env);
-    let on = (
-        semaffore_otel::enabled(tracing, &variables),
-        semaffore_otel::metrics_enabled(tracing, &variables),
-    );
-    let got = serde_json::to_value(describe(tracing, on, &variables)).unwrap();
-    let want: serde_json::Value = serde_json::from_str(want).unwrap();
-    assert_eq!(got, want);
+    #[case::nothing_is_configured("tracing: {}", &[], include_str!("../fixtures/info_otel_off.json"))]
+    fn open_telemetry_is_described_as_semaphore_describes_it(
+        #[case] tracing: &str,
+        #[case] env: &[(&str, &str)],
+        #[case] want: &str,
+    ) {
+        let text = yaml(&tracing.replace("@TOKEN@", &token()));
+        let bootstrap = semaffore_testhelpers::bootstrap(&text).unwrap();
+        let tracing = bootstrap.observability.tracing.as_ref();
+        let variables = variables(env);
+        let on = (
+            semaffore_otel::enabled(tracing, &variables),
+            semaffore_otel::metrics_enabled(tracing, &variables),
+        );
+        let got = serde_json::to_value(describe(tracing, on, &variables)).unwrap();
+        let want: serde_json::Value = serde_json::from_str(want).unwrap();
+        assert_eq!(got, want);
+    }
 }
 
 /// Port of Go `TestOtelService_Environment_Propagators`.

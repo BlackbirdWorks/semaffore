@@ -18,10 +18,7 @@ use std::sync::Arc;
 #[case::a_caller_of_the_library(None, 0)]
 #[case::the_binary(Some("system"), 1)]
 #[tokio::test]
-async fn the_start_names_an_allocator_only_when_it_is_told_one(
-    #[case] allocator: Option<&'static str>,
-    #[case] want: usize,
-) {
+async fn run_announcing(#[case] allocator: Option<&'static str>, #[case] want: usize) {
     // taken, so each start ends at its listener
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap();

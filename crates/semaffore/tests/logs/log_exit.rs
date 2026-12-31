@@ -159,7 +159,7 @@ impl Write for Gate {
 /// took is written when it returns.
 #[rstest]
 #[tokio::test]
-async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
+async fn write_out() {
     let (gate, in_write, release, written) = gate();
     let output = Output::new(gate, 1);
     // declared after `output`, so dropped before it when an assertion fails
@@ -626,49 +626,57 @@ impl StopSignals for Stops {
     }
 }
 
-/// The last lines have no bound until a hard stop or a signal, and then one second of the waiter.
-#[rstest]
-#[case::no_signal_the_reader_has_all_the_time(false, false, None, (true, vec![]))]
-#[case::a_hard_stop_bounds_the_wait(true, false, None, (false, vec![HARD_STOP_LOG_WAIT]))]
-#[case::a_signal_bounds_the_wait(false, true, None, (false, vec![HARD_STOP_LOG_WAIT]))]
-#[case::lines_read_within_the_bound(true, false, Some(()), (true, vec![HARD_STOP_LOG_WAIT]))]
-#[tokio::test]
-async fn last_lines_written_is_bounded_only_after_a_stop(
-    #[case] hard_stop: bool,
-    #[case] signalled: bool,
-    #[case] read_after_the_stop: Option<()>,
-    #[case] want: (bool, Vec<Duration>),
-) {
-    let waiter = ManualWaiter::new();
-    let (stop, stopped) = oneshot::channel();
-    let (read, written) = oneshot::channel::<()>();
-    // the sender stays here until the wait has ended: a dropped one would end the writes, and a row that only ticks
-    // would pass without its bound
-    let mut read = Some(read);
-    let program = Program {
-        second_signal: hard_stop,
-        ..Program::default()
+mod last_lines_written {
+    use super::{
+        Duration, HARD_STOP_LOG_WAIT, ManualWaiter, Program, Stops, last_lines_written, oneshot,
+        rstest, wait_until, within_test_timeout,
     };
-    let stops = Some(Stops(Some(stopped)));
-    let wait = last_lines_written(program.log_wait(), stops, &waiter, async {
-        written.await.is_ok()
-    });
-    // a signal is a dropped sender; else it is held until the writes ended
-    let _held = (!signalled).then_some(stop);
-    let steps = async {
-        if hard_stop || signalled {
-            let asked = wait_until(Duration::from_millis(1), async || waiter.waits() > 0).await;
-            assert!(asked, "the bound was never asked for");
-        }
-        match (hard_stop || signalled, read_after_the_stop) {
-            (true, None) => waiter.tick(),
-            _ => read.take().unwrap().send(()).unwrap(),
-        }
-    };
-    let (ended, ()) = within_test_timeout("the last lines", async { tokio::join!(wait, steps) })
-        .await
-        .unwrap();
-    assert_eq!((ended, waiter.delays()), want);
+
+    /// The last lines have no bound until a hard stop or a signal, and then one second of the waiter.
+    #[rstest]
+    #[case::no_signal_the_reader_has_all_the_time(false, false, None, (true, vec![]))]
+    #[case::a_hard_stop_bounds_the_wait(true, false, None, (false, vec![HARD_STOP_LOG_WAIT]))]
+    #[case::a_signal_bounds_the_wait(false, true, None, (false, vec![HARD_STOP_LOG_WAIT]))]
+    #[case::lines_read_within_the_bound(true, false, Some(()), (true, vec![HARD_STOP_LOG_WAIT]))]
+    #[tokio::test]
+    async fn last_lines_written_is_bounded_only_after_a_stop(
+        #[case] hard_stop: bool,
+        #[case] signalled: bool,
+        #[case] read_after_the_stop: Option<()>,
+        #[case] want: (bool, Vec<Duration>),
+    ) {
+        let waiter = ManualWaiter::new();
+        let (stop, stopped) = oneshot::channel();
+        let (read, written) = oneshot::channel::<()>();
+        // the sender stays here until the wait has ended: a dropped one would end the writes, and a row that only ticks
+        // would pass without its bound
+        let mut read = Some(read);
+        let program = Program {
+            second_signal: hard_stop,
+            ..Program::default()
+        };
+        let stops = Some(Stops(Some(stopped)));
+        let wait = last_lines_written(program.log_wait(), stops, &waiter, async {
+            written.await.is_ok()
+        });
+        // a signal is a dropped sender; else it is held until the writes ended
+        let _held = (!signalled).then_some(stop);
+        let steps = async {
+            if hard_stop || signalled {
+                let asked = wait_until(Duration::from_millis(1), async || waiter.waits() > 0).await;
+                assert!(asked, "the bound was never asked for");
+            }
+            match (hard_stop || signalled, read_after_the_stop) {
+                (true, None) => waiter.tick(),
+                _ => read.take().unwrap().send(()).unwrap(),
+            }
+        };
+        let (ended, ()) =
+            within_test_timeout("the last lines", async { tokio::join!(wait, steps) })
+                .await
+                .unwrap();
+        assert_eq!((ended, waiter.delays()), want);
+    }
 }
 
 /// The child of the two rows below: the bootstrap file it runs.
