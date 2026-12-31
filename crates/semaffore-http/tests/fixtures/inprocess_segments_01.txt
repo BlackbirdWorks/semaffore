@@ -6,6 +6,6 @@ scheduled:
       targeting:
         - name: later
           query: |
-            {PLAN} or
-            {MEMBER}
+            @PLAN@ or
+            @MEMBER@
           variation: on

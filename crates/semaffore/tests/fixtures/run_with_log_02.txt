@@ -2,11 +2,11 @@ version: 2
 connections:
   files:
     type: file
-    path: {}
+    path: @_@
 flags:
   apiKeys: []
   sources:
     - {connection: files, key: flags.yaml}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{}"}
+    - {name: api, address: "127.0.0.1:@_@"}

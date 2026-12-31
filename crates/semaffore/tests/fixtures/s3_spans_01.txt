@@ -4,17 +4,17 @@ connections:
     type: s3
     bucket: flags
     region: us-east-1
-    endpoint: {store}
+    endpoint: @store@
     pathStyle: true
     credentials:
       type: static
-      accessKeyId: {fromFile: {secret}}
-      secretAccessKey: {fromFile: {secret}}
+      accessKeyId: {fromFile: @secret@}
+      secretAccessKey: {fromFile: @secret@}
 flagSets:
   sources:
     - {connection: store, prefix: flagsets/}
 observability:
-  tracing: {otlpEndpoint: "{collector}"}
+  tracing: {otlpEndpoint: "@collector@"}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
+    - {name: api, address: "127.0.0.1:@port@"}

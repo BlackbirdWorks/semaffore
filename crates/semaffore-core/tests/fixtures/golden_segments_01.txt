@@ -1,7 +1,7 @@
 segments:
   - {name: beta-users, connection: v, mode: lookup}
   - {name: churned, connection: v, mode: lookup}
-  - {name: vip, members: [{vip}]}
+  - {name: vip, members: [@vip@]}
   - {name: gone, connection: v, mode: lookup}
   - {name: gone-unk, connection: v, mode: lookup, missingKey: unknown, onError: unknown}
   - {name: gone-mem, connection: v, mode: lookup, missingKey: unknown, onError: member}

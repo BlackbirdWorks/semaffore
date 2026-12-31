@@ -115,9 +115,9 @@ impl Rig {
         }
         let api_port = semaffore_testhelpers::free_port();
         let yaml = include_str!("fixtures/main_01.txt")
-            .replacen("{}", &format!("{}", dir.path().display()), 1)
-            .replace("{api_port}", &format!("{}", api_port))
-            .replace("{extra}", &format!("{}", extra));
+            .replacen("@_@", &(dir.path().display()).to_string(), 1)
+            .replace("@api_port@", &api_port.to_string())
+            .replace("@extra@", &extra.to_string());
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await

@@ -1,9 +1,9 @@
 version: 2
 connections:
-  v: {v}
-  spare: {v}
-  gone: {other}
-  control: {type: file, path: {path}}
+  v: @v@
+  spare: @v@
+  gone: @other@
+  control: {type: file, path: @path@}
 exporters:
   counts: {kind: valkey, eventType: usage, connection: v, flushInterval: 1h}
 flagSets:
@@ -12,8 +12,8 @@ flagSets:
     - {connection: control, prefix: flagsets/}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{api}"}
-    - {name: ops, address: "127.0.0.1:{ops}", role: ops}
+    - {name: api, address: "127.0.0.1:@api@"}
+    - {name: ops, address: "127.0.0.1:@ops@", role: ops}
 observability:
-  tracing: {otlpEndpoint: "http://127.0.0.1:{otlp}"}
-cacheDir: {path}/cache
+  tracing: {otlpEndpoint: "http://127.0.0.1:@otlp@"}
+cacheDir: @path@/cache

@@ -1,13 +1,13 @@
 version: 2
 connections:
-  control: {type: file, path: {}}
-  w: {type: valkey, addresses: ["127.0.0.1:{exporter_port}"], timeouts: {io: 5s}}{connection}
+  control: {type: file, path: @_@}
+  w: {type: valkey, addresses: ["127.0.0.1:@exporter_port@"], timeouts: {io: 5s}}@connection@
 flagSets:
   jitter: 0
   sources:
     - {connection: control, prefix: flagsets/}
 exporters:
-  usage: {kind: valkey, connection: w, eventType: usage}{exporter}
+  usage: {kind: valkey, connection: w, eventType: usage}@exporter@
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{api_port}"}
+    - {name: api, address: "127.0.0.1:@api_port@"}

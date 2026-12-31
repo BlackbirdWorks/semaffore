@@ -5,4 +5,4 @@ connections:
 flagSets:
   sources:
     - {connection: one, prefix: src/}
-{resolver}
+@resolver@

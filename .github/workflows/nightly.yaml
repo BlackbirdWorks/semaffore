@@ -34,14 +34,16 @@ jobs:
       matrix:
         include:
           - { crate: semaffore-yaml, tests: "*" }
-          - { crate: semaffore-config, tests: "[a-e]*" }
-          - { crate: semaffore-config, tests: "f*" }
-          - { crate: semaffore-config, tests: "[g-r]*" }
-          - { crate: semaffore-config, tests: "sc*" }
-          - { crate: semaffore-config, tests: "sec*" }
-          - { crate: semaffore-config, tests: "se[!c]*" }
+          - { crate: semaffore-config, tests: "bootstrap" }
+          - { crate: semaffore-config, tests: "connection" }
+          - { crate: semaffore-config, tests: "error" }
+          - { crate: semaffore-config, tests: "flags" }
+          - { crate: semaffore-config, tests: "scalar" }
+          - { crate: semaffore-config, tests: "schema" }
+          - { crate: semaffore-config, tests: "segments" }
+          - { crate: semaffore-config, tests: "setfile" }
           - { crate: semaffore-config, tests: "s[!ce]*" }
-          - { crate: semaffore-config, tests: "[!a-s]*" }
+          - { crate: semaffore-config, tests: "[!bcefs]*" }
           - { crate: semaffore-rules, tests: "*" }
           - { crate: semaffore-eval, tests: "*" }
     permissions:

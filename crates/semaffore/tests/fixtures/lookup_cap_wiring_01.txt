@@ -7,4 +7,4 @@ flagSets:
     - {connection: one, prefix: src/}
 segments:
   resolver:
-    default: {default}
+    default: @default@

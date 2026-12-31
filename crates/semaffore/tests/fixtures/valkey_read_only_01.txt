@@ -1,11 +1,11 @@
 version: 2
 connections:
-  control: {type: file, path: {}}
-  v: {type: valkey, addresses: ["127.0.0.1:{}"], lookupTimeout: 2s}
+  control: {type: file, path: @_@}
+  v: {type: valkey, addresses: ["127.0.0.1:@_@"], lookupTimeout: 2s}
 flagSets:
   jitter: 0
   sources:
     - {connection: control, prefix: flagsets/}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{api_port}"}
+    - {name: api, address: "127.0.0.1:@api_port@"}

@@ -1,11 +1,11 @@
 version: 2
 connections:
-  control: {type: file, path: {}}
+  control: {type: file, path: @_@}
 flagSets:
   jitter: 0
   sources:
     - {connection: control, prefix: flagsets/}
 server:
-  shutdown: {drainDelay: {drain_delay}}
+  shutdown: {drainDelay: @drain_delay@}
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
+    - {name: api, address: "127.0.0.1:@port@"}

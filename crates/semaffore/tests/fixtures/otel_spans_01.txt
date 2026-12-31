@@ -1,9 +1,9 @@
 version: 2
 connections:
-  one: {type: file, path: {}}
+  one: {type: file, path: @_@}
 flagSets:
   sources:
     - {connection: one, prefix: sets/}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
+    - {name: api, address: "127.0.0.1:@port@"}

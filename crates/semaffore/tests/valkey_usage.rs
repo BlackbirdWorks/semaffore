@@ -174,11 +174,11 @@ impl Relay {
         }
         let api_port = free_port();
         let yaml = include_str!("fixtures/valkey_usage_01.txt")
-            .replacen("{}", &format!("{}", dir.path().display()), 1)
-            .replace("{exporter_port}", &format!("{}", exporter_port))
-            .replace("{connection}", &format!("{}", connection))
-            .replace("{exporter}", &format!("{}", exporter))
-            .replace("{api_port}", &format!("{}", api_port));
+            .replacen("@_@", &(dir.path().display()).to_string(), 1)
+            .replace("@exporter_port@", &exporter_port.to_string())
+            .replace("@connection@", &connection.to_string())
+            .replace("@exporter@", &exporter.to_string())
+            .replace("@api_port@", &api_port.to_string());
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
@@ -1058,12 +1058,12 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     let (otlp, exported) = collector();
     let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
     let yaml = include_str!("fixtures/valkey_usage_02.txt")
-        .replace("{v}", &format!("{}", valkey(server.port)))
-        .replace("{other}", &format!("{}", valkey(gone)))
-        .replace("{path}", &format!("{}", dir.path().display()))
-        .replace("{api}", &format!("{}", api))
-        .replace("{ops}", &format!("{}", ops))
-        .replace("{otlp}", &format!("{}", otlp));
+        .replace("@v@", &(valkey(server.port)).to_string())
+        .replace("@other@", &(valkey(gone)).to_string())
+        .replace("@path@", &(dir.path().display()).to_string())
+        .replace("@api@", &api.to_string())
+        .replace("@ops@", &ops.to_string())
+        .replace("@otlp@", &otlp.to_string());
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(&config, yaml).unwrap();
     let mut running = Running(relay_process(&config));

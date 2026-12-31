@@ -73,11 +73,11 @@ impl Site {
         }
         let more = &self.more;
         let text = include_str!("fixtures/cache_01.txt")
-            .replace("{root}", &format!("{}", self.dir.path().display()))
-            .replace("{apart}", &format!("{}", apart))
-            .replace("{sources}", &format!("{}", sources))
-            .replace("{more}", &format!("{}", more))
-            .replace("{port}", &format!("{}", port));
+            .replace("@root@", &(self.dir.path().display()).to_string())
+            .replace("@apart@", &apart.to_string())
+            .replace("@sources@", &sources.to_string())
+            .replace("@more@", &more.to_string())
+            .replace("@port@", &port.to_string());
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
         let log = std::fs::File::create(self.path("relay.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))

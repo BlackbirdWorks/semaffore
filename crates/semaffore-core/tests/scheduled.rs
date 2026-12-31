@@ -384,7 +384,7 @@ async fn the_change(lane: &mut ChangeLane) -> Result<semaffore_core::Change, &'s
 async fn two_ticks_keep_the_later_stamp(
     #[case] year: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let flags = include_str!("fixtures/scheduled_01.txt").replace("{year}", &format!("{}", year));
+    let flags = include_str!("fixtures/scheduled_01.txt").replace("@year@", &year.to_string());
     let extra = format!("{flags}extra:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
     let (registry, _feed, mut lane) = serve(&flags, &[("a", Some("a"))])?;
     let mut schedule = ScheduleTicks::default();

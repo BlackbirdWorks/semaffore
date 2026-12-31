@@ -319,9 +319,9 @@ impl Relay {
             std::fs::write(target, text).unwrap();
         }
         let yaml = include_str!("fixtures/valkey_cluster_01.txt")
-            .replacen("{}", &format!("{}", dir.path().display()), 1)
-            .replace("{connection}", &format!("{}", connection))
-            .replace("{more}", &format!("{}", more));
+            .replacen("@_@", &(dir.path().display()).to_string(), 1)
+            .replace("@connection@", &connection.to_string())
+            .replace("@more@", &more.to_string());
         let parts = Box::pin(from_bootstrap(
             &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,

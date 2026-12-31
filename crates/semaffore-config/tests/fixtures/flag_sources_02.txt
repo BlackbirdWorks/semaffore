@@ -7,6 +7,6 @@ connections:
 flagSets:
   pollInterval: 1m
   sources:
-{sources}
+@sources@
 server:
-{server}
+@server@

@@ -1,10 +1,10 @@
 version: 2
 connections:
-  control: {type: file, path: {root}}
-{apart}flagSets:
+  control: {type: file, path: @root@}
+@apart@flagSets:
   jitter: 0
   sources:
-{sources}{more}cacheDir: {root}/cache
+@sources@@more@cacheDir: @root@/cache
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
+    - {name: api, address: "127.0.0.1:@port@"}

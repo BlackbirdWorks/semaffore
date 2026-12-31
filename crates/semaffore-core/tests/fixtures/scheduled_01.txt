@@ -2,7 +2,7 @@ s:
   variations: {a: 1, b: 2, c: 3}
   defaultRule: {variation: a}
   scheduledRollout:
-    - date: {year}-01-01T12:00:00Z
+    - date: @year@-01-01T12:00:00Z
       defaultRule: {variation: b}
-    - date: {year}-01-02T12:00:00Z
+    - date: @year@-01-02T12:00:00Z
       defaultRule: {variation: c}

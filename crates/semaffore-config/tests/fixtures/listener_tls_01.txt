@@ -4,5 +4,5 @@ connections:
 flags: {sources: [{connection: fs, key: a.json}]}
 server:
   listeners:
-    - {name: a, role: {role}, address: "127.0.0.1:8080", {extra}}
-{api}
+    - {name: a, role: @role@, address: "127.0.0.1:8080", @extra@}
+@api@

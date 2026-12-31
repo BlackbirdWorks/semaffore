@@ -1,13 +1,13 @@
 version: 2
 connections:
-  control: {type: file, path: {root}}
+  control: {type: file, path: @root@}
 flagSets:
   sources:
     - {connection: control, prefix: flagsets/}
-cacheDir: {root}/cache
+cacheDir: @root@/cache
 observability:
-  logging: {logging}
+  logging: @logging@
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
-{ops_listener}
+    - {name: api, address: "127.0.0.1:@port@"}
+@ops_listener@

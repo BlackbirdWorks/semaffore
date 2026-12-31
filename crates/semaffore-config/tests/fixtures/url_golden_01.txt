@@ -5,4 +5,4 @@ flagSets:
   sources:
     - {connection: c, prefix: flagsets/}
 server:
-  {server}
+  @server@

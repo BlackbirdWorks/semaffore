@@ -384,10 +384,10 @@ fn lookup_set_key() -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     include_str!("fixtures/differential_01.txt")
-        .replace("{s3_port}", &format!("{}", s3_port))
-        .replace("{valkey_port}", &format!("{}", valkey_port))
-        .replace("{api_port}", &format!("{}", api_port))
-        .replace("{admin}", &format!("{}", decode(ADMIN_B64)))
+        .replace("@s3_port@", &s3_port.to_string())
+        .replace("@valkey_port@", &valkey_port.to_string())
+        .replace("@api_port@", &api_port.to_string())
+        .replace("@admin@", &(decode(ADMIN_B64)).to_string())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2227,8 +2227,8 @@ fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
         replace_file(
             &dir.path().join(name),
             &include_str!("fixtures/differential_02.txt")
-                .replace("{root}", &format!("{}", root))
-                .replace("{port}", &format!("{}", port)),
+                .replace("@root@", &root.to_string())
+                .replace("@port@", &port.to_string()),
         );
     }
     dir
@@ -2429,10 +2429,10 @@ enum BlockRead {
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
         let text = include_str!("fixtures/differential_03.txt")
-            .replace("{start}", &format!("{}", start))
-            .replace("{store_port}", &format!("{}", store_port))
-            .replace("{api}", &format!("{}", api))
-            .replace("{ops}", &format!("{}", ops));
+            .replace("@start@", &start.to_string())
+            .replace("@store_port@", &store_port.to_string())
+            .replace("@api@", &api.to_string())
+            .replace("@ops@", &ops.to_string());
         let file = dir.join(name);
         std::fs::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
@@ -3003,8 +3003,8 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         replace_file(
             &dir.path().join(name),
             &include_str!("fixtures/differential_04.txt")
-                .replace("{root}", &format!("{}", root))
-                .replace("{port}", &format!("{}", port)),
+                .replace("@root@", &root.to_string())
+                .replace("@port@", &port.to_string()),
         );
     }
     let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
@@ -3171,7 +3171,7 @@ fn other_flags(in_process: bool, value: u8) -> String {
     if !in_process {
         return String::new();
     }
-    include_str!("fixtures/differential_05.txt").replace("{value}", &format!("{}", value))
+    include_str!("fixtures/differential_05.txt").replace("@value@", &value.to_string())
 }
 
 /// `go.yaml` and `semaffore.yaml` in `dir`, at `ports`.
@@ -3199,11 +3199,11 @@ fn write_stream_bootstraps(
         replace_file(
             &dir.join(name),
             &include_str!("fixtures/differential_06.txt")
-                .replace("{root}", &format!("{}", root))
-                .replace("{audiences}", &format!("{}", audiences))
-                .replace("{extra}", &format!("{}", extra))
-                .replace("{streaming}", &format!("{}", streaming))
-                .replace("{port}", &format!("{}", port)),
+                .replace("@root@", &root.to_string())
+                .replace("@audiences@", &audiences.to_string())
+                .replace("@extra@", &extra.to_string())
+                .replace("@streaming@", &streaming.to_string())
+                .replace("@port@", &port.to_string()),
         );
     }
 }
@@ -3559,11 +3559,11 @@ impl Behind {
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
         let text = include_str!("fixtures/differential_07.txt")
-            .replace("{settings}", &format!("{}", settings))
-            .replace("{cache}", &format!("{}", cache))
-            .replacen("{}", &format!("{}", self.proxy.port()), 1)
-            .replace("{api}", &format!("{}", api))
-            .replace("{ops}", &format!("{}", ops));
+            .replace("@settings@", &settings.to_string())
+            .replace("@cache@", &cache.to_string())
+            .replacen("@_@", &(self.proxy.port()).to_string(), 1)
+            .replace("@api@", &api.to_string())
+            .replace("@ops@", &ops.to_string());
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
         let go = go.then(|| {
             // the user of this process, so that what the Go relay writes into the cache directory can be removed
@@ -4936,9 +4936,9 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
             root,
             name,
             &include_str!("fixtures/differential_08.txt")
-                .replace("{path}", &format!("{}", path))
-                .replace("{sources}", &format!("{}", sources))
-                .replace("{port}", &format!("{}", port)),
+                .replace("@path@", &path.to_string())
+                .replace("@sources@", &sources.to_string())
+                .replace("@port@", &port.to_string()),
         );
     }
     let flags = claim_flags(1);

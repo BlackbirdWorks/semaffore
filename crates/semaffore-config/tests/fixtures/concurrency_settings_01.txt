@@ -6,4 +6,4 @@ flagSets:
     - {connection: control, prefix: a/}
 segments:
   resolver:
-    default: {default}
+    default: @default@

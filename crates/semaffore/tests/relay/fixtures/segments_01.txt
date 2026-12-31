@@ -1,10 +1,10 @@
-{name}-or:
+@name@-or:
   variations: {a: A, b: B}
   targeting:
-    - {query: 'company.id in segment("{name}") or plan eq "pro"', variation: a}
+    - {query: 'company.id in segment("@name@") or plan eq "pro"', variation: a}
   defaultRule: {variation: b}
-{name}-not:
+@name@-not:
   variations: {a: A, b: B}
   targeting:
-    - {query: '{"!":[{"inSegment":[{"var":"company.id"},"{name}"]}]}', variation: a}
+    - {query: '{"!":[{"inSegment":[{"var":"company.id"},"@name@"]}]}', variation: a}
   defaultRule: {variation: b}

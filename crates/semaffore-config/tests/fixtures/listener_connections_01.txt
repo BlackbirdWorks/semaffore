@@ -5,4 +5,4 @@ flagSets:
   sources: [{connection: c}]
 server:
   listeners:
-    - {name: api, address: ":1031"{keys}}
+    - {name: api, address: ":1031"@keys@}

@@ -1,0 +1,138 @@
+//! The wait that S3 asks for with `Retry-After`, on clocks that the test holds.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use crate::common::{answer, connection, file_credentials, source_of};
+use jiff::Timestamp;
+use rstest::rstest;
+use semaffore_core::{Asked, Awaited, Check, Class, Elapsed, Source, SourceError};
+use semaffore_s3::S3Source;
+
+/// Sat, 05 Jan 2030 00:00:00 GMT.
+const NOW: i64 = 1_893_801_600;
+const NOW_AND_A_MINUTE: i64 = 1_893_801_660;
+
+#[derive(Default)]
+struct Clock(AtomicU64);
+
+impl Elapsed for Clock {
+    fn elapsed(&self) -> Duration {
+        Duration::from_secs(self.0.load(Ordering::Acquire))
+    }
+}
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(second).unwrap()
+}
+
+async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
+    // one answer for each attempt of the SDK
+    let steps = answers
+        .iter()
+        .flat_map(|(status, header, code)| {
+            let body = format!("<Error><Code>{code}</Code></Error>");
+            vec![answer(*status, header, &body); 3]
+        })
+        .collect();
+    let endpoint = crate::common::server(steps).await.0;
+    let clock = Arc::new(Clock::default());
+    let source = source_of(&connection(&endpoint, &file_credentials())).await;
+    let source = source.with_clocks(Arc::<Clock>::clone(&clock), Arc::new(|| at(NOW)));
+    (source, clock)
+}
+
+#[rstest]
+#[case::seconds(503, "Retry-After: 120\r\n", "SlowDown", Some(120))]
+#[case::too_many_requests(429, "Retry-After: 7\r\n", "Other", Some(7))]
+#[case::a_throttle_code(400, "Retry-After: 7\r\n", "ThrottlingException", Some(7))]
+#[case::an_http_date(
+    503,
+    "Retry-After: Sat, 05 Jan 2030 00:01:00 GMT\r\n",
+    "SlowDown",
+    Some(60)
+)]
+#[case::no_upper_limit(503, "Retry-After: 864000\r\n", "SlowDown", Some(864_000))]
+#[case::a_date_in_the_past(
+    503,
+    "Retry-After: Fri, 04 Jan 2030 00:00:00 GMT\r\n",
+    "SlowDown",
+    None
+)]
+#[case::zero(503, "Retry-After: 0\r\n", "SlowDown", None)]
+#[case::no_number(503, "Retry-After: soon\r\n", "SlowDown", None)]
+#[case::no_header(503, "", "SlowDown", None)]
+#[case::a_request_timeout(408, "Retry-After: 60\r\n", "RequestTimeout", None)]
+#[case::an_internal_error(500, "Retry-After: 60\r\n", "InternalError", None)]
+#[case::a_bad_gateway(502, "Retry-After: 60\r\n", "Other", None)]
+#[case::a_gateway_timeout(504, "Retry-After: 60\r\n", "Other", None)]
+#[tokio::test]
+async fn asked_wait(
+    #[case] status: u16,
+    #[case] header: &str,
+    #[case] code: &str,
+    #[case] want: Option<i64>,
+) {
+    let (source, _clock) = held(&[(status, header, code)]).await;
+    let failed = source.list("p/").await.unwrap_err();
+    let wait = want.map(|seconds| Asked {
+        left: Duration::from_secs(seconds.unsigned_abs()),
+        until: at(NOW.saturating_add(seconds)),
+    });
+    let told = wait.map_or_else(
+        || SourceError::failed("service"),
+        |asked| SourceError::Waiting { until: asked.until },
+    );
+    assert_eq!((failed, source.asked_wait()), (told, wait));
+}
+
+/// While the wait runs nothing is sent; at its end the store is asked again.
+#[rstest]
+#[tokio::test]
+async fn a_held_connection_sends_nothing_until_the_wait_ends() {
+    let (source, clock) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
+    drop(source.list("p/").await);
+    let sent = source.stats().requests();
+    let waiting = SourceError::Waiting {
+        until: at(NOW_AND_A_MINUTE),
+    };
+    assert_eq!(
+        (
+            source.list("p/").await.err(),
+            source.read("k").await.err(),
+            source.head("k").await.0.err(),
+            source.list_folder("p/", None).await.err(),
+            source.check().await,
+            source.stats().requests(),
+        ),
+        (
+            Some(waiting.clone()),
+            Some(waiting.clone()),
+            Some(waiting.clone()),
+            Some(waiting),
+            Check::Failed(Class::Waiting(at(NOW_AND_A_MINUTE)), ""),
+            sent,
+        )
+    );
+    clock.0.store(60, Ordering::Release);
+    assert_eq!(source.asked_wait(), None);
+}
+
+/// Two requests are under way when S3 throttles both: the later end is kept, whichever answer came last.
+#[rstest]
+#[case::the_longer_wait_first("120", "60")]
+#[case::the_shorter_wait_first("60", "120")]
+#[tokio::test]
+async fn a_wait_is_extended_and_never_shortened(#[case] first: &str, #[case] second: &str) {
+    let steps = [first, second]
+        .map(|seconds| answer(503, &format!("Retry-After: {seconds}\r\n"), ""))
+        .to_vec();
+    let endpoint = crate::common::server(steps).await.0;
+    let once = format!("{}    retry: {{maxAttempts: 1}}\n", file_credentials());
+    let source = source_of(&connection(&endpoint, &once)).await;
+    let source = source.with_clocks(Arc::new(Clock::default()), Arc::new(|| at(NOW)));
+    let _both = tokio::join!(source.list("a/"), source.list("b/"));
+    let left = source.asked_wait().map(|asked| asked.left);
+    assert_eq!(left, Some(Duration::from_secs(120)));
+}

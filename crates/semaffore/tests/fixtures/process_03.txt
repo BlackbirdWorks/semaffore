@@ -1,12 +1,12 @@
 version: 2
 connections:
-  store: {type: s3, bucket: b, region: us-east-1, endpoint: "{s3}", pathStyle: true, credentials: {type: static, accessKeyId: {fromEnv: ANY}, secretAccessKey: {fromEnv: ANY}}}
+  store: {type: s3, bucket: b, region: us-east-1, endpoint: "@s3@", pathStyle: true, credentials: {type: static, accessKeyId: {fromEnv: ANY}, secretAccessKey: {fromEnv: ANY}}}
 flagSets:
   sources:
     - {connection: store, prefix: flagsets/}
-cacheDir: {}
+cacheDir: @_@
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{}"}
+    - {name: api, address: "127.0.0.1:@_@"}
 observability:
-  tracing: {otlpEndpoint: "{endpoint}"}
+  tracing: {otlpEndpoint: "@endpoint@"}

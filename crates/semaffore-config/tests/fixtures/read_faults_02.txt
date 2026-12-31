@@ -4,5 +4,5 @@ segments:
   - name: a
     members: [u]
     extra:
-{}  - name: b
-{}
+@_@  - name: b
+@_@

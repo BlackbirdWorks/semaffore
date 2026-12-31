@@ -7,7 +7,7 @@ flagSets:
     - {connection: control, prefix: flagsets/}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{port}"}
+    - {name: api, address: "127.0.0.1:@port@"}
 observability:
   tracing:
-    otlpEndpoint: "http://{endpoint}"
+    otlpEndpoint: "http://@endpoint@"

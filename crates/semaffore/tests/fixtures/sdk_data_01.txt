@@ -1,17 +1,17 @@
 version: 2
 startTimeout: 60s
 connections:
-  files: {type: file, path: "{dir}"}
-  audiences: {type: valkey, addresses: ["127.0.0.1:{valkey}"]{prefix}}
+  files: {type: file, path: "@dir@"}
+  audiences: {type: valkey, addresses: ["127.0.0.1:@valkey@"]@prefix@}
 flagSets:
   jitter: 0
   sources: [{connection: files, prefix: sets/}]
 segments:
   resolver:
-    default: {normalize: {normalize}}
+    default: {normalize: @normalize@}
 exporters:
-  usage: {kind: valkey, connection: audiences, eventType: usage, keyPrefix: "{usage}", flushInterval: 500ms}
+  usage: {kind: valkey, connection: audiences, eventType: usage, keyPrefix: "@usage@", flushInterval: 500ms}
 server:
   listeners:
-    - {name: api, address: "127.0.0.1:{api}"}
-    - {name: ops, role: ops, address: "127.0.0.1:{ops}"}
+    - {name: api, address: "127.0.0.1:@api@"}
+    - {name: ops, role: ops, address: "127.0.0.1:@ops@"}

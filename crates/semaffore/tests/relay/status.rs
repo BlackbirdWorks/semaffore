@@ -330,9 +330,9 @@ async fn a_chunked_body_is_held_to_the_limit_without_a_length(
     let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
     let head = include_str!("fixtures/status_01.txt")
         .replace('\n', "\r\n")
-        .replace("{key}", &decode(TENANT))
-        .replace("{len}", &format!("{:x}", body.len()))
-        .replace("{body}", &body);
+        .replace("@key@", &decode(TENANT))
+        .replace("@len@", &format!("{:x}", body.len()))
+        .replace("@body@", &body);
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();

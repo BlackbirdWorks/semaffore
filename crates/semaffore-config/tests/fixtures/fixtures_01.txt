@@ -4,6 +4,6 @@ connections:
 flags:
   sources:
     - {connection: c, key: f.yaml}
-  apiKeys: [{first}]
+  apiKeys: [@first@]
 auth:
-  adminKeys: [{second}]
+  adminKeys: [@second@]

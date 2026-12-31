@@ -11,6 +11,6 @@ connections:
     type: file
     path: sets
 flagSets:
-{flag_sets}
+@flag_sets@
 server:
-{server}
+@server@

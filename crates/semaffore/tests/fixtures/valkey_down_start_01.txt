@@ -1,8 +1,8 @@
 version: 2
-{top}
+@top@
 connections:
-  control: {type: file, path: {}}
-  v: {type: valkey, addresses: ["127.0.0.1:{port}"], {timeouts}}
+  control: {type: file, path: @_@}
+  v: {type: valkey, addresses: ["127.0.0.1:@port@"], @timeouts@}
 flagSets:
   jitter: 0
   sources:

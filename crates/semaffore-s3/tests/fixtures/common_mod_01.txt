@@ -4,9 +4,9 @@ connections:
     type: s3
     bucket: b
     region: us-east-1
-    endpoint: {endpoint}
+    endpoint: @endpoint@
     pathStyle: true
-{settings}flags:
+@settings@flags:
   apiKeys: []
   sources:
     - {connection: store, key: f.json}
