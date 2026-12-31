@@ -10,6 +10,7 @@
 //! does the same. So in a binary that captures, every row that can do either calls [`install_logs`] (or [`capture_logs`]) before it does. The
 //! sink of a thread holds only what that thread (the one thread of a `#[tokio::test]`) told.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
@@ -96,6 +97,31 @@ impl<'a> MakeWriter<'a> for LogBuffer {
     }
 }
 
+/// What the subscriber raises at a line that holds the needle, one payload for each such line.
+type Trap = (&'static str, Vec<Box<dyn Any + Send>>);
+
+thread_local! {
+    static TRAP: RefCell<Option<Trap>> = const { RefCell::new(None) };
+}
+
+/// Make the subscriber panic at the next events of this thread whose line holds `needle`: one for each payload, the
+/// first one first. For a row about code that logs outside what catches its panics.
+pub fn panic_at_logs(needle: &'static str, mut payloads: Vec<Box<dyn Any + Send>>) {
+    install_logs();
+    payloads.reverse();
+    TRAP.with(|trap| *trap.borrow_mut() = Some((needle, payloads)));
+}
+
+/// The payload that is due at this line.
+fn due(line: &[u8]) -> Option<Box<dyn Any + Send>> {
+    TRAP.with(|trap| {
+        let mut trap = trap.borrow_mut();
+        let (needle, payloads) = trap.as_mut()?;
+        let holds = String::from_utf8_lossy(line).contains(*needle);
+        holds.then(|| payloads.pop()).flatten()
+    })
+}
+
 /// The writer of one event: its level, `None` where the subscriber does not say.
 struct ToSink(Option<Level>);
 
@@ -108,6 +134,9 @@ impl Write for ToSink {
                 sink.bytes().extend_from_slice(buf);
             }
         });
+        if let Some(payload) = due(buf) {
+            std::panic::resume_unwind(payload);
+        }
         Ok(buf.len())
     }
 

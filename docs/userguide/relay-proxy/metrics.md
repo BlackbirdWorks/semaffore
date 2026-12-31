@@ -89,8 +89,8 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that cannot be used. | Always |
 | `semaffore.reloads.rejected` | counter | `{reload}` | | Reloads (`SIGHUP`) rejected because an admin key could not be loaded, or ended by an internal fault. Other refused reloads are only in the error log. | Always |
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Rules that failed to evaluate. The first 100 flags are named; the rest share one series with `otel.metric.overflow`: `true`. | After the first failure |
-| `semaffore.flagsource.lanes` | gauge | `{task}` | | Tasks that read the flag sources and run now. A drop without a reload means a task failed: its source is no longer read, and its flag sets are still served as last read. Check the error log and restart. | Always |
-| `semaffore.flagsource.lanes.started` | counter | `{task}` | | Tasks started to read the flag sources, at the start and when a reload adds or replaces a source. A failed task is not started again. | Always |
+| `semaffore.flagsource.lanes` | gauge | `{task}` | | Tasks that read the flag sources and run now. A drop without a reload means a task failed; it is started again after a wait, and its flag sets are served as last read meanwhile. A drop that does not come back is the problem signal. | Always |
+| `semaffore.flagsource.lanes.started` | counter | `{task}` | | Tasks started to read the flag sources: at the start, when a reload adds or replaces a source, and when a failed task is started again. A count that keeps rising without reloads means a task keeps failing. | Always |
 | `semaffore.flagsource.requests.refused` | counter | `{request}` | `semaphore.flagsource.connection` | Requests not made because `maxRequestsPerSecond` of the connection was reached. A steady rise means the limit is too low for your flag files. | A connection has a request limit |
 | `semaffore.configsync.checks.running` | gauge | `{check}` | | Checks for a newer configuration that clients asked for and that run now. Staying high means reads of the flag source are slow. | Always |
 | `semaffore.loader.documents.parsed` | counter | `{document}` | | Fetched documents parsed. A steady rise with no changes to your files means they are read again and again. | Always |
@@ -213,7 +213,7 @@ For a relay behind a load balancer, start with these:
 - `tokio.runtime.alive_tasks` and `tokio.runtime.global_queue_depth`: both rising means the relay is falling behind.
 - `semaffore.flagsource.last_pass.age`: much longer than your polling interval means flags are stale.
 - `semaffore.flagsource.passes` with `semaphore.flagsource.result`: `failed`: rising means reads fail. A source that has had no complete read since the start has no `last_pass.age`, so only this one shows it.
-- `semaffore.flagsource.lanes`: a drop without a reload means a flag source is no longer read. Check the error log and restart.
+- `semaffore.flagsource.lanes` and `semaffore.flagsource.lanes.started`: a drop in `lanes` that does not come back, or `started` rising without reloads, means a task that reads a flag source keeps failing. Check the error log.
 - `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
 - `semaffore.s3.holds` and `semaffore.s3.retries`: rising means S3 is throttling or failing requests.
 - `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.

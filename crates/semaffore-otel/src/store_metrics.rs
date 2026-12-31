@@ -6,7 +6,7 @@ use std::sync::Arc;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 use semaffore_core::{
-    Bindings, ConnStates, ConnectionCounts, Flusher, Registry, Status, Store, Stores,
+    Bindings, ConnStates, ConnectionCounts, Flusher, Registry, Segments, Status, Store, Stores,
 };
 
 use crate::relay_metrics::{CONNECTION, segment_counts};
@@ -194,6 +194,16 @@ fn bindings(registry: &Registry) -> Bindings {
     bindings
 }
 
+/// What `read` makes of the segments of the flag sets that are served.
+fn of_segments<T>(
+    registry: &Registry,
+    read: impl FnOnce(&mut dyn Iterator<Item = &Segments>) -> T,
+) -> T {
+    let snapshot = registry.load();
+    let sets = snapshot.sets().filter_map(|set| set.segments.as_ref());
+    read(&mut sets.map(|handle| handle.0.as_ref()))
+}
+
 fn cache_entries(meter: &Meter, registry: &Arc<Registry>) {
     let registry = Arc::clone(registry);
     meter
@@ -201,8 +211,9 @@ fn cache_entries(meter: &Meter, registry: &Arc<Registry>) {
         .with_unit("{entry}")
         .with_description("Lookup answers held in memory")
         .with_callback(move |observer| {
-            for (connection, count) in bindings(&registry).cache_entries() {
-                observer.observe(wide(*count), &of_connection(connection.clone()));
+            let entries = of_segments(&registry, |sets| Bindings::cache_entries(sets));
+            for (connection, count) in entries {
+                observer.observe(wide(count), &of_connection(connection));
             }
         })
         .build();
@@ -216,13 +227,7 @@ fn held(meter: &Meter, registry: &Arc<Registry>) {
         .with_unit("{member}")
         .with_description("Segment members held in memory, by where they come from")
         .with_callback(move |observer| {
-            let snapshot = read.load();
-            let written = Bindings::static_members(
-                snapshot
-                    .sets()
-                    .filter_map(|set| set.segments.as_ref())
-                    .map(|handle| handle.0.as_ref()),
-            );
+            let written = of_segments(&read, |sets| Bindings::static_members(sets));
             let stored = bindings(&read).held_members();
             for (kind, count) in [("static", written), ("dynamic", stored)] {
                 observer.observe(wide(count), &[KeyValue::new(KIND, kind)]);
@@ -235,7 +240,8 @@ fn held(meter: &Meter, registry: &Arc<Registry>) {
         .with_unit("{set}")
         .with_description("Snapshot segment sets in memory, replaced ones that are still held too")
         .with_callback(move |observer| {
-            observer.observe(wide(bindings(&read).snapshot_sets()), &[]);
+            let sets = of_segments(&read, |sets| Bindings::snapshot_sets(sets));
+            observer.observe(wide(sets), &[]);
         })
         .build();
 }

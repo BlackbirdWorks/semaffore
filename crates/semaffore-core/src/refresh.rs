@@ -72,13 +72,36 @@ struct State {
     stopped: bool,
     /// The last pass failed only because a store asked for a wait that ends then.
     waiting: Option<jiff::Timestamp>,
+    reader: Reader,
+}
+
+/// Who reads the place.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    #[default]
+    Lane,
+    /// The lane of the place ended and the next one has not begun a pass: a call fails at once.
+    Lost,
     /// No lane looks at the place: a call finds nothing to wait for.
-    idle: bool,
+    Retired,
 }
 
 impl State {
+    /// How a call ends when no pass will answer it.
+    const fn cut_short(&self) -> Option<Result<(), RefreshError>> {
+        match self.reader {
+            Reader::Retired => Some(Ok(())),
+            _ if self.stopped => Some(Err(RefreshError::Stopped)),
+            Reader::Lost => Some(Err(RefreshError::Pass)),
+            Reader::Lane => None,
+        }
+    }
+
     /// A pass begins; true when a call asked for it.
     const fn start(&mut self) -> bool {
+        if matches!(self.reader, Reader::Lost) {
+            self.reader = Reader::Lane;
+        }
         let asked = self.asked_need > self.started;
         self.started = self.started.saturating_add(1);
         asked
@@ -173,7 +196,7 @@ impl Refresher {
     /// # });
     /// ```
     pub async fn refresh_for(&self, cause: Option<SpanLink>) -> Result<(), RefreshError> {
-        if self.state().idle {
+        if self.state().reader == Reader::Retired {
             return Ok(());
         }
         let Some(need) = self.ask_in_turn(cause).await? else {
@@ -190,11 +213,8 @@ impl Refresher {
                         .map_or(RefreshError::Pass, |until| RefreshError::Waiting { until });
                     return if ok { Ok(()) } else { Err(failure) };
                 }
-                if state.idle {
-                    return Ok(());
-                }
-                if state.stopped {
-                    return Err(RefreshError::Stopped);
+                if let Some(end) = state.cut_short() {
+                    return end;
                 }
             }
             if progress.changed().await.is_err() {
@@ -207,12 +227,13 @@ impl Refresher {
     /// waited for the same end.
     /// None when the place retired during the wait: there is nothing to ask.
     async fn ask_in_turn(&self, cause: Option<SpanLink>) -> Result<Option<u64>, RefreshError> {
-        // one guard for the ask and the subscription: a `retire` or a `stop` is either seen here or wakes the wait
+        // one guard for the ask and the subscription: a `retire`, a `stop` or a lost lane is either seen here or wakes
+        // the wait
         let (slot, mut progress) = {
             let mut state = self.state();
             match self.ask_if_free_in(&mut state, cause)? {
                 Ok(need) => return Ok(Some(need)),
-                Err(_) if state.idle => return Ok(None),
+                Err(_) if state.reader == Reader::Retired => return Ok(None),
                 Err(slot) => (slot, self.0.progress.subscribe()),
             }
         };
@@ -222,22 +243,25 @@ impl Refresher {
             tokio::select! {
                 () = &mut interval => break,
                 changed = progress.changed() => {
-                    let (stopped, idle) = {
+                    let (stopped, reader) = {
                         let state = self.state();
-                        (state.stopped, state.idle)
+                        (state.stopped, state.reader)
                     };
                     // a retired place is stopped too: it is done, not failed
-                    if idle {
+                    if reader == Reader::Retired {
                         return Ok(None);
                     }
                     if changed.is_err() || stopped {
                         return Err(RefreshError::Stopped);
                     }
+                    if reader == Reader::Lost {
+                        return Err(RefreshError::Pass);
+                    }
                 }
             }
         }
         let mut state = self.state();
-        if state.idle {
+        if state.reader == Reader::Retired {
             return Ok(None);
         }
         if state.stopped {
@@ -259,6 +283,9 @@ impl Refresher {
     ) -> Result<Result<u64, Duration>, RefreshError> {
         if state.stopped {
             return Err(RefreshError::Stopped);
+        }
+        if state.reader == Reader::Lost {
+            return Err(RefreshError::Pass);
         }
         let now = self.0.clock.elapsed();
         let next = state
@@ -351,9 +378,22 @@ impl Refresher {
         }
     }
 
+    /// The lane of the place ended: the pass it ran and every call that waits fail now, not at their bound, until the
+    /// next [`Refresher::begin`].
+    pub(crate) fn lose_reader(&self) {
+        self.abandon();
+        {
+            let mut state = self.state();
+            if state.reader == Reader::Lane {
+                state.reader = Reader::Lost;
+            }
+        }
+        self.0.progress.send_replace(());
+    }
+
     /// No lane looks at this place: a call for it ends without a pass, one that already waits too.
     pub fn retire(&self) {
-        self.state().idle = true;
+        self.state().reader = Reader::Retired;
         self.0.progress.send_replace(());
     }
 

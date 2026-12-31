@@ -77,6 +77,7 @@ use problems::Told;
 use problems::named_flags;
 use problems::told_as;
 use publish::Publishing;
+pub(crate) use restore::Unconfirmed;
 use restore::Unlisted;
 use semaffore_config::ApiKey;
 use semaffore_config::Entry;
