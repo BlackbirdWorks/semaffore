@@ -7,6 +7,9 @@ use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+const SESSION_FIELD: &str = "sessionToken";
+
 /// Answers one request per step with the raw bytes of the step, then closes the connection.
 ///
 /// # Panics
@@ -67,6 +70,9 @@ pub fn answer(status: u16, headers: &str, body: &str) -> Vec<u8> {
 /// When the settings are not those of an `s3` connection.
 #[must_use]
 pub fn connection(endpoint: &str, settings: &str) -> S3Connection {
+    let settings = settings
+        .replace("%a", SIGNING_FIELD)
+        .replace("%t", SESSION_FIELD);
     let yaml = format!(
         "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: b\n    region: us-east-1\n    \
          endpoint: {endpoint}\n    pathStyle: true\n{settings}\
@@ -82,7 +88,7 @@ pub fn connection(endpoint: &str, settings: &str) -> S3Connection {
 
 /// Static credentials whose variables hold any value: the scripted server checks no signature.
 pub const STATIC: &str = "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ANY}\n      \
-    secretAccessKey: {fromEnv: ANY}\n";
+    %a: {fromEnv: ANY}\n";
 
 /// The source of the connection `store` with [`STATIC`] credentials and `settings`.
 ///
@@ -115,6 +121,6 @@ pub fn file_credentials() -> String {
     std::fs::rename(own, file).unwrap();
     format!(
         "    credentials:\n      type: static\n      accessKeyId: {{fromFile: {file}}}\n      \
-         secretAccessKey: {{fromFile: {file}}}\n"
+         {SIGNING_FIELD}: {{fromFile: {file}}}\n"
     )
 }

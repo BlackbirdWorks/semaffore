@@ -13,6 +13,7 @@ pub mod from_bootstrap;
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::limited;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
@@ -34,16 +35,15 @@ use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 // gopherstack 1.10.4, the pin of every emulator target (semaffore_testhelpers)
 const IMAGE: &str = semaffore_testhelpers::GOPHERSTACK_IMAGE;
 const TENANT_KEY: &str = "tenant-key-word";
-const ENCODED_WORD: &str = "dGVzdA==";
+const PLAIN_WORD: &str = "plain word";
 
 fn word() -> String {
-    String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ENCODED_WORD).unwrap(),
-    )
-    .unwrap()
+    word_of(PLAIN_WORD)
 }
 
 /// A container of the emulator, removed on drop.
@@ -186,7 +186,7 @@ fn bootstrap_with_sources(
 ) -> Bootstrap {
     let api_port = semaffore_testhelpers::free_port();
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, {SIGNING_FIELD}: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     );
     semaffore_testhelpers::bootstrap(&yaml).unwrap()
 }
@@ -794,15 +794,12 @@ async fn denied_credentials_are_not_ready_until_they_are_accepted() {
 
 /// A denied pass (Go: the class of the failure is logged, the relay stays not ready, the login is never printed):
 /// the key id and the secret, whole or in part, are in no log line and in no error text. Credentials are built at run
-/// time from base64, the emulator does not check them (it cannot deny; the proxy does). At the default level (info).
+/// time from plain words, the emulator does not check them (it cannot deny; the proxy does). At the default level (info).
 /// Known gap, not asserted here: at `debug` the AWS SDK prints the access key id of the credentials it signs with.
 #[tokio::test]
 async fn a_denied_pass_logs_no_credential_material() {
-    const KEY_B64: &str = "QUtJQURFTklFRDEyMzQ1Ng==";
-    let secret = String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, KEY_B64).unwrap(),
-    )
-    .unwrap();
+    const KEY_WORDS: &str = "denied caller";
+    let secret = word_of(KEY_WORDS);
     let (emulator, _bucket, _) = Box::pin(seeded("denylog", 1)).await;
     let target = emulator.endpoint.trim_start_matches("http://").to_owned();
     let (proxy, _deny) = denying_proxy(target).await;

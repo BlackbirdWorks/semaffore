@@ -4,16 +4,15 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use semaffore_testhelpers::joined;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
 /// An origin with a user name and a password.
-const ENCODED_ORIGIN_WITH_USER: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
+const PLAIN_ORIGIN_WITH_USER: &str = "https:// user : pw @a.example.com";
 
 fn read(server: &str) -> Result<Bootstrap, ConfigError> {
     semaffore_testhelpers::bootstrap(&format!("{HEAD}{server}\n"))
@@ -363,7 +362,7 @@ fn refused_at_1(origin: &str, reason: &str) -> Vec<String> {
 }
 
 fn decoded(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).expect("base64")).expect("utf-8")
+    joined(text)
 }
 
 #[rstest]
@@ -404,7 +403,7 @@ fn decoded(text: &str) -> String {
     refused(&format!("2 \"nope\": {FORM}"))
 )]
 #[case::credentials_are_not_echoed(
-    format!("{:?}", decoded(ENCODED_ORIGIN_WITH_USER)),
+    format!("{:?}", decoded(PLAIN_ORIGIN_WITH_USER)),
     refused(&format!("1 (not shown): {FORM}"))
 )]
 fn an_allowed_origin_is_an_origin_as_a_browser_sends_it(
@@ -527,10 +526,10 @@ fn a_size_below_one_byte_is_refused(#[case] server: &str) {
 }
 
 /// `http://a\<user>:<password>@h`: the library ends the host at the backslash, so the password would be part of the path.
-const ENCODED_BACKSLASH_USER: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
+const ENCODED_BACKSLASH_USER: &str = r"http:// a\user : pw @h";
 
 fn quoted_backslash_url() -> String {
-    let url = String::from_utf8(STANDARD.decode(ENCODED_BACKSLASH_USER).unwrap()).unwrap();
+    let url = joined(ENCODED_BACKSLASH_USER);
     format!("'{url}'")
 }
 

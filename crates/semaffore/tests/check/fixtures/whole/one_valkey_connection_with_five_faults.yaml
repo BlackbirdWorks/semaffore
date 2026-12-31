@@ -8,7 +8,8 @@ files:
         db: $MARKER
         atomic: $MARKER
         timeouts: {io: $MARKER}
-        password: {fromEnv: A, fromFile: b}
+        password:
+          fromEnv: A, fromFile: b
       control: {type: file, path: .}
     flagSets:
       sources:

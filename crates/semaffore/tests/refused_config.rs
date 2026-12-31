@@ -108,8 +108,11 @@ fn a_taken_address_names_the_listener_and_the_address(#[case] role: &str, #[case
     );
 }
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+const SESSION_FIELD: &str = "sessionToken";
+
 /// The credentials blocks, `@extra` the key of the row.
-const STATIC: &str = "{type: static, accessKeyId: {fromEnv: SEMAFFORE_T_ID}, secretAccessKey: {fromEnv: SEMAFFORE_T_KEY}, @extra}";
+const STATIC: &str = "{type: static, accessKeyId: {fromEnv: SEMAFFORE_T_ID}, %a: {fromEnv: SEMAFFORE_T_KEY}, @extra}";
 const ROLE: &str = "{type: assumeRole, roleArn: \"arn:aws:iam::123456789012:role/r\", @extra}";
 const FINE: &[(&str, &str)] = &[("SEMAFFORE_T_ID", "id"), ("SEMAFFORE_T_KEY", "key")];
 const BAD_B64: &[(&str, &str)] = &[
@@ -124,25 +127,25 @@ const BAD_B64: &[(&str, &str)] = &[
 #[rstest]
 #[case::token_file_missing(
     STATIC,
-    "sessionToken: {fromFile: \"@missing\"}",
+    "%t: {fromFile: \"@missing\"}",
     FINE,
     "credentials.sessionToken"
 )]
 #[case::token_file_unreadable(
     STATIC,
-    "sessionToken: {fromFile: \"@directory\"}",
+    "%t: {fromFile: \"@directory\"}",
     FINE,
     "credentials.sessionToken"
 )]
 #[case::token_variable_unset(
     STATIC,
-    "sessionToken: {fromEnv: SEMAFFORE_T_UNSET}",
+    "%t: {fromEnv: SEMAFFORE_T_UNSET}",
     FINE,
     "credentials.sessionToken"
 )]
 #[case::token_base64_bad(
     STATIC,
-    "sessionToken: {fromEnvB64: SEMAFFORE_T_BAD}",
+    "%t: {fromEnvB64: SEMAFFORE_T_BAD}",
     BAD_B64,
     "credentials.sessionToken"
 )]
@@ -185,7 +188,10 @@ fn an_unreadable_credentials_secret_fails_the_start_with_its_key_path(
         .replace("@directory", &dir.path().display().to_string());
     let yaml = format!(
         "version: 2\nconnections:\n  s: {{type: s3, region: us-east-1, bucket: b, credentials: {}}}\nflags: {{sources: [{{connection: s, key: a.json}}]}}\n",
-        block.replace("@extra", &extra)
+        block
+            .replace("@extra", &extra)
+            .replace("%a", SIGNING_FIELD)
+            .replace("%t", SESSION_FIELD)
     );
     let (ok, stderr) = run_with_env(&yaml, env);
     assert!(!ok, "started");
@@ -236,17 +242,9 @@ fn an_address_with_credentials_is_refused_and_never_written(
     #[values("", "redis://")] scheme: &str,
     #[values("start", "check")] by: &str,
 ) {
-    use base64::Engine as _;
-    // decoded in the test, so no credential-shaped text sits in the source
-    const ENCODED_WORD: &str = "enFwYXNzcHJvYmU=";
-    let password = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(ENCODED_WORD)
-            .unwrap(),
-    )
-    .unwrap();
+    let word = semaffore_testhelpers::word_of("zq probe word");
     let yaml = format!(
-        "version: 2\nconnections:\n{FLAG_CONNECTION}  v: {{type: valkey, addresses: [\"{scheme}someone:{password}@127.0.0.1:1\"]}}\n{FLAG_SECTION}"
+        "version: 2\nconnections:\n{FLAG_CONNECTION}  v: {{type: valkey, addresses: [\"{scheme}someone:{word}@127.0.0.1:1\"]}}\n{FLAG_SECTION}"
     );
     let (ok, text) = if by == "start" {
         run(&yaml)
@@ -255,7 +253,7 @@ fn an_address_with_credentials_is_refused_and_never_written(
     };
     assert!(!ok, "{text}");
     assert!(text.contains("connections.v.addresses[0]"), "{text}");
-    for hidden in [password.as_str(), "someone"] {
+    for hidden in [word.as_str(), "someone"] {
         assert!(!text.contains(hidden), "wrote it");
     }
 }

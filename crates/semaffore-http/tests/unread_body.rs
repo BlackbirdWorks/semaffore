@@ -8,6 +8,7 @@ pub mod common;
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
+    use semaffore_testhelpers::word_of;
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -17,8 +18,6 @@ mod rows {
     use axum::body::Body;
     use axum::http::StatusCode;
     use axum::routing;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use futures_util::StreamExt as _;
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -36,7 +35,7 @@ mod rows {
     use tokio::sync::Semaphore;
 
     /// The key of the one flag set.
-    const KEY: &str = "dW5yZWFkLWJvZHkta2V5";
+    const KEY: &str = "unread body";
     const ONE: &str = "/ofrep/v1/evaluate/flags/gated";
     const BULK: &str = "/ofrep/v1/evaluate/flags";
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
@@ -98,7 +97,7 @@ mod rows {
     }
 
     fn key() -> String {
-        String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap()
+        word_of(KEY)
     }
 
     /// The main port with one flag set whose flag asks the store.

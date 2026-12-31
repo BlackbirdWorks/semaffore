@@ -5,6 +5,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::word_of;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -15,13 +16,12 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::Uri;
-use base64::Engine as _;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
-/// The API key of the flag set, and one that no flag set has, base64.
-const KEY_B64: &str = "bWV0cmljLXJvdy1rZXk=";
-const WRONG_KEY_B64: &str = "bWV0cmljLXdyb25nLWtleQ==";
+/// The API key of the flag set, and one that no flag set has, as words.
+const KEY_WORDS: &str = "metric row";
+const WRONG_KEY_WORDS: &str = "metric wrong";
 const FLAG: &str = "marker-flag-key";
 const UNKNOWN_FLAG: &str = "marker-unknown-flag";
 const MEMBER: &str = "marker-member-id";
@@ -32,13 +32,6 @@ const NAMED: usize = 100;
 
 fn failing(index: usize) -> String {
     format!("failing-{index:03}")
-}
-
-fn decode(value: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
 }
 
 type Exports = Arc<Mutex<Vec<u8>>>;
@@ -117,7 +110,7 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
         .with_state(Arc::clone(&exports));
     tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
 
-    let (key, wrong) = (decode(KEY_B64), decode(WRONG_KEY_B64));
+    let (key, wrong) = (word_of(KEY_WORDS), word_of(WRONG_KEY_WORDS));
     let port = free_port();
     let dir = site(port, &collector, &key);
     let log = dir.path().join("relay.log");

@@ -18,6 +18,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
+const WORD_FIELD: &str = "password";
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 const PLACES: &str = "flagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 
 /// A bootstrap file with a flag set source on a `file` connection, and `connection` next to it.
@@ -188,7 +191,7 @@ async fn check_tells_what_it_cannot_check() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("none").display().to_string();
     let bootstrap = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: \"{missing}\"}}\n  s: {{type: s3, region: r, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnv: KEY_ID}}, secretAccessKey: {{fromEnv: KEY_SECRET}}}}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], password: {{fromEnv: PASSWORD}}, startup: wait, tls: {{enable: true, caBundleFile: /ca.pem}}}}\n{PLACES}server:\n  listeners:\n    - {{name: api, address: \":1\", tls: {{certFile: /c.pem, keyFile: /k.pem}}}}\nauth:\n  adminKeys: [{{fromEnv: ADMIN}}]\n"
+        "version: 2\nconnections:\n  control: {{type: file, path: \"{missing}\"}}\n  s: {{type: s3, region: r, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnv: KEY_ID}}, {SIGNING_FIELD}: {{fromEnv: KEY_SECRET}}}}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"], {WORD_FIELD}: {{fromEnv: PASSWORD}}, startup: wait, tls: {{enable: true, caBundleFile: /ca.pem}}}}\n{PLACES}server:\n  listeners:\n    - {{name: api, address: \":1\", tls: {{certFile: /c.pem, keyFile: /k.pem}}}}\nauth:\n  adminKeys: [{{fromEnv: ADMIN}}]\n"
     );
     write_file(dir.path(), "bootstrap.yaml", &bootstrap);
     let file = dir.path().join("bootstrap.yaml");

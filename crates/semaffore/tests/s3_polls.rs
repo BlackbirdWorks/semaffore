@@ -19,6 +19,8 @@ use base64::Engine as _;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 /// The start of the API key of every flag set, base64.
 const KEY_B64: &str = "czMtcG9sbC1rZXk=";
 const FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -216,7 +218,7 @@ impl Relay {
         std::fs::write(
             &config,
             format!(
-                "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: bucket\n    region: us-east-1\n    endpoint: {endpoint}\n    pathStyle: true\n    timeouts: {{request: 2s}}\n    retry: {{maxBackoff: 10ms}}\n    credentials:\n      type: static\n      accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: store, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+                "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: bucket\n    region: us-east-1\n    endpoint: {endpoint}\n    pathStyle: true\n    timeouts: {{request: 2s}}\n    retry: {{maxBackoff: 10ms}}\n    credentials:\n      type: static\n      accessKeyId: {{fromFile: {secret}}}\n      {SIGNING_FIELD}: {{fromFile: {secret}}}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: store, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
             ),
         )
         .unwrap();

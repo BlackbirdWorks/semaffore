@@ -3,6 +3,7 @@
 
 pub mod common;
 
+use semaffore_testhelpers::word_of;
 use std::time::Duration;
 
 use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -10,18 +11,14 @@ use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
 
-/// The header values of the header rows, base64.
-const GENERAL: &str = "Z2VuZXJhbC1oZWFkZXItdmFs";
-const SIGNAL: &str = "c2lnbmFsLWhlYWRlci12YWw=";
+/// The header values of the header rows, as words.
+const GENERAL: &str = "general header val";
+const SIGNAL: &str = "signal header val";
 
 /// `text` with the header values in place of `{general}` and `{signal}`.
 fn filled(text: &str) -> String {
-    let decoded = |value| {
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value);
-        String::from_utf8(bytes.unwrap()).unwrap()
-    };
-    text.replace("{general}", &decoded(GENERAL))
-        .replace("{signal}", &decoded(SIGNAL))
+    text.replace("{general}", &word_of(GENERAL))
+        .replace("{signal}", &word_of(SIGNAL))
 }
 
 fn vars(pairs: &[(&str, &str)]) -> Variables {

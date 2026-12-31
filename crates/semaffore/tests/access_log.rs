@@ -4,6 +4,7 @@
 
 use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -16,7 +17,6 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
-use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rstest::{fixture, rstest};
 use semaffore::logs;
@@ -37,18 +37,9 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 /// The key of the flag set.
-const KEY_B64: &str = "YWNjZXNzLWxvZy1rZXk=";
+const KEY_WORDS: &str = "access log";
 /// What a caller sends where it may send anything: no log line may hold it.
-const MARKER_B64: &str = "bWFya2VyLTdmM2E5";
-
-fn decode(text: &str) -> String {
-    String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .unwrap(),
-    )
-    .unwrap()
-}
+const MARKER_WORDS: &str = "marker 7f3a9";
 
 struct Relay {
     child: Child,
@@ -81,7 +72,10 @@ impl Relay {
         std::fs::create_dir(dir.path().join("flagsets")).unwrap();
         std::fs::write(
             dir.path().join("flagsets/s.yaml"),
-            format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decode(KEY_B64)),
+            format!(
+                "apiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+                word_of(KEY_WORDS)
+            ),
         )
         .unwrap();
         std::fs::write(
@@ -134,7 +128,7 @@ impl Relay {
         reqwest::Client::new()
             .post(format!("{}{path}", self.base))
             .header("X-API-Key", key)
-            .header("X-Marker", decode(MARKER_B64))
+            .header("X-Marker", word_of(MARKER_WORDS))
             .header("Content-Type", "application/json")
             .body(body.to_owned())
             .send()
@@ -163,7 +157,7 @@ impl Relay {
 
 /// One request of each kind, with the marker as key, flag key, context value, query and header.
 async fn traffic(relay: &Relay) -> [u16; 4] {
-    let (key, marker) = (decode(KEY_B64), decode(MARKER_B64));
+    let (key, marker) = (word_of(KEY_WORDS), word_of(MARKER_WORDS));
     let body = json!({"context": {"targetingKey": marker, "attr": marker}}).to_string();
     let one = "/ofrep/v1/evaluate/flags";
     [
@@ -246,7 +240,7 @@ async fn access_log_lines(
 ) {
     let mut relay = Relay::start(logging).await;
     assert_eq!(traffic(&relay).await, [200, 400, 404, 401]);
-    let lost = format!("{}/{}", relay.base, decode(MARKER_B64));
+    let lost = format!("{}/{}", relay.base, word_of(MARKER_WORDS));
     assert_eq!(reqwest::get(lost).await.unwrap().status(), 404);
     let log = relay.stopped_log();
     assert_eq!(access_lines(&log), want, "{log}");
@@ -255,7 +249,7 @@ async fn access_log_lines(
             && log.contains("\"notServed\":\"/info\""),
         "{log}"
     );
-    for secret in [decode(MARKER_B64), decode(KEY_B64)] {
+    for secret in [word_of(MARKER_WORDS), word_of(KEY_WORDS)] {
         assert!(!log.contains(&secret), "{log}");
     }
     assert_eq!(
@@ -669,7 +663,7 @@ async fn another_refusal_with_403_still_warns(
         .fold(Request::get(path), |asked, (name, value)| {
             asked.header(*name, *value)
         })
-        .header("Authorization", format!("Bearer {}", decode(KEY_B64)))
+        .header("Authorization", format!("Bearer {}", word_of(KEY_WORDS)))
         .body(Body::empty())
         .unwrap();
 
@@ -705,7 +699,7 @@ fn registry() -> Arc<Registry> {
     let registry = Registry::new();
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
-        vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
+        vec![semaffore_config::ApiKey::from(word_of(KEY_WORDS))],
         (flags, queries),
         String::new(),
         Arc::default(),
@@ -748,7 +742,7 @@ async fn a_refused_key_builds_no_line_below_debug(
         ..state()
     });
     let asked = Request::post("/ofrep/v1/evaluate/flags/f")
-        .header("X-API-Key", decode(MARKER_B64))
+        .header("X-API-Key", word_of(MARKER_WORDS))
         .body(Body::empty())
         .unwrap();
     let answer = app.oneshot(asked).await.unwrap();
@@ -853,7 +847,7 @@ async fn a_stalled_reader_of_stderr_stops_no_request() {
     for at in 0..1000 {
         let status = client
             .post(&url)
-            .header("X-API-Key", decode(KEY_B64))
+            .header("X-API-Key", word_of(KEY_WORDS))
             .body("no json")
             .send()
             .await
@@ -892,7 +886,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for IdSpans {
 
 #[rstest]
 #[case::refused_key("no such key", 401, 0)]
-#[case::accepted_key(KEY_B64, 400, 1)]
+#[case::accepted_key(KEY_WORDS, 400, 1)]
 #[tokio::test]
 async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line(
     registry: Arc<Registry>,
@@ -900,8 +894,8 @@ async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line(
     #[case] status: u16,
     #[case] spans: usize,
 ) {
-    let key = if key == KEY_B64 {
-        decode(key)
+    let key = if key == KEY_WORDS {
+        word_of(key)
     } else {
         key.to_owned()
     };

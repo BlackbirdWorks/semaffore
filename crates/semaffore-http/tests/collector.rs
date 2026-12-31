@@ -8,6 +8,7 @@ pub mod common;
 use common::app_state;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::wait_until;
+use semaffore_testhelpers::word_of;
 use std::future::Future as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -43,8 +44,8 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 const GOLDEN: &str = include_str!("golden/collector_rows.jsonl");
-/// The key of the keyed flag set, in base64.
-const KEY: &str = "Y29sbGVjdG9yLWtleQ==";
+/// The words of the key of the keyed flag set.
+const KEY: &str = "collector word";
 const INVALID: &str = "{\"message\":\"collectEvalData: invalid input data\"}\n";
 const TOO_LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
 const FEATURE: &str =
@@ -225,7 +226,7 @@ fn decoded(limit: u64, takes: bool, body: &[u8]) -> Result<semaffore_http::Batch
 
 /// The key that `KEY` encodes.
 fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap()
+    word_of(KEY)
 }
 
 fn events(limit: u64) -> CollectLimits {

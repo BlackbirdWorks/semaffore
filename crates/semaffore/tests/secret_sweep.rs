@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::joined;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -11,16 +12,15 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Instant;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use semaffore_testhelpers::{free_port, test_timeout};
 
 // Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
 const NAMES: [&str; 4] = [
-    "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5xemt2eA==",
-    "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==",
-    "cVI3J3ZLOSJtVDJ4QHBMNHdaOHNC",
+    "svcuser: hunter2 zone @cache.qzkvx",
+    "kQ7+/ zPx2Ld9 Vw/Rm4Yc==",
+    r#"qR7'vK9 "mT2x@ pL4wZ8sB"#,
     // of the shape of a valid name: a hex key that starts with a letter
-    "YTNmOWMxZDA3YjJlNDg1NmFhMTljZTA0ZjdiM2Q4MjE=",
+    "a3f9c1d0 7b2e4856 aa19ce04 f7b3d821",
 ];
 
 /// A plain typo, which is no more told than a secret.
@@ -688,7 +688,7 @@ fn no_place_tells_an_unknown_or_refused_name() {
     let places = places();
     let names: Vec<String> = NAMES
         .iter()
-        .map(|encoded| String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text"))
+        .map(|encoded| joined(encoded))
         .chain([TYPO.to_owned()])
         .collect();
     let mut leaks = Vec::new();

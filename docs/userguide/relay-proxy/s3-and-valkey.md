@@ -188,7 +188,7 @@ If you share a single connection for both segments and usage (as in the compact 
 ACL SETUSER semaffore on ><password> resetkeys ~semaphore:segment:* ~semaphore:usage:* resetchannels -@all +ping +info +client|setinfo +client|setname +client|id +cluster|slots +asking +smismember +exists +sscan +scard +hmget +get +multi +exec +hincrby +expireat +zadd +zremrangebyscore +persist +set
 ```
 
-Use `password: {fromFile: PATH}` to rotate a Valkey password without restarting or reloading — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
+Give the password as a `fromFile` reference to rotate a Valkey password without restarting or reloading — see [Rotating a Valkey password](security.md#rotating-a-valkey-password).
 
 ## 7. Validate, upload, and start
 

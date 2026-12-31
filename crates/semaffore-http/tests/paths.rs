@@ -5,6 +5,7 @@
 
 use semaffore_testhelpers::NoSpan;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -12,8 +13,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -23,13 +22,9 @@ use semaffore_http::{AppState, Settings, Traced, ops_router, ops_service, router
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
 
-const KEY: &str = "cGF0aC10ZXN0LWtleS1vbmU=";
-const WRONG: &str = "cGF0aC10ZXN0LWtleS10d28=";
+const KEY: &str = "path test one";
+const WRONG: &str = "path test two";
 const ONE_ROUTE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
-
-fn decoded(value: &str) -> String {
-    String::from_utf8(STANDARD.decode(value).expect("base64")).expect("utf-8")
-}
 
 fn state() -> AppState {
     let flags: BTreeMap<_, _> = semaffore_testhelpers::flags(
@@ -40,7 +35,7 @@ fn state() -> AppState {
     let queries = Queries::for_flags(flags.values());
     let set = semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
-        vec![ApiKey::from(decoded(KEY))],
+        vec![ApiKey::from(word_of(KEY))],
         (flags, queries),
         "v".to_owned(),
         Arc::default(),
@@ -67,7 +62,7 @@ where
 {
     let mut request = Request::builder().method(method).uri(path);
     if let Some(key) = key {
-        request = request.header("x-api-key", decoded(key));
+        request = request.header("x-api-key", word_of(key));
     }
     let request = request
         .header("content-type", "application/json")

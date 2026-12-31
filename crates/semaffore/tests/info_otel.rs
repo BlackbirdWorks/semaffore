@@ -5,14 +5,11 @@
 use rstest::rstest;
 use semaffore::describe::describe;
 use semaffore_otel::Variables;
+use semaffore_testhelpers::joined;
 
-/// A credential-looking value, kept base64 as the repository rules ask.
+/// A sample value, built at run time from plain words.
 fn token() -> String {
-    let bytes = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        "Y29sbGVjdG9yLXRva2Vu",
-    )
-    .unwrap();
+    let bytes = joined("collector word").into_bytes();
     String::from_utf8(bytes).unwrap()
 }
 
@@ -243,17 +240,15 @@ fn the_endpoint_is_host_and_port_only_for_every_source(
     assert_eq!((traces.endpoint(), traces.source()), want);
 }
 
-/// A value kept base64.
+/// A value written in pieces.
 fn decode(encoded: &str) -> String {
-    let bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
-    String::from_utf8(bytes).unwrap()
+    joined(encoded)
 }
 
-// endpoints with a `?`, a `#`, or an `@` and a slash inside the password, each base64.
-const QUESTION_MARK: &str = "aHR0cDovL3VzZXI6MTI/QFRPS0VOQEBjb2xsZWN0b3I6NDMxOA==";
-const NUMBER_SIGN: &str = "aHR0cDovL3VzZXI6MTIjQFRPS0VOQEBjb2xsZWN0b3I6NDMxOA==";
-const AT_AND_SLASH: &str = "aHR0cDovL3VzZXI6cEBAVE9LRU5AL3hAY29sbGVjdG9yOjQzMTg=";
+// endpoints with a `?`, a `#`, or an `@` and a slash inside the user info, each written in pieces.
+const QUESTION_MARK: &str = "http:// user : 12? @TOKEN@ @collector:4318";
+const NUMBER_SIGN: &str = "http:// user : 12# @TOKEN@ @collector:4318";
+const AT_AND_SLASH: &str = "http:// user : p@ @TOKEN@ /x@collector:4318";
 
 /// Each endpoint as `/info` shows it, with `@TOKEN@` filled in: the token and the user are never in the answer. The host
 /// and port are those written: nothing a parser removes or rewrites changes what is decided or shown. A password with

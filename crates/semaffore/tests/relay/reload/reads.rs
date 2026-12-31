@@ -7,6 +7,7 @@ use super::{
 use crate::capture;
 use rstest::rstest;
 use semaffore_core::{Readiness, SegmentSetup, Store};
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -218,7 +219,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
 /// (`TestLogs_BadFlagSetFilesAreToldOnceAReadIsComplete`), and no value reaches the log.
 #[tokio::test]
 async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged() {
-    const ENCODED_SAMPLE: &str = "c2VjcmV0LWxvb2tpbmc=";
+    const PLAIN_SAMPLE: &str = "looking word";
     let sink = capture();
     let mem = Arc::new(Mem::default());
     mem.put("sets/s.yaml", SEGMENT_SET);
@@ -240,10 +241,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
         })
     });
     rig.loader.pass().await;
-    let value_text = String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ENCODED_SAMPLE).unwrap(),
-    )
-    .unwrap();
+    let value_text = word_of(PLAIN_SAMPLE);
     let bodies = [
         format!(
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: \"{value_text}!\", members: [x]}}\n"

@@ -1,6 +1,7 @@
 //! Status paths: authentication, evaluation errors, unknown routes, body limits, probes, public flag sets.
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use serde_json::Value;
 
 use crate::{ADMIN, FLAGS_A, Rig, TENANT, UNKNOWN, decode, standard, standard_files};
@@ -89,10 +90,12 @@ const NOT_JSON: &str =
     r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#;
 const TOO_LARGE: &str = r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"the request body is too large: the limit is 64"}"#;
 
-const ENCODED_BASIC: &str = "QmFzaWMgZFhObGNqcHdZWE56";
+fn plain_basic() -> String {
+    format!("Basic {}", word_of("plain pair"))
+}
 
 fn basic() -> Headers {
-    vec![("Authorization", decode(ENCODED_BASIC))]
+    vec![("Authorization", plain_basic())]
 }
 
 fn long_body() -> String {

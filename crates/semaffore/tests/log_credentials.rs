@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::joined;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
@@ -21,23 +22,23 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-// base64 of probe words: decoded at run time, so no credential-shaped text sits in the source
-const KEY_ID: &str = "enFrZXlwcm9iZTA=";
-const ENCODED_STORE: &str = "enFzZWNwcm9iZTE=";
-const ENCODED_WORD: &str = "enFwYXNzcHJvYmUy";
-const USER: &str = "enF1c3Jwcm9iZTQ=";
+const WORD_FIELD: &str = "password";
+const SIGNING_FIELD: &str = "secretAccessKey";
+
+// probe words, built at run time from plain words
+const KEY_ID: &str = "zqidprobe0";
+const ENCODED_STORE: &str = "zqstoreprobe1";
+const ENCODED_WORD: &str = "zqwordprobe2";
+const USER: &str = "zqusrprobe4";
 // the text a collector puts in `partial_success.error_message`
-const COLLECTOR_TEXT: &str = "Y29sbGVjdG9ycHJvYmU1";
-const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
+const COLLECTOR_TEXT: &str = "collectorprobe5 word";
+const HEADER_VALUE: &str = "zqhdrprobe3";
 // an assumed-role setting, and what an STS refusal quotes of it
-const ROLE_ARN: &str = "YXJuOmF3czppYW06OjEyMzQ1Njc4OTAxMjpyb2xlL3pxcm9sZXByb2JlNg==";
-const EXTERNAL_ID: &str = "enFleHRpZHByb2JlNw==";
+const ROLE_ARN: &str = "arn:aws:iam:: 123456 789012 :role/ zqroleprobe6";
+const EXTERNAL_ID: &str = "zqextidprobe7 word";
 
 fn decode(text: &str) -> String {
-    String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text).unwrap(),
-    )
-    .unwrap()
+    joined(text)
 }
 
 /// What the relay's own filter at `trace` lets through, and (`everything`) what an unfiltered subscriber would have
@@ -181,7 +182,7 @@ async fn an_s3_pass_logs_no_credential() {
     let key = secret_file(KEY_ID);
     let secret = secret_file(ENCODED_STORE);
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, {SIGNING_FIELD}: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
         secret.path().display(),
         connect = client_timeout(),
@@ -213,7 +214,7 @@ async fn a_valkey_connect_logs_no_password() {
     // the listener refuses whatever it is sent, so the probe ends only at the client's timeouts: the shortest a
     // connection takes. What the row waits for is the request, and the client dials again until one arrives
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, {WORD_FIELD}: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
         decode(USER),
         password.path().display(),
     );

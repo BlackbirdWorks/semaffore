@@ -1031,3 +1031,23 @@ pub fn flag_set(
         failures,
     )
 }
+
+/// A value of a test, built from plain words: `word_of("flag routes")` is `flag-routes`.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::word_of("flag routes"), "flag-routes");
+/// ```
+#[must_use]
+pub fn word_of(words: &str) -> String {
+    words.replace(' ', "-")
+}
+
+/// A value of a test in a format of its own, written in pieces that are apart by a space.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::joined("a @ b"), "a@b");
+/// ```
+#[must_use]
+pub fn joined(pieces: &str) -> String {
+    pieces.replace(' ', "")
+}

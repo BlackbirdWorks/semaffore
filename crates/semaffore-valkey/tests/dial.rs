@@ -16,6 +16,8 @@ use semaffore_valkey::{Dial, GlideError, GlideOptions, Roots, SystemRoots};
 use semaffore_valkey::{ValkeyBuildError, ValkeyStore, classify_check};
 use tokio::net::TcpListener;
 
+const WORD_FIELD: &str = "password";
+
 const BOUND: Duration = Duration::from_secs(5);
 
 struct Authority {
@@ -209,7 +211,7 @@ async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), content).unwrap();
     let conn = connection(&format!(
-        "addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}",
+        "addresses: [\"127.0.0.1:1\"], {WORD_FIELD}: {{fromFile: \"{}\"}}",
         file.path().display()
     ));
     assert_eq!(

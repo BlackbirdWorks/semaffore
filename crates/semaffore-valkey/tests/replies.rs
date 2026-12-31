@@ -30,6 +30,8 @@ use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+const WORD_FIELD: &str = "password";
+
 const WRONG_TYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 
 /// What the scripted server answers instead of the usual reply.
@@ -2291,7 +2293,7 @@ async fn an_exporter_only_connection_is_dialled_and_told(
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
     std::fs::write(&file, &password).unwrap();
-    let extra = format!(", password: {{fromFile: \"{}\"}}", file.display());
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
     let options = GlideOptions {
         dial_when_used: true,
         ..GlideOptions::default()

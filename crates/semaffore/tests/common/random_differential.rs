@@ -17,9 +17,10 @@ use semaffore_testhelpers::{GO_RELAY_IMAGE, free_port, pulled};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Case, KNOWN_DIFFERENCES, Rig, TENANT_B64, case, categories, decode, image_present, send, show,
+    Case, KNOWN_DIFFERENCES, Rig, TENANT_WORDS, case, categories, image_present, send, show,
     wait_for,
 };
+use semaffore_testhelpers::word_of;
 
 const DEFAULT_SEED: u64 = 348;
 const DEFAULT_WORLDS: u64 = 40;
@@ -388,7 +389,7 @@ fn files(world: &World) -> [(&'static str, String); 3] {
     [
         (
             "sets/random.yaml",
-            json!({"name": "random", "apiKeys": [decode(TENANT_B64)], "flags": [{"key": "flags.yaml"}], "segments": [{"key": "segments.yaml"}]})
+            json!({"name": "random", "apiKeys": [word_of(TENANT_WORDS)], "flags": [{"key": "flags.yaml"}], "segments": [{"key": "segments.yaml"}]})
                 .to_string(),
         ),
         ("flags.yaml", json!(world.flags).to_string()),
@@ -487,7 +488,7 @@ async fn start(
 
 /// The requests of a world, with the flag each single one asks for.
 fn requests(world: &World) -> Vec<(Case, Option<&str>, &Map<String, Value>)> {
-    let key = decode(TENANT_B64);
+    let key = word_of(TENANT_WORDS);
     let mut requests = vec![];
     for (number, context) in world.contexts.iter().enumerate() {
         let body = json!({"context": context}).to_string();

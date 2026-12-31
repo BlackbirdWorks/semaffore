@@ -3,17 +3,17 @@
 
 #![cfg(test)]
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::{prop_assert, prop_assume, proptest};
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
+use semaffore_testhelpers::joined;
 
-// Secret-looking names are kept encoded.
-const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
-const SPACED: &str = "Q29ycmVjdEhvcnNlIEJhdHRlcnlTdGFwbGU=";
+// Sample names are built at run time from plain words.
+const USER_AT_HOST: &str = "svcuser: hunter2 zone @cache.internal";
+const SPACED: &str = "CorrectHorse BatteryStaple word";
 
 fn decoded(encoded: &str) -> String {
-    String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text")
+    joined(encoded)
 }
 
 #[rstest]

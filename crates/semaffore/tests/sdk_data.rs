@@ -9,13 +9,13 @@
 pub mod sdkwriter;
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use base64::Engine as _;
 use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, containers, free_port, pulled, wait_until};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
 /// Base64 of the API key of the flag set, so that no key-shaped literal is in the file.
-const TENANT_B64: &str = "dGVuYW50LWtleS1kaWZm";
+const TENANT_WORDS: &str = "tenant diff";
 
 /// The segments, one for each way to store and read members: name (the flag has the same), mode, layout.
 const SEGMENTS: [(&str, &str, &str); 3] = [
@@ -75,9 +75,7 @@ impl Drop for Process {
 }
 
 fn tenant() -> String {
-    let key = base64::engine::general_purpose::STANDARD
-        .decode(TENANT_B64)
-        .unwrap();
+    let key = word_of(TENANT_WORDS).into_bytes();
     String::from_utf8(key).unwrap()
 }
 

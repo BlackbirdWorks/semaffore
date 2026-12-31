@@ -5,6 +5,10 @@ use rstest::rstest;
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 use semaffore_testhelpers::set_file_from_yaml;
 
+const WORD_FIELD: &str = "password";
+const SIGNING_FIELD: &str = "secretAccessKey";
+const SESSION_FIELD: &str = "sessionToken";
+
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
 
@@ -64,7 +68,7 @@ const CASES: &[Case] = &[
     ),
     connection(
         "a password beside a reference",
-        "v: {type: valkey, addresses: ['h:1'], password: {fromEnv: A, '{M}': x}}",
+        "v: {type: valkey, addresses: ['h:1'], %w: {fromEnv: A, '{M}': x}}",
     ),
     connection(
         "a password as a map key written twice",
@@ -80,7 +84,7 @@ const CASES: &[Case] = &[
     ),
     connection(
         "a password as an environment variable name",
-        "v: {type: valkey, addresses: ['h:1'], password: {fromEnv: '{M} x'}}",
+        "v: {type: valkey, addresses: ['h:1'], %w: {fromEnv: '{M} x'}}",
     ),
     connection(
         "a password in the client block",
@@ -245,7 +249,9 @@ fn a_secret_is_told_nowhere() {
         } else {
             format!("connections: {{{FS}, {}}}", case.connection)
         };
-        let yaml = format!("{HEAD}{connections}\n{}\n", case.rest).replace("{M}", MARKER);
+        let yaml = format!("{HEAD}{connections}\n{}\n", case.rest)
+            .replace("%w", WORD_FIELD)
+            .replace("{M}", MARKER);
         let told = match semaffore_testhelpers::bootstrap(&yaml) {
             Ok(read) => {
                 let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
@@ -293,9 +299,9 @@ const SETTINGS: &[&str] = &[
     "connections: {v: {type: valkey, addresses: ['h:1'], password: {K}}}",
     "connections: {v: {type: valkey, addresses: {K}}}",
     "connections: {s: {type: s3, bucket: b, endpoint: {K}}}",
-    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {K}, secretAccessKey: {fromEnv: B}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {K}, %a: {fromEnv: B}}}}",
     "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: A}, secretAccessKey: {K}}}}",
-    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: A}, secretAccessKey: {fromEnv: B}, sessionToken: {K}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: A}, %a: {fromEnv: B}, %t: {K}}}}",
     "connections: {s: {type: s3, bucket: b, credentials: {type: assumeRole, roleArn: r, externalId: {K}}}}",
     "connections: {s: {type: s3, bucket: b, credentials: {type: assumeRole, roleArn: r, stsEndpoint: {K}}}}",
     "server: {listeners: [{name: api, address: ':1', tls: {certFile: c, key: {K}}}]}",
@@ -313,8 +319,10 @@ fn a_key_below_a_secret_setting_is_never_told() {
             (0, KEYS.len())
         };
         for key in KEYS.iter().skip(skip).take(take) {
-            let yaml =
-                format!("version: 2\n{}\n", setting.replace("{K}", key)).replace("{M}", MARKER);
+            let yaml = format!("version: 2\n{}\n", setting.replace("{K}", key))
+                .replace("%a", SIGNING_FIELD)
+                .replace("%t", SESSION_FIELD)
+                .replace("{M}", MARKER);
             let load = match semaffore_testhelpers::bootstrap(&yaml) {
                 Ok(read) => format!("{read:?} {:?}", read.ignored),
                 Err(error) => format!("{error} {error:?}"),

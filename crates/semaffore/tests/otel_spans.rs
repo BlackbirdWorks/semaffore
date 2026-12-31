@@ -6,17 +6,18 @@ pub mod from_bootstrap;
 
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
+use semaffore_testhelpers::joined;
 use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
+use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::{any, post};
-use base64::Engine;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
@@ -220,31 +221,23 @@ async fn trusted_caller_decides_what_a_traceparent_does(#[case] trusted: bool) {
 
 #[tokio::test]
 async fn no_key_targeting_key_or_query_is_exported() {
-    let decode = |text: &str| {
-        String::from_utf8(
-            base64::engine::general_purpose::STANDARD
-                .decode(text)
-                .unwrap(),
-        )
-        .unwrap()
-    };
-    let sample = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
-    let targeting = decode("dGFyZ2V0aW5nLXVzZXItNDI=");
+    let word = word_of("plain word word");
+    let targeting = word_of("targeting user 42");
     let (app, exporter, _tracer) = app(true, &[]);
-    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={sample}&targetingKey={targeting}");
+    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={word}&targetingKey={targeting}");
     call(
         &app,
         "POST",
         &uri,
         &[
-            ("x-api-key", &sample),
-            ("authorization", &format!("Bearer {sample}")),
+            ("x-api-key", &word),
+            ("authorization", &format!("Bearer {word}")),
             ("baggage", &format!("user={targeting}")),
         ],
     )
     .await;
     let everything = format!("{:?}", exporter.get_finished_spans().unwrap());
-    assert!(!everything.contains(&sample));
+    assert!(!everything.contains(&word));
     assert!(!everything.contains(&targeting));
 }
 
@@ -271,8 +264,8 @@ async fn background_span_is_a_new_root_with_its_component() {
     assert!(matches!(span.status, Status::Error { .. }));
 }
 
-/// The accepted key of the panicking route, in base64.
-const PANIC_ROUTE_KEY: &str = "cGFuaWMtcm91dGUta2V5";
+/// The accepted key of the panicking route, as words.
+const PANIC_ROUTE_KEY: &str = "panic route";
 
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
@@ -285,15 +278,11 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         exporter.clone(),
     ));
     // the service checks the key of a keyed route before the inner service: give it one that is accepted
-    let sample = base64::engine::general_purpose::STANDARD
-        .decode(PANIC_ROUTE_KEY)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap();
+    let word = word_of(PANIC_ROUTE_KEY);
     let registry = Arc::new(Registry::new());
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "set0".to_owned(),
-        vec![semaffore_config::ApiKey::from(sample.clone())],
+        vec![semaffore_config::ApiKey::from(word.clone())],
         Default::default(),
         "v".to_owned(),
         Arc::default(),
@@ -325,7 +314,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
                 .method("POST")
                 .uri("/ofrep/v1/evaluate/flags/abc")
                 .header("host", "relay.local")
-                .header("x-api-key", sample)
+                .header("x-api-key", word)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -423,14 +412,7 @@ async fn query_is_never_exported_as_the_go_relay_does() {
     // the Go relay replaces the URL of the traced request by one without query before huma-middleware reads it, so the
     // server span has no `url.query`, whatever the keys are
     let (app, exporter, _tracer) = app(false, &[]);
-    let path = String::from_utf8(
-        Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            "L29mcmVwL3YxL2V2YWx1YXRlL2ZsYWdzL2FiYz9YLUFtei1TaWduYXR1cmU9YzJWamNtVjAmcGxhaW49MQ==",
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let path = joined("/ofrep/v1/evaluate/flags/abc?X-Amz- Signature = c2Vj cmV0 &plain=1");
     call(&app, "POST", &path, &[]).await;
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 1);
@@ -509,13 +491,8 @@ async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_the
     #[case] entry: String,
     #[case] want: Option<&str>,
 ) {
-    // base64 of a secret-shaped agent text: Go records the agent as the client sent it, and so does this relay
-    let agent = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode("c2stYWdlbnQtdGV4dA==")
-            .unwrap(),
-    )
-    .unwrap();
+    // a sample agent text: Go records the agent as the client sent it, and so does this relay
+    let agent = joined("plain agent text");
     let (app, exporter, _tracer) = app(true, &[]);
     call(
         &app,

@@ -8,6 +8,7 @@ pub mod common;
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
+    use semaffore_testhelpers::word_of;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
@@ -17,8 +18,6 @@ mod rows {
     use axum::http::{StatusCode, header};
     use axum::response::Response;
     use axum::routing::get;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -32,16 +31,16 @@ mod rows {
     use semaffore_testhelpers::{ManualTicker, capture_all_logs};
     use tower::ServiceExt;
 
-    const KEY: &str = "c3RyZWFtLWtleQ==";
-    const OTHER_KEY: &str = "b3RoZXItc3RyZWFt";
-    const WRONG: &str = "c3RyZWFtLW5vcGU=";
-    const BASIC: &str = "Y2FsbGVyOnByb3h5";
+    const KEY: &str = "stream word";
+    const OTHER_KEY: &str = "other stream";
+    const WRONG: &str = "stream nope";
+    const BASIC: &str = "caller:proxy";
     const EVENTS: &str = "/test/events";
     const SOCKET: &str = "/test/socket";
     const REFUSED: &str = "{\"message\":\"Unauthorized\"}\n";
 
     fn decoded(key: &str) -> String {
-        String::from_utf8(STANDARD.decode(key).expect("base64")).expect("text")
+        word_of(key)
     }
 
     /// One flag set for each key, and a public one when asked for.

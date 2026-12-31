@@ -5,23 +5,21 @@ pub mod common;
 
 use std::process::Command;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use common::{answer, connection, server};
 use rstest::rstest;
 use semaffore_config::{CredentialsKind, S3Connection};
 use semaffore_core::{Source, SourceError};
 use semaffore_s3::S3Source;
 
-/// The access key ids that tell the signers apart, base64.
-const STATIC_ID: &str = "c3RhdGljLWlk";
-const CHAIN_ID: &str = "Y2hhaW4taWQ=";
-const ISSUED_ID: &str = "aXNzdWVkLWlk";
-/// The secret values of the signing rows, base64.
-const SIGNING: &str = "c2lnbmluZy12YWx1ZQ==";
-const SESSION: &str = "c2Vzc2lvbi12YWx1ZQ==";
-const IDENTITY: &str = "aWRlbnRpdHktdmFsdWU=";
-const EXTERNAL: &str = "ZXh0ZXJuYWwtdmFsdWU=";
+/// The access key ids that tell the signers apart, as words.
+const STATIC_ID: &str = "static id";
+const CHAIN_ID: &str = "chain id";
+const ISSUED_ID: &str = "issued id";
+/// The secret values of the signing rows, as words.
+const SIGNING: &str = "signing value";
+const SESSION: &str = "session value";
+const IDENTITY: &str = "identity value";
+const EXTERNAL: &str = "external value";
 
 /// Set in the child process of a signing row, to the address of the scripted server.
 const ENDPOINT: &str = "SEMAFFORE_S3_ENDPOINT";
@@ -29,17 +27,18 @@ const TOKEN_FILE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-identity");
 const NO_FILE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-no-such-file");
 const ROLE: &str = "arn:aws:iam::000000000000:role/reader";
 
-fn decoded(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).unwrap()).unwrap()
+/// A value of the test, built from plain words.
+fn word_of(words: &str) -> String {
+    words.replace(' ', "-")
 }
 
 /// The environment of the deployment, as far as the connection names it.
 fn var(name: &str) -> Option<String> {
     match name {
-        "ID" => Some(decoded(STATIC_ID)),
-        "SIGNING" => Some(decoded(SIGNING)),
-        "SESSION" => Some(decoded(SESSION)),
-        "EXTERNAL" => Some(decoded(EXTERNAL)),
+        "ID" => Some(word_of(STATIC_ID)),
+        "SIGNING" => Some(word_of(SIGNING)),
+        "SESSION" => Some(word_of(SESSION)),
+        "EXTERNAL" => Some(word_of(EXTERNAL)),
         _ => None,
     }
 }
@@ -88,9 +87,9 @@ fn issued(action: &str) -> Vec<u8> {
         "<{action}Response xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><{action}Result><Credentials>\
          <AccessKeyId>{}</AccessKeyId><SecretAccessKey>{}</SecretAccessKey><SessionToken>{}</SessionToken>\
          <Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></{action}Result></{action}Response>",
-        decoded(ISSUED_ID),
-        decoded(SIGNING),
-        decoded(SESSION),
+        word_of(ISSUED_ID),
+        word_of(SIGNING),
+        word_of(SESSION),
     );
     answer(200, "Content-Type: text/xml\r\n", &body)
 }
@@ -143,7 +142,7 @@ fn fails(
 
 fn signed(id: &str, session: bool) -> Seen {
     Seen {
-        signed_by: Some(decoded(id)),
+        signed_by: Some(word_of(id)),
         session,
         form: Vec::new(),
     }
@@ -151,7 +150,7 @@ fn signed(id: &str, session: bool) -> Seen {
 
 fn call(signed_by: Option<&str>, form: &[String]) -> Seen {
     Seen {
-        signed_by: signed_by.map(decoded),
+        signed_by: signed_by.map(word_of),
         session: false,
         form: form.to_vec(),
     }
@@ -163,7 +162,7 @@ fn web_identity_call(session: &str) -> Seen {
         &[
             "Action=AssumeRoleWithWebIdentity".to_owned(),
             format!("RoleSessionName={session}"),
-            format!("WebIdentityToken={}", decoded(IDENTITY)),
+            format!("WebIdentityToken={}", word_of(IDENTITY)),
         ],
     )
 }
@@ -171,13 +170,13 @@ fn web_identity_call(session: &str) -> Seen {
 /// The environment that gives the default chain its keys.
 fn chain() -> Vec<(&'static str, String)> {
     vec![
-        ("AWS_ACCESS_KEY_ID", decoded(CHAIN_ID)),
-        ("AWS_SECRET_ACCESS_KEY", decoded(SIGNING)),
+        ("AWS_ACCESS_KEY_ID", word_of(CHAIN_ID)),
+        ("AWS_SECRET_ACCESS_KEY", word_of(SIGNING)),
     ]
 }
 
 const STATIC_BLOCK: &str = "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ID}\n      \
-    secretAccessKey: {fromEnv: SIGNING}\n";
+    %a: {fromEnv: SIGNING}\n";
 
 /// Stands for the address of the scripted server in a credentials block and in the environment.
 const SCRIPTED: &str = "SCRIPTED";
@@ -205,7 +204,7 @@ fn assume_role(more: &str) -> String {
 /// The call that assumes the role, signed by the chain.
 fn role_call(external_id: Option<&str>) -> Seen {
     let mut form = vec!["Action=AssumeRole".to_owned()];
-    form.extend(external_id.map(|id| format!("ExternalId={}", decoded(id))));
+    form.extend(external_id.map(|id| format!("ExternalId={}", word_of(id))));
     form.push("RoleSessionName=semaffore".to_owned());
     call(Some(CHAIN_ID), &form)
 }
@@ -265,7 +264,7 @@ fn static_over_environment() -> Row {
 
 fn static_session() -> Row {
     reads(
-        format!("{STATIC_BLOCK}      sessionToken: {{fromEnv: SESSION}}\n"),
+        format!("{STATIC_BLOCK}      %t: {{fromEnv: SESSION}}\n"),
         Vec::new(),
         vec![object()],
         vec![signed(STATIC_ID, true)],
@@ -391,7 +390,7 @@ async fn read_as(row: Row, endpoint: &str) {
 /// The token file, replaced whole: the rows run at once and all name it.
 fn write_token(test: &str) {
     let own = format!("{TOKEN_FILE}.{}", test.replace(':', "-"));
-    std::fs::write(&own, decoded(IDENTITY)).unwrap();
+    std::fs::write(&own, word_of(IDENTITY)).unwrap();
     std::fs::rename(own, TOKEN_FILE).unwrap();
 }
 
@@ -471,7 +470,7 @@ fn unset() -> Option<semaffore_config::Secret> {
     let settings = connection(
         "http://127.0.0.1:1",
         "    credentials:\n      type: static\n      accessKeyId: {fromEnv: UNSET}\n      \
-         secretAccessKey: {fromEnv: UNSET}\n",
+         %a: {fromEnv: UNSET}\n",
     );
     settings.credentials?.access_key_id
 }

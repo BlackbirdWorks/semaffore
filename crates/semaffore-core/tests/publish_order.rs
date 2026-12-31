@@ -5,17 +5,18 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Barrier};
 
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot, Status, decode_base64};
+use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 
 #[cfg(test)]
 fn key(encoded: &str) -> ApiKey {
-    ApiKey::from(decode_base64(encoded).unwrap())
+    ApiKey::from(word_of(encoded))
 }
 
 #[cfg(test)]
@@ -50,9 +51,9 @@ struct AReloadAndAPublicationNeverCase {
         })]
 #[test]
 fn a_reload_and_a_publication_never_undo_each_other(#[case] case: AReloadAndAPublicationNeverCase) {
-    // decoded, so that no secret text is in the source
-    let first = key("b2xkLWtleQ==");
-    let second = key("bmV3LWtleQ==");
+    // built at run time from plain words
+    let first = key("old word");
+    let second = key("new word");
     let both = [&first, &second];
     for _ in 0..2000 {
         let registry = Registry::guarded(Vec::new(), Arc::new(Status::new()));
@@ -103,9 +104,9 @@ struct AKeyLongerThanTheLongestCase {
 fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set(
     #[case] case: AKeyLongerThanTheLongestCase,
 ) {
-    // two keys of different length, decoded so that no secret text is in the source
-    const SHORT: &str = "dGVzdA==";
-    const LONGEST: &str = "dGVuYW50LWtleS1kaWZm";
+    // two keys of different length, built at run time from plain words
+    const SHORT: &str = "short one";
+    const LONGEST: &str = "tenant diff";
     let snapshot = snapshot_of(vec![semaffore_testhelpers::flag_set(
         "a".to_owned(),
         vec![key(SHORT), key(LONGEST)],
@@ -113,8 +114,8 @@ fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set(
         String::new(),
         Arc::new(AtomicU64::new(0)),
     )]);
-    let short = decode_base64(SHORT).unwrap();
-    let longest = decode_base64(LONGEST).unwrap();
+    let short = word_of(SHORT);
+    let longest = word_of(LONGEST);
     let got = snapshot.resolve(&(case.presented)(short, longest));
     assert_eq!(got.as_ref().map(|set| set.name.as_str()), case.want);
 }

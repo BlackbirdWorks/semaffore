@@ -3,14 +3,13 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::word_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use axum::body::Body;
 use axum::extract::Request;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -26,7 +25,7 @@ use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-const KEY: &str = "aW5mby10ZXN0LWtleS1vbmU=";
+const KEY: &str = "info test one";
 
 /// The member of semaphore's `flagSources` that this relay does not show.
 const NOT_SHOWN: &str = "lastPass";
@@ -95,7 +94,7 @@ fn entry(name: &str, key: &str) -> LaneEntry {
     .expect("flags")
     .0;
     let queries = Queries::for_flags(flags.values());
-    let api_key = String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("utf-8");
+    let api_key = word_of(KEY);
     let mut entry = LaneEntry::claim(name, &[]);
     entry.state = Some(semaffore_testhelpers::flag_set(
         name.to_owned(),

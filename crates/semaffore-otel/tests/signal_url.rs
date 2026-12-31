@@ -12,7 +12,7 @@ use semaffore_otel::signal_url;
     "http://collector/base/p/v1/traces"
 )]
 #[case::a_query_is_not_sent(
-    "http://collector/base/p?token=zz",
+    "http://collector/base/p?probe=zz",
     "http://collector/base/p/v1/traces"
 )]
 #[case::a_query_and_a_fragment_are_not_sent(

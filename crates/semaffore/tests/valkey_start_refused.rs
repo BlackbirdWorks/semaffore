@@ -24,6 +24,8 @@ use rstest::rstest;
 use semaffore_core::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
+const WORD_FIELD: &str = "password";
+
 /// A Valkey container whose default user may do everything but `MULTI`, removed on drop.
 struct Server {
     container: valkey_docker::Container,
@@ -152,7 +154,7 @@ fn relay_files(dir: &Path, case: &Refused, password: &str, port: u16) -> std::pa
     let word_file = dir.join("word");
     std::fs::write(&word_file, password).unwrap();
     let settings = format!(
-        "{}, atomic: {}, username: reader, password: {{fromFile: {}}}",
+        "{}, atomic: {}, username: reader, {WORD_FIELD}: {{fromFile: {}}}",
         case.startup,
         case.atomic,
         word_file.display()

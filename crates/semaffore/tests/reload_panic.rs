@@ -2,10 +2,10 @@
 //! injected through the clock, which the apply step reads, and through the secret lookup, which the read step asks.
 #![cfg(test)]
 
+use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use base64::Engine as _;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
@@ -32,7 +32,7 @@ impl Clock for PanickingClock {
 }
 
 /// The admin key of the reload, base64.
-const ADMIN_KEY_B64: &str = "cmVsb2FkLWFkbWluLWtleQ==";
+const ADMIN_KEY_WORDS: &str = "reload admin";
 
 const FILE: &str = "version: 2\nauth:\n  adminKeys:\n    - {fromEnv: ADMIN}\nconnections:\n  control: {type: file, path: /flags}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 
@@ -71,9 +71,7 @@ async fn a_panic_in_a_reload_refuses_it_whole_and_the_next_one_applies(
                     !lookup.swap(false, Ordering::SeqCst),
                     "the lookup double panics"
                 );
-                let key = base64::engine::general_purpose::STANDARD
-                    .decode(ADMIN_KEY_B64)
-                    .unwrap();
+                let key = word_of(ADMIN_KEY_WORDS).into_bytes();
                 Some(String::from_utf8(key).unwrap())
             }),
         },
@@ -147,9 +145,7 @@ async fn a_panic_after_the_settings_changed_leaves_them_applied_and_not_rejected
             overrides: Arc::new(Overrides::default()),
             running: Arc::new(running),
             var: Arc::new(|_: &str| {
-                let key = base64::engine::general_purpose::STANDARD
-                    .decode(ADMIN_KEY_B64)
-                    .unwrap();
+                let key = word_of(ADMIN_KEY_WORDS).into_bytes();
                 Some(String::from_utf8(key).unwrap())
             }),
         },

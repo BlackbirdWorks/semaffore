@@ -10,6 +10,7 @@ mod relay_process;
 
 use ofrep_document::Violation;
 use relay_process::{Relay, bootstrap, http_client};
+use semaffore_testhelpers::joined;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -17,7 +18,6 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use reqwest::{StatusCode, Url};
 use rstest::rstest;
 use semaffore_testhelpers::wait_until;
@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 /// The public test key of the scenario files, which hold [`PLACEHOLDER`] in its place.
-const SCENARIO_KEY_B64: &str = "YXV0aG9yaXplZF90b2tlbg==";
+const SCENARIO_KEY_WORDS: &str = "authorized _ tok en";
 const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
 const TICK: Duration = Duration::from_millis(50);
 
@@ -94,9 +94,7 @@ fn parsed<T: DeserializeOwned>(path: &str) -> T {
 }
 
 fn scenario_key() -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(SCENARIO_KEY_B64)
-        .unwrap();
+    let bytes = joined(SCENARIO_KEY_WORDS).into_bytes();
     String::from_utf8(bytes).unwrap()
 }
 

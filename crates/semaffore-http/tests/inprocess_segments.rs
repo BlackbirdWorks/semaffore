@@ -5,14 +5,13 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -33,7 +32,7 @@ use tower::ServiceExt as _;
 
 const VECTORS: &str = include_str!("flag_routes_vectors/inprocess_segments.jsonl");
 /// The key of the flag set.
-const KEY: &str = "aW5wcm9jZXNzLXNlZ21lbnRzLWtleQ==";
+const KEY: &str = "inprocess segments";
 const START: Duration = Duration::from_secs(30);
 const FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: off}\n";
 const SNAPSHOT: &str = "  - {name: s, connection: audiences, mode: snapshot}\n";
@@ -44,7 +43,7 @@ const STATIC: &str = "  - {name: s, members: [alice]}\n";
 const WAITING: &str = "waiting-for-snapshot-segments";
 
 fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("text")
+    word_of(KEY)
 }
 
 /// One recorded flag set. A bound of zero is the default.

@@ -10,6 +10,7 @@ pub mod schema;
 
 use common::app_state;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future as _, poll_fn};
@@ -20,8 +21,6 @@ use std::task::Poll;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use rstest::rstest;
@@ -39,9 +38,9 @@ use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
 /// The key of the flag set of a keyed relay.
-const KEY: &str = "ZmxhZy1yb3V0ZXMta2V5";
+const KEY: &str = "flag routes";
 /// A key that no flag set has.
-const WRONG: &str = "ZmxhZy1yb3V0ZXMtbm9wZQ==";
+const WRONG: &str = "flag routes nope";
 
 const FLAGS: &str = include_str!("flag_routes_vectors/flags.yaml");
 const CHANGE: &str = include_str!("flag_routes_vectors/flag_change.json");
@@ -53,12 +52,8 @@ const SOME_TAG: &str = "\"cfg-f600fe664a82f55a\"";
 const SOME_LIST: &str = r#"{"flags":["bool-flag","nope","obj-flag"]}"#;
 const PLAIN: &str = "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
 
-fn decoded(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).expect("base64")).expect("text")
-}
-
 fn key() -> String {
-    decoded(KEY)
+    word_of(KEY)
 }
 
 /// A flag set of `flags` with the segments of `segments`, keyed or public.
@@ -323,7 +318,7 @@ async fn both_routes_ask_for_the_key_of_the_flag_set(
     let relay = Relay::new(set_of(PLAIN, None, keyed), Some(ShownEnrichment::default()));
     let mut request = Request::builder().method(route.0).uri(route.1);
     if let Some(key) = credential {
-        request = request.header("x-api-key", decoded(key));
+        request = request.header("x-api-key", word_of(key));
     }
     let got = relay
         .send(request.body(Body::empty()).expect("request"))
@@ -364,7 +359,7 @@ async fn a_wrong_key_is_refused_before_routing(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header("x-api-key", decoded(WRONG))
+        .header("x-api-key", word_of(WRONG))
         .body(Body::empty())
         .expect("request");
     let response = match MainService::keyed(inner, &relay.state)

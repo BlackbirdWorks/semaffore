@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
+use semaffore_testhelpers::word_of;
 use std::time::Duration as Std;
 
 use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, UtcTime, require_yaml};
@@ -259,12 +260,9 @@ fn only_yaml_is_read() {
 
 #[test]
 fn secret_looking_values_stay_encoded() {
-    use base64::Engine as _;
-    // the value is kept base64-encoded and decoded at use, as AGENTS.md demands
-    let encoded = "cGxhaW4ta2V5LW9uZQ==";
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap();
+    // sample values are built at run time from plain words
+    let encoded = "plain one";
+    let decoded = word_of(encoded).into_bytes();
     let text = format!(
         "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
         String::from_utf8(decoded).unwrap()

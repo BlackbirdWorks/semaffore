@@ -7,6 +7,7 @@ pub mod common;
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
+    use semaffore_testhelpers::word_of;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +16,6 @@ mod rows {
     use axum::body::{Body, Bytes};
     use axum::extract::{Request, State};
     use axum::http::{HeaderValue, StatusCode, Uri, header};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
     use proptest::prelude::{Just, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest};
     use rstest::rstest;
@@ -37,17 +36,17 @@ mod rows {
     use tower::{Service, ServiceExt};
 
     /// The key of the one flag set.
-    const KEY: &str = "cmVmdXNhbC1rZXk=";
+    const KEY: &str = "refusal word";
     /// A key that no flag set has, of the same length.
-    const WRONG: &str = "cmVmdXNhbC1ub3A=";
+    const WRONG: &str = "refusal nop";
     /// A UUID-shaped flag set key.
-    const PLAIN: &str = "M2YyYTljMWUtN2I0ZC00ZThhLTljNjEtMGQ1ZThmMmE3Yjkz";
+    const PLAIN: &str = "caller one word";
     /// An admin key that no flag set has.
-    const ADMIN: &str = "OWIxZDRjN2EtMmU2My00ZjBiLWE4MTUtNmMzZTlkMjBmNGEx";
+    const ADMIN: &str = "operator two word";
     /// A key that is a flag set key and, in the rows, an admin key.
-    const SHARED: &str = "NWU4YzBhMmYtOTFkNy00YjM2LThmNGEtYzJiN2U2MTlkMDM1";
+    const SHARED: &str = "both three word";
     /// A key of the same length that nothing holds.
-    const OTHER: &str = "YzRhNzFmNTgtMGQyYi00OTYzLWI3ZTItOTFmMGE4ZDNjNTZl";
+    const OTHER: &str = "stray four word";
     const ONE: &str = "/ofrep/v1/evaluate/flags/gated";
     const BULK: &str = "/ofrep/v1/evaluate/flags";
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
@@ -62,7 +61,7 @@ mod rows {
 "#;
 
     fn decoded(key: &str) -> String {
-        String::from_utf8(STANDARD.decode(key).expect("base64")).expect("text")
+        word_of(key)
     }
 
     struct Relay {

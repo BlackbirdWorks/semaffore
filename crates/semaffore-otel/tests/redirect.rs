@@ -4,18 +4,17 @@
 pub mod common;
 
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::word_of;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
-/// The value of a custom credential header of the exporter, base64.
-const ENCODED_COLLECTOR: &str = "Y29sbGVjdG9yLXRva2Vu";
+/// The value of a custom credential header of the exporter, as words.
+const PLAIN_COLLECTOR: &str = "collector word";
 
 /// Answer one request with a redirect to `location`; gives back the head of the request.
 fn redirecting_collector(
@@ -65,7 +64,7 @@ fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
     if !common::own_process() {
         return;
     }
-    let token = String::from_utf8(STANDARD.decode(ENCODED_COLLECTOR).unwrap()).unwrap();
+    let token = word_of(PLAIN_COLLECTOR);
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())

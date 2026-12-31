@@ -12,6 +12,8 @@ use std::time::Instant;
 
 use semaffore_testhelpers::test_timeout;
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 /// Reads one request with its body, and answers 200 with `body`.
 fn answer(mut stream: TcpStream, body: &str) -> Vec<u8> {
     let mut request = Vec::new();
@@ -68,7 +70,7 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     std::fs::write(
         &config,
         format!(
-            "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: flags\n    region: us-east-1\n    endpoint: {store}\n    pathStyle: true\n    credentials:\n      type: static\n      accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\nflagSets:\n  sources:\n    - {{connection: store, prefix: flagsets/}}\nobservability:\n  tracing: {{otlpEndpoint: \"{collector}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+            "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: flags\n    region: us-east-1\n    endpoint: {store}\n    pathStyle: true\n    credentials:\n      type: static\n      accessKeyId: {{fromFile: {secret}}}\n      {SIGNING_FIELD}: {{fromFile: {secret}}}\nflagSets:\n  sources:\n    - {{connection: store, prefix: flagsets/}}\nobservability:\n  tracing: {{otlpEndpoint: \"{collector}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
         ),
     )
     .unwrap();

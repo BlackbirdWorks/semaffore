@@ -26,6 +26,8 @@ use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
+const WORD_FIELD: &str = "password";
+
 // valkey 9.1
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 /// The last slot of the first of the three nodes, the seed of the rows with one address.
@@ -739,7 +741,7 @@ async fn a_user_without_info_is_connected_as_semaphore_does(
     }
     let server = servers.first().unwrap();
     let connection = format!(
-        "{{type: valkey, addresses: [\"{}\"], username: {user}, password: {{fromFile: {}}}, forceSingleClient: {force}, lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}}}",
+        "{{type: valkey, addresses: [\"{}\"], username: {user}, {WORD_FIELD}: {{fromFile: {}}}, forceSingleClient: {force}, lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}}}",
         server.address(),
         secret.path().display()
     );

@@ -6,8 +6,6 @@
 use std::path::Path;
 use std::process::Command;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use regex::{Regex, RegexSet};
 use rstest::rstest;
 
@@ -130,13 +128,17 @@ fn named_values() -> Vec<Regex> {
     .collect()
 }
 
-/// The unquoted scalars of YAML, which a JSON file does not have.
+/// The unquoted scalars of YAML, references and query parameters: what recorded JSON answers are not read for.
 fn bare_values() -> Vec<Regex> {
     [
         // on its own line
         r#"^[\s-]*["']?[A-Za-z0-9_.-]*NAME["']?:[ \t]+BARE(?:[ \t]+#.*)?[ \t]*$"#,
         // in a flow map
         r#"[{,][ \t]*["']?[A-Za-z0-9_.-]*NAME["']?:[ \t]+BARE[ \t]*[,}]"#,
+        // a reference, which names where a value is, after such a name in one text
+        r#"NAME(?:\\?["'])?\s*[:=]\s*\{{1,2}\s*["']?(?P<v>from[A-Za-z0-9]*)["']?\s*:"#,
+        // a parameter of a query
+        r#"[?&][A-Za-z0-9_.-]*NAME=(?P<v>[A-Za-z0-9%][^&\s"'`]*)"#,
     ]
     .iter()
     .map(|pattern| compiled(pattern))
@@ -170,54 +172,118 @@ fn names_a_value(line: &str, patterns: &[Regex], built: &Regex) -> bool {
         .any(|value| is_value(value.as_str(), built))
 }
 
-/// The rows are base64, so that this file holds no line of the kind it looks for.
+/// `~` breaks a name apart, so that this file holds no line of the kind it looks for.
 #[rstest]
-#[case::a_typed_constant("Y29uc3QgUEFTU1dPUkQ6ICZzdHIgPSAieDkiOw==", true)]
-#[case::a_binding_of_a_call("bGV0IGFwaV9rZXkgPSBkZWNvZGUoImVBPT0iKTs=", true)]
-#[case::a_field("dG9rZW46ICIxeCIudG9fb3duZWQoKSw=", true)]
-#[case::a_capital_word_inside_a_name("bGV0IHNlY3JldEFjY2Vzc0tleSA9ICJ4MSI7", true)]
-#[case::a_method("LnBhc3N3b3JkKCJ4MSIp", true)]
-#[case::a_pair("KCJBdXRob3JpemF0aW9uIiwgIngxIik=", true)]
-#[case::a_header_scheme("aCgiQmVhcmVyIHgxeTIiKTs=", true)]
-#[case::a_quoted_member("eyJ0b2tlbiI6ICJ4MSJ9", true)]
-#[case::an_exported_variable("ZXhwb3J0IEFQSV9UT0tFTj14MQ==", true)]
-#[case::a_value_that_starts_with_a_digit("cnVuIFNFQ1JFVD05eCBub3c=", true)]
-#[case::an_argument_of_a_command("LS1yZXF1aXJlcGFzcyB4MQ==", true)]
-#[case::an_argument_in_a_list("WyItLXBhc3N3b3JkIiwgIngxIl0=", true)]
-#[case::a_word_before_the_host("cmVkaXM6Ly91c2VyOngxQGhvc3Q=", true)]
-#[case::a_bare_yaml_value("ICB0b2tlbjogeDF5Mg==", true)]
-#[case::a_bare_value_with_a_colon("ICB0b2tlbjogYWI6Y2Q=", true)]
-#[case::a_bare_value_before_a_comment("ICBjbGllbnRfc2VjcmV0OiB4MXkyICMgbm90ZQ==", true)]
-#[case::a_bare_value_in_a_flow_map("djoge2E6IDEsIHRva2VuOiB4MXkyfQ==", true)]
-#[case::a_bare_value_under_a_quoted_key("ICAiYXBpS2V5IjogeDF5Mg==", true)]
-#[case::a_bare_value_of_a_list_entry("ICAtIGNyZWRlbnRpYWw6IHgueQ==", true)]
-#[case::a_bare_value_after_a_digit("ICB0b2tlbjogOS14", true)]
-#[case::a_bare_count("ICB0b2tlbnM6IDEy", false)]
-#[case::a_bare_reference("ICB0b2tlbjogJHtXT1JEfQ==", false)]
-#[case::a_bare_environment_form("ICB0b2tlbjogZW52OldPUkQ=", false)]
-#[case::a_bare_file_form("ICB0b2tlbjogZmlsZTovcnVuL3dvcmQ=", false)]
-#[case::a_bare_nothing("ICB0b2tlbjogbnVsbA==", false)]
-#[case::a_bare_empty_value("ICB0b2tlbjo=", false)]
-#[case::a_bare_place_to_fill("ICB0b2tlbjogPHlvdXJzPg==", false)]
-#[case::a_bare_switch("ICBhdXRoOiB0cnVl", false)]
-#[case::a_struct_field("ICAgIHRva2VuOiB3b3JkLA==", false)]
-#[case::a_neutral_name("Y29uc3QgRU5DT0RFRF9XT1JEOiAmc3RyID0gImVBPT0iOw==", false)]
-#[case::a_text_built_at_run_time(
-    "KCJhdXRob3JpemF0aW9uIiwgZm9ybWF0ISgiQmVhcmVyIHt3b3JkfSIpKQ==",
-    false
-)]
-#[case::a_query_built_at_run_time("bGV0IHNlY3JldCA9IGZvcm1hdCEoInthfWIiKTs=", false)]
-#[case::a_placeholder("ZXhwb3J0IEFQSV9UT0tFTj08dG9rZW4+", false)]
-#[case::a_reference("cGFzc3dvcmQ6IHtmcm9tRW52OiBOQU1FfQ==", false)]
-#[case::a_longer_word("bGV0IHBhc3NlZCA9ICJ4MSI7", false)]
-#[case::a_method_of_another_sense("LndhdGNoX3Bhc3NfbGluZXMoInYiLCBhKQ==", false)]
-#[case::a_path("InRva2VuRmlsZSI6ICIvdCI=", false)]
-#[case::a_switch("YXV0aENyZWRlbnRpYWxzRm46ICd0cnVlJw==", false)]
-fn a_line_is_told_by_its_name_and_text(#[case] encoded: &str, #[case] want: bool) {
-    let line = String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
+#[case::a_typed_constant(r#"const PA~SSWORD: &str = "x9";"#, true)]
+#[case::a_binding_of_a_call(r#"let ap~i_key = decode("eA==");"#, true)]
+#[case::a_field(r#"to~ken: "1x".to_owned(),"#, true)]
+#[case::a_capital_word_inside_a_name(r#"let se~cretAccessKey = "x1";"#, true)]
+#[case::a_method(r#".pa~ssword("x1")"#, true)]
+#[case::a_pair(r#"("Au~thorization", "x1")"#, true)]
+#[case::a_header_scheme(r#"h("Be~arer x1y2");"#, true)]
+#[case::a_quoted_member(r#"{"to~ken": "x1"}"#, true)]
+#[case::an_exported_variable("export API_TO~KEN=x1", true)]
+#[case::a_value_that_starts_with_a_digit("run SE~CRET=9x now", true)]
+#[case::an_argument_of_a_command("--requirepa~ss x1", true)]
+#[case::an_argument_in_a_list(r#"["--pa~ssword", "x1"]"#, true)]
+#[case::a_word_before_the_host("redis:~//user:x1@host", true)]
+#[case::a_bare_yaml_value("  to~ken: x1y2", true)]
+#[case::a_bare_value_with_a_colon("  to~ken: ab:cd", true)]
+#[case::a_bare_value_before_a_comment("  client_se~cret: x1y2 # note", true)]
+#[case::a_bare_value_in_a_flow_map("v: {a: 1, to~ken: x1y2}", true)]
+#[case::a_bare_value_under_a_quoted_key(r#"  "ap~iKey": x1y2"#, true)]
+#[case::a_bare_value_of_a_list_entry("  - cr~edential: x.y", true)]
+#[case::a_bare_value_after_a_digit("  to~ken: 9-x", true)]
+#[case::a_bare_count("  to~kens: 12", false)]
+#[case::a_bare_reference("  to~ken: ${WORD}", false)]
+#[case::a_bare_environment_form("  to~ken: env:WORD", false)]
+#[case::a_bare_file_form("  to~ken: file:/run/word", false)]
+#[case::a_bare_nothing("  to~ken: null", false)]
+#[case::a_bare_empty_value("  to~ken:", false)]
+#[case::a_bare_place_to_fill("  to~ken: <yours>", false)]
+#[case::a_bare_switch("  au~th: true", false)]
+#[case::a_struct_field("    to~ken: word,", false)]
+#[case::a_reference_in_a_text("p~w: 1, pa~ssword: {fromEnv: X}", true)]
+#[case::a_reference_in_a_built_text(r#"to~ken: {{fromFile: \"{}\"}}"#, true)]
+#[case::a_query_value("/x?a~pikey=abc", true)]
+#[case::a_query_value_built_at_run_time("/x?a~pikey={word}", false)]
+#[case::a_key_named_by_a_constant("%w: {fromEnv: X}", false)]
+#[case::a_neutral_name(r#"const ENCODED_WORD: &str = "eA==";"#, false)]
+#[case::a_text_built_at_run_time(r#"("au~thorization", format!("Be~arer {word}"))"#, false)]
+#[case::a_query_built_at_run_time(r#"let se~cret = format!("{a}b");"#, false)]
+#[case::a_placeholder("export API_TO~KEN=<to~ken>", false)]
+#[case::a_reference("pa~ssword: {fromEnv: NAME}", true)]
+#[case::a_longer_word(r#"let pa~ssed = "x1";"#, false)]
+#[case::a_method_of_another_sense(r#".watch_pa~ss_lines("v", a)"#, false)]
+#[case::a_path(r#""to~kenFile": "/t""#, false)]
+#[case::a_switch("au~thCr~edentialsFn: 'true'", false)]
+fn a_line_is_told_by_its_name_and_text(#[case] broken: &str, #[case] want: bool) {
+    let line = broken.replace('~', "");
     let patterns: Vec<Regex> = named_values().into_iter().chain(bare_values()).collect();
     let got = names_a_value(&line, &patterns, &built_place());
     assert_eq!(got, want, "{line}");
+}
+
+/// A quoted text of 16 or more characters of the base64 alphabet.
+fn long_literal() -> Regex {
+    Regex::new(r#"["'`](?P<v>[A-Za-z0-9+/]{16,}={0,2})["'`]"#).unwrap()
+}
+
+/// Whether a long quoted text looks encoded or generated: it ends in `==`, or it mixes both cases with a digit that is
+/// not only at its end. Skipped: hexadecimal texts (digests, commit pins, trace and span ids), words and paths without
+/// a digit, and names that end in their only digits.
+fn holds_a_dense_text(line: &str, long: &Regex) -> bool {
+    long.captures_iter(line)
+        .filter_map(|found| found.name("v"))
+        .any(|found| {
+            let text = found.as_str();
+            let stem = text.trim_end_matches(|c: char| c.is_ascii_digit());
+            !text.chars().all(|c| c.is_ascii_hexdigit())
+                && (text.ends_with("==")
+                    || (stem.chars().any(|c| c.is_ascii_digit())
+                        && text.chars().any(|c| c.is_ascii_lowercase())
+                        && text.chars().any(|c| c.is_ascii_uppercase())))
+        })
+}
+
+/// Each row is joined from pieces, so that this file holds no such text.
+#[rstest]
+#[case::padded(&["cGxhaW4ta2", "V5LW9uZQ=="], true)]
+#[case::mixed(&["a1E3K3pQeD", "JMZDlWdytS"], true)]
+#[case::short(&["a1E3K3pQ"], false)]
+#[case::a_digest(&["92b82ecdc816", "a7a26826e00b"], false)]
+#[case::a_name_with_a_number(&["fingerprint", "Sha256"], false)]
+#[case::a_parameter(&["flagConfigLast", "Modified="], false)]
+#[case::a_path(&["docs/userguide/", "reference"], false)]
+fn a_line_is_told_by_a_dense_text(#[case] pieces: &[&str], #[case] want: bool) {
+    let line = format!("x = \"{}\";", pieces.concat());
+    assert_eq!(holds_a_dense_text(&line, &long_literal()), want, "{line}");
+}
+
+/// Recorded answers are JSON and keep the digests and texts of the relay that made them; lock files, workflow files and
+/// the vendored provider tests are pins and files of others.
+#[test]
+fn no_tracked_line_holds_a_dense_text() {
+    let long = long_literal();
+    let paths = [
+        "*.rs",
+        "*.go",
+        "*.py",
+        "*.sh",
+        "*.yaml",
+        "*.yml",
+        "*.toml",
+        "*.md",
+        ":!.github",
+        ":!*Cargo.toml",
+        ":!.gitleaks.toml",
+        ":!provider_tests",
+        // the recorders of the recorded fixtures
+        ":!tools/golden",
+    ];
+    let found = matching_lines(&paths, |line| holds_a_dense_text(line, &long));
+
+    assert_eq!(found, Vec::<String>::new());
 }
 
 #[test]
@@ -244,7 +310,7 @@ fn no_tracked_line_writes_a_text_beside_such_a_name() {
         ":!*package-lock.json",
     ];
     let mut found = matching_lines(&paths, |line| names_a_value(line, &quoted, &built));
-    paths.extend([":!*.json", ":!*.jsonl"]);
+    paths.extend([":!*.json", ":!*.jsonl", ":!tools/golden"]);
     found.extend(matching_lines(&paths, |line| {
         names_a_value(line, &bare, &built)
     }));

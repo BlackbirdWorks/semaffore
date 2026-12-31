@@ -23,6 +23,8 @@ use crate::relay_process::{Relay, bootstrap, http_client};
 use crate::sdkwriter::SdkWriter;
 use crate::valkey_docker;
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 /// The pins of the driver images.
 const COMPOSE: &str = include_str!("../../../../provider_tests/compose.yaml");
 /// The name by which a container reaches the machine that the relay runs on. The Java providers refuse a name under
@@ -153,7 +155,7 @@ impl Stores {
         } = self;
         let connection = format!(
             "{{type: s3, region: us-east-1, endpoint: \"{s3}\", pathStyle: true, bucket: {BUCKET}, credentials: \
-             {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: \
+             {{type: static, accessKeyId: {{fromFile: {credentials}}}, {SIGNING_FIELD}: {{fromFile: \
              {credentials}}}}}}}\n  segments: {{type: valkey, addresses: [\"127.0.0.1:{valkey}\"]}}"
         );
         Relay::start_config(|ports| {
