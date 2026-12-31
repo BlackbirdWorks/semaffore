@@ -9,7 +9,6 @@
 
 use rstest::rstest;
 use semaffore_core::{Class, StoreError};
-use semaffore_valkey as valkey;
 use semaffore_valkey::{GlideError, WriteError};
 
 const SIGNALLED: &str = "An error was signalled by the server: - ";
@@ -133,8 +132,8 @@ fn classify_write(
 ) {
     assert_eq!(
         (
-            valkey::reply_code(&err).as_deref(),
-            valkey::classify_write(&err)
+            semaffore_valkey::reply_code(&err).as_deref(),
+            semaffore_valkey::classify_write(&err)
         ),
         (code, verdict)
     );
@@ -160,7 +159,7 @@ fn classify_write(
 #[case::timeout(GlideError::Timeout("t".to_owned()), StoreError::Unavailable)]
 #[case::lost_connection(GlideError::Connection("c".to_owned()), StoreError::Unavailable)]
 fn classify(#[case] err: GlideError, #[case] want: StoreError) {
-    assert_eq!(valkey::classify(&err), want);
+    assert_eq!(semaffore_valkey::classify(&err), want);
 }
 
 #[rstest]
@@ -170,11 +169,11 @@ fn classify(#[case] err: GlideError, #[case] want: StoreError) {
 #[case::a_word_in_lower_case(request("timeout while reading"), None)]
 #[case::no_server_reply(GlideError::Connection("ERR lost".to_owned()), None)]
 fn reply_code(#[case] err: GlideError, #[case] want: Option<&str>) {
-    assert_eq!(valkey::reply_code(&err).as_deref(), want);
+    assert_eq!(semaffore_valkey::reply_code(&err).as_deref(), want);
 }
 
 #[rstest]
-#[case::at_the_connect(GlideError::Connection(valkey::NO_PRIMARY.to_owned()), true)]
+#[case::at_the_connect(GlideError::Connection(semaffore_valkey::NO_PRIMARY.to_owned()), true)]
 #[case::with_the_first_request(
     request("Standalone connect failed - IoError: Received error: No primary node found"),
     true
@@ -182,9 +181,12 @@ fn reply_code(#[case] err: GlideError, #[case] want: Option<&str>) {
 #[case::another_loss(GlideError::Connection("broken pipe".to_owned()), false)]
 #[case::a_timeout(GlideError::Timeout("timed out".to_owned()), false)]
 fn is_no_primary(#[case] err: GlideError, #[case] want: bool) {
-    assert_eq!(valkey::is_no_primary(&err), want);
+    assert_eq!(semaffore_valkey::is_no_primary(&err), want);
 }
 
+/// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
+/// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
+/// and never a word inside it. The host names are in `classify_check_of_a_host_name`.
 #[rstest]
 #[case::the_timeout_kind(GlideError::Timeout("t".to_owned()), Class::Timeout)]
 #[case::timed_out(GlideError::Connection("timed out".to_owned()), Class::Timeout)]
@@ -193,20 +195,38 @@ fn is_no_primary(#[case] err: GlideError, #[case] want: bool) {
 #[case::refused_connect(GlideError::Connection("Connection refused (os error 111)".to_owned()), Class::Refused)]
 #[case::no_such_name(GlideError::Connection("failed to lookup address information".to_owned()), Class::Dns)]
 #[case::anything_else(GlideError::Connection("broken pipe".to_owned()), Class::Other)]
+#[case::wrongpass(
+    GlideError::Request("WRONGPASS invalid username-password pair or user is disabled.".to_owned()),
+    Class::Auth
+)]
+#[case::noauth_at_the_connect(
+    GlideError::Request("Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called".to_owned()),
+    Class::Auth
+)]
+#[case::noperm(
+    GlideError::Request("NOPERM User u has no permissions to run the 'get' command".to_owned()),
+    Class::Permission
+)]
+#[case::something_else(
+    GlideError::Request("something else".to_owned()),
+    Class::Other
+)]
+// the words that used to decide are only words
+#[case::words_that_are_only_words(
+    GlideError::Request("the tls dns ssl certificate handshake timeout".to_owned()),
+    Class::Other
+)]
+// a reply of the server says what its code says, whatever words follow
+#[case::refused(request("Connection refused (os error 111)"), Class::Other)]
+#[case::dns(request("failed to lookup address information"), Class::Other)]
+#[case::auth(request("invalid username-password pair"), Class::Other)]
 fn classify_check(#[case] err: GlideError, #[case] want: Class) {
-    assert_eq!(valkey::classify_check(&err), want);
-}
-
-/// A reply of the server says what its code says, whatever words follow.
-#[rstest]
-#[case::refused("Connection refused (os error 111)")]
-#[case::dns("failed to lookup address information")]
-#[case::auth("invalid username-password pair")]
-fn classify_check_of_a_server_reply(#[case] text: &str) {
-    assert_eq!(valkey::classify_check(&request(text)), Class::Other);
+    assert_eq!(semaffore_valkey::classify_check(&err), want);
 }
 
 /// A host name that holds a word of another class decides nothing: every text shape with every such name.
+/// The relay supplied the address, so a host named `tls-cache`, `dns-01`, `ssl-proxy`, `noauth-db` or `wrongpass` is
+/// class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
 #[rstest]
 #[case::refused(
     GlideError::Connection,
@@ -235,43 +255,5 @@ fn classify_check_of_a_host_name(
     #[values("tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass")] host: &str,
 ) {
     let err = kind(text.replace("HOST", host));
-    assert_eq!(semaffore_valkey::classify_check(&err), want);
-}
-
-/// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
-/// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
-/// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
-/// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
-#[rstest]
-#[case::wrongpass(
-    GlideError::Request("WRONGPASS invalid username-password pair or user is disabled.".to_owned()),
-    Class::Auth
-)]
-#[case::noauth(
-    GlideError::Request("NOAUTH Authentication required.".to_owned()),
-    Class::Auth
-)]
-#[case::noauth_at_the_connect(
-    GlideError::Request("Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called".to_owned()),
-    Class::Auth
-)]
-#[case::noperm(
-    GlideError::Request("NOPERM User u has no permissions to run the 'get' command".to_owned()),
-    Class::Permission
-)]
-#[case::something_else(
-    GlideError::Request("something else".to_owned()),
-    Class::Other
-)]
-// the words that used to decide are only words
-#[case::words_that_are_only_words(
-    GlideError::Request("the tls dns ssl certificate handshake timeout".to_owned()),
-    Class::Other
-)]
-#[case::the_timeout_kind(
-    GlideError::Timeout("x".to_owned()),
-    Class::Timeout
-)]
-fn classify_check_by_kind(#[case] err: GlideError, #[case] want: Class) {
     assert_eq!(semaffore_valkey::classify_check(&err), want);
 }

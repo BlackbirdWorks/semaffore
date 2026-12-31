@@ -24,9 +24,9 @@ use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
 use semaffore_testhelpers::{capture_logs, install_logs, wait_until};
-use semaffore_valkey::{self as valkey, MAX_SCAN_PAGES, Scan, Step};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -2486,7 +2486,7 @@ fn decode_replies(
             ids: vec!["ada".to_owned(), "bob".to_owned()],
         },
     ];
-    assert_eq!(valkey::decode_replies(&commands, values), want);
+    assert_eq!(semaffore_valkey::decode_replies(&commands, values), want);
 }
 
 #[rstest]
@@ -2495,14 +2495,14 @@ fn decode_replies(
 #[case::bytes_that_are_no_text(ValkeyValue::BulkString(vec![0xff].into()), Ok(Some("b:\\xff")))]
 #[case::no_string(ValkeyValue::Int(7), Err(StoreError::Protocol))]
 fn decode_version(#[case] value: ValkeyValue, #[case] want: Result<Option<&str>, StoreError>) {
-    let got = valkey::decode_version(&value);
+    let got = semaffore_valkey::decode_version(&value);
     assert_eq!(got, want.map(|token| token.map(str::to_owned)));
 }
 
 /// A hash of no fields but the format.
 fn formatted(format: &str) -> ValkeyValue {
-    let mut items = vec![ValkeyValue::Nil; valkey::META_FIELDS.len()];
-    for (item, field) in items.iter_mut().zip(valkey::META_FIELDS) {
+    let mut items = vec![ValkeyValue::Nil; semaffore_valkey::META_FIELDS.len()];
+    for (item, field) in items.iter_mut().zip(semaffore_valkey::META_FIELDS) {
         if field == "format" {
             *item = ValkeyValue::BulkString(format.as_bytes().to_vec().into());
         }
@@ -2517,7 +2517,7 @@ fn formatted(format: &str) -> ValkeyValue {
 #[case::a_later_format(formatted("2"), MetaRead::Unsupported(Some(2), false))]
 #[case::a_format_that_is_no_number(formatted("two"), MetaRead::Unsupported(None, false))]
 fn decode_meta(#[case] value: ValkeyValue, #[case] want: MetaRead) {
-    assert_eq!(valkey::decode_meta(&value), want);
+    assert_eq!(semaffore_valkey::decode_meta(&value), want);
 }
 
 /// One entry of `CLUSTER SLOTS`.
@@ -2544,5 +2544,5 @@ fn slot_ranges(#[case] reply: ValkeyValue, #[case] port: Option<u16>) {
         .map(|port| (0, 5, ("node".to_owned(), port)))
         .into_iter()
         .collect();
-    assert_eq!(valkey::slot_ranges(&reply), want);
+    assert_eq!(semaffore_valkey::slot_ranges(&reply), want);
 }

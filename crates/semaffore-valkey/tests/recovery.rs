@@ -6,7 +6,7 @@
 use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::Command;
-use semaffore_valkey::{self as valkey, LoadGate, slot_of};
+use semaffore_valkey::{LoadGate, slot_of};
 
 #[rstest]
 #[case::reply(&[], true)]
@@ -15,7 +15,10 @@ use semaffore_valkey::{self as valkey, LoadGate, slot_of};
 #[case::ask(&["ASK"], false)]
 #[case::cluster_down(&["CLUSTERDOWN"], false)]
 fn probed(#[case] codes: &[&str], #[case] answers: bool) {
-    assert_eq!(valkey::probed(codes.iter().copied()).answers(), answers);
+    assert_eq!(
+        semaffore_valkey::probed(codes.iter().copied()).answers(),
+        answers
+    );
 }
 
 fn members(key: &str) -> Command {
@@ -45,7 +48,7 @@ fn probe_of(#[case] lookup: Command) {
     let key = |command: &Command| match command {
         Command::Members { key, .. } | Command::Exists { key } => key.clone(),
     };
-    let probe = valkey::probe_of(&lookup).unwrap();
+    let probe = semaffore_valkey::probe_of(&lookup).unwrap();
     assert_ne!(probe, lookup);
     assert_eq!(
         std::mem::discriminant(&probe),
@@ -74,7 +77,7 @@ fn claim_after_running() {
 #[case::refused("NOPERM", false)]
 #[case::lower_case("moved", false)]
 fn no_primary(#[case] code: &str, #[case] want: bool) {
-    assert_eq!(valkey::no_primary(code), want);
+    assert_eq!(semaffore_valkey::no_primary(code), want);
 }
 
 #[rstest]
