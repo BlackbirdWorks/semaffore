@@ -1447,8 +1447,6 @@ mod rows {
         kind: HandshakeKind,
     }
 
-    /// A client with this offer, in this order. It sends a key share for its first group (for a hybrid, also for
-    /// the classical part when the client offers that group too).
     fn roots(ca_pem: &str) -> rustls::RootCertStore {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
@@ -1457,6 +1455,8 @@ mod rows {
         roots
     }
 
+    /// A client with this offer, in this order. It sends a key share for its first group (for a hybrid, also for
+    /// the classical part when the client offers that group too).
     fn offering(
         ca_pem: &str,
         version: &'static SupportedProtocolVersion,

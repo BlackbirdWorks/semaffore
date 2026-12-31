@@ -8,6 +8,7 @@ use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use semaffore_testhelpers::test_timeout;
 
@@ -86,7 +87,11 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
             "semaphore.flagsource.result",
             "semaphore.flagsource.incomplete",
         ];
-        while let Ok(request) = exported.recv_timeout(test_timeout()) {
+        // one bound for the whole wait: exports that name nothing must not restart it
+        let started = Instant::now();
+        while let Ok(request) =
+            exported.recv_timeout(test_timeout().saturating_sub(started.elapsed()))
+        {
             names.retain(|name| !request.windows(name.len()).any(|w| w == name.as_bytes()));
             if names.is_empty() {
                 break;
