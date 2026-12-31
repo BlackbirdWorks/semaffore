@@ -296,41 +296,53 @@ struct Scope<'c> {
 fn find(node: &Value, scope: Scope<'_>) -> Option<Known> {
     match node {
         Value::Array(list) => list.iter().find_map(|item| find(item, scope)),
-        Value::Object(map) => map.iter().find_map(|(op, args)| {
-            let operands = match args.as_array() {
-                Some(list) if ARRAY_OPERATORS.contains(&op.as_str()) => list,
-                _ => return find(args, scope),
-            };
-            let binds = matches!(op.as_str(), "filter" | "all" | "some" | "none");
-            operands.iter().enumerate().find_map(|(index, operand)| {
-                let written = match operand {
-                    Value::Array(items) if index == 0 && scope.binding != Binding::Outside => {
-                        written(items, scope)
-                    }
-                    _ => None,
-                };
-                let mut below = scope;
-                if index == 1 {
-                    below.root = false;
-                    // the data of `reduce` is an object
-                    below.scalars = scope.scalars
-                        && op != "reduce"
-                        && operands
-                            .first()
-                            .is_some_and(|subject| scalar_elements(subject, scope));
-                    if binds && scope.binding == Binding::Outside {
-                        below.binding = if scope.root {
-                            Binding::Context
-                        } else {
-                            Binding::Element
-                        };
-                    }
-                }
-                written.or_else(|| find(operand, below))
-            })
+        Value::Object(map) => map.iter().find_map(|(op, args)| match args.as_array() {
+            Some(list) if ARRAY_OPERATORS.contains(&op.as_str()) => {
+                find_in_operator(op, list, scope)
+            }
+            _ => find(args, scope),
         }),
         _ => None,
     }
+}
+
+/// [`find`] in the operands of an array operator: the first may be a written list, the second is its rule.
+fn find_in_operator(op: &str, operands: &[Value], scope: Scope<'_>) -> Option<Known> {
+    operands.iter().enumerate().find_map(|(index, operand)| {
+        let written = match operand {
+            Value::Array(items) if index == 0 && scope.binding != Binding::Outside => {
+                written(items, scope)
+            }
+            _ => None,
+        };
+        let below = if index == 1 {
+            rule_scope(op, operands, scope)
+        } else {
+            scope
+        };
+        written.or_else(|| find(operand, below))
+    })
+}
+
+/// What is known of the data where the rule of an array operator is evaluated.
+fn rule_scope<'c>(op: &str, operands: &[Value], scope: Scope<'c>) -> Scope<'c> {
+    let mut below = scope;
+    below.root = false;
+    // the data of `reduce` is an object
+    below.scalars = scope.scalars
+        && op != "reduce"
+        && operands
+            .first()
+            .is_some_and(|subject| scalar_elements(subject, scope));
+    let binds = matches!(op, "filter" | "all" | "some" | "none");
+    if binds && scope.binding == Binding::Outside {
+        below.binding = if scope.root {
+            Binding::Context
+        } else {
+            Binding::Element
+        };
+    }
+    below
 }
 
 fn is_scalar(value: &Value) -> bool {

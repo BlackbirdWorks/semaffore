@@ -5,7 +5,8 @@
 
 use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Block, Expr, ExprIf, ImplItemFn, ItemFn, ItemImpl, Local, Signature, TraitItemFn, Type,
+    BinOp, Block, Expr, ExprIf, ImplItemFn, ItemFn, ItemImpl, ItemTrait, Local, Signature,
+    TraitItemFn, Type,
 };
 
 /// One function or method and its score.
@@ -21,7 +22,7 @@ pub struct Scored {
 ///
 /// Each `if`, `match`, loop and `let ... else` adds one, plus one for each level it is nested in. Each `else` and
 /// `else if` adds one. A run of like boolean operators adds one, a labelled `break` or `continue` adds one, and a
-/// function that calls itself adds one. Closures and nested functions raise the nesting. Macro arguments are not read.
+/// function that calls itself adds one (in an `impl` or trait, only as `Self::name` or `self.name`). Closures and nested functions raise the nesting. Macro arguments are not read.
 ///
 /// # Errors
 ///
@@ -45,6 +46,8 @@ pub fn complexity_of(source: &str) -> Result<Vec<Scored>, syn::Error> {
 #[derive(Default)]
 struct Finder {
     owner: Option<String>,
+    /// Inside an `impl` or trait, where a bare `name()` is not the method itself.
+    member: bool,
     found: Vec<Scored>,
 }
 
@@ -55,7 +58,7 @@ impl Finder {
             .owner
             .as_ref()
             .map_or_else(|| own.clone(), |owner| format!("{owner}::{own}"));
-        let mut body_score = Body::new(own);
+        let mut body_score = Body::new(own, self.member);
         body_score.visit_block(body);
         self.found.push(Scored {
             name,
@@ -71,13 +74,24 @@ impl<'ast> Visit<'ast> for Finder {
             _ => None,
         };
         let outer = std::mem::replace(&mut self.owner, owner);
+        let member = std::mem::replace(&mut self.member, true);
         visit::visit_item_impl(self, item);
+        self.member = member;
         self.owner = outer;
     }
 
+    fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
+        let member = std::mem::replace(&mut self.member, true);
+        visit::visit_item_trait(self, item);
+        self.member = member;
+    }
+
     fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        // a function nested in a method is a free one again
+        let member = std::mem::replace(&mut self.member, false);
         self.add(&item.sig, &item.block);
         visit::visit_item_fn(self, item);
+        self.member = member;
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
@@ -96,15 +110,17 @@ impl<'ast> Visit<'ast> for Finder {
 /// The score of one function body as it is walked.
 struct Body {
     name: String,
+    member: bool,
     score: u32,
     nesting: u32,
     recursed: bool,
 }
 
 impl Body {
-    const fn new(name: String) -> Self {
+    const fn new(name: String, member: bool) -> Self {
         Self {
             name,
+            member,
             score: 0,
             nesting: 0,
             recursed: false,
@@ -170,8 +186,8 @@ impl Body {
             return;
         };
         let segments = &path.path.segments;
-        let own =
-            segments.len() == 1 || segments.first().is_some_and(|first| first.ident == "Self");
+        let own = (segments.len() == 1 && !self.member)
+            || (segments.len() == 2 && segments.first().is_some_and(|first| first.ident == "Self"));
         self.recursed |= own && segments.last().is_some_and(|last| last.ident == self.name);
     }
 

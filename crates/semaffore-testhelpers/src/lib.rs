@@ -22,6 +22,7 @@ mod sample;
 mod script;
 mod scripted_source;
 mod scripted_store;
+mod segment_stats;
 mod signal;
 mod spread;
 mod steps;
@@ -47,6 +48,7 @@ pub use sample::sample;
 pub use script::Hold;
 pub use scripted_source::ScriptedSource;
 pub use scripted_store::{ScriptedStore, StoreCall};
+pub use segment_stats::{SegmentStats, segment_stats};
 pub use signal::signal_target;
 pub use spread::spread_lines;
 pub use steps::Steps;
@@ -921,7 +923,7 @@ pub fn checked_by_file<'a>(
 ///     1,
 ///     Monotonic::start(),
 /// );
-/// assert_eq!(limited.refused(), 0);
+/// # let _ = limited;
 /// ```
 #[must_use]
 pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Limited<S> {

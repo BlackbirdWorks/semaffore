@@ -150,6 +150,47 @@ impl Reloader {
         self.apply(read);
     }
 
+    /// Tell of a reload that is applied: what it ignored, what it changed and what needs a restart.
+    fn tell_applied(
+        &mut self,
+        ignored: Vec<IgnoredKey>,
+        outcome: Outcome,
+        applied: bool,
+        now: Timestamp,
+    ) {
+        let status = &self.target.status;
+        if ignored != self.told_ignored {
+            crate::unapplied::warn(&ignored, &self.file.config);
+            self.told_ignored = ignored;
+        }
+        if applied {
+            tracing::info!("reload: the flag sources changed and are applied");
+        } else {
+            // semaphore: a round of the same input is stored as ignored
+            status.count_ignored_reload(now);
+        }
+        match outcome {
+            Outcome::Unchanged => {
+                status.set_pending_restart(Vec::new());
+                self.told.clear();
+                tracing::info!(
+                    "reload: the bootstrap file was read again, nothing that needs a restart changed"
+                );
+            }
+            Outcome::NeedsRestart(settings) => {
+                status.set_pending_restart(settings.clone());
+                // once for each change of the list, as semaphore does
+                if settings != self.told {
+                    tracing::warn!(
+                        settings = %settings.join(","),
+                        "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
+                    );
+                    self.told = settings;
+                }
+            }
+        }
+    }
+
     fn apply(&mut self, read: Result<Reread, RunError>) {
         // read before anything changes: a panic of the clock leaves the reload refused whole
         let now = self.target.clock.now();
@@ -166,36 +207,7 @@ impl Reloader {
                 });
                 // the reload is applied from here on: a panic in telling of it does not make it a rejected one
                 let _ = guarded_call("reload", || {
-                    if read.ignored != self.told_ignored {
-                        crate::unapplied::warn(&read.ignored, &self.file.config);
-                        self.told_ignored = read.ignored;
-                    }
-                    if applied {
-                        tracing::info!("reload: the flag sources changed and are applied");
-                    } else {
-                        // semaphore: a round of the same input is stored as ignored
-                        status.count_ignored_reload(now);
-                    }
-                    match read.outcome {
-                        Outcome::Unchanged => {
-                            status.set_pending_restart(Vec::new());
-                            self.told.clear();
-                            tracing::info!(
-                                "reload: the bootstrap file was read again, nothing that needs a restart changed"
-                            );
-                        }
-                        Outcome::NeedsRestart(settings) => {
-                            status.set_pending_restart(settings.clone());
-                            // once for each change of the list, as semaphore does
-                            if settings != self.told {
-                                tracing::warn!(
-                                    settings = %settings.join(","),
-                                    "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
-                                );
-                                self.told = settings;
-                            }
-                        }
-                    }
+                    self.tell_applied(read.ignored, read.outcome, applied, now);
                 });
             }
             Err(error) => {

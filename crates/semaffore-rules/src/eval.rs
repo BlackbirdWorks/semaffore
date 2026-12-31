@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::ast::{CompareOp, Literal, Node, Query};
+use crate::ast::{CompareOp, Link, Literal, Node, Query};
 use crate::context::EvalContext;
 use crate::jsonlogic::BYTES_PER_STEP;
 use crate::num::{cmp_float_int, int_to_float};
@@ -248,41 +248,8 @@ fn compare<'a>(
             | CompareOp::Ew
             | CompareOp::In => None,
         },
-        Literal::Bool(want) => {
-            let Operand::Bool(have) = left else {
-                return None;
-            };
-            match op {
-                CompareOp::Eq => Some(have == *want),
-                CompareOp::Ne => Some(have != *want),
-                CompareOp::Gt
-                | CompareOp::Lt
-                | CompareOp::Ge
-                | CompareOp::Le
-                | CompareOp::Co
-                | CompareOp::Sw
-                | CompareOp::Ew
-                | CompareOp::In => None,
-            }
-        }
-        Literal::Str { folded, .. } => {
-            let Operand::Str(have) = left else {
-                return None;
-            };
-            let have = folds.lowered(have);
-            match op {
-                CompareOp::Co => Some(have.contains(folded.as_str())),
-                CompareOp::Sw => Some(have.starts_with(folded.as_str())),
-                CompareOp::Ew => Some(have.ends_with(folded.as_str())),
-                CompareOp::In => None,
-                CompareOp::Eq
-                | CompareOp::Ne
-                | CompareOp::Gt
-                | CompareOp::Lt
-                | CompareOp::Ge
-                | CompareOp::Le => from_ordering(op, have.cmp(folded.as_str())),
-            }
-        }
+        Literal::Bool(want) => compare_bool(left, op, *want),
+        Literal::Str { folded, .. } => compare_text(left, op, folded.as_str(), folds),
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
         Literal::Int(want) => match left {
             Operand::Int(have) => from_ordering(op, have.cmp(want)),
@@ -327,6 +294,50 @@ fn compare<'a>(
             | CompareOp::Sw
             | CompareOp::Ew => None,
         },
+    }
+}
+
+/// A comparison with a boolean: only a boolean, and only `eq` and `ne`.
+const fn compare_bool(left: Operand<'_>, op: CompareOp, want: bool) -> Option<bool> {
+    let Operand::Bool(have) = left else {
+        return None;
+    };
+    match op {
+        CompareOp::Eq => Some(have == want),
+        CompareOp::Ne => Some(have != want),
+        CompareOp::Gt
+        | CompareOp::Lt
+        | CompareOp::Ge
+        | CompareOp::Le
+        | CompareOp::Co
+        | CompareOp::Sw
+        | CompareOp::Ew
+        | CompareOp::In => None,
+    }
+}
+
+/// A comparison with a text, both sides in lower case: only a text has one.
+fn compare_text<'a>(
+    left: Operand<'a>,
+    op: CompareOp,
+    folded: &str,
+    folds: &mut Folds<'a>,
+) -> Option<bool> {
+    let Operand::Str(have) = left else {
+        return None;
+    };
+    let have = folds.lowered(have);
+    match op {
+        CompareOp::Co => Some(have.contains(folded)),
+        CompareOp::Sw => Some(have.starts_with(folded)),
+        CompareOp::Ew => Some(have.ends_with(folded)),
+        CompareOp::In => None,
+        CompareOp::Eq
+        | CompareOp::Ne
+        | CompareOp::Gt
+        | CompareOp::Lt
+        | CompareOp::Ge
+        | CompareOp::Le => from_ordering(op, have.cmp(folded)),
     }
 }
 
@@ -698,6 +709,57 @@ impl Query {
         Ok(self.evaluate(ctx, &NoSegments)? == Match::Yes)
     }
 
+    /// `and` and `or` from left to right: a side that decides ends the need for the next one.
+    fn logical<'a>(
+        &self,
+        (first, rest): (&Node, &[Link]),
+        ctx: &EvalContext<'a>,
+        segments: &dyn SegmentLookup,
+        notes: &mut Notes<'a, '_>,
+    ) -> Result<Match, EvalError> {
+        let mut acc = self.node(first, ctx, segments, notes)?;
+        for link in rest {
+            let (decisive, neutral) = if link.or {
+                (Match::Yes, Match::No)
+            } else {
+                (Match::No, Match::Yes)
+            };
+            if acc == decisive {
+                continue;
+            }
+            let right = self.node(&link.operand, ctx, segments, notes)?;
+            acc = if right == decisive {
+                decisive
+            } else if acc == neutral && right == neutral {
+                neutral
+            } else {
+                Match::Unknown
+            };
+        }
+        Ok(acc)
+    }
+
+    /// Ask for the segment of the term at `index`.
+    fn segment(
+        &self,
+        index: usize,
+        ctx: &EvalContext<'_>,
+        segments: &dyn SegmentLookup,
+        notes: &mut Notes<'_, '_>,
+    ) -> Match {
+        let Some(term) = self.terms.get(index) else {
+            return Match::Unknown;
+        };
+        // a path that cannot be read is a missing subject, never a failed rule (semaphore `compiled.go`:
+        // a segment term takes the state of the lookup and resolves nothing)
+        let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
+        match notes.ask(segments, (index, &term.name), subject.as_deref()) {
+            SegmentState::Member => Match::Yes,
+            SegmentState::NotMember => Match::No,
+            SegmentState::Unknown => Match::Unknown,
+        }
+    }
+
     fn node<'a>(
         &self,
         node: &Node,
@@ -711,28 +773,7 @@ impl Query {
                 let result = self.node(inner, ctx, segments, notes)?;
                 Ok(if *not { result.not() } else { result })
             }
-            Node::Logical { first, rest } => {
-                let mut acc = self.node(first, ctx, segments, notes)?;
-                for link in rest {
-                    let (decisive, neutral) = if link.or {
-                        (Match::Yes, Match::No)
-                    } else {
-                        (Match::No, Match::Yes)
-                    };
-                    if acc == decisive {
-                        continue;
-                    }
-                    let right = self.node(&link.operand, ctx, segments, notes)?;
-                    acc = if right == decisive {
-                        decisive
-                    } else if acc == neutral && right == neutral {
-                        neutral
-                    } else {
-                        Match::Unknown
-                    };
-                }
-                Ok(acc)
-            }
+            Node::Logical { first, rest } => self.logical((first, rest), ctx, segments, notes),
             Node::Present(path) => Ok(Match::of(!matches!(
                 resolve(ctx, path)?.operand(),
                 Operand::Missing
@@ -754,20 +795,7 @@ impl Query {
                 notes.spend(usage.steps);
                 result
             }
-            Node::Segment(index) => {
-                let Some(term) = self.terms.get(*index) else {
-                    return Ok(Match::Unknown);
-                };
-                // a path that cannot be read is a missing subject, never a failed rule (semaphore `compiled.go`:
-                // a segment term takes the state of the lookup and resolves nothing)
-                let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
-                let state = notes.ask(segments, (*index, &term.name), subject.as_deref());
-                Ok(match state {
-                    SegmentState::Member => Match::Yes,
-                    SegmentState::NotMember => Match::No,
-                    SegmentState::Unknown => Match::Unknown,
-                })
-            }
+            Node::Segment(index) => Ok(self.segment(*index, ctx, segments, notes)),
         }
     }
 }

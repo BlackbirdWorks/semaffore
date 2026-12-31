@@ -4,6 +4,7 @@
 use semaffore_config::printable;
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use semaffore::app;
@@ -113,6 +114,16 @@ fn run() -> ExitCode {
     } else {
         runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
+    end(&mut program, &result, &config, last)
+}
+
+/// Write the lines that are still queued and why the run failed, and give the exit code of the run.
+fn end(
+    program: &mut app::Program,
+    result: &Result<(), app::RunError>,
+    config: &Path,
+    last: std::io::Result<LastWait>,
+) -> ExitCode {
     // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well. The queued lines
     // are written first, and the reason is not queued: a full queue would drop it
     let reason = result.as_ref().err().map_or_else(String::new, |err| {

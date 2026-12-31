@@ -468,6 +468,9 @@ impl ValkeyStore {
         let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
         while Instant::now() < deadline {
+            if failures > 0 {
+                self.retries.fetch_add(1, Ordering::Relaxed);
+            }
             match self.once(commands, plain, call, via).await {
                 Ok(values) => {
                     self.note(true);
@@ -1199,6 +1202,28 @@ impl Store for ValkeyStore {
 
     fn refused_while_dialing(&self) -> u64 {
         self.refused_while_dialing.load(Ordering::Relaxed)
+    }
+
+    fn lookup_sends(&self) -> u64 {
+        self.sends.load(Ordering::Relaxed)
+    }
+
+    fn lookup_retries(&self) -> u64 {
+        self.retries.load(Ordering::Relaxed)
+    }
+
+    fn transaction_enabled(&self) -> Option<bool> {
+        // `atomic: false` is off from the start and stays off: nothing was asked for. `atomic: true` is never turned off
+        let on = self.tx.on.load(Ordering::Relaxed);
+        (on || !self.tx.explicit).then_some(on)
+    }
+
+    fn transaction_tries(&self) -> u64 {
+        self.tx.tries.load(Ordering::Relaxed)
+    }
+
+    fn node_remakes_running(&self) -> usize {
+        self.endpoint.node_remakes.load(Ordering::Relaxed)
     }
 
     fn round_trip<'a>(

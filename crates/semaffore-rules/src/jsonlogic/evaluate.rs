@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use super::budget::{Budget, Usage, add, json_weight};
 use super::compile::split_path;
-use super::value::{Text, Val, compare, contained, same_value, text_len, truthy_result};
+use super::value::{Elems, Text, Val, compare, contained, same_value, text_len, truthy_result};
 use super::{
     Args, ArrOp, Cmp, ContainsMode, Expr, FoldOp, JsonLogic, MAX_PRODUCED_BYTES, Op, Rule,
     SLOT_BYTES, Skel, Slot, SubjectSrc, Var,
@@ -872,33 +872,11 @@ impl Op {
         if start >= length {
             return Ok(Val::Str(Text::Borrowed("")));
         }
-        let mut from = 0_usize;
-        if start > -length {
-            // start is within the length here, or NaN, which keeps 0
-            if let Some(position) = float_to_int(start) {
-                from = if position < 0 {
-                    usize::try_from(position.saturating_add(i64::try_from(runes).unwrap_or(0)))
-                        .unwrap_or(0)
-                } else {
-                    usize::try_from(position).unwrap_or(0)
-                };
-            }
-        }
-        let mut to = runes;
-        if let (3, Some(count)) = (list.len(), list.get(2)) {
-            let n = count.number().trunc();
-            let available = int_to_float(i64::try_from(runes.saturating_sub(from)).unwrap_or(0));
-            if n.is_nan() || n <= -available {
-                return Ok(Val::Str(Text::Borrowed("")));
-            }
-            if n < 0.0 {
-                let drop = usize::try_from(float_to_int(-n).unwrap_or(0)).unwrap_or(0);
-                to = runes.saturating_sub(drop);
-            } else if n < available {
-                to =
-                    from.saturating_add(usize::try_from(float_to_int(n).unwrap_or(0)).unwrap_or(0));
-            }
-        }
+        let from = first_rune(start, length, runes);
+        let to = match (list.len(), list.get(2)) {
+            (3, Some(count)) => end_rune(count.number(), from, runes),
+            _ => runes,
+        };
         if to <= from {
             return Ok(Val::Str(Text::Borrowed("")));
         }
@@ -1006,25 +984,8 @@ impl Op {
             FoldOp::Div if plain => values.next().map_or(Val::Num(0.0), |first| {
                 Val::Num(values.fold(first, |acc, n| acc / n))
             }),
-            FoldOp::Mod => {
-                let (Some(a), Some(b)) = (list.first(), list.get(1)) else {
-                    return Err(EvalError::JsonLogic);
-                };
-                if !plain {
-                    return Err(EvalError::JsonLogic);
-                }
-                Val::Num(a.number() % b.number())
-            }
-            FoldOp::Min | FoldOp::Max if plain => values.next().map_or(Val::Null, |first| {
-                Val::Num(values.fold(first, |best, n| {
-                    let better = if op == FoldOp::Max {
-                        n > best
-                    } else {
-                        best > n
-                    };
-                    if better { n } else { best }
-                }))
-            }),
+            FoldOp::Mod => remainder(&list, plain)?,
+            FoldOp::Min | FoldOp::Max if plain => extreme(op == FoldOp::Max, values),
             FoldOp::Minus | FoldOp::Div => Val::Num(0.0),
             FoldOp::Mult => Val::Num(1.0),
             FoldOp::Min | FoldOp::Max => Val::Null,
@@ -1093,19 +1054,10 @@ impl Op {
         };
         budget.touch(search.len().saturating_add(check.len()))?;
         budget.touch(search.len().saturating_mul(check.len()))?;
-        let holds = |item: &Val<'_>| -> Result<bool, EvalError> {
-            for have in search.iter() {
-                budget.work(text_len(&have).saturating_add(text_len(item)))?;
-                if same_value(&have, item)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        };
         let mut all = true;
         let mut any = false;
         for item in check.iter() {
-            if holds(&item)? {
+            if holds(search, &item, budget)? {
                 any = true;
                 if mode != ContainsMode::All {
                     break;
@@ -1122,6 +1074,72 @@ impl Op {
             ContainsMode::Any => any,
             ContainsMode::None => !any,
         }))
+    }
+}
+
+/// `%`: of the first two numbers of a written list.
+fn remainder<'a>(list: &[Val<'_>], plain: bool) -> Result<Val<'a>, EvalError> {
+    let (Some(a), Some(b)) = (list.first(), list.get(1)) else {
+        return Err(EvalError::JsonLogic);
+    };
+    if !plain {
+        return Err(EvalError::JsonLogic);
+    }
+    Ok(Val::Num(a.number() % b.number()))
+}
+
+/// The largest or the smallest of the numbers; null of none.
+fn extreme<'a>(largest: bool, mut values: impl Iterator<Item = f64>) -> Val<'a> {
+    values.next().map_or(Val::Null, |first| {
+        Val::Num(values.fold(first, |best, n| {
+            let better = if largest { n > best } else { best > n };
+            if better { n } else { best }
+        }))
+    })
+}
+
+/// Whether `search` holds `item`.
+fn holds(search: Elems<'_>, item: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
+    for have in search.iter() {
+        budget.work(text_len(&have).saturating_add(text_len(item)))?;
+        if same_value(&have, item)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The rune `substr` begins at; `start` is below the `length` of the text of `runes`.
+fn first_rune(start: f64, length: f64, runes: usize) -> usize {
+    // NaN is not above `-length`, and keeps 0
+    let position = if start > -length {
+        float_to_int(start)
+    } else {
+        None
+    };
+    match position {
+        None => 0,
+        Some(position) if position < 0 => {
+            usize::try_from(position.saturating_add(i64::try_from(runes).unwrap_or(0))).unwrap_or(0)
+        }
+        Some(position) => usize::try_from(position).unwrap_or(0),
+    }
+}
+
+/// The rune `substr` ends before, of a count as written; `from` when it takes nothing.
+fn end_rune(count: f64, from: usize, runes: usize) -> usize {
+    let n = count.trunc();
+    let available = int_to_float(i64::try_from(runes.saturating_sub(from)).unwrap_or(0));
+    if n.is_nan() || n <= -available {
+        return from;
+    }
+    if n < 0.0 {
+        let drop = usize::try_from(float_to_int(-n).unwrap_or(0)).unwrap_or(0);
+        runes.saturating_sub(drop)
+    } else if n < available {
+        from.saturating_add(usize::try_from(float_to_int(n).unwrap_or(0)).unwrap_or(0))
+    } else {
+        runes
     }
 }
 

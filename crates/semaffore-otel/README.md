@@ -48,5 +48,5 @@ flowchart LR
 
 ## Testing & links
 
-- Integration & fuzz tests: `tests/tracer/collector_events.rs`, `tests/metrics.rs`, `tests/endpoint_warning.rs`, `tests/export_state.rs`, `tests/tracer/exporter_settings.rs`, `tests/parse_headers.rs`, `tests/propagator.rs`, `tests/tracer/redirect.rs`, `tests/relay_metrics/relay_metrics.rs`, `tests/resource.rs`, `tests/relay_metrics/segments.rs`, `tests/shutdown_pair.rs`, `tests/signal_url.rs`, `tests/tracer/span_links_and_metrics.rs`, `tests/relay_metrics/streams.rs`, `tests/export_timeout.rs`, `tests/tracer/tls.rs`, `tests/variables.rs`.
+- Integration & fuzz tests: `tests/metrics.rs`, `tests/endpoint_warning.rs`, `tests/export_state.rs`, `tests/tracer/exporter_settings.rs`, `tests/parse_headers.rs`, `tests/propagator.rs`, `tests/tracer/redirect.rs`, `tests/relay_metrics/relay_metrics.rs`, `tests/resource.rs`, `tests/relay_metrics/segments.rs`, `tests/shutdown_pair.rs`, `tests/signal_url.rs`, `tests/tracer/otel_tracer.rs`, `tests/tracer/settings.rs`, `tests/sampler.rs`, `tests/relay_metrics/streams.rs`, `tests/export_timeout.rs`, `tests/tracer/tls.rs`, `tests/variables.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#metrics-of-the-relays-state) · [docs/dev/README.md](../../docs/dev/README.md).

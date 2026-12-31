@@ -331,6 +331,79 @@ pub trait Store: Send + Sync {
         0
     }
 
+    /// Sends of lookup calls to the store, each try counted. One lookup call can make several sends: on a Valkey
+    /// cluster one for each slot that runs in a transaction and one for each node that gets plain commands.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().lookup_sends(), 0);
+    /// ```
+    fn lookup_sends(&self) -> u64 {
+        0
+    }
+
+    /// The sends among [`Store::lookup_sends`] that were made again after a failed one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().lookup_retries(), 0);
+    /// ```
+    fn lookup_retries(&self) -> u64 {
+        0
+    }
+
+    /// Whether lookups run in a transaction now: `Some(true)` in use, `Some(false)` asked for and refused by the
+    /// store (until a try succeeds), `None` not asked for, because configuration turned it off (Valkey
+    /// `atomic: false`). A store that does not override this says `None`: it claims no transaction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().transaction_enabled(), None);
+    /// ```
+    fn transaction_enabled(&self) -> Option<bool> {
+        None
+    }
+
+    /// Tries of a refused transaction that have ended.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().transaction_tries(), 0);
+    /// ```
+    fn transaction_tries(&self) -> u64 {
+        0
+    }
+
+    /// Clients of single nodes that are being made again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().node_remakes_running(), 0);
+    /// ```
+    fn node_remakes_running(&self) -> usize {
+        0
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

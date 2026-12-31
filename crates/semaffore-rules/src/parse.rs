@@ -15,6 +15,27 @@ use crate::limits::{
 };
 use crate::version::Version;
 
+/// The elements of a list literal as they are read, by kind.
+#[derive(Default)]
+struct Elements {
+    ints: Vec<i64>,
+    floats: Vec<f64>,
+    strs: Vec<String>,
+}
+
+impl Elements {
+    /// The literal of a list of one kind; `None` for a mixed one.
+    fn into_literal(self) -> Option<Literal> {
+        let Self { ints, floats, strs } = self;
+        match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
+            (false, true, true) => Some(Literal::Ints(ints.into())),
+            (true, false, true) => Some(Literal::Floats(floats)),
+            (true, true, false) => Some(Literal::Strs(strs.into())),
+            _ => None,
+        }
+    }
+}
+
 /// A query that cannot be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -542,9 +563,7 @@ impl Parser<'_> {
             }
             .into());
         }
-        let mut ints = Vec::new();
-        let mut floats = Vec::new();
-        let mut strs = Vec::new();
+        let mut found = Elements::default();
         loop {
             self.elements = self.elements.saturating_add(1);
             if self.elements > MAX_LIST_ELEMENTS {
@@ -555,33 +574,7 @@ impl Parser<'_> {
                 }
                 .into());
             }
-            if self.peek() == Some('"') {
-                strs.push(self.string()?);
-            } else {
-                let raw: String = self
-                    .rest()
-                    .chars()
-                    .take_while(|c| !matches!(c, ' ' | '\n' | ']' | ','))
-                    .collect();
-                let offset = self.pos;
-                match classify(&raw, offset)? {
-                    Literal::Int(n) if !raw.starts_with('-') && !raw.contains(['e', 'E']) => {
-                        ints.push(n);
-                    }
-                    Literal::Float(f) => floats.push(f),
-                    Literal::Int(_)
-                    | Literal::Bool(_)
-                    | Literal::Null
-                    | Literal::Str { .. }
-                    | Literal::Version(_)
-                    | Literal::Ints(_)
-                    | Literal::Floats(_)
-                    | Literal::Strs(_) => {
-                        return Err(self.syntax("a list holds integers, decimals or strings"));
-                    }
-                }
-                self.advance(raw.len());
-            }
+            self.element(&mut found)?;
             if self.eat(',') {
                 while self.eat(' ') {}
                 continue;
@@ -592,12 +585,41 @@ impl Parser<'_> {
             return Err(self.syntax("a comma or a closing bracket is expected"));
         }
         self.depth = self.depth.saturating_sub(1);
-        match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
-            (false, true, true) => Ok(Literal::Ints(ints.into())),
-            (true, false, true) => Ok(Literal::Floats(floats)),
-            (true, true, false) => Ok(Literal::Strs(strs.into())),
-            _ => Err(self.syntax("a list holds one kind of element")),
+        found
+            .into_literal()
+            .ok_or_else(|| self.syntax("a list holds one kind of element"))
+    }
+
+    /// One element of a list: a text, an integer written as one, or a decimal.
+    fn element(&mut self, found: &mut Elements) -> Result<(), ParseError> {
+        if self.peek() == Some('"') {
+            found.strs.push(self.string()?);
+            return Ok(());
         }
+        let raw: String = self
+            .rest()
+            .chars()
+            .take_while(|c| !matches!(c, ' ' | '\n' | ']' | ','))
+            .collect();
+        let offset = self.pos;
+        match classify(&raw, offset)? {
+            Literal::Int(n) if !raw.starts_with('-') && !raw.contains(['e', 'E']) => {
+                found.ints.push(n);
+            }
+            Literal::Float(f) => found.floats.push(f),
+            Literal::Int(_)
+            | Literal::Bool(_)
+            | Literal::Null
+            | Literal::Str { .. }
+            | Literal::Version(_)
+            | Literal::Ints(_)
+            | Literal::Floats(_)
+            | Literal::Strs(_) => {
+                return Err(self.syntax("a list holds integers, decimals or strings"));
+            }
+        }
+        self.advance(raw.len());
+        Ok(())
     }
 }
 

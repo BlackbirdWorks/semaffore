@@ -3,6 +3,7 @@
 //! A file is `go test fuzz v1` and one typed value per line: the seeds of `semaphore` under `testdata/fuzz/`.
 
 use crate::NoAnswer;
+use std::str::Chars;
 
 /// One value of a corpus entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +50,49 @@ pub fn bytes(text: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The byte of an escape of one character.
+const fn simple_escape(esc: char) -> Option<u8> {
+    match esc {
+        'a' => Some(7),
+        'b' => Some(8),
+        'f' => Some(12),
+        'n' => Some(10),
+        'r' => Some(13),
+        't' => Some(9),
+        'v' => Some(11),
+        '\\' => Some(b'\\'),
+        '"' => Some(b'"'),
+        '\'' => Some(b'\''),
+        _ => None,
+    }
+}
+
+/// An escape by number: `\x`, `\u`, `\U` or three octal digits, whose digits are taken from `chars`.
+fn numeric_escape(esc: char, chars: &mut Chars<'_>, out: &mut Vec<u8>) -> Option<()> {
+    let (digits, radix) = match esc {
+        'x' => (2, 16),
+        'u' => (4, 16),
+        'U' => (8, 16),
+        '0'..='7' => (2, 8),
+        _ => return None,
+    };
+    let mut text = String::new();
+    if radix == 8 {
+        text.push(esc);
+    }
+    for _ in 0..digits {
+        text.push(chars.next()?);
+    }
+    let value = u32::from_str_radix(&text, radix).ok()?;
+    if esc == 'x' || radix == 8 {
+        out.push(u8::try_from(value).ok()?);
+    } else {
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(char::from_u32(value)?.encode_utf8(&mut buf).as_bytes());
+    }
+    Some(())
+}
+
 /// A Go interpreted string literal (with its quotes) as bytes.
 #[must_use]
 pub fn unquote(literal: &str) -> Option<Vec<u8>> {
@@ -62,43 +106,9 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
             continue;
         }
         let esc = chars.next()?;
-        let simple = match esc {
-            'a' => Some(7u8),
-            'b' => Some(8),
-            'f' => Some(12),
-            'n' => Some(10),
-            'r' => Some(13),
-            't' => Some(9),
-            'v' => Some(11),
-            '\\' => Some(b'\\'),
-            '"' => Some(b'"'),
-            '\'' => Some(b'\''),
-            _ => None,
-        };
-        if let Some(b) = simple {
-            out.push(b);
-            continue;
-        }
-        let (digits, radix) = match esc {
-            'x' => (2, 16),
-            'u' => (4, 16),
-            'U' => (8, 16),
-            '0'..='7' => (2, 8),
-            _ => return None,
-        };
-        let mut text = String::new();
-        if radix == 8 {
-            text.push(esc);
-        }
-        for _ in 0..digits {
-            text.push(chars.next()?);
-        }
-        let value = u32::from_str_radix(&text, radix).ok()?;
-        if esc == 'x' || radix == 8 {
-            out.push(u8::try_from(value).ok()?);
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(char::from_u32(value)?.encode_utf8(&mut buf).as_bytes());
+        match simple_escape(esc) {
+            Some(byte) => out.push(byte),
+            None => numeric_escape(esc, &mut chars, &mut out)?,
         }
     }
     Some(out)

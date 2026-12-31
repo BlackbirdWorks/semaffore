@@ -4,6 +4,7 @@
 
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -249,7 +250,7 @@ async fn the_entries_of_a_cache_are_counted() {
         let mut bindings = Bindings::default();
         bindings.add(&segments);
         let listed: Vec<usize> = bindings.lookups().iter().map(|seg| seg.entries).collect();
-        (segments.stats().entries, listed)
+        (segment_stats(&segments).entries, listed)
     };
     let mut got = vec![counted()];
     for id in ["alice", "alice", "bob", "carol"] {

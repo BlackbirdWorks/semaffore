@@ -37,7 +37,6 @@ use semaffore_rules::SegmentState;
 use semaffore_rules::SegmentTerm;
 use semaffore_rules::fold;
 use serde_json::Value;
-use spans::count_u64;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -60,7 +59,7 @@ pub use info::{
 pub use lru::Lru;
 pub use members::Members;
 pub(crate) use meta::PassShare;
-pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
+pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan, StoreCalls};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 use semaffore_breaker::{Refusal, Turn};
@@ -228,59 +227,6 @@ impl OversizeLog {
             );
         }
     }
-}
-
-/// Counters that tests and later metrics read.
-#[derive(Debug, Default)]
-struct Stats {
-    round_trips: AtomicU64,
-    members_commands: AtomicU64,
-    exists_commands: AtomicU64,
-    hits: AtomicU64,
-    misses: AtomicU64,
-    snapshot_loads: AtomicU64,
-    meta_reads: AtomicU64,
-    member_lists: AtomicU64,
-}
-
-/// A copy of the counters, and the answers held now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatsView {
-    /// Store calls made for lookups.
-    pub round_trips: u64,
-    /// `SMISMEMBER` commands sent.
-    pub members_commands: u64,
-    /// `EXISTS` commands sent.
-    pub exists_commands: u64,
-    /// Lookups answered by the cache.
-    pub lru_hits: u64,
-    /// Lookups the cache could not answer.
-    pub lru_misses: u64,
-    /// Snapshots loaded.
-    pub snapshot_loads: u64,
-    /// Calls that read the metadata of the segments of one connection (one call per connection and interval).
-    pub meta_reads: u64,
-    /// Answers held by the caches of the lookup segments now; an expired one counts until it is asked for or evicted.
-    pub entries: u64,
-}
-
-impl Stats {
-    fn view(&self) -> StatsView {
-        StatsView {
-            round_trips: self.round_trips.load(Ordering::Relaxed),
-            members_commands: self.members_commands.load(Ordering::Relaxed),
-            exists_commands: self.exists_commands.load(Ordering::Relaxed),
-            lru_hits: self.hits.load(Ordering::Relaxed),
-            lru_misses: self.misses.load(Ordering::Relaxed),
-            snapshot_loads: self.snapshot_loads.load(Ordering::Relaxed),
-            meta_reads: self.meta_reads.load(Ordering::Relaxed),
-            entries: 0,
-        }
-    }
-}
-
-fn bump(counter: &AtomicU64, by: usize) {
-    counter.fetch_add(u64::try_from(by).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
 /// The breaker a lookup segment starts with, and what a reload compares to keep it.
@@ -521,7 +467,7 @@ struct SnapshotSet {
     /// As [`LookupSegment::unsupported`]: the set is not pulled.
     unsupported: AtomicBool,
     members: ArcSwap<HeldMembers>,
-    /// The sets that were published and may still be alive, for [`Segments::member_generations`].
+    /// The sets that were published and may still be alive, for [`crate::Bindings::snapshot_sets`].
     generations: Mutex<Vec<Weak<HeldMembers>>>,
     seen_version: Mutex<Option<String>>,
     /// Counts the changes of `unsupported`, under the lock of `seen_version`: a pull that one overtook publishes nothing.
@@ -648,7 +594,6 @@ pub struct Segments {
     clock: Arc<dyn Ticker>,
     /// Ends a read of a whole set at its bound.
     waiter: Arc<dyn Waiter>,
-    stats: Stats,
     /// The key of the hashes by which the in-process providers' answers tell the same members again.
     pub(crate) identity: RandomState,
     max_id: usize,
@@ -955,7 +900,6 @@ impl Segments {
             stores: HashMap::new(),
             clock,
             waiter: Arc::new(TimerWaiter),
-            stats: Stats::default(),
             identity: RandomState::new(),
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
@@ -1563,24 +1507,6 @@ impl Segments {
     #[must_use]
     pub fn conflicts(&self) -> &[SegmentConflict] {
         &self.conflicts
-    }
-
-    /// The counters.
-    #[must_use]
-    pub fn stats(&self) -> StatsView {
-        // lookups are counted here, the background reads by the bindings, which flag sets share
-        let mut view = self.stats.view();
-        view.entries = self
-            .lookups
-            .values()
-            .map(|seg| count_u64(seg.cache.len()))
-            .fold(0, u64::saturating_add);
-        self.units.iter().fold(view, |mut sum, unit| {
-            let unit = unit.stats.view();
-            sum.snapshot_loads = sum.snapshot_loads.saturating_add(unit.snapshot_loads);
-            sum.meta_reads = sum.meta_reads.saturating_add(unit.meta_reads);
-            sum
-        })
     }
 
     /// Is the segment defined (static, snapshot or lookup)?
