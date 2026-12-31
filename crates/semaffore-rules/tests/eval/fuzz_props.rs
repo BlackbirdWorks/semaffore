@@ -1,6 +1,6 @@
 //! Property tests of the rule parser and evaluator (fuzz target of `FuzzNewEvaluator` in semaphore): no panic, no hang,
 //! no stack overflow on any text, and the answers are stable. The seed is the Go corpus entry plus the queries of the
-//! Go table rows; a crash found by a run becomes a row of `REGRESSIONS`.
+//! Go table rows; a crash found by a run becomes a named `#[case]` here.
 
 use std::time::Duration;
 
@@ -13,9 +13,6 @@ use serde_json::{Map, Value};
 const LIMIT: Duration = Duration::from_secs(20);
 /// The stack of a tokio worker thread, where the OFREP handlers and the flag loader run.
 const STACK: usize = 2 * 1024 * 1024;
-
-/// Texts that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[];
 
 /// Parse `text` both ways and evaluate it against `context`; the answers must be the same twice.
 fn exercise(text: String, context: Map<String, Value>) {
@@ -221,9 +218,6 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
         rows.iter()
             .filter_map(|r| r["query"].as_str().map(str::to_owned)),
     );
-    for (_, text) in REGRESSIONS {
-        texts.push((*text).to_owned());
-    }
     for text in texts {
         exercise(text.clone(), Map::new());
         // every cut natively, a few under Miri

@@ -280,7 +280,7 @@ async fn run_check_line(
 
 /// The summary counts every connection of the start and comes once, after the last one.
 #[test]
-fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
+fn record() {
     use semaffore_core::CheckOutcome;
     let log = capture_logs();
     let tally = CheckTally::new(3);

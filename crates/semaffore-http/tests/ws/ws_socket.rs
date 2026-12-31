@@ -292,35 +292,82 @@ mod rows {
         assert!(client.dropped.load(Ordering::Acquire), "{name}: released");
     }
 
-    #[rstest]
-    #[case::fails(Mode::Fails, 1, 0)]
-    #[case::panics(Mode::Panics, 1, 0)]
-    #[case::stalls(Mode::Stalls, 0, 1)]
-    #[tokio::test(start_paused = true)]
-    async fn serve_socket_write_failures(
-        #[case] mode: Mode,
-        #[case] write_errors: u64,
-        #[case] write_timeouts: u64,
-    ) {
-        let want = Closed {
-            write_errors,
-            write_timeouts,
-            ..Closed::default()
-        };
-        let rig = Rig::new();
-        let mut healthy = rig.client(Mode::Healthy).await;
-        let broken = rig.client(mode).await;
-        // the second waits behind the first
-        rig.change();
-        rig.change();
-        ends(broken, "broken").await;
-        for _ in 0..2 {
-            assert!(healthy.texts.recv().await.is_some(), "served");
+    mod serve_socket {
+        use super::{Closed, Duration, Ending, Message, Mode, Ordering, Rig, ends, told};
+        use rstest::rstest;
+
+        #[rstest]
+        #[case::fails(Mode::Fails, 1, 0)]
+        #[case::panics(Mode::Panics, 1, 0)]
+        #[case::stalls(Mode::Stalls, 0, 1)]
+        #[tokio::test(start_paused = true)]
+        async fn write_failures(
+            #[case] mode: Mode,
+            #[case] write_errors: u64,
+            #[case] write_timeouts: u64,
+        ) {
+            let want = Closed {
+                write_errors,
+                write_timeouts,
+                ..Closed::default()
+            };
+            let rig = Rig::new();
+            let mut healthy = rig.client(Mode::Healthy).await;
+            let broken = rig.client(mode).await;
+            // the second waits behind the first
+            rig.change();
+            rig.change();
+            ends(broken, "broken").await;
+            for _ in 0..2 {
+                assert!(healthy.texts.recv().await.is_some(), "served");
+            }
+            assert_eq!(rig.broadcaster.closed(), want);
+            assert_eq!(rig.broadcaster.clients(), 1);
+            assert_eq!(rig.broadcaster.writes(), 2);
+            assert_eq!(rig.limiter.open(), 1, "the place is free");
         }
-        assert_eq!(rig.broadcaster.closed(), want);
-        assert_eq!(rig.broadcaster.clients(), 1);
-        assert_eq!(rig.broadcaster.writes(), 2);
-        assert_eq!(rig.limiter.open(), 1, "the place is free");
+
+        /// The close frame, then the hold: the place and the registration are given up ahead of it, as semaphore does
+        /// (`WithCloseBounds` and `newConn`). A socket that is dropped with the client's pong or close still to come is
+        /// reset, and the client's write then fails ahead of its read of the close frame.
+        #[rstest]
+        #[case::a_stop(Ending::Stop, 1001)]
+        #[case::a_revocation(Ending::Revocation, 1001)]
+        #[case::revoked_before_the_task(Ending::RevokedBeforeTheTask, 1001)]
+        #[case::a_message_too_long(Ending::MessageTooLong, 1009)]
+        #[tokio::test(start_paused = true)]
+        async fn close(#[case] ending: Ending, #[case] code: u16) {
+            let rig = Rig::with_places(1);
+            let client = rig.ended_by(ending).await;
+            told(&client).await;
+            assert_eq!(client.closed_with.get(), Some(&code));
+            assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
+            assert_eq!((rig.broadcaster.clients(), rig.limiter.open()), (0, 0));
+            ends(client, "held").await;
+        }
+
+        /// The hold ends with the close of the client, or with its bound; after an over-long message nothing more is read,
+        /// so it lasts its bound.
+        #[rstest]
+        #[case::answers(Ending::Stop, true, Duration::ZERO)]
+        #[case::says_nothing(Ending::Stop, false, Duration::from_millis(500))]
+        #[case::too_long(Ending::MessageTooLong, true, Duration::from_millis(500))]
+        #[tokio::test(start_paused = true)]
+        async fn hold(#[case] ending: Ending, #[case] answers: bool, #[case] held: Duration) {
+            let rig = Rig::new();
+            let start = tokio::time::Instant::now();
+            let client = rig.ended_by(ending).await;
+            told(&client).await;
+            if answers {
+                let pong = Message::Pong(axum::body::Bytes::new());
+                client.says.send(Ok(pong)).expect("held");
+                tokio::task::yield_now().await;
+                assert!(!client.dropped.load(Ordering::Acquire), "no answer yet");
+                client.says.send(Ok(Message::Close(None))).expect("held");
+            }
+            ends(client, "stopped").await;
+            assert_eq!(start.elapsed(), held);
+        }
     }
 
     #[rstest]
@@ -440,52 +487,6 @@ mod rows {
             }
         };
         within_test_timeout("the close frame", told).await.unwrap();
-    }
-
-    /// The close frame, then the hold: the place and the registration are given up ahead of it, as semaphore does
-    /// (`WithCloseBounds` and `newConn`). A socket that is dropped with the client's pong or close still to come is
-    /// reset, and the client's write then fails ahead of its read of the close frame.
-    #[rstest]
-    #[case::a_stop(Ending::Stop, 1001)]
-    #[case::a_revocation(Ending::Revocation, 1001)]
-    #[case::revoked_before_the_task(Ending::RevokedBeforeTheTask, 1001)]
-    #[case::a_message_too_long(Ending::MessageTooLong, 1009)]
-    #[tokio::test(start_paused = true)]
-    async fn serve_socket_close(#[case] ending: Ending, #[case] code: u16) {
-        let rig = Rig::with_places(1);
-        let client = rig.ended_by(ending).await;
-        told(&client).await;
-        assert_eq!(client.closed_with.get(), Some(&code));
-        assert!(!client.dropped.load(Ordering::Acquire), "told, and held");
-        assert_eq!((rig.broadcaster.clients(), rig.limiter.open()), (0, 0));
-        ends(client, "held").await;
-    }
-
-    /// The hold ends with the close of the client, or with its bound; after an over-long message nothing more is read,
-    /// so it lasts its bound.
-    #[rstest]
-    #[case::answers(Ending::Stop, true, Duration::ZERO)]
-    #[case::says_nothing(Ending::Stop, false, Duration::from_millis(500))]
-    #[case::too_long(Ending::MessageTooLong, true, Duration::from_millis(500))]
-    #[tokio::test(start_paused = true)]
-    async fn serve_socket_hold(
-        #[case] ending: Ending,
-        #[case] answers: bool,
-        #[case] held: Duration,
-    ) {
-        let rig = Rig::new();
-        let start = tokio::time::Instant::now();
-        let client = rig.ended_by(ending).await;
-        told(&client).await;
-        if answers {
-            let pong = Message::Pong(axum::body::Bytes::new());
-            client.says.send(Ok(pong)).expect("held");
-            tokio::task::yield_now().await;
-            assert!(!client.dropped.load(Ordering::Acquire), "no answer yet");
-            client.says.send(Ok(Message::Close(None))).expect("held");
-        }
-        ends(client, "stopped").await;
-        assert_eq!(start.elapsed(), held);
     }
 
     impl Rig {

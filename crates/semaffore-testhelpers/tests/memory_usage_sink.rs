@@ -78,6 +78,7 @@ async fn recover() {
     sink.script([Err(UsageError::Unavailable)]);
     sink.fail(UsageError::Refused);
     sink.fail_set("s", UsageError::ReadOnly);
+    sink.panic_next(1);
     sink.recover();
     assert_eq!(answer(&sink, "s", 0).await, None);
 }
@@ -154,6 +155,25 @@ async fn settles(#[case] set: Option<Settlement>, #[case] want: Settlement, #[ca
     assert_eq!((sink.open_attempts(), sink.settled()), (open, 1));
     sink.abandon(AttemptId(7));
     assert_eq!(sink.open_attempts(), 0);
+}
+
+#[rstest]
+#[case::none(0, [false, false, false])]
+#[case::one(1, [true, false, false])]
+#[case::every(u32::MAX, [true, true, true])]
+#[tokio::test]
+async fn panic_next(#[case] count: u32, #[case] want: [bool; 3]) {
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.panic_next(count);
+    let mut got = [false; 3];
+    for panicked in &mut got {
+        let sink = Arc::clone(&sink);
+        let export = tokio::spawn(async move { answer(&sink, "s", 0).await });
+        *panicked = export.await.is_err_and(|error| error.is_panic());
+    }
+    assert_eq!(got, want);
+    let kept = want.iter().filter(|panicked| !**panicked).count();
+    assert_eq!((sink.written().len(), sink.chunks().len()), (kept, 3));
 }
 
 #[rstest]

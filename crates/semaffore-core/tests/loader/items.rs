@@ -516,7 +516,7 @@ async fn saved_of(
 #[case::not_a_flag_set_that_lost_its_claim(&["sets/a.yaml", "sets/b.yaml"], &["a"])]
 #[case::the_flag_set_of_another_file(&["sets/b.yaml"], &["b"])]
 #[tokio::test]
-async fn with_cache_saves(
+async fn with_cache(
     #[case] files: &[&'static str],
     #[case] want: &[&str],
 ) -> Result<(), Box<dyn std::error::Error>> {
