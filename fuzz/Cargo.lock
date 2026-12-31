@@ -3096,6 +3096,7 @@ name = "semaffore-usage"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "tokio",
