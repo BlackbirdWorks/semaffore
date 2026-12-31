@@ -223,10 +223,7 @@ async fn a_user_without_hmget_turns_the_following_off() {
 #[case::an_offset_without_a_colon("2026-12-20T10:00:00+0100", false)]
 #[case::no_offset("2026-12-20T10:00:00", false)]
 #[tokio::test]
-async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it(
-    #[case] at: &str,
-    #[case] found: bool,
-) {
+async fn metadata_updated_at(#[case] at: &str, #[case] found: bool) {
     let server = Server::start("meta-time").await;
     let store = server.store().await;
     let key = meta_key_of("t");

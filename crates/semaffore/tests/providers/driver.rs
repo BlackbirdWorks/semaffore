@@ -170,7 +170,10 @@ impl Client {
     /// The instance `id` of the driver at `driver`, which is not created yet.
     pub(crate) fn new(driver: &str, id: &str) -> Self {
         Self {
+            // a driver closes a connection that was idle for a few seconds (Node does), and a request sent on it at
+            // that moment fails: no connection is kept for a next request
             http: reqwest::Client::builder()
+                .pool_max_idle_per_host(0)
                 .timeout(test_timeout())
                 .build()
                 .unwrap(),
