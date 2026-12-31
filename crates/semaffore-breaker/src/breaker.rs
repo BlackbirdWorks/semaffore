@@ -118,7 +118,7 @@ pub enum CallOutcome {
 /// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome, Refusal};
 ///
 /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
-/// breaker.record(0, CallOutcome::Failure, Duration::ZERO);
+/// breaker.record_turn(0, CallOutcome::Failure, Duration::ZERO);
 /// let refused: Option<Refusal> = breaker.would_refuse(Duration::ZERO);
 /// assert_eq!(refused.map(|why| why.failures), Some(1));
 /// ```
@@ -174,12 +174,12 @@ pub enum Turn {
 /// use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 ///
 /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
-/// let generation = breaker.allow(Duration::ZERO);
+/// let generation = breaker.admit(Duration::ZERO).0.ok();
 /// if let Some(generation) = generation {
-///     breaker.record(generation, CallOutcome::Failure, Duration::ZERO);
+///     breaker.record_turn(generation, CallOutcome::Failure, Duration::ZERO);
 /// }
 /// assert_eq!(breaker.state(), BreakerState::Open);
-/// assert_eq!(breaker.allow(Duration::from_secs(9)), None);
+/// assert!(breaker.admit(Duration::from_secs(9)).0.is_err());
 /// ```
 ///
 /// It takes no lock: the whole state is one value that is swapped whole, a change is a compare and swap against the
@@ -321,9 +321,9 @@ impl Breaker {
     /// use semaffore_breaker::{Breaker, BreakerTuning, CallOutcome};
     ///
     /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
-    /// breaker.record(0, CallOutcome::Failure, Duration::ZERO);
+    /// breaker.record_turn(0, CallOutcome::Failure, Duration::ZERO);
     /// breaker.revive_after(|| Some(1));
-    /// assert!(breaker.allow(Duration::ZERO).is_some());
+    /// assert!(breaker.admit(Duration::ZERO).0.is_ok());
     /// ```
     pub fn revive_after(&self, reconnects: impl FnOnce() -> Option<u64>) {
         if self.state() != BreakerState::Open {
