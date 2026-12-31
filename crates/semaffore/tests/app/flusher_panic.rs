@@ -81,7 +81,7 @@ mod spawn_flusher {
             ))),
         );
         let status = Status::new();
-        status.set_adapters(Stores::default(), vec![Arc::clone(&flusher)]);
+        status.set_adapters(Stores::default(), vec![Arc::<Flusher>::clone(&flusher)]);
         let waiter = Arc::new(ManualWaiter::new());
         let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
         let (stop, stopped) = watch::channel(false);

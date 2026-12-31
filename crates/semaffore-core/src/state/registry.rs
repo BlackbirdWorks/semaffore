@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use super::{Snapshot, Status};
 use crate::{
     Change, changes::ChangeSink, inprocess::InlineLimits, inprocess::Looked, loader::Parses,
-    rulefail::RuleFailureLog, segments::SegmentConflict, state::Followed, usage::UsageLedger,
+    rulefail::RuleFailureLog, segments::SegmentConflict, state::Followed, usage::RetainCounters,
 };
 
 /// What is warned of a skipped definition of a segment name; `check` says the same words.
@@ -62,7 +62,7 @@ struct Writer {
     /// The skipped segment definitions that were told.
     told_conflicts: BTreeSet<SegmentConflict>,
     /// Where the answers are counted, when a usage exporter is configured.
-    usage: Option<Arc<UsageLedger>>,
+    usage: Option<Arc<dyn RetainCounters>>,
     /// Who is told what each publication changed; without one no difference is computed.
     sink: Option<Arc<dyn ChangeSink>>,
     /// The bounds by which the members of snapshot segments are captured, once their changes are followed.
@@ -217,13 +217,13 @@ impl Registry {
     /// assert_eq!(first.registrations(), 2);
     /// assert_eq!(second.registrations(), 0);
     /// ```
-    pub fn count_into(&self, ledger: Arc<UsageLedger>) {
+    pub fn count_into(&self, ledger: Arc<impl RetainCounters + 'static>) {
         let mut writer = self.writer();
         if writer.usage.is_some() {
             return;
         }
         let running = self.load();
-        running.attach_counters(&ledger, &running);
+        running.attach_counters(ledger.as_ref(), &running);
         writer.usage = Some(ledger);
     }
 
@@ -357,7 +357,7 @@ impl Registry {
         self.tell_collisions(&mut writer.told, &snapshot);
         tell_conflicts(&mut writer.told_conflicts, &snapshot);
         if let Some(ledger) = &writer.usage {
-            snapshot.attach_counters(ledger, &previous);
+            snapshot.attach_counters(ledger.as_ref(), &previous);
         }
         if let Some(limits) = &writer.members {
             writer.looked = snapshot.capture(limits);

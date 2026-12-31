@@ -1,16 +1,14 @@
-//! Usage counting: the port [`UsageSink`] and the [`UsageLedger`] the request path counts into.
+//! Usage counting: the counters the request path counts into, and the ports of the usage side.
 //!
-//! Mirrors semaphore `internal/relay/service/usage/ledger.go`: the counters of a flag set are made when it is
-//! published ([`UsageLedger::retain`]) and held by it, a request adds to them with no lock and no allocation (one add
-//! for an answer that holds the whole flag set), a drain hands every flag that was used since the last drain over as
-//! one [`UsageRecord`] and starts its counter again from zero. Counters are keyed by flag set name and flag key, not by
-//! a flag set generation, so a count survives a reload of the flag files. The counter of a flag that no flag set holds
-//! any more is exported and then dropped. Nothing is kept on disk and nothing is shared between replicas: the sink adds
-//! the records up.
+//! [`RetainCounters`] makes the [`SetCounters`] of a flag set when it is published; a request adds to them with no lock
+//! and no allocation (one add for an answer that holds the whole flag set). [`UsageSink`] is where the counts go, and
+//! [`ExporterStatus`] is what `/info` and the metrics ask of the task that sends them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::source::BoxFuture;
@@ -130,13 +128,78 @@ pub trait UsageSink: Send + Sync {
     }
 }
 
+/// What makes the counters of the published flag sets (semaphore `usage.Ledger`). The registry calls it at a
+/// publication, never for a request.
+pub trait RetainCounters: std::fmt::Debug + Send + Sync {
+    /// The counters of the named flags of a flag set; the counter of a flag that an earlier generation held is the
+    /// same one.
+    fn retain(&self, flag_set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters>;
+}
+
+/// The counts of an exporter that only go up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExporterCounts {
+    /// Flushes made.
+    pub flushes: u64,
+    /// Chunks the sink took.
+    pub chunks: u64,
+    /// Uses the sink took.
+    pub written: i64,
+    /// Flushes the endpoint refused as read-only.
+    pub read_only: u64,
+}
+
+/// What `/info` says of the exporter (semaphore `ExporterInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExporterState {
+    /// The exporter of the bootstrap file.
+    pub name: String,
+    /// The kind of its sink.
+    pub kind: &'static str,
+    /// The class of the last flush that had something to send: `none`, `readOnly`, `timeout`, `other` or `panic`.
+    pub last_error: &'static str,
+    /// When that flush ended; none while [`Self::last_error`] is `none`.
+    pub last_error_at: Option<Timestamp>,
+    /// Flushes that failed.
+    pub flush_failures: u64,
+    /// Records taken from the ledger and not written yet.
+    pub queued: u64,
+    /// Uses refused by the store for good, or sent and never confirmed.
+    pub usage_lost: i64,
+    /// Every use given up for good: those of [`Self::usage_lost`], those over the bound of the owed records and those
+    /// of retries that are over with `onExhausted: drop`.
+    pub usage_dropped: i64,
+    /// The store refuses writes.
+    pub read_only: bool,
+    /// `running` while the task of the flusher lives, else `stopped` (semaphore `StateRunning`, `StateStopped`).
+    pub state: &'static str,
+}
+
+/// What `/info` and the metrics ask of an exporter.
+pub trait ExporterStatus: std::fmt::Debug + Send + Sync {
+    /// The exporter as of now.
+    fn state(&self) -> ExporterState;
+    /// Its counts as of now.
+    fn counts(&self) -> ExporterCounts;
+    /// Writes whose answer was lost and that are not yet settled or given up.
+    fn open_attempts(&self) -> usize;
+}
+
+/// The counter of one flag: the flag sets that hold the flag and the [`RetainCounters`] that made them share it.
 #[derive(Debug, Default)]
-struct Slot {
+pub struct UsageSlot {
     count: AtomicI64,
     last: AtomicI64,
 }
 
-impl Slot {
+impl UsageSlot {
+    /// Take the uses counted since the last take, and the latest use of them; `before` is the latest use that the
+    /// take before this one gave. The count starts again from zero.
+    pub fn take(&self, before: i64) -> (i64, i64) {
+        let count = self.count.swap(0, Ordering::Acquire);
+        (count, latest(&self.last, before))
+    }
+
     fn add(&self, by: i64, now: i64) {
         self.last.fetch_max(now, Ordering::Relaxed);
         // `Release`, with the `Acquire` of the drain: the drain that takes this count also sees its time
@@ -144,16 +207,16 @@ impl Slot {
     }
 }
 
-/// The counters of the flags of one flag set, made by [`UsageLedger::retain`] (semaphore `usage.Set`).
+/// The counters of the flags of one flag set, made by [`RetainCounters::retain`] (semaphore `usage.Set`).
 ///
 /// Immutable but for its counts: many requests read it at once, and none of them takes a lock. The flags are released by the first
-/// drain after the last holder outside the ledger has dropped it, so no count can arrive after the release.
+/// drain after the last holder outside the ledger of them has dropped it, so no count can arrive after the release.
 #[derive(Debug)]
 pub struct SetCounters {
     flag_set: String,
     // keyed by the flag names of the configuration and only searched with the names of a request, so no caller can
     // fill it with colliding keys: the faster hasher is safe here
-    index: HashMap<String, Arc<Slot>, foldhash::fast::RandomState>,
+    index: HashMap<String, Arc<UsageSlot>, foldhash::fast::RandomState>,
     /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
     /// whole flag set does not depend on its size.
     all: AtomicI64,
@@ -163,6 +226,49 @@ pub struct SetCounters {
 }
 
 impl SetCounters {
+    /// The counters of the named flags of a flag set, each once; `slot` gives the counter of a flag.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::SetCounters;
+    ///
+    /// let counters = SetCounters::new("default", ["a", "a", "b"].into_iter(), |_| Default::default());
+    /// assert_eq!((counters.flag_set(), counters.flags().count()), ("default", 2));
+    /// ```
+    #[must_use]
+    pub fn new<'a>(
+        flag_set: &str,
+        flags: impl Iterator<Item = &'a str>,
+        mut slot: impl FnMut(&str) -> Arc<UsageSlot>,
+    ) -> Self {
+        let mut index = HashMap::with_capacity_and_hasher(
+            flags.size_hint().0,
+            foldhash::fast::RandomState::default(),
+        );
+        for flag in flags {
+            index.entry(flag.to_owned()).or_insert_with(|| slot(flag));
+        }
+        Self {
+            flag_set: flag_set.to_owned(),
+            index,
+            all: AtomicI64::new(0),
+            all_last: AtomicI64::new(0),
+            all_taken: AtomicI64::new(0),
+        }
+    }
+
+    /// The name of the flag set.
+    #[must_use]
+    pub fn flag_set(&self) -> &str {
+        &self.flag_set
+    }
+
+    /// The flags that are counted, in no order.
+    pub fn flags(&self) -> impl Iterator<Item = &str> {
+        self.index.keys().map(String::as_str)
+    }
+
     /// Count one answer at `now` (Unix seconds) that held the flag; a flag the set does not hold is not usage.
     pub fn count(&self, flag: &str, now: i64) {
         if let Some(slot) = self.index.get(flag) {
@@ -212,8 +318,9 @@ impl SetCounters {
         self.index.len() == size && flags.all(|flag| self.index.contains_key(flag))
     }
 
-    /// Add the count of the whole answers to every flag, and start that count again.
-    fn fold(&self) {
+    /// Add the count of the whole answers to every flag, and start that count again. Only the holder of the
+    /// counters calls it, one call at a time: before a [`UsageSlot::take`] of one of these flags.
+    pub fn fold(&self) {
         let whole = self.all.swap(0, Ordering::Acquire);
         if whole == 0 {
             return;
@@ -234,233 +341,5 @@ fn latest(last: &AtomicI64, before: i64) -> i64 {
     match last.swap(0, Ordering::Relaxed) {
         0 => before,
         since => since,
-    }
-}
-
-/// The counter of one flag as the ledger keeps it.
-#[derive(Debug, Default)]
-struct Held {
-    slot: Arc<Slot>,
-    /// Number of live [`SetCounters`] that hold the slot.
-    refs: usize,
-    /// Set by a drain that found the slot unused and unheld.
-    idle: bool,
-    /// The latest last use a drain took from the slot.
-    taken: i64,
-}
-
-/// What the publishers of flag sets and the drain share; no request touches it.
-#[derive(Debug, Default)]
-struct Book {
-    slots: BTreeMap<String, BTreeMap<String, Held>>,
-    sets: Vec<Arc<SetCounters>>,
-}
-
-impl Book {
-    /// Fold every set, and give back the flags of the sets that nothing but the ledger holds.
-    fn fold_sets(&mut self) {
-        self.release_unheld();
-        for set in &self.sets {
-            set.fold();
-        }
-    }
-
-    /// Fold the sets that nothing but the ledger holds, give their flags back and forget them.
-    fn release_unheld(&mut self) {
-        let slots = &mut self.slots;
-        self.sets.retain_mut(|set| {
-            // unique: every holder has dropped it, and `get_mut` makes their last counts visible here
-            if Arc::get_mut(set).is_none() {
-                return true;
-            }
-            set.fold();
-            if let Some(flags) = slots.get_mut(&set.flag_set) {
-                for flag in set.index.keys() {
-                    if let Some(held) = flags.get_mut(flag) {
-                        held.refs = held.refs.saturating_sub(1);
-                    }
-                }
-            }
-            false
-        });
-    }
-}
-
-/// The counters of the flags of the relay.
-///
-/// # Examples
-///
-/// ```
-/// use semaffore_core::{UsageLedger, UsageRecord};
-///
-/// let ledger = UsageLedger::new();
-/// let counters = ledger.retain("default", std::iter::once("feature-a"));
-/// counters.count("feature-a", 1_700_000_000);
-/// counters.count_all(1_700_000_005);
-/// assert_eq!(
-///     ledger.drain_at(i64::MAX),
-///     vec![UsageRecord {
-///         flag_set: "default".to_owned(),
-///         flag: "feature-a".to_owned(),
-///         count: 2,
-///         last_used: 1_700_000_005,
-///     }]
-/// );
-/// assert!(ledger.drain_at(i64::MAX).is_empty());
-/// ```
-#[derive(Debug, Default)]
-pub struct UsageLedger {
-    book: Mutex<Book>,
-    registrations: AtomicU64,
-}
-
-impl UsageLedger {
-    /// An empty ledger.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn book(&self) -> MutexGuard<'_, Book> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The counters of the named flags of a flag set (semaphore `Retain`): called when a flag set is published, never
-    /// by a request. The counter of a flag that an earlier generation held is the same one.
-    #[must_use]
-    pub fn retain<'a>(
-        &self,
-        flag_set: &str,
-        flags: impl Iterator<Item = &'a str>,
-    ) -> Arc<SetCounters> {
-        let mut book = self.book();
-        let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
-        let mut index = HashMap::with_capacity_and_hasher(
-            flags.size_hint().0,
-            foldhash::fast::RandomState::default(),
-        );
-        for flag in flags {
-            index.entry(flag.to_owned()).or_insert_with(|| {
-                let held = held_flags.entry(flag.to_owned()).or_default();
-                held.refs = held.refs.saturating_add(1);
-                held.idle = false;
-                Arc::clone(&held.slot)
-            });
-        }
-        let set = Arc::new(SetCounters {
-            flag_set: flag_set.to_owned(),
-            index,
-            all: AtomicI64::new(0),
-            all_last: AtomicI64::new(0),
-            all_taken: AtomicI64::new(0),
-        });
-        // here and not only in a drain, so that reloads do not pile up sets while nothing drains
-        book.release_unheld();
-        book.sets.push(Arc::clone(&set));
-        drop(book);
-        self.registrations.fetch_add(1, Ordering::Relaxed);
-        set
-    }
-
-    /// Number of flags the ledger keeps a counter for: the flags of the live flag sets, and the removed ones that are
-    /// not dropped yet (semaphore `Stats.Flags`).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_core::UsageLedger;
-    ///
-    /// let ledger = UsageLedger::new();
-    /// let held = ledger.retain("default", ["a", "b"].into_iter());
-    /// assert_eq!(ledger.counters(), 2);
-    /// # drop(held);
-    /// ```
-    #[must_use]
-    pub fn counters(&self) -> usize {
-        self.book().slots.values().map(BTreeMap::len).sum()
-    }
-
-    /// Number of counter sets the ledger holds: those of the published flag sets, and the dropped ones that the next
-    /// [`Self::retain`] or [`Self::drain_at`] folds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_core::UsageLedger;
-    ///
-    /// let ledger = UsageLedger::new();
-    /// let held = ledger.retain("default", std::iter::once("feature-a"));
-    /// assert_eq!(ledger.sets(), 1);
-    /// # drop(held);
-    /// ```
-    #[must_use]
-    pub fn sets(&self) -> usize {
-        self.book().sets.len()
-    }
-
-    /// Number of times the counters of a flag set were made ([`Self::retain`]).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_core::UsageLedger;
-    ///
-    /// let ledger = UsageLedger::new();
-    /// assert_eq!(ledger.registrations(), 0);
-    /// let held = ledger.retain("default", std::iter::once("a"));
-    /// assert_eq!(ledger.registrations(), 1);
-    /// # drop(held);
-    /// ```
-    #[must_use]
-    pub fn registrations(&self) -> u64 {
-        self.registrations.load(Ordering::Relaxed)
-    }
-
-    /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters and their
-    /// last uses again. A flag that no flag set holds keeps its counter for one whole drain without use, then it is
-    /// dropped (semaphore `retire`).
-    ///
-    /// `now` (Unix seconds) is the time of this drain: no last use is later than it, so a request dated by a clock that
-    /// was ahead does not date the uses after it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_core::UsageLedger;
-    ///
-    /// let ledger = UsageLedger::new();
-    /// let counters = ledger.retain("default", std::iter::once("a"));
-    /// counters.count("a", 90_000);
-    /// assert_eq!(ledger.drain_at(1_000)[0].last_used, 1_000);
-    /// counters.count("a", 1_060);
-    /// assert_eq!(ledger.drain_at(1_100)[0].last_used, 1_060);
-    /// ```
-    #[must_use]
-    pub fn drain_at(&self, now: i64) -> Vec<UsageRecord> {
-        let mut book = self.book();
-        book.fold_sets();
-        let mut out = Vec::new();
-        book.slots.retain(|flag_set, flags| {
-            flags.retain(|flag, held| {
-                let count = held.slot.count.swap(0, Ordering::Acquire);
-                held.taken = latest(&held.slot.last, held.taken);
-                if count > 0 {
-                    held.idle = false;
-                    out.push(UsageRecord {
-                        flag_set: flag_set.clone(),
-                        flag: flag.clone(),
-                        count,
-                        last_used: held.taken.min(now),
-                    });
-                    return true;
-                }
-                let gone = held.refs == 0 && held.idle;
-                held.idle = held.refs == 0;
-                !gone
-            });
-            !flags.is_empty()
-        });
-        drop(book);
-        out
     }
 }

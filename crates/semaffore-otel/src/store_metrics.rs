@@ -6,7 +6,8 @@ use std::sync::Arc;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 use semaffore_core::{
-    Bindings, ConnStates, ConnectionCounts, Flusher, Registry, Segments, Status, Store, Stores,
+    Bindings, ConnStates, ConnectionCounts, ExporterStatus, Registry, Segments, Status, Store,
+    Stores,
 };
 
 use crate::relay_metrics::{CONNECTION, segment_counts};
@@ -17,7 +18,7 @@ const KIND: &str = "semaphore.segment.kind";
 type StoreValue = fn(&dyn Store) -> u64;
 type GaugeValue = fn(&dyn Store) -> Option<u64>;
 type ConnectionValue = fn(&ConnectionCounts) -> u64;
-type FlusherValue = fn(&Flusher) -> u64;
+type FlusherValue = fn(&dyn ExporterStatus) -> u64;
 
 /// Name, unit and description of an instrument.
 type Named = (&'static str, &'static str, &'static str);
@@ -268,11 +269,11 @@ pub(crate) fn usage(meter: &Meter, status: &Arc<Status>) {
                 "{flush}",
                 "Flush passes, also those with nothing to write",
             ),
-            |flusher| flusher.stats().flushes(),
+            |flusher| flusher.counts().flushes,
         ),
         (
             ("semaffore.usage.chunks", "{chunk}", "Chunks the store took"),
-            |flusher| flusher.stats().chunks(),
+            |flusher| flusher.counts().chunks,
         ),
         (
             (
@@ -280,7 +281,7 @@ pub(crate) fn usage(meter: &Meter, status: &Arc<Status>) {
                 "{flush}",
                 "Flushes that the store refused as read-only",
             ),
-            |flusher| flusher.stats().read_only(),
+            |flusher| flusher.counts().read_only,
         ),
     ];
     for ((name, unit, description), value) in counters {
@@ -291,7 +292,7 @@ pub(crate) fn usage(meter: &Meter, status: &Arc<Status>) {
             .with_description(description)
             .with_callback(move |observer| {
                 for flusher in read.exporters() {
-                    observer.observe(value(flusher), &of_exporter(flusher));
+                    observer.observe(value(flusher.as_ref()), &of_exporter(flusher.as_ref()));
                 }
             })
             .build();
@@ -303,13 +304,16 @@ pub(crate) fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_description("Writes with a lost answer that are not yet settled")
         .with_callback(move |observer| {
             for flusher in read.exporters() {
-                observer.observe(wide(flusher.open_attempts()), &of_exporter(flusher));
+                observer.observe(
+                    wide(flusher.open_attempts()),
+                    &of_exporter(flusher.as_ref()),
+                );
             }
         })
         .build();
 }
 
-fn of_exporter(flusher: &Flusher) -> [KeyValue; 2] {
+fn of_exporter(flusher: &dyn ExporterStatus) -> [KeyValue; 2] {
     let state = flusher.state();
     [
         KeyValue::new("semaphore.exporter.name", state.name),

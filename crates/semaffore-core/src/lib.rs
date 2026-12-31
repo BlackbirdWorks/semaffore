@@ -17,6 +17,7 @@ mod flush;
 mod guard;
 mod inprocess;
 mod lanes;
+mod ledger;
 mod loader;
 mod poll;
 mod pretag;
@@ -46,9 +47,7 @@ pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-pub use flush::{
-    ExporterState, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings,
-};
+pub use flush::{FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings};
 pub use guard::{discard_panic, guarded, guarded_call, pause};
 pub use inprocess::{
     Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
@@ -58,6 +57,7 @@ pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
+pub use ledger::UsageLedger;
 pub use loader::{
     DefaultSet, FileCopy, Loader, LoaderConfig, LoaderStats, MAX_PROBLEMS, PassReport,
     ReloadedPlaces, SetSource, UnknownFields,
@@ -106,5 +106,6 @@ pub use trace::{
     SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
 };
 pub use usage::{
-    AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+    AttemptId, ExporterCounts, ExporterState, ExporterStatus, RetainCounters, SetCounters,
+    Settlement, UsageError, UsageRecord, UsageSink, UsageSlot,
 };
