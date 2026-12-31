@@ -68,11 +68,12 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
      (`connection.rs`), and out of `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler
      does not name these.
    - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
-     `exporter_target` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
+     `exporter_target` (`wire/exporters.rs`) that refuses or takes it as an exporter's connection; a
+     `WireError` variant for its build error.
    - The root `Cargo.toml` (`members`, step 1) and `crates/semaffore/Cargo.toml`.
    - An exporter also changes: `semaffore-config/src/bootstrap/exporters.rs` (an `ExporterKind` variant and any new key of
      `Exporter`), `rules.rs` (`exporters` and `exporter_bounds` hold the rules and texts of the valkey kind only),
-     `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`) and `wire.rs` (`build_foo_usage_sink` and its arm in
+     `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`), `wire/exporters.rs` (`build_foo_usage_sink`) and `wire.rs` (its arm in
      `usage_exporters`).
 5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
    `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
