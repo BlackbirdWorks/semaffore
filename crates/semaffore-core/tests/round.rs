@@ -152,6 +152,7 @@ fn paid_part(#[case] paid: bool, #[case] want: Option<u32>) {
 #[case::of_one_object("a/1", true)]
 fn keep(#[case] prefix: &str, #[case] exact: bool) {
     let mut round = Round::default();
+    assert_eq!(round.listing(C, prefix, exact), None);
     round.keep(C, prefix, exact, &found(&["a/1"]));
     assert_eq!(round.listing(C, prefix, exact), Some(found(&["a/1"])));
 }

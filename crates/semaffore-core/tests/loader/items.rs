@@ -527,6 +527,7 @@ async fn saved_of(
 #[rstest]
 #[case::one_flag_set(&["sets/a.yaml"], &["a"])]
 #[case::not_a_flag_set_that_lost_its_claim(&["sets/a.yaml", "sets/b.yaml"], &["a"])]
+#[case::the_flag_set_of_another_file(&["sets/b.yaml"], &["b"])]
 #[tokio::test]
 async fn with_cache_saves(
     #[case] files: &[&'static str],

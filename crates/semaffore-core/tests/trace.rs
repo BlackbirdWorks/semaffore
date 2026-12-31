@@ -386,14 +386,17 @@ fn start(#[case] traced: bool, #[case] want: &[&str]) {
 #[rstest]
 #[case::a_tracer_without_links_starts_as_without(
     a_link(),
+    true,
     &["start configsync check", "finish"]
 )]
-#[case::with_no_link(None, &["start configsync check", "finish"])]
-fn start_linked(#[case] link: Option<SpanLink>, #[case] want: &[&str]) {
+#[case::with_no_link(None, true, &["start configsync check", "finish"])]
+#[case::nothing_without_a_tracer(a_link(), false, &[])]
+fn start_linked(#[case] link: Option<SpanLink>, #[case] traced: bool, #[case] want: &[&str]) {
     let log = Log::default();
+    let recording = traced.then(|| tracer(&log));
     let links: Vec<SpanLink> = link.into_iter().collect();
     let span = BackgroundSpan::start_linked(
-        Some(&tracer(&log)),
+        recording.as_ref(),
         Component::ConfigSync,
         "check",
         &links,
