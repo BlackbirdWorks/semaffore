@@ -212,7 +212,7 @@ fn surfaces(metrics: &RuntimeMetrics) {
     let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
     let second = Duration::from_secs(1);
     let check = BoundedCheck::new(places, second, (Arc::clone(&waiter), waiter), clock, second);
-    metrics.observe_config_checks(&Arc::new(check));
+    metrics.observe_config_checks(Arc::new(check));
     metrics.observe_usage_ledger(&Arc::new(UsageLedger::new()));
     metrics.observe_collector(CollectorCounts::default);
     metrics.observe_listeners(Arc::new(|| {

@@ -88,8 +88,8 @@ pub use source::{
 pub use state::{
     CacheState, Collisions, ConfigCheck, DefaultSet, FlagEntry, FlagMap, FlagSetState,
     IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness,
-    Registry, RejectedReloads, ReloadedPlaces, START_CUT, SegmentsHandle, SetSource, Snapshot,
-    StartCause, StartPlaces, Status,
+    Registry, RejectedReloads, ReloadedPlaces, RunningChecks, START_CUT, SegmentsHandle, SetSource,
+    Snapshot, StartCause, StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,

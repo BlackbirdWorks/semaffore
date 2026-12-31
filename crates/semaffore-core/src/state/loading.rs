@@ -158,3 +158,24 @@ pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
         self.check_now(slot, flag_sets)
     }
 }
+
+/// The count of the checks of the flag sources that run now. The loader's gate of the checks answers it; the
+/// metrics adapter reads it once for each collection.
+///
+/// ```
+/// use semaffore_core::RunningChecks;
+///
+/// struct Idle;
+///
+/// impl RunningChecks for Idle {
+///     fn running(&self) -> usize {
+///         0
+///     }
+/// }
+///
+/// assert_eq!(Idle.running(), 0);
+/// ```
+pub trait RunningChecks: Send + Sync {
+    /// The checks that run.
+    fn running(&self) -> usize;
+}

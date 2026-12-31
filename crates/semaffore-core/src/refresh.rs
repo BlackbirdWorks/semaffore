@@ -27,7 +27,7 @@ use crate::{
     poll::Waiter,
     ratelimit::Elapsed,
     source::BoxFuture,
-    state::ConfigCheck,
+    state::{ConfigCheck, RunningChecks},
     trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span},
 };
 use tracing::Instrument;
@@ -849,6 +849,12 @@ impl std::fmt::Debug for BoundedCheck {
             .field("bound", &self.bound)
             .field("interval", &self.interval)
             .finish_non_exhaustive()
+    }
+}
+
+impl RunningChecks for BoundedCheck {
+    fn running(&self) -> usize {
+        Self::running(self)
     }
 }
 

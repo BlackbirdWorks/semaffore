@@ -325,7 +325,7 @@ impl Telemetry {
     /// Export the checks that clients asked for and that run.
     pub(super) fn report_config_checks(&self, checks: &Arc<BoundedCheck>) {
         if let Some(metrics) = &self.metrics {
-            metrics.observe_config_checks(checks);
+            metrics.observe_config_checks(Arc::<BoundedCheck>::clone(checks));
         }
     }
 
