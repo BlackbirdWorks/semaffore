@@ -65,3 +65,37 @@ fn static_members(#[case] setting: &str, #[case] want: &[&str]) {
         Ok(want.iter().map(|&m| m.to_owned()).collect())
     );
 }
+
+#[rstest]
+#[case::a_file_that_loads("apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n", 0)]
+#[case::each_definition_on_its_own(
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: B, members: [u]}\n  - {name: b, members: 2}\n",
+    2
+)]
+#[case::a_text_that_does_not_read("segments: [\n", 1)]
+fn read_faults(#[case] text: &str, #[case] want: usize) {
+    let faults = SegmentsDocument::read_faults(text);
+    assert_eq!(faults.len(), want, "{faults:?}");
+}
+
+/// The place in the list and the line of the `connection` of each definition that can be read.
+#[rstest]
+#[case::a_broken_rule_is_read("segments:\n  - {name: B, connection: main}\n  - no definition\n", &[(0, Some(2))])]
+#[case::without_a_connection_the_line_of_the_definition("segments:\n  - {name: b}\n", &[(0, Some(2))])]
+#[case::no_list("segments: 1\n", &[])]
+#[case::a_text_that_does_not_read("segments: [\n", &[])]
+fn sound_definitions(#[case] text: &str, #[case] want: &[(usize, Option<usize>)]) {
+    let got: Vec<(usize, Option<usize>)> = SegmentsDocument::sound_definitions(text)
+        .into_iter()
+        .map(|(at, line, _)| (at, line))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::beside_a_value_that_is_refused("segments:\n  - {name: b, members: 2, extra: 1}\n", 1)]
+#[case::none("segments: []\n", 0)]
+#[case::a_text_that_does_not_read("segments: [\n", 0)]
+fn unknown_of(#[case] text: &str, #[case] want: usize) {
+    assert_eq!(SegmentsDocument::unknown_of(text).count(), want);
+}

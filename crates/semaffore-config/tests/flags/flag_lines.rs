@@ -23,10 +23,9 @@ fn bomb() -> String {
     &[("123", 2), ("a", 1), ("true", 3)]
 )]
 #[case::merges_past_the_alias_bound(bomb(), &[])]
-fn lines_are_told_for_every_key_the_reader_takes(
-    #[case] text: String,
-    #[case] want: &[(&str, usize)],
-) {
+#[case::each_flag("a:\n  disable: true\nb: {}\n".to_owned(), &[("a", 1), ("b", 3)])]
+#[case::no_yaml("a: [\n".to_owned(), &[])]
+fn lines(#[case] text: String, #[case] want: &[(&str, usize)]) {
     let want: BTreeMap<String, usize> = want
         .iter()
         .map(|(key, line)| ((*key).to_owned(), *line))
