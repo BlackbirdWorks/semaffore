@@ -15,6 +15,7 @@ use crate::segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
+mod digest;
 mod events;
 mod json;
 mod yamltree;
@@ -430,6 +431,23 @@ impl Metadata {
     /// ```
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
         self.0.iter().map(|(name, value)| (name, value))
+    }
+
+    /// The value of the entry `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// let mut metadata = Metadata::default();
+    /// metadata.insert("team".to_owned(), "core".into());
+    /// assert!(metadata.get("team").is_some() && metadata.get("owner").is_none());
+    /// ```
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        let at = self.0.binary_search_by(|(held, _)| held.as_str().cmp(name));
+        Some(&self.0.get(at.ok()?)?.1)
     }
 
     /// The values, in the order of the names.

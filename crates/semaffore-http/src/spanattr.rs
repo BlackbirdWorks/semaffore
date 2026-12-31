@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header};
 use semaffore_config::{Flag, check_span_header};
 use semaffore_core::{Attr, Child};
 use semaffore_eval::Outcome;
@@ -57,7 +57,9 @@ impl SpanEntries {
         let mut seen = HashSet::new();
         for name in names {
             let lower = name.to_ascii_lowercase();
-            if check_span_header(&lower, &self.refused_headers).is_err()
+            // the tag that a client sends back can be derived from the API key
+            if lower == header::IF_NONE_MATCH.as_str()
+                || check_span_header(&lower, &self.refused_headers).is_err()
                 || !seen.insert(lower.clone())
             {
                 continue;

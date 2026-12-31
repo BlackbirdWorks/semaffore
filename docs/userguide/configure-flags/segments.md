@@ -144,6 +144,7 @@ The Go SDK in [Semaphore](https://github.com/BlackbirdWorks/semaphore) maintains
 
 - If a segment declares no explicit `version:`, a new `version` in `:meta` triggers a snapshot re-pull or flushes the lookup cache.
 - A declared `version:` in the YAML file takes precedence over `:meta`.
+- A hash that records anything needs `version`, `updatedAt`, `layout` and `mode`. One that cannot be used is read as no metadata, told in one `WARN` and shown as `metadataError` in `/info`.
 - Semaffore supports metadata format `1` (or missing `format`). For any other format:
   - A `snapshot` segment keeps its last known set (if never loaded, its internal state is `unknown` and passes through `onError`, so the default `onError: notMember` returns `notMember`).
   - A `lookup` segment stops querying Valkey and answers with its `onError`.

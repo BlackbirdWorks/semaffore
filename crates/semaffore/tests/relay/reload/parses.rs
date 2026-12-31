@@ -1,8 +1,8 @@
 //! Parses on the blocking thread: requests during one, and a pass that is dropped during one.
 
 use super::{
-    BROKEN, KEY, Mem, Rig, STATIC_SEGMENTS, defines_beta, flag_file, segments_bucket, segments_rig,
-    served, value,
+    BROKEN, KEY, Mem, Rig, STATIC_SEGMENTS, defines, defines_beta, flag_file, segments_bucket,
+    segments_rig, served, value,
 };
 use super::{SEGMENTS_SET, SET};
 use crate::capture;
@@ -84,6 +84,8 @@ fn requests_are_answered_while_a_slow_document_is_parsed(
         }
         let got = (value(&rig, "f").await, defines_beta(&rig));
         assert_eq!(got, want);
+        // the segment is renamed, not lost: a set served with no definitions fails here
+        assert_eq!(defines(&rig, "gamma"), !want.1);
         let parses = rig.loader.stats().documents_parsed.saturating_sub(before);
         assert_eq!(parses, 1, "the held parse is of the changed document");
     });

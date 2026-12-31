@@ -3,7 +3,7 @@ files:
     version: 2
     connections:
       control: {type: file, path: .}
-      v: {type: valkey, addresses: ["a:1"], client: {ReplicaOnly: true, Password: x, Dialer: {Timeout: 5s}}}
+      v: {type: valkey, addresses: ["a:1"], client: {ReplicaOnly: true, Password: ~, Dialer: {Timeout: 5s}}}
     flagSets:
       sources:
         - {connection: control, prefix: flagsets/}

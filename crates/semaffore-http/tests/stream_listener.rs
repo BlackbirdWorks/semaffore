@@ -967,8 +967,6 @@ mod rows {
         );
     }
 
-    /// A connection that carries a stream holds one place among the `maxConnections` of its listener until its socket
-    /// is closed, whoever closes it.
     #[derive(Clone, Copy)]
     enum Closer {
         /// The write limit of the stream, with the client still there.
@@ -978,6 +976,8 @@ mod rows {
         Stop,
     }
 
+    /// A connection that carries a stream holds one place among the `maxConnections` of its listener until its socket
+    /// is closed, whoever closes it.
     #[rstest]
     #[case::a_stalled_stream("/flood", Closer::WriteLimit)]
     #[case::a_stream_left_by_its_client("/flood", Closer::Client)]

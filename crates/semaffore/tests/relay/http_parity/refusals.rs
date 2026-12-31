@@ -65,10 +65,20 @@ async fn refusals_carry_the_headers_of_the_go_relay() {
                 headers: row.headers.clone(),
                 body: row.body.clone(),
             };
-            let got = Answer {
-                headers: comparable(got.headers),
-                ..got
-            };
+            let mut headers = comparable(got.headers);
+            if row.route == "bulk" {
+                // only the value of the input tag may differ: it is checked by its form
+                let recorded = row.headers.iter().find(|(name, _)| name == "etag");
+                for (name, value) in &mut headers {
+                    if let Some((_, want)) = recorded
+                        && name == "etag"
+                        && crate::replay::input_tag(value)
+                    {
+                        value.clone_from(want);
+                    }
+                }
+            }
+            let got = Answer { headers, ..got };
             assert_eq!(got, want, "{name}");
         }
         rig.stop().await;

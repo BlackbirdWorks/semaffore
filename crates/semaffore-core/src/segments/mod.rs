@@ -6,6 +6,7 @@
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
 use crate::{Definition, HeldMembers, PassLine, ReadClass};
+use semaffore_config::Framed;
 mod breaker;
 mod build;
 mod call;
@@ -64,8 +65,8 @@ pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
-    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
-    WriterHints,
+    Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
+    WatchRead, WriterHints,
 };
 
 /// The key prefix of a segment that names no key.
@@ -525,6 +526,9 @@ struct SnapshotSet {
     seen_version: Mutex<Option<String>>,
     /// Counts the changes of `unsupported`, under the lock of `seen_version`: a pull that one overtook publishes nothing.
     format_changes: AtomicU64,
+    /// Counts the calls of [`SnapshotSet::clear`], under the lock of `seen_version`: as `format_changes`, for a set
+    /// that was forgotten while it was read or compared.
+    clears: AtomicU64,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
@@ -535,7 +539,7 @@ struct SnapshotSet {
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
     /// The first load in flight: those that find the set not loaded share its result.
-    first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
+    first: Mutex<Arc<tokio::sync::OnceCell<Result<snapshots::PullEnd, StoreError>>>>,
     oversize: OversizeLog,
     /// As [`Kept::sharers`].
     sharers: Mutex<Vec<Weak<SnapshotSegment>>>,
@@ -547,6 +551,7 @@ impl SnapshotSet {
         let mut seen = lock(&self.seen_version);
         self.members.store(Arc::new(None));
         *seen = None;
+        self.clears.fetch_add(1, Ordering::AcqRel);
         for flag in [
             &self.loaded,
             &self.failing,
@@ -557,6 +562,8 @@ impl SnapshotSet {
             flag.store(false, Ordering::Release);
         }
         drop(seen);
+        // the load in flight publishes nothing: who takes the set from now on starts a read of its own
+        *lock(&self.first) = Arc::default();
     }
 
     /// As [`Kept::in_use`].
@@ -569,6 +576,36 @@ impl SnapshotSegment {
     /// What was said of `key`, which this segment follows from now on.
     fn said(&self, key: &str) -> Arc<meta::SaidCell> {
         Arc::clone(lock(&self.said).get_or_insert_with(|| self.state.said_of(key)))
+    }
+}
+
+/// The members of a segment written in a segments file, with their digest, made when they are read.
+struct StaticMembers {
+    members: Members,
+    digest: [u8; 32],
+}
+
+impl StaticMembers {
+    fn new(members: Members) -> Self {
+        let members = members.fitted();
+        // the order of the ids in the set differs from one set to another, and from process to process
+        let mut sorted: Vec<&str> = members.iter().collect();
+        sorted.sort_unstable();
+        let mut framed = Framed::new("semaffore static segment");
+        framed.count(sorted.len());
+        for id in sorted {
+            framed.text(id);
+        }
+        let digest = framed.finish();
+        Self { members, digest }
+    }
+}
+
+impl std::ops::Deref for StaticMembers {
+    type Target = Members;
+
+    fn deref(&self) -> &Self::Target {
+        &self.members
     }
 }
 
@@ -586,7 +623,7 @@ impl SnapshotSegment {
 pub struct Segments {
     /// What the segments files say of each segment, by name.
     definitions: NameMap<Definition>,
-    statics: NameMap<Arc<Members>>,
+    statics: NameMap<Arc<StaticMembers>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
     lookups: NameMap<Arc<LookupSegment>>,
@@ -597,7 +634,7 @@ pub struct Segments {
     units: Vec<Arc<Self>>,
     /// In a binding, the members written in its file that a flag set holds, so that all flag sets hold one copy; a
     /// binding builds none itself, or a definition that no flag set keeps would be in memory.
-    shared_statics: Mutex<HashMap<String, Weak<Members>>>,
+    shared_statics: Mutex<HashMap<String, Weak<StaticMembers>>>,
     /// These segments are such a binding: it holds every definition of its file, and works only on those that a flag
     /// set holds too ([`Segments::used_lookups`], [`Segments::used_snapshots`]).
     shared: bool,
@@ -809,7 +846,7 @@ struct MetaTable {
     seen: HashMap<String, SdkMeta>,
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
-    bad: HashSet<String>,
+    bad: HashMap<String, MetaFault>,
     /// The formats told as not read, to tell each change once.
     unsupported: HashMap<String, (Option<u64>, bool)>,
     /// The writer settings that differ, as told, to tell each change once.
@@ -967,9 +1004,13 @@ impl Segments {
 
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
-        let members: Members = members.into_iter().collect();
-        self.statics
-            .insert(name.to_owned(), Arc::new(members.fitted()));
+        let members = StaticMembers::new(members.into_iter().collect());
+        self.statics.insert(name.to_owned(), Arc::new(members));
+    }
+
+    /// The digest of the members of the static segment `name`; none when the segment is not static.
+    pub(crate) fn static_digest(&self, name: &str) -> Option<&[u8; 32]> {
+        self.statics.get(name).map(|members| &members.digest)
     }
 
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.

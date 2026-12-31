@@ -1671,12 +1671,72 @@ fn json_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn categories(go: &Reply, rs: &Reply) -> Vec<&'static str> {
+/// The headers of the two answers, byte for byte, but for one value: the bulk tag of this relay is `"in-<hex>"`, the
+/// hash of the inputs, where the Go relay sends that of the body: on the bulk route alone (`docs/dev/architecture.md`, known differences). It is
+/// checked by its form alone; each relay is asked with the tag it issued itself.
+fn same_headers(go: &Reply, rs: &Reply, bulk: bool) -> bool {
+    go.headers.len() == rs.headers.len()
+        && go.headers.iter().all(|(name, value)| {
+            rs.headers.get(name).is_some_and(|got| {
+                got == value || (bulk && name == "etag" && body_tag(value) && input_tag(got))
+            })
+        })
+}
+
+/// `"<length>-<SHA-1>"`.
+fn body_tag(tag: &str) -> bool {
+    tag.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .and_then(|t| t.split_once('-'))
+        .is_some_and(|(len, sha)| {
+            len.parse::<usize>().is_ok()
+                && sha.len() == 40
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+fn input_tag(tag: &str) -> bool {
+    tag.strip_prefix("\"in-")
+        .and_then(|t| t.strip_suffix('"'))
+        .is_some_and(|hex| {
+            hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// The bulk route, the only one whose tag may differ.
+fn is_bulk(path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or_default();
+    // both relays clean a path before they route it
+    let parts = route.split('/').filter(|part| !part.is_empty());
+    parts.eq(["ofrep", "v1", "evaluate", "flags"])
+}
+
+#[rstest]
+#[case::the_bulk_route("/ofrep/v1/evaluate/flags", true)]
+#[case::the_bulk_route_with_a_query("/ofrep/v1/evaluate/flags?configSync=1", true)]
+#[case::the_bulk_route_with_a_doubled_slash("//ofrep/v1/evaluate/flags", true)]
+#[case::the_configuration_route("/v1/flag/configuration", false)]
+#[case::one_flag("/ofrep/v1/evaluate/flags/a", false)]
+fn a_tag_of_the_inputs_stands_for_a_body_tag_on_the_bulk_route_alone(
+    #[case] path: &str,
+    #[case] same: bool,
+) {
+    let reply = |tag: String| Reply {
+        status: 200,
+        headers: std::iter::once(("etag".to_owned(), tag)).collect(),
+        body: Vec::new(),
+    };
+    let go = reply(format!("\"2-{}\"", "a".repeat(40)));
+    let rs = reply(format!("\"in-{}\"", "b".repeat(32)));
+    assert_eq!(same_headers(&go, &rs, is_bulk(path)), same);
+}
+
+fn categories(go: &Reply, rs: &Reply, path: &str) -> Vec<&'static str> {
     let mut out = vec![];
     if go.status != rs.status {
         out.push("status");
     }
-    if go.headers != rs.headers {
+    if !same_headers(go, rs, is_bulk(path)) {
         out.push("headers");
     }
     let parsed = (
@@ -2066,7 +2126,7 @@ async fn lose_a_claim_and_open_a_set(admin: &aws_sdk_s3::Client, both: &Both) {
     let ready = case("lost/readyz", "GET", "/readyz");
     let go = ask(&both.http, &both.go_base, &ready).await;
     let rs = ask(&both.http, &both.rs_base, &ready).await;
-    let cats = categories(&go, &rs);
+    let cats = categories(&go, &rs, &ready.path);
     assert!(
         cats.is_empty(),
         "lost/readyz differs in {cats:?}\ngo: {}\nsemaffore: {}",
@@ -2110,7 +2170,7 @@ impl Tally {
     }
 
     fn record(&mut self, c: &Case, go: &Reply, rs: &Reply) {
-        let cats = categories(go, rs);
+        let cats = categories(go, rs, &c.path);
         let entry = KNOWN_DIFFERENCES
             .iter()
             .position(|(prefixes, _, _)| prefixes.iter().any(|p| c.name.starts_with(p)));
@@ -3743,16 +3803,7 @@ impl Behind {
         let sources = self.sources(side).await;
         let info: serde_json::Map<String, Value> = fields
             .iter()
-            .map(|&field| {
-                let value = sources[field].clone();
-                // a time: whether there is one is compared
-                let value = if field == "lastPass" {
-                    Value::Bool(!value.is_null())
-                } else {
-                    value
-                };
-                (field.to_owned(), value)
-            })
+            .map(|&field| (field.to_owned(), sources[field].clone()))
             .collect();
         serde_json::json!({
             "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
@@ -3868,7 +3919,6 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
         "passes",
         "failures",
         "lastError",
-        "lastPass",
         "incompleteSources",
         "invalid",
         "invalidCount",
@@ -3926,7 +3976,7 @@ fn restored_hung_block() -> Vec<Value> {
     let at_bound = serde_json::json!({
         "readyz": 200, "body": DEGRADED, "eval": 200, "value": 1,
         "info": {
-            "passes": 1, "failures": 1, "lastPass": true, "incompleteSources": null,
+            "passes": 1, "failures": 1, "incompleteSources": null,
             "lastError": "polling: pass failed: cannot read the connection \"s\": no read answered before its \
                           deadline (1 objects took too long)",
             "invalid": [{
@@ -3947,7 +3997,7 @@ fn restored_hung_block() -> Vec<Value> {
         serde_json::json!({
             "readyz": 200, "body": SERVING, "eval": 200, "value": 1,
             "info": {
-                "passes": 2, "failures": 1, "lastPass": true, "incompleteSources": null, "lastError": null,
+                "passes": 2, "failures": 1, "incompleteSources": null, "lastError": null,
                 "invalid": [], "invalidCount": 0, "flags": 1, "flagSets": 1, "restoredUnconfirmed": null,
                 "generation": 1,
             },
@@ -4084,6 +4134,37 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error(#[case] fault
         })
         .await;
         told.push(unlisted());
+        behind.halt(&side);
+    }
+    assert_eq!(told[1], told[0]);
+}
+
+/// Issue #440: a listing that S3 throttles with `Retry-After` is waited for by both relays, told in the same words.
+#[tokio::test]
+async fn both_relays_wait_as_the_store_asks() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(
+        &behind.admin,
+        "sets/a.yaml",
+        "public: true\nflags: [{key: flags.yaml}]\n",
+    )
+    .await;
+    let mut told = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.proxy.set(Fault::Throttle("prefix=sets"));
+        behind.run(&side);
+        let waits = || {
+            lines_of(&side, |message| {
+                message.starts_with("flag source: waiting, as its store asked")
+            })
+        };
+        wait_for("the asked wait", String::new, async || !waits().is_empty()).await;
+        told.push(waits());
         behind.halt(&side);
     }
     assert_eq!(told[1], told[0]);

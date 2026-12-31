@@ -139,7 +139,7 @@ impl Loader {
                 yields: false,
                 file: None,
                 unknown: Vec::new(),
-                objects: Vec::new(),
+                objects: Arc::default(),
                 files: Vec::new(),
                 unkept: None,
                 unreadable: false,

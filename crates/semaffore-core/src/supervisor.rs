@@ -300,7 +300,10 @@ async fn gated_pass(
         }
     };
     if let Some(gate) = gate {
-        gate.end(!failed);
+        match lane.held_only().filter(|_| failed) {
+            Some(until) => gate.end_waiting(until),
+            None => gate.end(!failed),
+        }
     }
     Some(failed)
 }
@@ -332,6 +335,8 @@ struct PassCounts {
     passes: u32,
     // the pass that runs next was scheduled by a retry of the start
     retried: bool,
+    // the end of the asked wait that was told last: one line for each wait
+    told: Option<jiff::Timestamp>,
 }
 
 impl PassCounts {
@@ -363,7 +368,24 @@ impl PassCounts {
         let spent = env.since_start.elapsed();
         let retry = lane.start_retry(self.passes, if exact { 1.0 } else { unit }, spent);
         self.retried = retry.is_some();
-        retry.map_or(delay, |retry| retry.min(delay))
+        let delay = retry.map_or(delay, |retry| retry.min(delay));
+        // a wait that the store asked for has no cap (semaphore `waitAsked`)
+        self.asked(lane, spent)
+            .map_or(delay, |asked| delay.max(asked))
+    }
+
+    /// What is left of a wait that a store of the lane asked for, told once for each wait (semaphore `logAsked`).
+    fn asked(&mut self, lane: &Loader, spent: Duration) -> Option<Duration> {
+        let asked = lane.asked_wait()?;
+        if self.told.replace(asked.until) != Some(asked.until) {
+            let (source, until) = (lane.places_told(), asked.until);
+            if lane.outlasts_start(asked.left, spent) {
+                tracing::warn!(source = %source, until = %until, "flag source: waiting, as its store asked, past the start deadline: the start fails at startTimeout if nothing of this source was read or restored");
+            } else {
+                tracing::warn!(source = %source, until = %until, "flag source: waiting, as its store asked");
+            }
+        }
+        Some(asked.left)
     }
 }
 
@@ -388,7 +410,11 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         let mut sleep = waiter.wait(delay);
         loop {
             tokio::select! {
-                () = &mut sleep => break,
+                // another lane of the connection may have been asked to wait since this wait began
+                () = &mut sleep => match schedule.asked(lane, tools.env.since_start.elapsed()) {
+                    Some(left) => sleep = waiter.wait(left),
+                    None => break,
+                },
                 // its answer is applied at once, with no new request
                 () = slow_read_ended.notified() => break,
                 () = async {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"semaffore.invalid/golden/live/notshown"
 	"semaffore.invalid/golden/live/pyjson"
 )
 
@@ -89,7 +90,7 @@ func replaced(doc jsontext.Value, value int, path ...string) (jsontext.Value, er
 // varies reports whether the value under key differs by run or by relay.
 func varies(key string, setDocument bool) bool {
 	always := []string{
-		"lastPass", "lastConfirmed", "lastSuccessfulReload", "at", "lastErrorAt", "ageSeconds", "passes", "passesSeen",
+		"lastConfirmed", "lastSuccessfulReload", "at", "lastErrorAt", "ageSeconds", "passes", "passesSeen",
 		"contentChecksum", "reason",
 	}
 	ofSets := []string{"checksum", "checksumHeld", "checksumListed", "size"}
@@ -177,23 +178,37 @@ func (r recording) read(name string) (jsontext.Value, error) {
 }
 
 // emit writes the recorded file again when got differs from it only in what changes by run, so that only a real
-// difference shows.
+// difference shows. A member that this relay does not show is taken out of both.
 func (r recording) emit(name string, got jsontext.Value) error {
 	text, err := r.read(name)
 	if err != nil {
 		return err
 	}
 
-	unchanged, err := same(text, got)
+	kept, dropped, err := notshown.Drop(text)
+	if err != nil {
+		return fmt.Errorf("recorded %s: %w", name, err)
+	}
+
+	got, _, err = notshown.Drop(got)
+	if err != nil {
+		return fmt.Errorf("answer %s: %w", name, err)
+	}
+
+	unchanged, err := same(kept, got)
 	if err != nil {
 		return fmt.Errorf("compare %s: %w", name, err)
 	}
 
-	if !unchanged {
+	switch {
+	case !unchanged:
 		text, err = pyjson.Indented(got)
-		if err != nil {
-			return err
-		}
+	case dropped:
+		text, err = pyjson.Indented(kept)
+	}
+
+	if err != nil {
+		return err
 	}
 
 	return os.WriteFile(filepath.Join(r.out, name+".json"), shortFractions(text), 0o644)

@@ -21,8 +21,18 @@ use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::percent_decode_str;
-use semaffore_core::{ServerStart, SharedTracer, Span, SpanEnd};
+use semaffore_core::{HeaderLookup, ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
+
+/// The headers of a request, as the tracer asks for them.
+#[derive(Debug)]
+struct Headers<'a>(&'a axum::http::HeaderMap);
+
+impl HeaderLookup for Headers<'_> {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.0.get(name).and_then(|value| value.to_str().ok())
+    }
+}
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).
 const MAX_FIELD_BYTES: usize = 2048;
@@ -227,8 +237,7 @@ where
             user_agent: shown_agent.as_deref(),
             http_version: version_text(request.version()),
             tls: request.extensions().get::<OverTls>().is_some(),
-            traceparent: text("traceparent"),
-            tracestate: text("tracestate"),
+            headers: &Headers(request.headers()),
         };
         let span = self.tracer.server(&start);
         // the handlers start their child spans from this handle
