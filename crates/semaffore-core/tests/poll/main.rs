@@ -18,3 +18,4 @@ mod spread;
 mod start_check;
 mod store_probe;
 mod version_watch;
+mod watchers;

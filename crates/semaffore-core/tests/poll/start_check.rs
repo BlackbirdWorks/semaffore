@@ -506,6 +506,7 @@ async fn run_after_connections_refreshable(
         })
         .collect();
     let status = Arc::new(Status::new());
+    status.waiting_for_connections(true);
     let (stop, stopped) = watch::channel(false);
     let gate = StartGate {
         waits: stores
@@ -525,7 +526,7 @@ async fn run_after_connections_refreshable(
         default_set: None,
     };
     let polling = Polling {
-        loader: Loader::new(config, BTreeMap::new(), Arc::default(), status),
+        loader: Loader::new(config, BTreeMap::new(), Arc::default(), Arc::clone(&status)),
         settings: PollSettings::default(),
         waiter: Arc::new(Virtual::default()),
         spread: Spread::new(1),
@@ -544,6 +545,8 @@ async fn run_after_connections_refreshable(
         })
         .await;
         assert!(asked, "every connection is checked");
+        let released = wait_until(Duration::from_millis(1), async || !status.is_waiting()).await;
+        assert!(released, "the probes are no longer held");
         stop.send(true).unwrap();
     }
     let ended = tokio::time::timeout(test_timeout(), task)
