@@ -1451,7 +1451,7 @@ async fn stop(#[case] interval: Duration) {
     let rig = rig(interval);
     rig.refresher.stop();
     let got = rig.refresher.refresh_for(None).await;
-    assert!(got.is_err(), "{got:?}");
+    assert_eq!(got, Err(RefreshError::Stopped));
 }
 
 #[rstest]
@@ -1528,7 +1528,7 @@ async fn places_stop(#[case] names: &[&str]) {
     let (places, _, _) = places(SECOND);
     places.stop();
     let got = ask(&places, names).await.unwrap();
-    assert!(got.is_err(), "{got:?}");
+    assert_eq!(got, Err(RefreshError::Stopped));
 }
 
 #[rstest]
