@@ -6,7 +6,7 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use rstest::rstest;
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, make_fifo, make_socket};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -52,17 +52,6 @@ fn saved_file() -> impl Strategy<Value = Vec<u8>> {
             sealed(format!("{header}{generation}\n{rest}").as_bytes())
         }),
     ]
-}
-
-/// Whether one was made. No `mkfifo` command: a child of this process holds a copy of every open lock until its exec,
-/// and the rows that run at once open and drop the lock of a cache directory.
-fn fifo(path: &Path) -> bool {
-    use rustix::fs::{CWD, FileType, Mode, mknodat};
-    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
-}
-
-fn socket(path: &Path) -> bool {
-    std::os::unix::net::UnixListener::bind(path).is_ok()
 }
 
 /// Makes something at the path; false when the machine can not.
@@ -222,15 +211,15 @@ fn full_directory(path: &Path) -> bool {
 
 /// A cache path that is not what it should be never holds a save. Each row replaces the path `at` of a saved cache directory.
 #[rstest]
-#[case::a_fifo_at_lock_holds_the_lock("LOCK", Make(fifo), true)]
+#[case::a_fifo_at_lock_holds_the_lock("LOCK", Make(make_fifo), true)]
 #[case::a_directory_at_lock("LOCK", Make(directory), false)]
-#[case::a_socket_at_lock("LOCK", Make(socket), false)]
-#[case::a_fifo_at_version("VERSION", Make(fifo), false)]
+#[case::a_socket_at_lock("LOCK", Make(make_socket), false)]
+#[case::a_fifo_at_version("VERSION", Make(make_fifo), false)]
 #[case::a_directory_at_version("VERSION", Make(directory), false)]
-#[case::a_fifo_at_snapshot_json_is_replaced("snapshot.json", Make(fifo), true)]
+#[case::a_fifo_at_snapshot_json_is_replaced("snapshot.json", Make(make_fifo), true)]
 #[case::an_empty_directory_at_snapshot_json_is_removed("snapshot.json", Make(directory), true)]
 #[case::a_full_directory_at_snapshot_json_stays("snapshot.json", Make(full_directory), false)]
-#[case::a_fifo_at_objects("objects", Make(fifo), false)]
+#[case::a_fifo_at_objects("objects", Make(make_fifo), false)]
 fn save(#[case] at: &str, #[case] Make(make): Make, #[case] saved: bool) {
     let base = tempfile::tempdir().unwrap();
     let cache = base.path().join("cache");

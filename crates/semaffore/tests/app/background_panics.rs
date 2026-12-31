@@ -9,38 +9,19 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, MetaWatch,
-    Monotonic, Object, ObjectInfo, Places, PollSettings, RefreshError, Registry, ReloadedPlaces,
-    Schedule, SegmentSetup, SegmentsHandle, SetSource, Source, SourceError, Spread, Status, Store,
-    Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
+    Monotonic, Places, PollSettings, RefreshError, Registry, ReloadedPlaces, Schedule,
+    SegmentSetup, SegmentsHandle, SetSource, Source, Spread, Status, Store, Ticker, Waiter,
+    run_holder_traced, run_lanes, run_meta_watch,
 };
 use semaffore_eval::{Clock, Queries};
-use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, test_timeout};
+use semaffore_testhelpers::{
+    ManualWaiter, MemoryStore, ScriptedSource, capture_logs, test_timeout, yield_until,
+};
 use tokio::sync::watch;
 
 /// Yields until `done` holds, under a guard against a hang.
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let reached = tokio::time::timeout(test_timeout(), async {
-        while !done() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert!(reached.is_ok(), "{what}");
-}
-
-/// A source with no flag set file, that counts its listings.
-#[derive(Default)]
-struct Counted(AtomicU64);
-
-impl Source for Counted {
-    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async { Err(SourceError::NotFound) })
-    }
+async fn until(what: &str, done: impl FnMut() -> bool) {
+    assert!(yield_until(what, done).await, "{what}");
 }
 
 /// The schedule waiter: its first wait panics, the next ones are ticked by the test.
@@ -85,7 +66,7 @@ fn place(connection: &str) -> SetSource {
     }
 }
 
-fn loader(sources: &[(&str, &Arc<Counted>)]) -> Loader {
+fn loader(sources: &[(&str, &Arc<ScriptedSource>)]) -> Loader {
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![place("a")],
@@ -94,7 +75,7 @@ fn loader(sources: &[(&str, &Arc<Counted>)]) -> Loader {
     let sources = sources
         .iter()
         .map(|(name, source)| {
-            let source: Arc<dyn Source> = Arc::<Counted>::clone(source);
+            let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(source);
             ((*name).to_owned(), source)
         })
         .collect();
@@ -109,7 +90,7 @@ fn loader(sources: &[(&str, &Arc<Counted>)]) -> Loader {
 #[rstest]
 #[tokio::test]
 async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
-    let source = Arc::new(Counted::default());
+    let source = Arc::new(ScriptedSource::default());
     let schedule = Arc::new(PanicsFirst::default());
     let (stop, stopped) = watch::channel(false);
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
@@ -130,10 +111,7 @@ async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     // the pause after the panic
     until("the lane pauses", || schedule.inner.waits() >= 1).await;
     schedule.inner.tick();
-    until("the lane reads again", || {
-        source.0.load(Ordering::SeqCst) >= 2
-    })
-    .await;
+    until("the lane reads again", || source.lists() >= 2).await;
     stop.send_replace(true);
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,
@@ -144,7 +122,10 @@ async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
 #[rstest]
 #[tokio::test]
 async fn the_supervisor_follows_again_after_a_panic() {
-    let (a, b) = (Arc::new(Counted::default()), Arc::new(Counted::default()));
+    let (a, b) = (
+        Arc::new(ScriptedSource::default()),
+        Arc::new(ScriptedSource::default()),
+    );
     let (places, changed) = watch::channel(ReloadedPlaces::default());
     let (stop, stopped) = watch::channel(false);
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
@@ -162,15 +143,12 @@ async fn the_supervisor_follows_again_after_a_panic() {
         None,
         None,
     ));
-    until("the first place is read", || {
-        a.0.load(Ordering::SeqCst) >= 1
-    })
-    .await;
+    until("the first place is read", || a.lists() >= 1).await;
     places.send_replace(ReloadedPlaces {
         set_sources: vec![place("b")],
         default_set: None,
     });
-    until("the new place is read", || b.0.load(Ordering::SeqCst) >= 1).await;
+    until("the new place is read", || b.lists() >= 1).await;
     stop.send_replace(true);
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,
@@ -329,7 +307,7 @@ impl Clock for PanicClock {
 
 /// The lane of one place with the gate of its checks, and the waiters the test drives.
 struct Checked {
-    source: Arc<Counted>,
+    source: Arc<ScriptedSource>,
     schedule: Arc<ManualWaiter>,
     places: Arc<Places>,
     stop: watch::Sender<bool>,
@@ -338,7 +316,7 @@ struct Checked {
 
 impl Checked {
     fn start(bound: Arc<dyn Waiter>, clock: Arc<PanicClock>) -> Self {
-        let source = Arc::new(Counted::default());
+        let source = Arc::new(ScriptedSource::default());
         let schedule = Arc::new(ManualWaiter::new());
         let elapsed: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
         let never: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
@@ -399,10 +377,7 @@ async fn a_check_after_a_restart_is_answered_by_one_pass() {
     lane.schedule.tick();
     until("the lane reads again", || lane.schedule.waits() >= 2).await;
     let answer = lane.check().await;
-    assert_eq!(
-        (answer, lane.source.0.load(Ordering::SeqCst)),
-        (Some(Ok(())), 2)
-    );
+    assert_eq!((answer, lane.source.lists()), (Some(Ok(())), 2));
     lane.end().await;
 }
 
@@ -492,7 +467,7 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
 #[tokio::test]
 async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
     let log = capture_logs();
-    let source = Arc::new(Counted::default());
+    let source = Arc::new(ScriptedSource::default());
     let (stop, stopped) = watch::channel(false);
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::new(ManualWaiter::new()),
@@ -509,7 +484,7 @@ async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
         None,
         None,
     ));
-    until("the lane reads", || source.0.load(Ordering::SeqCst) >= 1).await;
+    until("the lane reads", || source.lists() >= 1).await;
     stop.send_replace(true);
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,

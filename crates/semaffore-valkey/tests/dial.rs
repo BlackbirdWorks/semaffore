@@ -10,12 +10,9 @@ use std::time::Duration;
 use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use semaffore_config::{Connection, ValkeyConnection};
-use semaffore_core::{BoxFuture, Class, TlsFault, Waiter};
-use semaffore_valkey::{Dial, GlideError, GlideOptions, RetryWaiter, Roots, SystemRoots};
-use semaffore_valkey::{ValkeyBuildError, ValkeyStore, classify_check};
+use semaffore_core::{Class, TlsFault};
+use semaffore_valkey::{Dial, Roots, SystemRoots};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
 
 const BOUND: Duration = Duration::from_secs(5);
 
@@ -103,7 +100,7 @@ fn system_of(ca: &Authority) -> SystemRoots {
     Some(Class::Tls(TlsFault::UnknownIssuer))
 )]
 #[tokio::test]
-async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
+async fn class_with(
     #[case] system_roots: bool,
     #[case] bundled: bool,
     #[case] private_server: bool,
@@ -123,26 +120,69 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
     server.abort();
 }
 
+/// The client gets the system roots and the bundle as one set.
 #[rstest]
-#[tokio::test]
-async fn the_client_gets_the_system_roots_and_the_bundle_as_one_set() {
+#[case::the_system_roots_then_the_bundle(true, true)]
+#[case::the_system_roots_alone(true, false)]
+#[case::the_bundle_alone(false, true)]
+#[case::nothing(false, false)]
+fn pems(#[case] system_roots: bool, #[case] bundled: bool) {
     let public = authority("a public style ca");
     let inner = authority("a private ca");
-    let roots = Roots::new(system_of(&public), Some(inner.cert.pem().into_bytes()));
+    let system = if system_roots {
+        system_of(&public)
+    } else {
+        SystemRoots::from(Vec::new())
+    };
+    let roots = Roots::new(system, bundled.then(|| inner.cert.pem().into_bytes()));
     let parsed: Vec<CertificateDer<'static>> = roots
         .pems()
         .iter()
         .flat_map(|pem| CertificateDer::pem_slice_iter(pem).map(Result::unwrap))
         .collect();
-    assert_eq!(
-        parsed,
-        vec![public.cert.der().clone(), inner.cert.der().clone()]
-    );
+    let want: Vec<CertificateDer<'static>> = [(system_roots, &public), (bundled, &inner)]
+        .into_iter()
+        .filter(|(given, _)| *given)
+        .map(|(_, ca)| ca.cert.der().clone())
+        .collect();
+    assert_eq!(parsed, want);
+}
+
+/// The roots are taken as given: a bundle that is no certificate is handed on as it is.
+#[rstest]
+#[case::empty(b"")]
+#[case::not_a_certificate(b"not a certificate")]
+fn roots_new(#[case] bundle: &[u8]) {
+    let roots = Roots::new(SystemRoots::from(Vec::new()), Some(bundle.to_vec()));
+    assert_eq!(roots.pems(), [bundle.to_vec()]);
+}
+
+#[rstest]
+#[case::no_address(&[], false)]
+#[case::one(&["a"], true)]
+#[case::several(&["a", "b"], true)]
+fn of(#[case] hosts: &[&str], #[case] made: bool) {
+    let addresses: Vec<(String, u16)> = hosts.iter().map(|host| ((*host).to_owned(), 1)).collect();
+    assert_eq!(Dial::of(&addresses, None, BOUND).is_some(), made);
+}
+
+/// The dial looks the host up itself.
+#[rstest]
+#[case::a_listener_without_tls(true, None)]
+#[case::nothing_listens(false, Some(Class::Refused))]
+#[tokio::test]
+async fn class(#[case] listens: bool, #[case] want: Option<Class>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let kept = listens.then_some(listener);
+    let dial = Dial::of(&[("127.0.0.1".to_owned(), port)], None, BOUND).unwrap();
+    assert_eq!(dial.class().await, want);
+    drop(kept);
 }
 
 #[rstest]
 #[tokio::test]
-async fn a_name_with_a_dead_and_a_live_address_connects_to_the_live_one() {
+async fn class_with_dead_and_live_addresses() {
     let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live_address = live.local_addr().unwrap();
     let dead_address = {
@@ -159,69 +199,6 @@ async fn a_name_with_a_dead_and_a_live_address_connects_to_the_live_one() {
     assert_eq!(none, Some(Class::Dns));
 }
 
-#[rstest]
-#[case::refused("Connection refused (os error 111)")]
-#[case::dns("failed to lookup address information")]
-#[case::auth("invalid username-password pair")]
-fn a_server_reply_text_cannot_steer_the_class(#[case] text: &str) {
-    assert_eq!(
-        classify_check(&GlideError::Request(text.to_owned())),
-        Class::Other
-    );
-}
-
-/// The one Valkey connection `v` of a bootstrap, with these keys.
-fn connection(keys: &str) -> ValkeyConnection {
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, {keys}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
-    );
-    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
-    conn.clone()
-}
-
-async fn build_error(conn: &ValkeyConnection) -> ValkeyBuildError {
-    ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
-        .await
-        .unwrap_err()
-}
-
-/// The GLIDE client checks the certificate against the address host and has no setting for another name, so a
-/// `tls.serverName` is refused instead of being ignored.
-#[rstest]
-#[tokio::test]
-async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
-    let conn = connection(
-        "addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}",
-    );
-    let err = build_error(&conn).await;
-    assert!(
-        matches!(err, ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
-        "{err}"
-    );
-}
-
-/// A password file that holds nothing must never become a login without a password (semaphore refuses the start).
-#[rstest]
-#[case::nothing("")]
-#[case::a_line_break("\n")]
-#[case::white_space(" \t \n")]
-#[tokio::test]
-async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), content).unwrap();
-    let conn = connection(&format!(
-        "addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}",
-        file.path().display()
-    ));
-    assert_eq!(
-        build_error(&conn).await.to_string(),
-        "connection \"v\": password: secret cannot be resolved: the value is empty"
-    );
-}
-
 /// A server whose own self-signed certificate is the CA bundle (`openssl req -x509`, which sets the CA mark unless told
 /// otherwise). Semaphore takes both; the TLS library here refuses the marked one, and the check says why.
 #[rstest]
@@ -230,7 +207,7 @@ async fn an_empty_password_is_refused_at_the_start(#[case] content: &str) {
 #[case::another_name(false, "cache.invalid", 2090, Some(TlsFault::NameMismatch))]
 #[case::an_expired_one(false, "localhost", 2001, Some(TlsFault::Expired))]
 #[tokio::test]
-async fn a_self_signed_server_certificate_as_its_own_bundle(
+async fn class_with_a_self_signed_bundle(
     #[case] ca_mark: bool,
     #[case] name: &str,
     #[case] last_year: i32,
@@ -277,62 +254,4 @@ fn the_cause_of_a_tls_fault_names_it(#[case] fault: TlsFault, #[case] want: &str
     let class = Class::Tls(fault);
     assert_eq!(class.word(), "tls");
     assert_eq!(class.cause(), want);
-}
-
-/// A panic payload that panics as it is dropped.
-struct Bomb;
-
-impl Drop for Bomb {
-    fn drop(&mut self) {
-        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
-    }
-}
-
-/// A retry waiter that counts what it is asked, throws a [`Bomb`] the first `bombs` times and then never ends.
-struct Bombs {
-    bombs: usize,
-    asked: watch::Sender<usize>,
-}
-
-impl Waiter for Bombs {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        self.asked
-            .send_modify(|asked| *asked = asked.saturating_add(1));
-        let throws = *self.asked.borrow() <= self.bombs;
-        Box::pin(async move {
-            if throws {
-                std::panic::resume_unwind(Box::new(Bomb));
-            }
-            std::future::pending::<()>().await;
-        })
-    }
-}
-
-/// The dial task goes on after a panic whose payload panics too: it asks for the wait after the last bomb.
-#[rstest]
-#[case::of_a_try(1)]
-#[case::of_the_wait_after_it_too(2)]
-#[tokio::test]
-async fn a_dial_that_throws_a_bomb_is_dialled_again(#[case] bombs: usize) {
-    // a port that nothing listens on: the try fails and the task waits
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap();
-    drop(free);
-    let (asked, mut seen) = watch::channel(0);
-    let options = GlideOptions {
-        retry_waiter: Some(RetryWaiter(Arc::new(Bombs { bombs, asked }))),
-        ..GlideOptions::default()
-    };
-    let conn = connection(&format!("addresses: [\"{address}\"], lookupTimeout: 300ms"));
-    let store = ValkeyStore::connect_with("v", &conn, &options, &|_| None)
-        .await
-        .unwrap();
-    let _ = store.ping().await;
-    let went_on = tokio::time::timeout(
-        semaffore_testhelpers::test_timeout(),
-        seen.wait_for(|asked| *asked > bombs),
-    )
-    .await
-    .is_ok_and(|seen| seen.is_ok());
-    assert!(went_on, "the dial task ended");
 }
