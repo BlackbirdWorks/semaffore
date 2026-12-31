@@ -762,3 +762,24 @@ async fn no_member_of_a_full_info_answer_holds_pass_but_a_count() {
     );
     assert_eq!(pass_members(&info), Vec::<String>::new());
 }
+
+#[rstest::rstest]
+#[case::no_flag_set(&[], &[])]
+#[case::one(&["one"], &["one"])]
+#[case::a_second_set_under_the_same_key_is_left_out(&["one", "two"], &["one"])]
+fn config_info(#[case] names: &[&str], #[case] want: &[&str]) {
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    let sets = names.iter().map(|name| entry(name, name)).collect();
+    gather.publish(&place("a/"), answer(sets));
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let got = semaffore_http::config_info(&state.status, &state.registry.load(), now);
+    let got = serde_json::to_value(got).expect("json");
+    let shown: Vec<&str> = got["flagSets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|set| set["name"].as_str())
+        .collect();
+    assert_eq!(shown, want);
+}
