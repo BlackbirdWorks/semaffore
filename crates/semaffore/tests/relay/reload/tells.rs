@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use super::NOT_FAILING;
-use crate::capture;
+use crate::TOLD;
 use rstest::rstest;
+use semaffore_testhelpers::capture_logs;
 
 use super::steps::Obs::{Lines, Logged, Told};
 use super::steps::Step::{Delete, Pass, Refuse, See};
@@ -321,7 +322,7 @@ const CAP_SUMMARY: &str = "more flag set files are not usable than this log name
 #[tokio::test]
 async fn many_bad_files_are_summarised_and_named_when_slots_free() {
     const SETS: usize = 25;
-    let sink = capture();
+    let sink = capture_logs();
     let mem = Arc::new(Mem::default());
     for i in 0..SETS {
         mem.put(
@@ -337,33 +338,45 @@ async fn many_bad_files_are_summarised_and_named_when_slots_free() {
     }
     rig.loader.pass().await;
     assert_eq!(
-        sink.told(),
+        sink.lines_with(TOLD),
         0,
         "the first pass that sees a problem tells nothing"
     );
     rig.loader.pass().await;
-    assert_eq!(sink.told(), 20, "twenty are named");
-    assert_eq!(sink.count(CAP_SUMMARY), 1, "one summary line");
+    assert_eq!(sink.lines_with(TOLD), 20, "twenty are named");
+    assert_eq!(sink.lines_with(CAP_SUMMARY), 1, "one summary line");
     rig.loader.pass().await;
     rig.loader.pass().await;
-    assert_eq!(sink.told(), 20, "an unchanged pass names nothing new");
-    assert_eq!(sink.count(CAP_SUMMARY), 1, "the summary is not repeated");
+    assert_eq!(
+        sink.lines_with(TOLD),
+        20,
+        "an unchanged pass names nothing new"
+    );
+    assert_eq!(
+        sink.lines_with(CAP_SUMMARY),
+        1,
+        "the summary is not repeated"
+    );
     for i in 0..3 {
         mem.put(&format!("f{i:02}.yaml"), &flag_file(2));
     }
     rig.loader.pass().await;
-    assert_eq!(sink.count(NOT_FAILING), 3, "three recoveries");
+    assert_eq!(sink.lines_with(NOT_FAILING), 3, "three recoveries");
     assert_eq!(
-        sink.told(),
+        sink.lines_with(TOLD),
         23,
         "the three that were past the cap take the free slots at once"
     );
-    assert_eq!(sink.count(CAP_SUMMARY), 2, "the summary says the new count");
+    assert_eq!(
+        sink.lines_with(CAP_SUMMARY),
+        2,
+        "the summary says the new count"
+    );
     rig.loader.pass().await;
     assert_eq!(
-        sink.told(),
+        sink.lines_with(TOLD),
         23,
         "the last two stay unnamed while no slot is free"
     );
-    assert_eq!(sink.count(CAP_SUMMARY), 2);
+    assert_eq!(sink.lines_with(CAP_SUMMARY), 2);
 }

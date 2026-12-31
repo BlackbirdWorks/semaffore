@@ -28,11 +28,12 @@ async fn a_rotated_password_file_is_read_again() {
     row.server.cli(&["SADD", &set, "alice", "bob"]);
     row.server.cli(&["SADD", &snap, "alice"]);
     row.server.cli(&["SET", "snap-version", "1"]);
+    let mut at = 0;
     let segments = segments(row.store().await, ROTATED);
     let sink = usage_sink(row.store().await, Retention::default());
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
-    assert_eq!(tick_next(&segments).await, 0);
+    assert_eq!(tick_next(&segments, &mut at).await, 0);
     assert!(answers(&segments, "alice").await);
     export_once(&sink, &[record("s", "a", 3, NOW)]).await;
 
@@ -54,7 +55,7 @@ async fn a_rotated_password_file_is_read_again() {
     row.server.cli(&["SET", "snap-version", "2"]);
     assert!(
         wait_until(Duration::from_millis(200), async || {
-            tick_next(&segments).await;
+            tick_next(&segments, &mut at).await;
             state(&segments, "snap", "carol").await.0 == SegmentState::Member
         })
         .await,

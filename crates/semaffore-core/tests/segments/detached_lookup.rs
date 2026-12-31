@@ -20,7 +20,7 @@ use semaffore_testhelpers::{ManualTicker, SwitchStore};
 use tokio::sync::SemaphorePermit;
 
 /// No span: the calls of these rows are not traced.
-static OFF: Trace = Trace::off();
+const OFF: &Trace = &Trace::off();
 
 const DOCUMENT: &str =
     "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
@@ -88,7 +88,7 @@ async fn start(call: Pin<&mut impl Future>) {
 /// An evaluation of `id` whose request goes away while the lookup waits for the store.
 async fn leave(segments: &Segments, id: &str) {
     let ids = [("s", id)];
-    let asked = pin!(segments.prefetch_traced(&ids, &OFF));
+    let asked = pin!(segments.prefetch_traced(&ids, OFF));
     start(asked).await;
 }
 
@@ -113,7 +113,7 @@ fn told(got: &Prefetched, id: &str) -> (SegmentState, u64, u64, bool) {
 }
 
 async fn ask(segments: &Segments, id: &str) -> (SegmentState, u64, u64, bool) {
-    told(&segments.prefetch_traced(&[("s", id)], &OFF).await, id)
+    told(&segments.prefetch_traced(&[("s", id)], OFF).await, id)
 }
 
 #[rstest]
@@ -158,9 +158,9 @@ async fn a_waiter_keeps_the_call_of_a_request_that_left(
 ) {
     let rig = rig();
     let ids = [("s", "bob")];
-    let mut patient = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+    let mut patient = pin!(rig.segments.prefetch_traced(&ids, OFF));
     {
-        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, OFF));
         start(first.as_mut()).await;
         start(patient.as_mut()).await;
     }
@@ -208,8 +208,8 @@ async fn a_call_that_panics_fails_its_waiters() {
     rig.store.panics.store(true, Ordering::SeqCst);
     let got = {
         let ids = [("s", "bob")];
-        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
-        let mut second = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, OFF));
+        let mut second = pin!(rig.segments.prefetch_traced(&ids, OFF));
         start(first.as_mut()).await;
         start(second.as_mut()).await;
         rig.store.gate.add_permits(1);
