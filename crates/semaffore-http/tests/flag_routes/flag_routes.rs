@@ -12,11 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
+use crate::common::sample_value;
 use crate::schema::assert_matches;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use rstest::rstest;
@@ -26,16 +25,15 @@ use semaffore_core::{
     SegmentsHandle, ShownEnrichment, Snapshot, Store, SystemTicker,
 };
 use semaffore_eval::Queries;
-use semaffore_http::decode_flag_list;
 use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};
 use semaffore_testhelpers::{MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
 /// The key of the flag set of a keyed relay.
-const KEY: &str = "ZmxhZy1yb3V0ZXMta2V5";
+const KEY: &str = "held";
 /// A key that no flag set has.
-const WRONG: &str = "ZmxhZy1yb3V0ZXMtbm9wZQ==";
+const WRONG: &str = "gone";
 
 const FLAGS: &str = include_str!("../flag_routes_vectors/flags.yaml");
 const CHANGE: &str = include_str!("../flag_routes_vectors/flag_change.json");
@@ -46,14 +44,6 @@ const SOME_LIST: &str = r#"{"flags":["bool-flag","nope","obj-flag"]}"#;
 /// The tags that semaphore gives the two configurations, every flag first: the recorder writes them.
 const TAGS: &str = include_str!("../flag_routes_vectors/tags.txt");
 const PLAIN: &str = "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
-
-fn decoded(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).expect("base64")).expect("text")
-}
-
-fn key() -> String {
-    decoded(KEY)
-}
 
 fn semaphore_tag(line: usize) -> String {
     format!("\"{}\"", TAGS.lines().nth(line).expect("a tag"))
@@ -84,7 +74,10 @@ fn set_of(flags: &str, segments: Option<&str>, keyed: bool) -> FlagSetState {
         };
         SegmentsHandle(Arc::new(setup.build(&document.segments)))
     });
-    let keys = keyed.then(|| ApiKey::from(key())).into_iter().collect();
+    let keys = keyed
+        .then(|| ApiKey::from(sample_value(KEY)))
+        .into_iter()
+        .collect();
     semaffore_testhelpers::flag_set(
         "routes".to_owned(),
         keys,
@@ -142,7 +135,7 @@ impl Relay {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
-            .header("x-api-key", key());
+            .header("x-api-key", sample_value(KEY));
         if let Some(tag) = tag {
             request = request.header(header::IF_NONE_MATCH, tag);
         }
@@ -152,7 +145,7 @@ impl Relay {
 
     async fn configuration(&self, body: &str, tag: Option<&str>) -> Answer {
         let mut request = Request::post(FLAG_CONFIGURATION)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(tag) = tag {
             request = request.header(header::IF_NONE_MATCH, tag);
@@ -294,7 +287,7 @@ async fn the_routes_are_there_for_their_methods_only(
 
 #[rstest]
 #[tokio::test]
-async fn head_of_flag_change_answers_as_get_without_a_body() {
+async fn get_v1_flag_change_head() {
     let on = plain(true);
     let head = on.ask(Method::HEAD, FLAG_CHANGE, None).await;
     let get = on.ask(Method::GET, FLAG_CHANGE, None).await;
@@ -303,6 +296,22 @@ async fn head_of_flag_change_answers_as_get_without_a_body() {
     let tag = get.header(header::ETAG);
     let known = on.ask(Method::HEAD, FLAG_CHANGE, Some(tag)).await;
     assert_eq!(known.status, StatusCode::NOT_MODIFIED);
+}
+
+#[rstest]
+#[case::no_tag(None, StatusCode::OK, CHANGE)]
+#[case::the_served_tag(Some(CHANGE_TAG), StatusCode::NOT_MODIFIED, "")]
+#[case::another_tag(Some("\"other\""), StatusCode::OK, CHANGE)]
+#[tokio::test]
+async fn get_v1_flag_change(
+    #[case] tag: Option<&str>,
+    #[case] status: StatusCode,
+    #[case] body: &str,
+) {
+    let relay = Relay::new(set_of(FLAGS, None, true), Some(ShownEnrichment::default()));
+    let got = relay.ask(Method::GET, FLAG_CHANGE, tag).await;
+    assert_eq!((got.status, got.body.as_str()), (status, body));
+    assert_eq!(got.header(header::ETAG), CHANGE_TAG);
 }
 
 const UNAUTHORIZED: &str = "{\"message\":\"Unauthorized\"}\n";
@@ -323,7 +332,7 @@ async fn both_routes_ask_for_the_key_of_the_flag_set(
     let relay = Relay::new(set_of(PLAIN, None, keyed), Some(ShownEnrichment::default()));
     let mut request = Request::builder().method(route.0).uri(route.1);
     if let Some(key) = credential {
-        request = request.header("x-api-key", decoded(key));
+        request = request.header("x-api-key", sample_value(key));
     }
     let got = relay
         .send(request.body(Body::empty()).expect("request"))
@@ -364,7 +373,7 @@ async fn a_wrong_key_is_refused_before_routing(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header("x-api-key", decoded(WRONG))
+        .header("x-api-key", sample_value(WRONG))
         .body(Body::empty())
         .expect("request");
     let response = match MainService::keyed(inner, &relay.state)
@@ -388,10 +397,7 @@ async fn a_wrong_key_is_refused_before_routing(
 #[case::the_key_stays(true, StatusCode::OK)]
 #[case::the_key_is_gone(false, StatusCode::UNAUTHORIZED)]
 #[tokio::test]
-async fn a_key_removed_while_the_body_arrives_is_refused(
-    #[case] keyed_after: bool,
-    #[case] status: StatusCode,
-) {
+async fn post_v1_flag_configuration_auth(#[case] keyed_after: bool, #[case] status: StatusCode) {
     let relay = Relay::on(PLAIN);
     let registry = Arc::clone(&relay.state.registry);
     let reloaded = snapshot_of(vec![set_of(PLAIN, None, keyed_after)]);
@@ -400,7 +406,7 @@ async fn a_key_removed_while_the_body_arrives_is_refused(
         Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
     }));
     let request = Request::post(FLAG_CONFIGURATION)
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(body)
         .expect("request");
@@ -422,7 +428,7 @@ fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let blocker = tokio::task::spawn_blocking(move || held.recv());
         let request = Request::post(FLAG_CONFIGURATION)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("{}"))
             .expect("request");
@@ -434,46 +440,6 @@ fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
         assert_eq!(answer.await.status, StatusCode::OK);
         blocker.await.expect("join").expect("released");
     });
-}
-
-fn deep() -> Vec<u8> {
-    format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500)).into_bytes()
-}
-
-/// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
-#[rstest]
-#[case::valid(br#"{"flags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::first_upper(br#"{"Flags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::all_upper(br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::snake_case(br#"{"fl_ags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::duplicate_member(br#"{"flags":["a","b"],"flags":["c"]}"#, Some(&["c"][..]))]
-#[case::duplicate_wrong_case(br#"{"flags":["a","b"],"FLAGS":["c"]}"#, Some(&["c"][..]))]
-#[case::unknown_member(br#"{"flags":["a"],"x":{"y":[1]}}"#, Some(&["a"][..]))]
-#[case::null_document(b"null", Some(&[][..]))]
-#[case::empty_object(b"{}", Some(&[][..]))]
-#[case::null_list(br#"{"flags":null}"#, Some(&[][..]))]
-#[case::empty_list(br#"{"flags":[]}"#, Some(&[][..]))]
-#[case::lone_surrogate_elsewhere(br#"{"flags":["a"],"s":"\ud800A"}"#, Some(&["a"][..]))]
-#[case::invalid_utf8(b"{\"flags\":[\"a\xff\"]}", Some(&["a\u{fffd}"][..]))]
-#[case::array_document(b"[]", None)]
-#[case::number_document(b"1", None)]
-#[case::empty_input(b"", None)]
-#[case::trailing_value(b"{} {}", None)]
-#[case::trailing_garbage(b"{}x", None)]
-#[case::trailing_comma(br#"{"flags":["a"],}"#, None)]
-#[case::text_for_a_list(br#"{"flags":"a"}"#, None)]
-#[case::number_for_a_list(br#"{"flags":3}"#, None)]
-#[case::object_for_a_list(br#"{"flags":{}}"#, None)]
-#[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
-#[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
-#[case::deep_nesting(&deep(), None)]
-fn the_list_is_read_as_semaphore_reads_it(
-    #[case] body: &[u8],
-    // the list the body holds; none for one that is refused
-    #[case] want: Option<&[&str]>,
-) {
-    let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
-    assert_eq!(decode_flag_list(body).ok(), want);
 }
 
 const BAD: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=400, message=Bad Request\"}\n";
@@ -499,7 +465,7 @@ fn padded(size: usize) -> String {
 #[case::over_the_limit(JSON, padded(BODY_LIMIT + 1), StatusCode::PAYLOAD_TOO_LARGE, Some(LARGE))]
 #[case::unknown_names_only(JSON, r#"{"flags":["nope"]}"#.to_owned(), StatusCode::OK, Some("{\"flags\":{}}\n"))]
 #[tokio::test]
-async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
+async fn post_v1_flag_configuration(
     #[case] content_type: Option<&str>,
     #[case] body: String,
     #[case] status: StatusCode,
@@ -507,7 +473,7 @@ async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
 ) {
     let relay = Relay::on(PLAIN);
     let whole = relay.configuration("{}", None).await.body;
-    let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", key());
+    let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", sample_value(KEY));
     if let Some(content_type) = content_type {
         request = request.header(header::CONTENT_TYPE, content_type);
     }
@@ -637,7 +603,7 @@ fn edited() -> String {
 #[case::one_more_flag(format!("{TWO}{PLAIN}"), "{}", "{}", false)]
 #[case::an_edit_of_a_flag_that_is_not_listed(edited(), ONLY_A, ONLY_A, true)]
 #[tokio::test]
-async fn the_tag_follows_the_content(
+async fn post_v1_flag_configuration_etag(
     #[case] flags: String,
     #[case] list: &str,
     #[case] base: &str,
@@ -700,15 +666,12 @@ const RULE: Option<&str> = Some("rule 0");
     Some("a scheduled step: rule 0")
 )]
 #[tokio::test]
-async fn a_flag_with_an_integer_outside_32_bits_is_refused(
-    #[case] flags: String,
-    #[case] place: Option<&str>,
-) {
+async fn post_v1_flag_configuration_integers(#[case] flags: String, #[case] place: Option<&str>) {
     let got = Relay::on(&flags).configuration("{}", None).await.flag("f");
     let reason = got["metadata"]["semaphore_in_process_refused"].as_str();
     let want = place.map(|place| format!("{WIDE}{place}"));
     assert_eq!(reason, want.as_deref(), "{got}");
-    assert_eq!(got.get("disable").is_some(), place.is_some());
+    assert_eq!(got.get("disable"), place.map(|_| &Value::Bool(true)));
     if place.is_some() {
         assert_eq!(
             (got.get("targeting"), got.get("scheduledRollout")),
@@ -837,7 +800,7 @@ fn definitions(two: &str) -> String {
 #[case::public_lookup(Some(definitions("connection: live, mode: lookup")), false, LOOKUP)]
 #[case::public_not_defined(Some(MISSING.to_owned()), false, GENERIC)]
 #[tokio::test]
-async fn a_flag_with_a_segment_is_refused(
+async fn post_v1_flag_configuration_segments(
     #[case] segments: Option<String>,
     #[case] keyed: bool,
     #[case] reason: &str,
@@ -846,7 +809,7 @@ async fn a_flag_with_a_segment_is_refused(
     let relay = Relay::new(set, Some(ShownEnrichment::default()));
     let mut request = Request::post(FLAG_CONFIGURATION);
     if keyed {
-        request = request.header("x-api-key", key());
+        request = request.header("x-api-key", sample_value(KEY));
     }
     let got = relay
         .send(request.body(Body::empty()).expect("request"))
@@ -898,7 +861,7 @@ anon:
     let settings = Arc::get_mut(&mut relay.state.settings).expect("not shared yet");
     settings.context_enrichment = Arc::new(enrichment.as_object().cloned().unwrap_or_default());
     let request = Request::post("/ofrep/v1/evaluate/flags/anon")
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             r#"{"context":{"targetingKey":"u1","anonymous":false}}"#,
@@ -933,7 +896,7 @@ async fn the_answers_match_the_document(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");

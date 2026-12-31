@@ -12,20 +12,19 @@ mod rows {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
+    use crate::common::sample_value;
     use axum::Router;
     use axum::body::Body;
     use axum::extract::Request;
     use axum::extract::ws::Message;
     use axum::routing::get;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use futures_util::{Sink, Stream};
     use rstest::rstest;
     use semaffore_config::ApiKey;
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ConfigIdentity, Difference};
     use semaffore_core::{FlagSetState, Registry};
-    use semaffore_http::{Broadcaster, Closed, WS_PATH, serve_socket};
+    use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, serve_socket};
     use semaffore_http::{MainService, Settings};
     use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
@@ -36,11 +35,7 @@ mod rows {
     use tokio_tungstenite::tungstenite::error::CapacityError;
     use tower::ServiceExt as _;
 
-    const KEY_B64: &str = "a2V5LW9mLWE=";
-
-    fn key() -> String {
-        String::from_utf8(STANDARD.decode(KEY_B64).expect("base64")).expect("text")
-    }
+    const KEY: &str = "a";
 
     /// What a socket does with a text message; pings and closes always go through unless it stalls.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +178,9 @@ mod rows {
 
         fn with_places(places: u64) -> Self {
             let registry = Arc::new(Registry::default());
-            registry.store(snapshot_of(vec![set(vec![ApiKey::from(key())])]));
+            registry.store(snapshot_of(vec![set(vec![ApiKey::from(sample_value(
+                KEY,
+            ))])]));
             // one place: a second stream is admitted only once the first gave it up
             let caps = Caps {
                 max: Some(places),
@@ -218,7 +215,7 @@ mod rows {
             );
             let service = MainService::keyed(routes, &state).with_streams(&state, gate);
             let request = Request::get(WS_PATH)
-                .header("x-api-key", key())
+                .header("x-api-key", sample_value(KEY))
                 .body(Body::empty())
                 .expect("request");
             let _ = service.oneshot(request).await.expect("answered");
@@ -300,7 +297,7 @@ mod rows {
     #[case::panics(Mode::Panics, 1, 0)]
     #[case::stalls(Mode::Stalls, 0, 1)]
     #[tokio::test(start_paused = true)]
-    async fn a_write_that_goes_wrong_ends_its_client_alone(
+    async fn serve_socket_write_failures(
         #[case] mode: Mode,
         #[case] write_errors: u64,
         #[case] write_timeouts: u64,
@@ -454,10 +451,7 @@ mod rows {
     #[case::revoked_before_the_task(Ending::RevokedBeforeTheTask, 1001)]
     #[case::a_message_too_long(Ending::MessageTooLong, 1009)]
     #[tokio::test(start_paused = true)]
-    async fn an_ended_client_is_held_with_nothing_registered(
-        #[case] ending: Ending,
-        #[case] code: u16,
-    ) {
+    async fn serve_socket_close(#[case] ending: Ending, #[case] code: u16) {
         let rig = Rig::with_places(1);
         let client = rig.ended_by(ending).await;
         told(&client).await;
@@ -474,7 +468,7 @@ mod rows {
     #[case::says_nothing(Ending::Stop, false, Duration::from_millis(500))]
     #[case::too_long(Ending::MessageTooLong, true, Duration::from_millis(500))]
     #[tokio::test(start_paused = true)]
-    async fn a_hold_lasts_until_the_client_answers_or_its_bound(
+    async fn serve_socket_hold(
         #[case] ending: Ending,
         #[case] answers: bool,
         #[case] held: Duration,
@@ -492,5 +486,150 @@ mod rows {
         }
         ends(client, "stopped").await;
         assert_eq!(start.elapsed(), held);
+    }
+
+    impl Rig {
+        /// Publish a change of flag set `name`, made `offset` snapshots after the one served now.
+        fn publish(&self, name: &str, offset: i64) {
+            let number = self.registry.load().number().saturating_add_signed(offset);
+            self.broadcaster.publish(&Change {
+                flag_set: name.to_owned(),
+                difference: Difference::default(),
+                identity: ConfigIdentity {
+                    number,
+                    ..ConfigIdentity::default()
+                },
+                served: None,
+                removed: false,
+            });
+        }
+
+        /// `count` clients that are subscribed.
+        async fn joined(&self, count: usize) -> Vec<Client> {
+            let mut clients = Vec::new();
+            for _ in 0..count {
+                clients.push(self.client(Mode::Healthy).await);
+            }
+            clients
+        }
+
+        /// Wait until the clients took `count` change messages.
+        async fn written(&self, count: u64) {
+            let written = async {
+                while self.broadcaster.writes() < count {
+                    tokio::task::yield_now().await;
+                }
+            };
+            within_test_timeout("the writes", written).await.unwrap();
+        }
+    }
+
+    /// The change messages that `client` holds now.
+    fn taken(client: &mut Client) -> u64 {
+        std::iter::from_fn(|| client.texts.try_recv().ok())
+            .map(|_| 1)
+            .sum()
+    }
+
+    /// The change of the row, then one of the client's own flag set behind it.
+    #[rstest]
+    #[case::to_the_clients_of_its_flag_set("a", 2)]
+    #[case::not_to_those_of_another_flag_set("b", 1)]
+    #[case::not_to_those_of_a_flag_set_that_is_unknown("nobody", 1)]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_publish(#[case] name: &str, #[case] want: u64) {
+        let rig = Rig::new();
+        let mut client = rig.client(Mode::Healthy).await;
+        rig.publish(name, 0);
+        rig.change();
+        rig.written(want).await;
+        assert_eq!(taken(&mut client), want);
+    }
+
+    #[rstest]
+    #[case::none(0, false, 0)]
+    #[case::each_one_counts(3, false, 3)]
+    #[case::gone_once_they_ended(2, true, 0)]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_clients(#[case] count: usize, #[case] ended: bool, #[case] want: usize) {
+        let rig = Rig::new();
+        let clients = rig.joined(count).await;
+        if ended {
+            rig.limiter.end_all();
+            for client in &clients {
+                told(client).await;
+            }
+        }
+        assert_eq!(rig.broadcaster.clients(), want);
+    }
+
+    #[rstest]
+    #[case::none_without_a_client(0, false, 0)]
+    #[case::one_for_the_clients_of_one(2, false, 1)]
+    #[case::none_once_they_ended(2, true, 0)]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_flag_sets(#[case] count: usize, #[case] ended: bool, #[case] want: usize) {
+        let rig = Rig::new();
+        let clients = rig.joined(count).await;
+        if ended {
+            rig.limiter.end_all();
+            for client in &clients {
+                told(client).await;
+            }
+        }
+        assert_eq!(rig.broadcaster.flag_sets(), want);
+    }
+
+    #[rstest]
+    #[case::no_change(1, 0, 0)]
+    #[case::one_for_each_client(2, 1, 2)]
+    #[case::one_for_each_change(1, 3, 3)]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_writes(#[case] count: usize, #[case] changes: u64, #[case] want: u64) {
+        let rig = Rig::new();
+        let _clients = rig.joined(count).await;
+        for _ in 0..changes {
+            rig.change();
+        }
+        rig.written(want).await;
+        assert_eq!(rig.broadcaster.writes(), want);
+    }
+
+    /// The change of the row, then one that is newer: once that is written the first has been looked at.
+    #[rstest]
+    #[case::older_than_the_state_it_joined_at(-1, 1, 1)]
+    #[case::of_the_state_it_joined_at(0, 0, 2)]
+    #[case::newer(1, 0, 2)]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_stale(#[case] offset: i64, #[case] stale: u64, #[case] writes: u64) {
+        let rig = Rig::new();
+        let _client = rig.client(Mode::Healthy).await;
+        rig.publish("a", offset);
+        rig.publish("a", 1);
+        rig.written(writes).await;
+        assert_eq!(rig.broadcaster.stale(), stale);
+        assert_eq!(rig.broadcaster.writes(), writes);
+    }
+
+    #[rstest]
+    #[case::a_healthy_client(Mode::Healthy, 1, Closed::default())]
+    #[case::a_full_queue(Mode::Healthy, 4 * WS_QUEUE, Closed { queue_full: 1, ..Closed::default() })]
+    #[case::a_write_that_fails(Mode::Fails, 1, Closed { write_errors: 1, ..Closed::default() })]
+    #[case::a_write_that_panics(Mode::Panics, 1, Closed { write_errors: 1, ..Closed::default() })]
+    #[case::a_write_that_stalls(Mode::Stalls, 1, Closed { write_timeouts: 1, ..Closed::default() })]
+    #[tokio::test(start_paused = true)]
+    async fn broadcaster_closed(#[case] mode: Mode, #[case] changes: usize, #[case] want: Closed) {
+        let rig = Rig::new();
+        let client = rig.client(mode).await;
+        // all of them before the task of the client looks
+        for _ in 0..changes {
+            rig.change();
+        }
+        if want == Closed::default() {
+            rig.written(1).await;
+        } else {
+            ends(client, "closed").await;
+        }
+        assert_eq!(rig.broadcaster.closed(), want);
     }
 }
