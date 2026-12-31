@@ -38,9 +38,13 @@ impl Store for Refused {
     }
 }
 
+/// The lookups the stores refused while dialing are one sum over all stores, which stops at the largest count.
 #[rstest]
+#[case::two_stores(&[2, 3], 5)]
+#[case::one_store(&[7], 7)]
+#[case::past_the_largest_count(&[u64::MAX, 1], u64::MAX)]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
+async fn observe_segment_stores(#[case] refused: &[u64], #[case] want: u64) {
     let settings = crate::common::settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
@@ -50,12 +54,14 @@ async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
         &tokio::runtime::Handle::current(),
     )
     .unwrap();
-    let stores: [(&str, Arc<dyn Store>); 2] =
-        [("a", Arc::new(Refused(2))), ("b", Arc::new(Refused(3)))];
     metrics.observe_segment_stores(Stores(
-        stores
+        ["a", "b"]
             .into_iter()
-            .map(|(name, store)| (name.to_owned(), store))
+            .zip(refused)
+            .map(|(name, count)| {
+                let store: Arc<dyn Store> = Arc::new(Refused(*count));
+                (name.to_owned(), store)
+            })
             .collect(),
     ));
     metrics.meter_provider().force_flush().unwrap();
@@ -75,7 +81,7 @@ async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
                 .collect();
         }
     }
-    assert_eq!(points, [(0, 5)]);
+    assert_eq!(points, [(0, want)]);
 }
 
 /// The segments of a file whose one lookup segment has `over` after its connection.

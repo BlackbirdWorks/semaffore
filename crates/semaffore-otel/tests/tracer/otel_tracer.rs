@@ -17,7 +17,7 @@ use semaffore_config::Sampler;
 use semaffore_core::{
     Component, HeaderLookup, ServerStart, SpanEnd, SpanKind as CoreKind, SpanLink, Tracer,
 };
-use semaffore_otel::{OtelTracer, Settings, ShutdownError};
+use semaffore_otel::{OtelError, OtelTracer, Settings, ShutdownError};
 
 const SERVER_SCOPE: &str = "github.com/blackbirdworks/huma-middleware/middleware/tracing";
 
@@ -643,4 +643,19 @@ fn background(
         (text("semaphore.work"), text("semaphore.component")),
         (Some("background"), Some(told))
     );
+}
+
+#[rstest]
+#[case::no_certificate(None, None)]
+#[case::a_certificate_that_does_not_parse(
+    Some("-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n"),
+    Some(OtelError::Exporter("building the HTTP client failed".to_owned()))
+)]
+fn otlp(#[case] ca: Option<&str>, #[case] want: Option<OtelError>) {
+    let built = OtelTracer::otlp(&Settings {
+        endpoint: Some("http://127.0.0.1:4318".to_owned()),
+        ca_pem: ca.map(|pem| pem.as_bytes().to_vec()),
+        ..settings(None)
+    });
+    assert_eq!(built.err(), want);
 }

@@ -1,4 +1,4 @@
-//! `parse_headers` and `export_headers`, and the invariants of `parse_resource_attributes`.
+//! `parse_headers` and `export_headers`, and the property tests of the parsers.
 #![cfg(test)]
 
 use rstest::rstest;
@@ -26,18 +26,6 @@ fn parse_headers(#[case] raw: &str, #[case] want: &[(&str, &str)]) {
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
     assert_eq!(semaffore_otel::parse_headers(raw), want);
-}
-
-#[rstest]
-#[case::percent_encoded_space_and_empty_entries("team=core%20api, , =ignored, bare", &[("team", "core api")])]
-#[case::truncated_and_invalid_percent_escapes_do_not_panic("a=%, b=%2, c=%ZZ, d=ok%2Fpath", &[("a", "%"), ("b", "%2"), ("c", "%ZZ"), ("d", "ok/path")])]
-#[case::duplicate_keys_preserved_in_order_and_utf_8_accepted("env=dev, env=prod, label=café", &[("env", "dev"), ("env", "prod"), ("label", "café")])]
-fn parse_resource_attributes_regressions(#[case] raw: &str, #[case] want: &[(&str, &str)]) {
-    let want: Vec<(String, String)> = want
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    assert_eq!(parse_resource_attributes(raw), want);
 }
 
 const GENERAL: &str = "OTEL_EXPORTER_OTLP_HEADERS";

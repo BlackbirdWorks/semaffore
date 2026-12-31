@@ -888,6 +888,30 @@ impl Span for WatchSpan {
     fn ok(&mut self) {}
 }
 
+/// The queued counts each tracer was told of one flush of one record: the first tracer set stays.
+#[rstest]
+#[case::no_tracer(0, [vec![], vec![]])]
+#[case::one_tracer(1, [vec![1], vec![]])]
+#[case::a_second_tracer_is_not_taken(2, [vec![1], vec![]])]
+#[tokio::test]
+async fn set_tracer(#[case] set: usize, #[case] want: [Vec<u64>; 2]) {
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(flusher(
+        &ledger,
+        &Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ));
+    let watches = [(); 2].map(|()| Arc::new(Watch::default()));
+    for watch in watches.iter().take(set) {
+        watch.flusher.set(Arc::downgrade(&flusher)).unwrap();
+        flusher.set_tracer(Arc::<Watch>::clone(watch));
+    }
+    count(&ledger, "tenant", "a", 10);
+    flusher.flush(&ManualWaiter::new()).await;
+    let told = watches.map(|watch| watch.queued.lock().unwrap().clone());
+    assert_eq!(told, want);
+}
+
 #[rstest]
 #[tokio::test]
 async fn queued_holds_every_record_of_a_flush_that_starts() {
