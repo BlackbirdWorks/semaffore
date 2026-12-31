@@ -11,12 +11,11 @@ mod rows {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use crate::common::sample_value;
     use axum::Router;
     use axum::body::Body;
     use axum::http::StatusCode;
     use axum::routing;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use futures_util::StreamExt as _;
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -34,7 +33,7 @@ mod rows {
     use tokio::sync::Semaphore;
 
     /// The key of the one flag set.
-    const KEY: &str = "dW5yZWFkLWJvZHkta2V5";
+    const KEY: &str = "unread";
     const ONE: &str = "/ofrep/v1/evaluate/flags/gated";
     const BULK: &str = "/ofrep/v1/evaluate/flags";
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
@@ -95,10 +94,6 @@ mod rows {
         }
     }
 
-    fn key() -> String {
-        String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap()
-    }
-
     /// The main port with one flag set whose flag asks the store.
     async fn serve(open: bool, h2: bool) -> (SocketAddr, Arc<Gated>) {
         let store = Arc::new(Gated {
@@ -135,7 +130,7 @@ mod rows {
             .collect();
         let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
-            vec![ApiKey::from(key())],
+            vec![ApiKey::from(sample_value(KEY))],
             (flags, queries),
             "v".to_owned(),
             Arc::default(),
@@ -198,7 +193,7 @@ mod rows {
                 self.line, self.kind
             );
             if self.key {
-                head = head + "X-API-Key: " + &key() + "\r\n";
+                head = head + "X-API-Key: " + &sample_value(KEY) + "\r\n";
             }
             if self.expect {
                 head.push_str("Expect: 100-continue\r\n");
@@ -329,7 +324,7 @@ mod rows {
         let request = axum::http::Request::post(format!("http://x{ONE}"))
             .header("content-type", "application/json")
             .header("content-length", OVER)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .body(())
             .unwrap();
         let mut send = send.ready().await.unwrap();

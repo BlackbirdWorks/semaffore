@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::common::sample_value;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -23,12 +24,12 @@ use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
 
-/// The test keys in base64: two of the first flag set and one of the second.
-const KEY_ONE: &str = "a2V5LTE=";
-const KEY_TWO: &str = "a2V5LTI=";
-const KEY_THREE: &str = "a2V5LTM=";
+/// The names of the sample keys: two of the first flag set and one of the second.
+const KEY_ONE: &str = "one";
+const KEY_TWO: &str = "two";
+const KEY_THREE: &str = "three";
 /// A key that no flag set holds.
-const WRONG_KEY: &str = "a2V5LTk=";
+const WRONG_KEY: &str = "nine";
 
 const VIP: &str = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
 const SIZE: &str = r#"{"context":{"targetingKey":"user-1","n":1}}"#;
@@ -50,11 +51,6 @@ s:
     - date: 2030-01-01T00:00:00Z
       defaultRule: {variation: new}
 ";
-
-fn key(encoded: &str) -> String {
-    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded);
-    String::from_utf8(bytes.unwrap_or_default()).unwrap_or_default()
-}
 
 /// A clock the test moves, in Unix seconds.
 #[derive(Default)]
@@ -86,7 +82,9 @@ fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetSta
         .collect();
     semaffore_testhelpers::flag_set(
         name.to_owned(),
-        keys.iter().map(|&k| ApiKey::from(key(k))).collect(),
+        keys.iter()
+            .map(|&k| ApiKey::from(sample_value(k)))
+            .collect(),
         (flags, queries),
         "1".to_owned(),
         Arc::default(),
@@ -169,7 +167,7 @@ impl Relay {
             HeaderValue::from_static("application/json"),
         );
         if !ask.key.is_empty() {
-            let api_key = HeaderValue::from_str(&key(ask.key));
+            let api_key = HeaderValue::from_str(&sample_value(ask.key));
             headers.insert(
                 "x-api-key",
                 api_key.unwrap_or_else(|_| HeaderValue::from_static("")),
@@ -943,7 +941,7 @@ async fn post_ofrep_v1_evaluate_flags_etag_after_a_loader_pass(
     let (keys, api_key) = if sets.public {
         ("public: true\n".to_owned(), "")
     } else {
-        (format!("apiKeys: [{}]\n", key(KEY_ONE)), KEY_ONE)
+        (format!("apiKeys: [{}]\n", sample_value(KEY_ONE)), KEY_ONE)
     };
     let files = Files::default();
     files.put("flags/f.yaml", flags);
@@ -1109,7 +1107,7 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
         Ok::<_, std::convert::Infallible>(VIP)
     });
     let request = Request::builder()
-        .header("x-api-key", key(KEY_ONE))
+        .header("x-api-key", sample_value(KEY_ONE))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(body))
         .expect("request");
@@ -1299,7 +1297,7 @@ async fn an_edit_of_a_segment_of_another_flag_set_keeps_the_304() {
             &format!("sets/{name}.yaml"),
             &format!(
                 "apiKeys: [{}]\nflags:\n  - {{key: flags/{file}.yaml}}\nsegments:\n  - {{key: seg/s.yaml}}\n",
-                key(api_key)
+                sample_value(api_key)
             ),
         );
     }
@@ -1378,7 +1376,7 @@ async fn post_ofrep_v1_evaluate_flags_etag_recovery(
 async fn an_empty_flag_set_has_a_tag_and_no_flag_set_confirms_none() {
     let empty = semaffore_testhelpers::flag_set(
         "tenant".to_owned(),
-        vec![ApiKey::from(key(KEY_ONE))],
+        vec![ApiKey::from(sample_value(KEY_ONE))],
         Default::default(),
         "1".to_owned(),
         Arc::default(),

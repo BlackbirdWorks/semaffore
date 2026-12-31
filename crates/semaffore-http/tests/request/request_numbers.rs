@@ -5,11 +5,10 @@ use crate::common::app_state;
 use semaffore_testhelpers::snapshot_of;
 use std::sync::Arc;
 
+use crate::common::sample_value;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -20,7 +19,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 /// The key of the one flag set.
-const KEY: &str = "bnVtYmVycy1rZXk=";
+const KEY: &str = "numbers";
 
 /// Deeper than the levels in which a whole number becomes an integer.
 const DEEP: usize = 20;
@@ -48,7 +47,7 @@ async fn post_ofrep_v1_evaluate_flags_key_numbers(
     .expect("flags")
     .0;
     let queries = Queries::for_flags(flags.values());
-    let key = String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("text");
+    let key = sample_value(KEY);
     let set = semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
         vec![ApiKey::from(key.clone())],

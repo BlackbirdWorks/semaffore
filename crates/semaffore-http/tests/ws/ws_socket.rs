@@ -12,13 +12,12 @@ mod rows {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
+    use crate::common::sample_value;
     use axum::Router;
     use axum::body::Body;
     use axum::extract::Request;
     use axum::extract::ws::Message;
     use axum::routing::get;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use futures_util::{Sink, Stream};
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -36,11 +35,7 @@ mod rows {
     use tokio_tungstenite::tungstenite::error::CapacityError;
     use tower::ServiceExt as _;
 
-    const KEY_B64: &str = "a2V5LW9mLWE=";
-
-    fn key() -> String {
-        String::from_utf8(STANDARD.decode(KEY_B64).expect("base64")).expect("text")
-    }
+    const KEY: &str = "a";
 
     /// What a socket does with a text message; pings and closes always go through unless it stalls.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +178,9 @@ mod rows {
 
         fn with_places(places: u64) -> Self {
             let registry = Arc::new(Registry::default());
-            registry.store(snapshot_of(vec![set(vec![ApiKey::from(key())])]));
+            registry.store(snapshot_of(vec![set(vec![ApiKey::from(sample_value(
+                KEY,
+            ))])]));
             // one place: a second stream is admitted only once the first gave it up
             let caps = Caps {
                 max: Some(places),
@@ -218,7 +215,7 @@ mod rows {
             );
             let service = MainService::keyed(routes, &state).with_streams(&state, gate);
             let request = Request::get(WS_PATH)
-                .header("x-api-key", key())
+                .header("x-api-key", sample_value(KEY))
                 .body(Body::empty())
                 .expect("request");
             let _ = service.oneshot(request).await.expect("answered");

@@ -12,11 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
+use crate::common::sample_value;
 use crate::schema::assert_matches;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use rstest::rstest;
@@ -32,9 +31,9 @@ use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
 /// The key of the flag set of a keyed relay.
-const KEY: &str = "ZmxhZy1yb3V0ZXMta2V5";
+const KEY: &str = "held";
 /// A key that no flag set has.
-const WRONG: &str = "ZmxhZy1yb3V0ZXMtbm9wZQ==";
+const WRONG: &str = "gone";
 
 const FLAGS: &str = include_str!("../flag_routes_vectors/flags.yaml");
 const CHANGE: &str = include_str!("../flag_routes_vectors/flag_change.json");
@@ -45,14 +44,6 @@ const SOME_LIST: &str = r#"{"flags":["bool-flag","nope","obj-flag"]}"#;
 /// The tags that semaphore gives the two configurations, every flag first: the recorder writes them.
 const TAGS: &str = include_str!("../flag_routes_vectors/tags.txt");
 const PLAIN: &str = "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
-
-fn decoded(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).expect("base64")).expect("text")
-}
-
-fn key() -> String {
-    decoded(KEY)
-}
 
 fn semaphore_tag(line: usize) -> String {
     format!("\"{}\"", TAGS.lines().nth(line).expect("a tag"))
@@ -83,7 +74,10 @@ fn set_of(flags: &str, segments: Option<&str>, keyed: bool) -> FlagSetState {
         };
         SegmentsHandle(Arc::new(setup.build(&document.segments)))
     });
-    let keys = keyed.then(|| ApiKey::from(key())).into_iter().collect();
+    let keys = keyed
+        .then(|| ApiKey::from(sample_value(KEY)))
+        .into_iter()
+        .collect();
     semaffore_testhelpers::flag_set(
         "routes".to_owned(),
         keys,
@@ -141,7 +135,7 @@ impl Relay {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
-            .header("x-api-key", key());
+            .header("x-api-key", sample_value(KEY));
         if let Some(tag) = tag {
             request = request.header(header::IF_NONE_MATCH, tag);
         }
@@ -151,7 +145,7 @@ impl Relay {
 
     async fn configuration(&self, body: &str, tag: Option<&str>) -> Answer {
         let mut request = Request::post(FLAG_CONFIGURATION)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(tag) = tag {
             request = request.header(header::IF_NONE_MATCH, tag);
@@ -338,7 +332,7 @@ async fn both_routes_ask_for_the_key_of_the_flag_set(
     let relay = Relay::new(set_of(PLAIN, None, keyed), Some(ShownEnrichment::default()));
     let mut request = Request::builder().method(route.0).uri(route.1);
     if let Some(key) = credential {
-        request = request.header("x-api-key", decoded(key));
+        request = request.header("x-api-key", sample_value(key));
     }
     let got = relay
         .send(request.body(Body::empty()).expect("request"))
@@ -379,7 +373,7 @@ async fn a_wrong_key_is_refused_before_routing(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header("x-api-key", decoded(WRONG))
+        .header("x-api-key", sample_value(WRONG))
         .body(Body::empty())
         .expect("request");
     let response = match MainService::keyed(inner, &relay.state)
@@ -415,7 +409,7 @@ async fn a_key_removed_while_the_body_arrives_is_refused(
         Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
     }));
     let request = Request::post(FLAG_CONFIGURATION)
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(body)
         .expect("request");
@@ -437,7 +431,7 @@ fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let blocker = tokio::task::spawn_blocking(move || held.recv());
         let request = Request::post(FLAG_CONFIGURATION)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("{}"))
             .expect("request");
@@ -482,7 +476,7 @@ async fn post_v1_flag_configuration(
 ) {
     let relay = Relay::on(PLAIN);
     let whole = relay.configuration("{}", None).await.body;
-    let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", key());
+    let mut request = Request::post(FLAG_CONFIGURATION).header("x-api-key", sample_value(KEY));
     if let Some(content_type) = content_type {
         request = request.header(header::CONTENT_TYPE, content_type);
     }
@@ -821,7 +815,7 @@ async fn a_flag_with_a_segment_is_refused(
     let relay = Relay::new(set, Some(ShownEnrichment::default()));
     let mut request = Request::post(FLAG_CONFIGURATION);
     if keyed {
-        request = request.header("x-api-key", key());
+        request = request.header("x-api-key", sample_value(KEY));
     }
     let got = relay
         .send(request.body(Body::empty()).expect("request"))
@@ -873,7 +867,7 @@ anon:
     let settings = Arc::get_mut(&mut relay.state.settings).expect("not shared yet");
     settings.context_enrichment = Arc::new(enrichment.as_object().cloned().unwrap_or_default());
     let request = Request::post("/ofrep/v1/evaluate/flags/anon")
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             r#"{"context":{"targetingKey":"u1","anonymous":false}}"#,
@@ -908,7 +902,7 @@ async fn the_answers_match_the_document(
     let request = Request::builder()
         .method(method)
         .uri(path)
-        .header("x-api-key", key())
+        .header("x-api-key", sample_value(KEY))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");

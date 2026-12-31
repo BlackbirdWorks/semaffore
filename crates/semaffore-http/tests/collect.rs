@@ -20,6 +20,7 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use common::sample_value;
 use futures_util::StreamExt as _;
 use http_body_util::BodyExt;
 use proptest::prelude::{Strategy, prop, prop_assert_eq, prop_oneof, proptest};
@@ -43,8 +44,8 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 const GOLDEN: &str = include_str!("golden/collector_rows.jsonl");
-/// The key of the keyed flag set, in base64.
-const KEY: &str = "Y29sbGVjdG9yLWtleQ==";
+/// The name of the key of the keyed flag set.
+const KEY: &str = "collector";
 const INVALID: &str = "{\"message\":\"collectEvalData: invalid input data\"}\n";
 const TOO_LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
 const FEATURE: &str =
@@ -221,11 +222,6 @@ fn decoded(limit: u64, takes: bool, body: &[u8]) -> Result<semaffore_http::Batch
         takes: &|_| takes,
     };
     decode_events(body, &admission)
-}
-
-/// The key that `KEY` encodes.
-fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap()
 }
 
 fn events(limit: u64) -> CollectLimits {
@@ -696,19 +692,19 @@ async fn post_v1_data_collector_auth_revoked(
     let relay = relay(
         Some(Arc::clone(&sink)),
         CollectLimits::default(),
-        vec![ApiKey::from(key())],
+        vec![ApiKey::from(sample_value(KEY))],
     );
     let registry = Arc::clone(&relay.registry);
     let stream = futures_util::stream::once(async move {
         if becomes_admin {
             // the flag set still holds the key
-            registry.set_admin_keys(vec![ApiKey::from(key())]);
+            registry.set_admin_keys(vec![ApiKey::from(sample_value(KEY))]);
         } else {
             registry.store(snapshot_of(Vec::new()));
         }
         Ok::<_, std::io::Error>(Bytes::from(body))
     });
-    let (status, body) = answer(&relay, keyed(&key(), Body::from_stream(stream))).await;
+    let (status, body) = answer(&relay, keyed(&sample_value(KEY), Body::from_stream(stream))).await;
     assert_eq!((status, body.as_str()), want);
     assert_eq!(relay.events.counts(), EventCounts::default());
     assert_eq!(sink.keys(), Vec::<String>::new());
@@ -894,7 +890,7 @@ async fn post_v1_data_collector_not_found(#[case] method: &str, #[case] after: &
 #[rstest]
 #[tokio::test]
 async fn bodies_in_flight_share_one_bound() {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let keyed = |body: Body| keyed(&key, body);
 
@@ -963,7 +959,7 @@ fn keyed(key: &str, body: Body) -> Request {
 #[rstest]
 #[tokio::test]
 async fn a_slow_caller_blocks_no_other_flag_set() {
-    let key = key();
+    let key = sample_value(KEY);
     // one more set for each stalled caller, and one for the caller that comes last
     let keys: Vec<String> = (0..5).map(|n| format!("{key}{n}")).collect();
     let relay = relay(None, room(ROOM), Vec::new());
@@ -1091,7 +1087,7 @@ async fn a_body_waits_for_the_one_being_decoded() {
         ..CollectLimits::default()
     };
     let relay = relay(Some(Arc::clone(&sink)), limits, Vec::new());
-    let key = key();
+    let key = sample_value(KEY);
     // two flag sets: one set cannot have two such bodies at once
     let keys = [format!("{key}0"), format!("{key}1")];
     relay.registry.store(snapshot_of(
@@ -1160,7 +1156,7 @@ async fn post_v1_data_collector_memory_of_the_buffer(
     #[case] first: usize,
     #[case] charged: u64,
 ) {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (body, taken, release) = gated(vec![" ".repeat(first), " ".to_owned()], "");
     let mut request = keyed(&key, body);
@@ -1343,7 +1339,7 @@ fn post_v1_data_collector_repeated_member_bound(#[case] value: String) {
 #[tokio::test]
 async fn a_buffer_near_a_full_share_grows_by_a_step() {
     const ROOM: u64 = 100 << 10;
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (request, taken, release) = stalled(&key, " ".repeat(50_000));
     let first = spawned(&relay, request);
@@ -1367,7 +1363,7 @@ async fn a_buffer_near_a_full_share_grows_by_a_step() {
 #[rstest]
 #[tokio::test]
 async fn a_body_over_its_declared_length_is_charged() {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
 
     // the first byte is charged, then another caller takes the rest of the share
@@ -1401,7 +1397,7 @@ async fn a_body_over_its_declared_length_is_charged() {
 /// that is still being read after its last chunk must be charged for all it has sent; the buffer asserts, in every test
 /// build, that its capacity is charged.
 async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (rest_of_share, holds, let_go) = stalled(&key, " ".repeat(held));
     let other = spawned(&relay, rest_of_share);
@@ -1769,7 +1765,7 @@ fn heavy_event() -> String {
 #[tokio::test]
 async fn shares_of_removed_flag_sets_do_not_add_up() {
     const SERVED: usize = 8;
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, CollectLimits::default(), Vec::new());
     for n in 0..1000_usize {
         // the newest flag set and the ones before it; the newest has the key that sends
@@ -1792,7 +1788,7 @@ async fn shares_of_removed_flag_sets_do_not_add_up() {
 #[rstest]
 #[tokio::test]
 async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
-    let key = key();
+    let key = sample_value(KEY);
     let keys = [format!("{key}a"), format!("{key}b")];
     let relay = relay(None, CollectLimits::default(), Vec::new());
     relay.registry.store(snapshot_of(vec![
@@ -1814,7 +1810,7 @@ async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
 #[tokio::test]
 async fn a_share_in_use_is_not_dropped() {
     const ROOM: u64 = 2500;
-    let key = key();
+    let key = sample_value(KEY);
     let limits = CollectLimits {
         body_bytes: ROOM,
         ..CollectLimits::default()

@@ -18,6 +18,7 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
+use common::sample_value;
 use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use rstest::rstest;
@@ -33,12 +34,8 @@ use tokio::net::TcpSocket;
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
-const KEY_A_B64: &str = "a";
-const KEY_B_B64: &str = "b";
-
-fn key(which: &str) -> String {
-    ["stream", "key", which].join("-")
-}
+const KEY_A: &str = "a";
+const KEY_B: &str = "b";
 
 fn set(name: &str, key: Option<String>, version: &str) -> FlagSetState {
     FlagSetState::shared(
@@ -60,8 +57,8 @@ impl Rig {
     fn new() -> Self {
         let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![
-            set("a", Some(key(KEY_A_B64)), "1"),
-            set("b", Some(key(KEY_B_B64)), "1"),
+            set("a", Some(sample_value(KEY_A)), "1"),
+            set("b", Some(sample_value(KEY_B)), "1"),
             set("open", None, "1"),
         ]));
         let hub = Arc::new(Hub::default());
@@ -91,10 +88,10 @@ impl Rig {
         }
     }
 
-    async fn open(&self, key_b64: Option<&str>, last_event_id: Option<&str>) -> Response {
+    async fn open(&self, key_name: Option<&str>, last_event_id: Option<&str>) -> Response {
         let mut request = Request::get(SSE_PATH);
-        if let Some(b64) = key_b64 {
-            request = request.header("X-API-Key", key(b64));
+        if let Some(name) = key_name {
+            request = request.header("X-API-Key", sample_value(name));
         }
         if let Some(id) = last_event_id {
             request = request.header("Last-Event-ID", id);
@@ -107,9 +104,9 @@ impl Rig {
     }
 
     /// A stream past its preamble.
-    async fn stream(&self, key_b64: Option<&str>) -> BodyDataStream {
+    async fn stream(&self, key_name: Option<&str>) -> BodyDataStream {
         let mut body = self
-            .open(key_b64, None)
+            .open(key_name, None)
             .await
             .into_body()
             .into_data_stream();
@@ -154,7 +151,7 @@ async fn frame(body: &mut BodyDataStream) -> Option<String> {
 #[tokio::test]
 async fn a_stream_has_the_headers_and_frames_of_semaphore() {
     let rig = Rig::new();
-    let response = rig.open(Some(KEY_A_B64), None).await;
+    let response = rig.open(Some(KEY_A), None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let header = |name: &str| {
         response
@@ -173,7 +170,7 @@ async fn a_stream_has_the_headers_and_frames_of_semaphore() {
         ]
     );
 
-    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    let mut body = rig.stream(Some(KEY_A)).await;
     assert_eq!(rig.limiter.open(), 2);
     // the event of the other flag set is not for this stream: the next frame is the own one
     rig.publish("b");
@@ -195,7 +192,7 @@ async fn a_stream_has_the_headers_and_frames_of_semaphore() {
 async fn get_stream_v1_sse_flag_change_resume(#[case] last: Option<String>, #[case] behind: bool) {
     let rig = Rig::new();
     let last = last.unwrap_or_else(|| rig.id("a"));
-    let response = rig.open(Some(KEY_A_B64), Some(&last)).await;
+    let response = rig.open(Some(KEY_A), Some(&last)).await;
     let mut body = response.into_body().into_data_stream();
     frame(&mut body).await;
     frame(&mut body).await;
@@ -212,12 +209,12 @@ async fn get_stream_v1_sse_flag_change_resume(#[case] last: Option<String>, #[ca
 #[tokio::test]
 async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
     let rig = Rig::new();
-    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    let mut body = rig.stream(Some(KEY_A)).await;
     for version in ["2", "3", "4"] {
         let previous = rig.state.registry.load();
         rig.state.registry.store(Snapshot::after(
             &previous,
-            vec![set("a", Some(key(KEY_A_B64)), version)],
+            vec![set("a", Some(sample_value(KEY_A)), version)],
         ));
         rig.publish("a");
     }
@@ -226,7 +223,7 @@ async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
 }
 
 #[rstest]
-#[case::a_revoked_key(Some(KEY_A_B64), "a")]
+#[case::a_revoked_key(Some(KEY_A), "a")]
 #[case::public_flags_withdrawn(None, "open")]
 #[tokio::test]
 async fn get_stream_v1_sse_flag_change_access_ended(
@@ -237,8 +234,8 @@ async fn get_stream_v1_sse_flag_change_access_ended(
     let mut body = rig.stream(caller).await;
     let previous = rig.state.registry.load();
     let kept = [
-        set("a", Some(key(KEY_A_B64)), "1"),
-        set("b", Some(key(KEY_B_B64)), "1"),
+        set("a", Some(sample_value(KEY_A)), "1"),
+        set("b", Some(sample_value(KEY_B)), "1"),
         set("open", None, "1"),
     ];
     let kept = kept.into_iter().filter(|set| set.name != gone).collect();
@@ -254,7 +251,7 @@ async fn get_stream_v1_sse_flag_change_access_ended(
 #[tokio::test]
 async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked() {
     let rig = Rig::new();
-    let response = rig.open(Some(KEY_A_B64), None).await;
+    let response = rig.open(Some(KEY_A), None).await;
     let cut = response
         .extensions()
         .get::<CutWrite>()
@@ -262,13 +259,13 @@ async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked
     let mut cut = cut.expect("a stream has a cut");
     let previous = rig.state.registry.load();
     let same = vec![
-        set("a", Some(key(KEY_A_B64)), "2"),
-        set("b", Some(key(KEY_B_B64)), "1"),
+        set("a", Some(sample_value(KEY_A)), "2"),
+        set("b", Some(sample_value(KEY_B)), "1"),
     ];
     rig.state.registry.store(Snapshot::after(&previous, same));
     assert!((&mut cut).now_or_never().is_none());
     let previous = rig.state.registry.load();
-    let revoked = vec![set("b", Some(key(KEY_B_B64)), "1")];
+    let revoked = vec![set("b", Some(sample_value(KEY_B)), "1")];
     rig.state
         .registry
         .store(Snapshot::after(&previous, revoked));
@@ -288,7 +285,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
         ));
         let sets = vec![semaffore_testhelpers::flag_set(
             "a".to_owned(),
-            vec![ApiKey::from(key(KEY_A_B64))],
+            vec![ApiKey::from(sample_value(KEY_A))],
             (flags.expect("flags").0, semaffore_eval::Queries::default()),
             version.to_owned(),
             Arc::default(),
@@ -298,7 +295,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
     };
     change("1");
     let first = rig.event("a");
-    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    let mut body = rig.stream(Some(KEY_A)).await;
     change("2");
     let between = rig.id("a");
     assert_eq!(frame(&mut body).await, Some(rig.event("a")));
@@ -306,7 +303,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
     assert_eq!(rig.event("a"), first);
     assert_eq!(frame(&mut body).await, Some(first.clone()));
     let mut resumed = rig
-        .open(Some(KEY_A_B64), Some(&between))
+        .open(Some(KEY_A), Some(&between))
         .await
         .into_body()
         .into_data_stream();
@@ -349,7 +346,7 @@ async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
         .expect("handshake");
     tokio::spawn(connection);
     let request = Request::get(format!("http://x{SSE_PATH}"))
-        .header("X-API-Key", key(KEY_A_B64))
+        .header("X-API-Key", sample_value(KEY_A))
         .body(())
         .expect("request");
     let mut send = send.ready().await.expect("ready");
@@ -409,13 +406,13 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
         .expect("handshake");
     tokio::spawn(connection);
     let request = Request::get(format!("http://x{SSE_PATH}"))
-        .header("X-API-Key", key(KEY_A_B64))
+        .header("X-API-Key", sample_value(KEY_A))
         .body(())
         .expect("request");
     let mut send = send.ready().await.expect("ready");
     let (response, _) = send.send_request(request, true).expect("send");
     let mut held = response.await.expect("head").into_body();
-    let mut idle = rig.stream(Some(KEY_A_B64)).await;
+    let mut idle = rig.stream(Some(KEY_A)).await;
     rig.publish("a");
     let event = rig.event("a");
     let mut read = Vec::new();
@@ -458,18 +455,18 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let rig = Rig::new();
     let previous = rig.state.registry.load();
-    let keyed = vec![set("a", Some(key(KEY_A_B64)), "1")];
+    let keyed = vec![set("a", Some(sample_value(KEY_A)), "1")];
     rig.state.registry.store(Snapshot::after(&previous, keyed));
     assert_eq!(
         rig.open(None, None).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    let wrong = rig.open(Some(KEY_B_B64), None).await;
+    let wrong = rig.open(Some(KEY_B), None).await;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
 
     let mut off = Rig::new();
     off.state.settings = Arc::new(Settings::default());
-    let answer = off.open(Some(KEY_A_B64), None).await;
+    let answer = off.open(Some(KEY_A), None).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
@@ -488,7 +485,7 @@ async fn a_caller_without_a_key_is_told_of_the_public_flags_alone() {
 #[tokio::test]
 async fn a_change_between_the_connect_and_the_first_write_is_sent_once() {
     let rig = Rig::new();
-    let response = rig.open(Some(KEY_A_B64), None).await;
+    let response = rig.open(Some(KEY_A), None).await;
     rig.publish("a");
     let mut body = response.into_body().into_data_stream();
     frame(&mut body).await;
@@ -505,7 +502,10 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     let rig = Rig::new();
     let both = FlagSetState::shared(
         "a".to_owned(),
-        vec![ApiKey::from(key(KEY_A_B64)), ApiKey::from(key(KEY_B_B64))],
+        vec![
+            ApiKey::from(sample_value(KEY_A)),
+            ApiKey::from(sample_value(KEY_B)),
+        ],
         Default::default(),
         "1".to_owned(),
         Arc::default(),
@@ -514,10 +514,10 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     rig.state
         .registry
         .store(Snapshot::after(&previous, vec![both]));
-    let mut old = rig.stream(Some(KEY_A_B64)).await;
-    let mut new = rig.stream(Some(KEY_B_B64)).await;
+    let mut old = rig.stream(Some(KEY_A)).await;
+    let mut new = rig.stream(Some(KEY_B)).await;
     let previous = rig.state.registry.load();
-    let rotated = vec![set("a", Some(key(KEY_B_B64)), "1")];
+    let rotated = vec![set("a", Some(sample_value(KEY_B)), "1")];
     rig.state
         .registry
         .store(Snapshot::after(&previous, rotated));
@@ -532,14 +532,14 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
 #[tokio::test]
 async fn get_stream_v1_sse_flag_change_no_first_frame(#[case] drain: bool) {
     let rig = Rig::new();
-    let response = rig.open(Some(KEY_A_B64), Some("1234")).await;
+    let response = rig.open(Some(KEY_A), Some("1234")).await;
     assert_eq!(response.status(), StatusCode::OK);
     if drain {
         rig.limiter.end_all();
     } else {
         rig.state
             .registry
-            .store(snapshot_of(vec![set("b", Some(key(KEY_B_B64)), "2")]));
+            .store(snapshot_of(vec![set("b", Some(sample_value(KEY_B)), "2")]));
     }
     let mut body = response.into_body().into_data_stream();
     assert_eq!(frame(&mut body).await, None);
@@ -549,13 +549,13 @@ async fn get_stream_v1_sse_flag_change_no_first_frame(#[case] drain: bool) {
 #[tokio::test]
 async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
     let rig = Rig::new();
-    let held = rig.state.registry.load().resolve(&key(KEY_A_B64));
+    let held = rig.state.registry.load().resolve(&sample_value(KEY_A));
     let old = Arc::downgrade(&held.expect("served"));
-    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    let mut body = rig.stream(Some(KEY_A)).await;
     assert!(old.upgrade().is_some(), "served");
     rig.state
         .registry
-        .store(snapshot_of(vec![set("a", Some(key(KEY_A_B64)), "2")]));
+        .store(snapshot_of(vec![set("a", Some(sample_value(KEY_A)), "2")]));
     assert!(
         old.upgrade().is_none(),
         "the stream holds the replaced flag set"
@@ -568,8 +568,8 @@ async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
 #[tokio::test]
 async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
     let rig = Rig::new();
-    let mut a = rig.stream(Some(KEY_A_B64)).await;
-    let mut b = rig.stream(Some(KEY_B_B64)).await;
+    let mut a = rig.stream(Some(KEY_A)).await;
+    let mut b = rig.stream(Some(KEY_B)).await;
     let mut anonymous = rig.stream(None).await;
     rig.publish("a");
     rig.hub.beat();
@@ -602,7 +602,7 @@ async fn get_stream_v1_sse_flag_change_start_failures(
     let request = Request::builder()
         .method(method)
         .uri(SSE_PATH)
-        .header("X-API-Key", key(KEY_A_B64))
+        .header("X-API-Key", sample_value(KEY_A))
         .body(Body::empty())
         .unwrap_or_default();
     let Ok(response) = router(rig.state.clone()).oneshot(request).await;
