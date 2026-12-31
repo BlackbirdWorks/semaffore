@@ -207,12 +207,16 @@ impl Refresher {
     /// waited for the same end.
     /// None when the place retired during the wait: there is nothing to ask.
     async fn ask_in_turn(&self, cause: Option<SpanLink>) -> Result<Option<u64>, RefreshError> {
-        let slot = match self.ask_if_free(cause)? {
-            Ok(need) => return Ok(Some(need)),
-            Err(slot) => slot,
+        // one guard for the ask and the subscription: a `retire` or a `stop` is either seen here or wakes the wait
+        let (slot, mut progress) = {
+            let mut state = self.state();
+            match self.ask_if_free_in(&mut state, cause)? {
+                Ok(need) => return Ok(Some(need)),
+                Err(_) if state.idle => return Ok(None),
+                Err(slot) => (slot, self.0.progress.subscribe()),
+            }
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
-        let mut progress = self.0.progress.subscribe();
         let mut interval = std::pin::pin!(self.0.waiter.wait(delay));
         loop {
             tokio::select! {
@@ -246,12 +250,8 @@ impl Refresher {
         Ok(Some(state.asked_need))
     }
 
-    /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval.
-    fn ask_if_free(&self, cause: Option<SpanLink>) -> Result<Result<u64, Duration>, RefreshError> {
-        // one guard for the check of the interval and the ask, so two callers cannot both find it free
-        self.ask_if_free_in(&mut self.state(), cause)
-    }
-
+    /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval. The guard of
+    /// the caller holds the check of the interval and the ask together, so two callers cannot both find it free.
     fn ask_if_free_in(
         &self,
         state: &mut State,

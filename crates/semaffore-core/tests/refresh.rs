@@ -6,6 +6,8 @@ use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{Elapsed, RefreshError, Refresher, Waiter};
@@ -1452,6 +1454,51 @@ async fn retire(#[case] waiting: bool) {
         .await
         .expect("the call ends without a pass");
     assert_eq!(got.unwrap(), Ok(()));
+}
+
+/// What ends a gate: `retire` or `stop`.
+type End = fn(&Refresher);
+
+/// A clock that retires or stops the gate at the second read after it is armed: a call inside the interval reads once
+/// to find the interval running and once, its guard given back, for how long is left of it.
+#[derive(Default)]
+struct Ending {
+    reads: AtomicUsize,
+    end: OnceLock<(Refresher, End)>,
+}
+
+impl Elapsed for Ending {
+    fn elapsed(&self) -> Duration {
+        if let Some((gate, end)) = self.end.get()
+            && self.reads.fetch_add(1, Ordering::SeqCst) == 1
+        {
+            end(gate);
+        }
+        Duration::ZERO
+    }
+}
+
+/// A `retire` or a `stop` that lands as a call is about to wait for the interval ends it: the waiter is never ticked.
+#[rstest]
+#[case::retired(Refresher::retire, Ok(()))]
+#[case::stopped(Refresher::stop, Err(RefreshError::Stopped))]
+#[tokio::test]
+async fn ended_before_the_wait(#[case] end: End, #[case] want: Result<(), RefreshError>) {
+    let clock = Arc::new(Ending::default());
+    let gate = Refresher::new(
+        SECOND,
+        Arc::<Ending>::clone(&clock),
+        Arc::new(ManualWaiter::new()),
+    );
+    // the first call asks and leaves the interval running
+    assert!(futures_util::poll!(std::pin::pin!(gate.refresh_for(None))).is_pending());
+    let _ = clock.end.set((gate.clone(), end));
+    let got = tokio::time::timeout(
+        semaffore_testhelpers::test_timeout(),
+        gate.refresh_for(None),
+    )
+    .await;
+    assert_eq!(got, Ok(want), "the call was not woken");
 }
 
 #[rstest]
