@@ -20,6 +20,7 @@ mod proptest_cases;
 pub mod rulecase;
 mod sample;
 mod script;
+mod scripted_sink;
 mod scripted_source;
 mod scripted_store;
 mod segment_stats;
@@ -46,6 +47,7 @@ pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_lo
 pub use port::free_port;
 pub use sample::sample;
 pub use script::Hold;
+pub use scripted_sink::ScriptedSink;
 pub use scripted_source::ScriptedSource;
 pub use scripted_store::{ScriptedStore, StoreCall};
 pub use segment_stats::{SegmentStats, segment_stats};
