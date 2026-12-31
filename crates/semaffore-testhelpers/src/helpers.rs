@@ -189,3 +189,25 @@ pub async fn yield_until(what: &str, mut done: impl FnMut() -> bool) -> bool {
     .await
     .is_ok()
 }
+
+/// Makes a fifo at `path`; whether one was made. No `mkfifo` command: a child of the test process holds a copy of every
+/// open lock until its exec, and rows that run at once open and drop such locks.
+///
+/// ```
+/// assert!(!semaffore_testhelpers::make_fifo(std::path::Path::new("/nowhere/at/all")));
+/// ```
+#[must_use]
+pub fn make_fifo(path: &Path) -> bool {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
+}
+
+/// Makes a unix socket file at `path`; whether one was made.
+///
+/// ```
+/// assert!(!semaffore_testhelpers::make_socket(std::path::Path::new("/nowhere/at/all")));
+/// ```
+#[must_use]
+pub fn make_socket(path: &Path) -> bool {
+    std::os::unix::net::UnixListener::bind(path).is_ok()
+}

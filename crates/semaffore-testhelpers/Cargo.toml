@@ -22,7 +22,7 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 semaffore-config = { path = "../semaffore-config" }
 jiff.workspace = true
 reqwest.workspace = true
-rustix = { version = "1", default-features = false, features = ["process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true

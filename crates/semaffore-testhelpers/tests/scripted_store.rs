@@ -53,7 +53,7 @@ async fn fail_next(#[case] count: u32, #[case] want: [bool; 3]) {
 async fn flags_of(store: &ScriptedStore) -> String {
     let commands = ["s", "t"].map(|key| Command::Members {
         key: key.to_owned(),
-        ids: vec!["ann".to_owned()].into(),
+        ids: vec!["ann".to_owned()],
     });
     let replies = store.round_trip(&commands).await.map(|replies| {
         replies
@@ -123,7 +123,9 @@ async fn hold(#[case] all: bool) {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(got, Ok(Some(members)) if members == ["ann"].iter().collect::<Members>()));
+    assert!(
+        matches!(got, Ok(Some(members)) if members == std::iter::once(&"ann").collect::<Members>())
+    );
 }
 
 /// The guard of the test ends the wait for a call that is never let go; the clock is paused.

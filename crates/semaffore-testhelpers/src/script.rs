@@ -13,9 +13,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Takes `count` permits for good, within the test guard: whether they came.
 pub(crate) async fn took(permits: &Semaphore, what: &str, count: u32) -> bool {
-    let taken = within_test_timeout(what, permits.acquire_many(count)).await;
-    let taken = taken.map(|permit| permit.map(SemaphorePermit::forget));
-    matches!(taken, Ok(Ok(())))
+    let taken = async {
+        permits
+            .acquire_many(count)
+            .await
+            .map(SemaphorePermit::forget)
+    };
+    matches!(within_test_timeout(what, taken).await, Ok(Ok(())))
 }
 
 /// The handle of the calls that a double holds: a held call answers only once the test lets it go.
@@ -114,14 +118,15 @@ impl<K: Ord, E: Clone> Faults<K, E> {
 
     /// The error of this call, counted off.
     pub(crate) fn take(&self, target: &K) -> Option<E> {
-        let mut faults = lock(&self.0);
-        let (left, error) = faults.get_mut(target)?;
-        let error = error.clone();
-        match left {
-            Some(0) => return None,
-            Some(left) => *left = left.saturating_sub(1),
-            None => {}
-        }
-        Some(error)
+        lock(&self.0).get_mut(target).and_then(counted_off)
     }
+}
+
+fn counted_off<E: Clone>((left, error): &mut (Option<u32>, E)) -> Option<E> {
+    match left {
+        Some(0) => return None,
+        Some(left) => *left = left.saturating_sub(1),
+        None => {}
+    }
+    Some(error.clone())
 }
