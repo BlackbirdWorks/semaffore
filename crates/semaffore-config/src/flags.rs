@@ -504,6 +504,48 @@ fn fit(value: &mut Value) {
 #[non_exhaustive]
 pub struct Flags(pub BTreeMap<String, Flag>);
 
+/// What [`Flags::read_each`] has read so far.
+#[derive(Default)]
+struct EachFlag {
+    flags: BTreeMap<String, Flag>,
+    faults: Vec<String>,
+    lost: Vec<String>,
+}
+
+impl EachFlag {
+    /// Read the flag `name`; true when nothing after it can be judged.
+    fn take(
+        &mut self,
+        tree: &mut yamltree::Tree,
+        name: String,
+        part: &yamltree::Part,
+        ignored: &mut yamltree::Ignored,
+    ) -> bool {
+        let judged = yamltree::judge::<Flag>(tree, part);
+        tree.note_ignored(part, ignored);
+        let mut flag = judged.value;
+        let mut more = None;
+        if !judged.faults.is_empty() && !judged.stop {
+            // the rules are those of every value that reads, however many are refused
+            let fields = yamltree::fields_of::<Flag>(tree, part);
+            let untold = fields.lost.len().saturating_sub(judged.faults.len());
+            more = judged
+                .more
+                .then(|| yamltree::more_faults(part, untold.max(1)));
+            self.lost
+                .extend(fields.lost.iter().map(|path| format!("{name}.{path}")));
+            flag = fields.value.or(flag);
+        }
+        self.faults
+            .extend(judged.faults.into_iter().map(yamltree::fault_line));
+        if let Some(flag) = flag {
+            self.flags.insert(name, flag);
+        }
+        self.faults.extend(more);
+        judged.stop
+    }
+}
+
 impl Flags {
     /// Read a YAML flag file, and tell the keys that no flag field knows ([`UnknownKeys`]: their number and the first
     /// paths, as `flag.targeting[0].key`, never a value). Such a key is not an error: the file is served without it.
@@ -676,8 +718,6 @@ impl Flags {
     /// ```
     #[must_use]
     pub fn read_each(text: &str) -> (Self, Vec<String>, Vec<String>) {
-        let mut flags = BTreeMap::new();
-        let mut lost = Vec::new();
         let none = |fault: String| (Self(BTreeMap::new()), vec![fault], Vec::new());
         let failed = |error: ConfigError| none(error.to_string());
         if yamltree::is_json(text)
@@ -691,36 +731,23 @@ impl Flags {
         };
         let repeats = tree.drop_repeated_under(schema::FLAG_FILE);
         let mut ignored = yamltree::Ignored::default();
-        let mut faults = Vec::new();
+        let mut read = EachFlag::default();
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
-                let judged = yamltree::judge::<Flag>(&mut tree, &part);
-                tree.note_ignored(&part, &mut ignored);
-                let mut flag = judged.value;
-                let mut more = None;
-                if !judged.faults.is_empty() && !judged.stop {
-                    // the rules are those of every value that reads, however many are refused
-                    let fields = yamltree::fields_of::<Flag>(&mut tree, &part);
-                    let untold = fields.lost.len().saturating_sub(judged.faults.len());
-                    more = judged
-                        .more
-                        .then(|| yamltree::more_faults(&part, untold.max(1)));
-                    lost.extend(fields.lost.iter().map(|path| format!("{name}.{path}")));
-                    flag = fields.value.or(flag);
-                }
-                faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
-                if let Some(flag) = flag {
-                    flags.insert(name, flag);
-                }
-                faults.extend(more);
-                if judged.stop {
+                if read.take(&mut tree, name, &part, &mut ignored) {
                     break;
                 }
             }
         } else if let Some(whole) = tree.whole() {
             let judged = yamltree::judge::<Self>(&mut tree, &whole);
-            faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
+            read.faults
+                .extend(judged.faults.into_iter().map(yamltree::fault_line));
         }
+        let EachFlag {
+            flags,
+            faults,
+            lost,
+        } = read;
         let faults = yamltree::after_repeats(&mut tree, repeats, &ignored, faults);
         (Self(flags), faults, lost)
     }
@@ -874,10 +901,34 @@ impl SegmentsDocument {
                 return faults;
             }
         }
+        let list = Self::top_faults(tree, root.unwrap_or_default(), ignored, &mut faults);
+        let Some(list) = list else {
+            return faults;
+        };
+        let Some(items) = tree.item_parts(&list) else {
+            let judged = yamltree::judge::<Option<Vec<Value>>>(tree, &list);
+            faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
+            return faults;
+        };
+        for (index, part) in items.iter().enumerate() {
+            if Self::definition_faults(tree, (index, part), ignored, &mut faults) {
+                break;
+            }
+        }
+        faults
+    }
+
+    /// The faults of the keys beside the list and of the header; the list itself, if the file writes one.
+    fn top_faults(
+        tree: &mut yamltree::Tree,
+        root: Vec<(String, yamltree::Part)>,
+        ignored: &mut yamltree::Ignored,
+        faults: &mut Vec<String>,
+    ) -> Option<yamltree::Part> {
         let mut header: Header = tree.written_at_root(["apiVersion", "kind"]);
         let mut refused = [false; 2];
         let mut list = None;
-        for (name, part) in root.unwrap_or_default() {
+        for (name, part) in root {
             match name.as_str() {
                 "apiVersion" | "kind" => {
                     let judged = yamltree::judge::<Option<String>>(tree, &part);
@@ -903,20 +954,7 @@ impl SegmentsDocument {
                 faults.push(at_line(tree.root_key_line(path), &error));
             }
         }
-        let Some(list) = list else {
-            return faults;
-        };
-        let Some(items) = tree.item_parts(&list) else {
-            let judged = yamltree::judge::<Option<Vec<Value>>>(tree, &list);
-            faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
-            return faults;
-        };
-        for (index, part) in items.iter().enumerate() {
-            if Self::definition_faults(tree, (index, part), ignored, &mut faults) {
-                break;
-            }
-        }
-        faults
+        list
     }
 
     /// The faults of one definition of the list; true when nothing after it can be judged.
