@@ -1437,12 +1437,21 @@ async fn abandon(#[case] running: bool, #[case] want: Result<(), RefreshError>) 
 }
 
 #[rstest]
+#[case::before_the_call(false)]
+#[case::while_the_call_waits(true)]
 #[tokio::test]
-async fn retire() {
+async fn retire(#[case] waiting: bool) {
     let rig = rig(SECOND);
+    let early = waiting.then(|| rig.call());
+    if waiting {
+        until(async || rig.refresher.is_asked()).await;
+    }
     rig.refresher.retire();
-    assert_eq!(rig.refresher.refresh_for(None).await, Ok(()));
-    assert!(!rig.refresher.is_asked());
+    let call = early.unwrap_or_else(|| rig.call());
+    let got = tokio::time::timeout(semaffore_testhelpers::test_timeout(), call)
+        .await
+        .expect("the call ends without a pass");
+    assert_eq!(got.unwrap(), Ok(()));
 }
 
 #[rstest]

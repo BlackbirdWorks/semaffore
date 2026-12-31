@@ -351,13 +351,9 @@ impl Refresher {
         }
     }
 
-    /// No lane looks at this place: a call for it ends at once, without a pass.
+    /// No lane looks at this place: a call for it ends without a pass, one that already waits too.
     pub fn retire(&self) {
         self.state().idle = true;
-    }
-
-    fn retire_now(&self) {
-        self.retire();
         self.0.progress.send_replace(());
     }
 
@@ -479,7 +475,7 @@ impl Places {
             next
         });
         if let Some(gate) = before.get(&place) {
-            gate.retire_now();
+            gate.retire();
         }
     }
 
