@@ -2,9 +2,11 @@
 
 #![cfg(test)]
 
+pub mod common;
+
+use common::mode;
 use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,10 +42,6 @@ fn set(name: &str, keys: &[&str]) -> String {
         .collect::<Vec<_>>()
         .concat();
     format!("apiKeys: [key-{name}]\nflags:\n{entries}")
-}
-
-fn mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// Passes a second apart until `want` flags are served, at most 30: the flags served then.

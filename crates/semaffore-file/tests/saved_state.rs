@@ -3,7 +3,9 @@
 
 #![cfg(test)]
 
-use semaffore_testhelpers::FixedClock;
+pub mod common;
+
+use common::state_dir;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,12 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
-use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
-
-fn state_dir(dir: &Path) -> StateDir {
-    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
-}
 
 /// A `snapshot.json` whose digest holds for `document`, so the document decoder is reached.
 fn sealed(document: &[u8]) -> Vec<u8> {

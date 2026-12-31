@@ -3,22 +3,16 @@
 
 #![cfg(test)]
 
+pub mod common;
+
+use common::{mode, state_dir};
 use rstest::rstest;
-use semaffore_testhelpers::FixedClock;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache as _, Source as _, SourceError};
-use semaffore_file::{FileSource, StateDir};
+use semaffore_file::FileSource;
 use std::sync::Arc;
-
-fn state_dir(dir: &Path) -> StateDir {
-    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
-}
-
-fn mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
 
 fn replace_prefix(base: &Path, make: fn(&Path)) {
     std::fs::rename(base.join("root/sets"), base.join("real")).unwrap();

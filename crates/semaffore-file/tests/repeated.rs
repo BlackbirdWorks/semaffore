@@ -1,5 +1,8 @@
 //! A flag set that names a file twice, over a save and a restore of the cache directory.
 
+pub mod common;
+
+use common::state_dir;
 use semaffore_testhelpers::FixedClock;
 use std::sync::Arc;
 
@@ -8,10 +11,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use rstest::rstest;
 use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, set_id};
 use semaffore_file::StateDir;
-
-fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
-    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
-}
 
 // a later flag file wins on a flag key and the first segments file keeps a segment name
 #[rstest]

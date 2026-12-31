@@ -3,19 +3,17 @@
 
 #![cfg(test)]
 
+pub mod common;
+
+use common::state_dir;
 use rstest::rstest;
-use semaffore_testhelpers::FixedClock;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{SnapshotCache as _, Source as _, SourceError};
-use semaffore_file::{FileSource, StateDir};
-
-fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
-    StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
-}
+use semaffore_file::FileSource;
 
 /// The longest a row waits for something that has to happen: a guard against a hang, never a pause.
 const GUARD: Duration = Duration::from_secs(20);
