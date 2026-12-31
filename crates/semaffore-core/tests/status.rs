@@ -1,17 +1,116 @@
 //! Readiness and the other facts that the probes and `/info` read.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    CacheState, Gather, LaneKey, Limit, LineDrops, LoadReport, Monotonic, Readiness, Registry,
-    RequestLimit, SetReport, SetSource, StartCause, Status, Stores,
+    BoxFuture, CacheState, FlushSettings, Flusher, Gather, LaneKey, Limit, LineDrops, LoadReport,
+    Loader, LoaderConfig, Monotonic, Object, ObjectInfo, PollSettings, Readiness, Registry,
+    RequestLimit, Schedule, SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError,
+    Spread, StartCause, Status, Stores, TimerWaiter, UsageLedger, Version,
 };
-use semaffore_testhelpers::{flag_set, snapshot_of};
+use semaffore_testhelpers::{
+    MemoryUsageSink, flag_set, snapshot_of, wait_until, within_test_timeout,
+};
 
 /// What is done to a status, in one row.
 type Steps = fn(&Status);
+
+fn flusher(name: &'static str) -> Arc<Flusher> {
+    Arc::new(Flusher::new(
+        name,
+        Arc::new(UsageLedger::new()),
+        Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ))
+}
+
+/// A cache directory whose restore gives nothing once it is told to.
+struct Restore(Option<tokio::sync::oneshot::Receiver<()>>);
+
+impl SnapshotCache for Restore {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        let told = self.0.take();
+        Box::pin(async move {
+            if let Some(told) = told {
+                _ = told.await;
+            }
+            Vec::new()
+        })
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+/// One flag set over two flag files, the second of which may never be answered. Only a store that answers other reads
+/// has a read abandoned.
+struct Held {
+    hangs: bool,
+}
+
+impl Source for Held {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        let found = ["sets/a.yaml", "flags/f.yaml", "flags/g.yaml"]
+            .into_iter()
+            .filter(|key| key.starts_with(prefix))
+            .map(|key| ObjectInfo {
+                key: key.to_owned(),
+                version: Version::new("1"),
+                size: None,
+                modified: None,
+            })
+            .collect();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        if self.hangs && key == "flags/g.yaml" {
+            return Box::pin(std::future::pending());
+        }
+        let body = if key.starts_with("flags/") {
+            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n"
+        } else {
+            "public: true\nflags:\n  - {key: flags/f.yaml}\n  - {key: flags/g.yaml}\n"
+        };
+        let found = Object {
+            key: key.to_owned(),
+            version: Version::new("1"),
+            body: body.into(),
+            modified: None,
+        };
+        Box::pin(async move { Ok(found) })
+    }
+}
+
+/// The status after one pass with a bound on each read.
+async fn passed_over(hangs: bool) -> (Arc<Status>, semaffore_testhelpers::Steps) {
+    let status = Arc::new(Status::new());
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![SetSource {
+            connection: "c".to_owned(),
+            prefix: "sets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::new(Held { hangs });
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::new(Registry::default()),
+        Arc::clone(&status),
+    )
+    .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(5))
+    .with_start_timeout(Duration::from_secs(60));
+    let mut steps = semaffore_testhelpers::Steps::new(loader);
+    steps.pass().await;
+    (status, steps)
+}
 
 fn after(steps: Steps) -> Status {
     let status = Status::new();
@@ -193,7 +292,7 @@ async fn subscribe(
     let status = Status::new();
     let mut passes = status.subscribe();
     step(&status);
-    semaffore_testhelpers::within_test_timeout("the change", passes.changed()).await??;
+    within_test_timeout("the change", passes.changed()).await??;
     assert_eq!(*passes.borrow(), count);
     Ok(())
 }
@@ -269,24 +368,57 @@ fn time_out_start() {
 }
 
 #[rstest]
-#[case::not_at_first(untouched)]
-#[case::nor_after_a_pass(served)]
-fn is_restoring(#[case] steps: Steps) {
-    assert!(!after(steps).is_restoring());
+#[case::while_the_cache_is_read(false, true)]
+#[case::once_it_was_read(true, false)]
+#[tokio::test]
+async fn is_restoring(#[case] answered: bool, #[case] want: bool) {
+    let status = Arc::new(Status::new());
+    let (answer, waits) = tokio::sync::oneshot::channel();
+    let loader = Loader::new(
+        LoaderConfig::default(),
+        BTreeMap::new(),
+        Arc::new(Registry::default()),
+        Arc::clone(&status),
+    )
+    .with_cache(Box::new(Restore(Some(waits))));
+    let schedule = Schedule {
+        settings: PollSettings::default(),
+        waits: (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
+        spread: Spread::new(1),
+    };
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(semaffore_core::run_lanes(
+        loader, schedule, stopped, None, None,
+    ));
+    let asked = wait_until(Duration::from_millis(1), async || status.is_restoring()).await;
+    assert!(asked, "the restore was never seen running");
+    if answered {
+        assert_eq!(answer.send(()), Ok(()));
+        let over = wait_until(Duration::from_millis(1), async || !status.is_restoring()).await;
+        assert!(over, "the restore did not end");
+    }
+    assert_eq!(status.is_restoring(), want);
+    task.abort();
 }
 
 #[rstest]
-#[case::none_at_first(untouched)]
-#[case::nor_from_a_pass(unread)]
-fn slow_reads(#[case] steps: Steps) {
-    assert_eq!(after(steps).slow_reads(), 0);
+#[case::a_read_that_passed_its_bound(true, 1)]
+#[case::every_read_answered(false, 0)]
+#[tokio::test(start_paused = true)]
+async fn slow_reads(#[case] hangs: bool, #[case] want: usize) {
+    // the lanes are held: an object is counted as slow for as long as its lane lives
+    let (status, _lanes) = passed_over(hangs).await;
+    assert_eq!(status.slow_reads(), want);
 }
 
 #[rstest]
-#[case::none_at_first(untouched)]
-#[case::nor_from_a_pass(unread)]
-fn slow_objects(#[case] steps: Steps) {
-    assert_eq!(after(steps).slow_objects(), 0);
+#[case::a_read_that_passed_its_bound(true, 1)]
+#[case::every_read_answered(false, 0)]
+#[tokio::test(start_paused = true)]
+async fn slow_objects(#[case] hangs: bool, #[case] want: usize) {
+    // the lanes are held: an object is counted as slow for as long as its lane lives
+    let (status, _lanes) = passed_over(hangs).await;
+    assert_eq!(status.slow_objects(), want);
 }
 
 #[rstest]
@@ -412,10 +544,15 @@ fn set_adapters() {
 }
 
 #[rstest]
-#[case::not_set(untouched)]
-#[case::set_without_one(|s: &Status| s.set_adapters(Stores::default(), Vec::new()))]
-fn exporters(#[case] steps: Steps) {
-    assert!(after(steps).exporters().is_empty());
+#[case::the_ones_given(&[2], 2)]
+#[case::the_first_ones_stay(&[1, 3], 1)]
+fn exporters(#[case] given: &[usize], #[case] want: usize) {
+    let status = Status::new();
+    for &count in given {
+        let flushers = std::iter::repeat_with(|| flusher("usage"));
+        status.set_adapters(Stores::default(), flushers.take(count).collect());
+    }
+    assert_eq!(status.exporters().len(), want);
 }
 
 #[rstest]
