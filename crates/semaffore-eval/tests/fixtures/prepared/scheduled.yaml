@@ -2,8 +2,8 @@ f:
   variations: {a: 1, b: 2}
   defaultRule: {variation: a}
   scheduledRollout:
-    - {date: 1970-01-01T00:00:10Z, version: v1}
-    - {date: 1970-01-01T00:00:20Z, version: v2}
-    - {date: 1970-01-01T00:00:30Z, version: v3}
-    - {date: 1970-01-01T00:00:40Z, version: v4}
-    - {date: 1970-01-01T00:00:50Z, version: v5}
+    - {date: 1970-01-01T00:00:10Z, version: v1, targeting: [{query: '{"%":[1]}', variation: a}]}
+    - {date: 1970-01-01T00:00:20Z, version: v2, targeting: [{query: '{"%":[1]}', variation: a}]}
+    - {date: 1970-01-01T00:00:30Z, version: v3, targeting: [{query: '{"%":[1]}', variation: a}]}
+    - {date: 1970-01-01T00:00:40Z, version: v4, targeting: [{query: '{"%":[1]}', variation: a}]}
+    - {date: 1970-01-01T00:00:50Z, version: v5, targeting: [{query: '{"%":[1]}', variation: a}]}
