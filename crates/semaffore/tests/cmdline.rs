@@ -75,58 +75,62 @@ fn help_and_version(#[case] args: &[&str], #[case] want: Result<(bool, bool), Us
     assert_eq!(got, want);
 }
 
-/// `TestParse_Overrides` and `TestParse_ConfigValueStartingWithADash`.
-#[rstest]
-#[case::none(&[], Ok(Flags::default()))]
-#[case::config(&["--config", "/a.yaml"], Ok(Flags { config: Some(os("/a.yaml")), ..Flags::default() }))]
-#[case::config_value_starting_with_a_dash(
+mod parse {
+    use super::{CommandLine, Flags, UsageError, missing, os, parse, rstest, unknown};
+
+    /// `TestParse_Overrides` and `TestParse_ConfigValueStartingWithADash`.
+    #[rstest]
+    #[case::none(&[], Ok(Flags::default()))]
+    #[case::config(&["--config", "/a.yaml"], Ok(Flags { config: Some(os("/a.yaml")), ..Flags::default() }))]
+    #[case::config_value_starting_with_a_dash(
     &["--config", "-version.yaml"],
     Ok(Flags { config: Some(os("-version.yaml")), ..Flags::default() })
 )]
-#[case::config_value_that_is_a_flag(
+    #[case::config_value_that_is_a_flag(
     &["--config", "--help"],
     Ok(Flags { config: Some(os("--help")), ..Flags::default() })
 )]
-#[case::config_value_that_is_the_end_of_the_flags(
+    #[case::config_value_that_is_the_end_of_the_flags(
     &["--config", "--"],
     Ok(Flags { config: Some(os("--")), ..Flags::default() })
 )]
-#[case::config_given_empty(&["--config="], Ok(Flags { config: Some(os("")), ..Flags::default() }))]
-#[case::log_level(&["--log-level=debug"], Ok(Flags { log_level: Some(os("debug")), ..Flags::default() }))]
-#[case::log_format(
+    #[case::config_given_empty(&["--config="], Ok(Flags { config: Some(os("")), ..Flags::default() }))]
+    #[case::log_level(&["--log-level=debug"], Ok(Flags { log_level: Some(os("debug")), ..Flags::default() }))]
+    #[case::log_format(
     &["--log-format", "text"],
     Ok(Flags { log_format: Some(os("text")), ..Flags::default() })
 )]
-#[case::listen(&["--listen=:8080"], Ok(Flags { listen: Some(os(":8080")), ..Flags::default() }))]
-#[case::ops_listen(
+    #[case::listen(&["--listen=:8080"], Ok(Flags { listen: Some(os(":8080")), ..Flags::default() }))]
+    #[case::ops_listen(
     &["--ops-listen=127.0.0.1:9"],
     Ok(Flags { ops_listen: Some(os("127.0.0.1:9")), ..Flags::default() })
 )]
-#[case::cache_dir(&["--cache-dir=/var/s"], Ok(Flags { cache_dir: Some(os("/var/s")), ..Flags::default() }))]
-#[case::cache_dir_given_empty(&["--cache-dir="], Ok(Flags { cache_dir: Some(os("")), ..Flags::default() }))]
-#[case::cache_dir_value_as_the_next_argument(
+    #[case::cache_dir(&["--cache-dir=/var/s"], Ok(Flags { cache_dir: Some(os("/var/s")), ..Flags::default() }))]
+    #[case::cache_dir_given_empty(&["--cache-dir="], Ok(Flags { cache_dir: Some(os("")), ..Flags::default() }))]
+    #[case::cache_dir_value_as_the_next_argument(
     &["--cache-dir", "/var/s"],
     Ok(Flags { cache_dir: Some(os("/var/s")), ..Flags::default() })
 )]
-#[case::cache_dir_given_as_an_empty_next_argument(
+    #[case::cache_dir_given_as_an_empty_next_argument(
     &["--cache-dir", ""],
     Ok(Flags { cache_dir: Some(os("")), ..Flags::default() })
 )]
-#[case::given_twice(
+    #[case::given_twice(
     &["--listen=:1", "--listen", ":2"],
     Ok(Flags { listen: Some(os(":2")), ..Flags::default() })
 )]
-#[case::an_unknown_flag(&["--nope"], Err(unknown("--nope")))]
-#[case::version_is_not_an_override(
+    #[case::an_unknown_flag(&["--nope"], Err(unknown("--nope")))]
+    #[case::version_is_not_an_override(
     &["--version", "--listen=:1"],
     Ok(Flags { listen: Some(os(":1")), ..Flags::default() })
 )]
-#[case::config_without_its_value(&["--config"], Err(missing("--config", "FILE")))]
-#[case::listen_without_its_value(&["--listen"], Err(missing("--listen", "ADDR")))]
-#[case::cache_dir_without_its_value(&["--cache-dir"], Err(missing("--cache-dir", "DIR")))]
-fn overrides(#[case] args: &[&str], #[case] want: Result<Flags, UsageError>) {
-    let got = parse(args.iter().copied()).map(|line: CommandLine| line.flags);
-    assert_eq!(got, want);
+    #[case::config_without_its_value(&["--config"], Err(missing("--config", "FILE")))]
+    #[case::listen_without_its_value(&["--listen"], Err(missing("--listen", "ADDR")))]
+    #[case::cache_dir_without_its_value(&["--cache-dir"], Err(missing("--cache-dir", "DIR")))]
+    fn overrides(#[case] args: &[&str], #[case] want: Result<Flags, UsageError>) {
+        let got = parse(args.iter().copied()).map(|line: CommandLine| line.flags);
+        assert_eq!(got, want);
+    }
 }
 
 /// A path that is no text, after `prefix`.
@@ -178,9 +182,13 @@ fn the_text_of_a_refusal(#[case] error: UsageError, #[case] want: &str) {
     assert_eq!(error.to_string(), want);
 }
 
-#[rstest]
-fn the_usage_is_the_one_of_semaphore() {
-    assert_eq!(usage(), include_str!("fixtures/help.txt"));
+mod usage {
+    use super::{rstest, usage};
+
+    #[rstest]
+    fn the_usage_is_the_one_of_semaphore() {
+        assert_eq!(usage(), include_str!("fixtures/help.txt"));
+    }
 }
 
 /// The config path, the listen address and the cache directory that are in force, each with where it came from.
@@ -221,7 +229,7 @@ const VARIABLES: [(&str, &str); 3] = [
         Some(from_flag("", "--cache-dir")),
     )
 )]
-fn a_flag_over_its_variable(#[case] args: &[&str], #[case] want: InForce) {
+fn flags_over(#[case] args: &[&str], #[case] want: InForce) {
     let env = Environment::read(|name| {
         VARIABLES
             .iter()

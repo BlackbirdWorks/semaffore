@@ -13,6 +13,8 @@ mod aliases;
 #[cfg(test)]
 pub mod bootstrap;
 #[cfg(test)]
+mod command;
+#[cfg(test)]
 mod faults;
 #[cfg(test)]
 mod files;
@@ -74,16 +76,12 @@ const PANIC_CHILD: &str = "SEMAFFORE_CHECK_PANIC_CHILD";
 
 /// The row runs itself again: the hook writes to the standard error of the process, which a test cannot read of itself.
 #[rstest]
-fn a_panic_under_the_hook_of_the_program_tells_its_location_and_not_its_message() {
+fn under_panic_hook() {
     if std::env::var_os(PANIC_CHILD).is_some() {
         semaffore::app::under_panic_hook(|| panic!("cannot use apiKeys {}", marker()));
     }
     let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "a_panic_under_the_hook_of_the_program_tells_its_location_and_not_its_message",
-            "--exact",
-            "--nocapture",
-        ])
+        .args(["under_panic_hook", "--exact", "--nocapture"])
         .env(PANIC_CHILD, "1")
         .output()
         .unwrap();

@@ -16,7 +16,6 @@ use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_http::{AppState, MainService, Settings};
 use semaffore_testhelpers::{FixedClock, LogBuffer};
 use tower::{ServiceExt, service_fn};
-use tracing_subscriber::layer::SubscriberExt;
 
 /// A targeting key that a client sent.
 const TARGETING_KEY_WORDS: &str = "marker in the panic text";
@@ -96,41 +95,50 @@ async fn panicking_reload() {
     reloader.reload().await;
 }
 
-#[rstest]
-#[tokio::test]
-async fn every_panic_is_logged_with_its_location_and_never_with_its_message() {
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::registry().with(logs::layer(LogFormat::Json, log.clone()));
-    let _logging = tracing::subscriber::set_default(subscriber);
-    log_panics();
-
-    let statuses = panicking_request().await;
-    let request = told(
-        &log,
-        "a request handler panicked",
-        &word_of(TARGETING_KEY_WORDS),
-    );
-
-    let parse = guarded_call("the parse of the row", || {
-        panic!("cannot use apiKeys {}", word_of(PLAIN_SAMPLE))
-    });
-    assert_eq!(parse, None::<()>);
-    let parse = told(&log, "the parse of the row", &word_of(PLAIN_SAMPLE));
-
-    panicking_reload().await;
-    let reload = told(&log, "background task panicked", &word_of(ADMIN_KEY_WORDS));
-
-    let after = guarded("the round after", async { 7 }).await;
-
-    // the hook of the test harness again, so that a row that differs is printed
-    drop(std::panic::take_hook());
-    let want = || Told {
-        location: true,
-        caught: true,
-        message: false,
+mod log_panics {
+    use super::{
+        ADMIN_KEY_WORDS, LogBuffer, LogFormat, PLAIN_SAMPLE, TARGETING_KEY_WORDS, Told, guarded,
+        guarded_call, log_panics, logs, panicking_reload, panicking_request, rstest, told, word_of,
     };
-    assert_eq!(
-        (statuses, request, parse, reload, after),
-        ((500, 200), want(), want(), want(), Some(7))
-    );
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    #[rstest]
+    #[tokio::test]
+    async fn every_panic_is_logged_with_its_location_and_never_with_its_message() {
+        let log = LogBuffer::default();
+        let subscriber =
+            tracing_subscriber::registry().with(logs::layer(LogFormat::Json, log.clone()));
+        let _logging = tracing::subscriber::set_default(subscriber);
+        log_panics();
+
+        let statuses = panicking_request().await;
+        let request = told(
+            &log,
+            "a request handler panicked",
+            &word_of(TARGETING_KEY_WORDS),
+        );
+
+        let parse = guarded_call("the parse of the row", || {
+            panic!("cannot use apiKeys {}", word_of(PLAIN_SAMPLE))
+        });
+        assert_eq!(parse, None::<()>);
+        let parse = told(&log, "the parse of the row", &word_of(PLAIN_SAMPLE));
+
+        panicking_reload().await;
+        let reload = told(&log, "background task panicked", &word_of(ADMIN_KEY_WORDS));
+
+        let after = guarded("the round after", async { 7 }).await;
+
+        // the hook of the test harness again, so that a row that differs is printed
+        drop(std::panic::take_hook());
+        let want = || Told {
+            location: true,
+            caught: true,
+            message: false,
+        };
+        assert_eq!(
+            (statuses, request, parse, reload, after),
+            ((500, 200), want(), want(), want(), Some(7))
+        );
+    }
 }
