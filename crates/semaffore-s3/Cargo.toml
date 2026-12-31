@@ -27,7 +27,6 @@ httpdate = "1"
 tokio = { workspace = true, features = ["fs", "time"] }
 
 [dev-dependencies]
-base64.workspace = true
 opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true, features = ["trace", "testing"] }
 rstest.workspace = true
