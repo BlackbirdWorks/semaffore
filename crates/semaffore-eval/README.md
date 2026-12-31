@@ -49,5 +49,5 @@ flowchart TB
 
 ## Testing & links
 
-- Integration & fuzz tests: `tests/engine/engine.rs`, `tests/engine/enrichment.rs`, `tests/engine/flag_matrix.rs`, `tests/bucket.rs`, `tests/engine/golden.rs`, `tests/schedule.rs`, `tests/validate.rs`.
+- Integration & fuzz tests: `tests/engine/` (`context.rs`, `engine.rs`, `enrichment.rs`, `flag_matrix.rs`, `golden.rs`), `tests/bucket.rs`, `tests/metadata.rs`, `tests/prepared.rs`, `tests/queries.rs`, `tests/schedule.rs`, `tests/validate.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

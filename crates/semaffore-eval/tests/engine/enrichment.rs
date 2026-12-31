@@ -93,11 +93,7 @@ fn evaluate_reads_the_enrichment_over_the_request(
 #[case::a_new_and_a_shared_name(r#"{"b":1,"d":4}"#, r#"{"a":0,"d":9}"#, r#"{"a":0,"b":1,"d":9}"#)]
 #[case::a_shared_name(r#"{"b":1,"d":4}"#, r#"{"d":8}"#, r#"{"b":1,"d":8}"#)]
 #[case::no_request_attributes("{}", r#"{"d":8}"#, r#"{"d":8}"#)]
-fn merged_attributes_are_one_map_with_the_enrichment_on_top(
-    #[case] request: &str,
-    #[case] enrichment: &str,
-    #[case] want: &str,
-) {
+fn merged_attributes(#[case] request: &str, #[case] enrichment: &str, #[case] want: &str) {
     let ctx = context(request, enrichment);
     let got = serde_json::to_string(&ctx.merged_attributes()).unwrap();
     assert_eq!(got, want);

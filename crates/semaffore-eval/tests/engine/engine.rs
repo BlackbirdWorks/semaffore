@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::Flag;
 use semaffore_eval::{
-    COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag, Queries, RuleFailure,
-    evaluate, evaluate_folding,
+    self as eval, COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag,
+    Queries, RuleFailure,
 };
 use serde_json::{Value, json};
 
@@ -142,9 +142,9 @@ type Answer<'a> = (&'a str, &'a str, Option<&'a str>, bool);
     keyless("pro"),
     ("SdkDefault", "ERROR", Some("TARGETING_KEY_MISSING"), false)
 )]
-fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] want: Answer<'_>) {
+fn evaluate(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] want: Answer<'_>) {
     let prepared_flag = loaded(flag).unwrap();
-    let got = evaluate(&prepared_flag, flag.0, &ctx, inputs());
+    let got = eval::evaluate(&prepared_flag, flag.0, &ctx, inputs());
     assert_eq!(
         (
             got.variation.as_ref(),
@@ -156,13 +156,19 @@ fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] wa
     );
 }
 
+// the name of the rule is read from the answer, not held in the metadata; `want`: the name and `trackEvents`
 #[rstest]
-fn rule_name_and_metadata() {
-    let ruled = loaded(RULED).unwrap();
-    let got = evaluate(&ruled, "ruled", &with(&json!({"role": "admin"})), inputs());
-    assert_eq!(got.evaluated_rule_name(), Some("admins"));
+#[case::rule_name_and_metadata(RULED, "admin", (Some("admins"), true))]
+#[case::no_rule_answered(STATIC, "admin", (None, true))]
+fn evaluated_rule_name(
+    #[case] flag: (&str, &str),
+    #[case] role: &str,
+    #[case] want: (Option<&str>, bool),
+) {
+    let prepared = loaded(flag).unwrap();
+    let got = eval::evaluate(&prepared, flag.0, &with(&json!({"role": role})), inputs());
+    assert_eq!((got.evaluated_rule_name(), got.track_events), want);
     assert_eq!(got.metadata.get("evaluatedRuleName"), None);
-    assert!(got.track_events);
 }
 
 /// A ramp of one microsecond, read at 10 % of it: the elapsed time and the total are cut after the subtraction, not
@@ -191,7 +197,7 @@ sub-micro:
             .unwrap(),
             ..Context::default()
         };
-        evaluate(&flag, "sub-micro", &ctx, inputs())
+        eval::evaluate(&flag, "sub-micro", &ctx, inputs())
             .variation
             .into_owned()
     };
@@ -234,7 +240,7 @@ fn evaluate_names_the_rules_that_failed(
 ) {
     let flags = semaffore_testhelpers::flags(&yaml).unwrap().0;
     let flag = prepared(&flags["f"]);
-    let got = evaluate(&flag, "f", &ctx, inputs());
+    let got = eval::evaluate(&flag, "f", &ctx, inputs());
     let error = got.error_code.map(ErrorCode::as_str);
     assert_eq!((got.variation.as_ref(), error), want);
     let failed: Vec<RuleFailure> = failures
@@ -255,7 +261,7 @@ fn every_rule_answers_with_the_one_copy_of_the_metadata() {
         attributes: serde_json::from_str(&format!(r#"{{"role":"{role}"}}"#)).unwrap(),
         ..Context::default()
     };
-    let answer = |role: &str| evaluate(&flag, "f", &as_role(role), inputs()).metadata;
+    let answer = |role: &str| eval::evaluate(&flag, "f", &as_role(role), inputs()).metadata;
     let unnamed = answer("guest");
     assert!(std::ptr::eq(answer("admin"), unnamed), "admin");
     assert!(std::ptr::eq(answer("staff"), unnamed), "staff");
@@ -288,7 +294,7 @@ fn evaluate_reads_the_clock_only_for_a_flag_that_depends_on_the_date(
 ) {
     let clock = Counted::default();
     let inputs = EvalInputs::new(&clock, &semaffore_rules::NoSegments);
-    let _ = evaluate(
+    let _ = eval::evaluate(
         &loaded(flag).unwrap(),
         flag.0,
         &with(&json!({"role": "tester"})),
@@ -311,7 +317,7 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
         key: "u1".into(),
         ..Context::default()
     };
-    let outcome = evaluate(&flag, "broken", &context, inputs());
+    let outcome = eval::evaluate(&flag, "broken", &context, inputs());
     assert_eq!(outcome.error_code, Some(ErrorCode::FlagConfig));
     let cost = outcome.costly_rule.unwrap();
     assert_eq!(cost.rule_index, 0);
@@ -319,10 +325,12 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
 }
 
 #[rstest]
-fn flags_that_share_their_folds_answer_as_each_alone() {
-    let flags = semaffore_testhelpers::flags(include_str!("../fixtures/engine/shared_folds.yaml"))
-        .unwrap()
-        .0;
+#[case::flags_that_share_their_folds_answer_as_each_alone(
+    include_str!("../fixtures/engine/shared_folds.yaml"),
+    &["on", "on"]
+)]
+fn evaluate_folding(#[case] file: &str, #[case] want: &[&str]) {
+    let flags = semaffore_testhelpers::flags(file).unwrap().0;
     let context = Context {
         key: "u1".into(),
         attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),
@@ -334,10 +342,10 @@ fn flags_that_share_their_folds_answer_as_each_alone() {
         .iter()
         .map(|(key, flag)| {
             let flag = prepared(flag);
-            evaluate_folding(&flag, key, &context, inputs, &mut folds)
+            eval::evaluate_folding(&flag, key, &context, inputs, &mut folds)
                 .variation
                 .into_owned()
         })
         .collect();
-    assert_eq!(got, ["on", "on"]);
+    assert_eq!(got, want);
 }
