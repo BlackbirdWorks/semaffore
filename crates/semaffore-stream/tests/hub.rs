@@ -110,6 +110,8 @@ async fn stale(#[case] read_first: bool, #[case] published: u64, #[case] want: u
     assert_eq!(hub.stale(), want);
 }
 
+#[rstest]
+#[tokio::test]
 async fn keyed_and_anonymous_clients_and_late_ones_are_apart() {
     let hub = Arc::new(Hub::default());
     let mut keyed = hub.subscribe("set", false);
@@ -136,26 +138,17 @@ async fn gets_of(name: &str, anonymous: bool) -> Vec<String> {
     waiting(&hub, &mut client).await
 }
 
-enum Subscribed {
-    Apart,
-    To(&'static str, bool, &'static [&'static str]),
+#[rstest]
+#[case::with_a_key("set", false, &["after"])]
+#[case::without_a_key("set", true, &["after"])]
+#[case::to_another_flag_set("other", false, &[])]
+#[tokio::test]
+async fn subscribe(#[case] name: &str, #[case] anonymous: bool, #[case] want: &[&str]) {
+    assert_eq!(gets_of(name, anonymous).await, want);
 }
 
 #[rstest]
-#[case::keyed_and_anonymous_clients_and_late_ones_are_apart(Subscribed::Apart)]
-#[case::with_a_key(Subscribed::To("set", false, &["after"]))]
-#[case::without_a_key(Subscribed::To("set", true, &["after"]))]
-#[case::to_another_flag_set(Subscribed::To("other", false, &[]))]
 #[tokio::test]
-async fn subscribe(#[case] row: Subscribed) {
-    match row {
-        Subscribed::Apart => keyed_and_anonymous_clients_and_late_ones_are_apart().await,
-        Subscribed::To(name, anonymous, want) => {
-            assert_eq!(gets_of(name, anonymous).await, want);
-        }
-    }
-}
-
 async fn every_client_that_reconnects_at_once_is_counted_and_told_once() {
     let hub = Arc::new(Hub::default());
     for _ in 0..2 {
@@ -185,11 +178,13 @@ enum Held {
 
 /// A date changes no publication number: the event of an earlier date that still waits is not sent after the state of a
 /// later one was told.
-async fn no_event_of_an_earlier_date_follows_the_state(
-    held: Held,
-    caught_up: bool,
-    earlier_waits: bool,
-) {
+#[rstest]
+#[case::resumed_behind(Held::Behind, true, false)]
+#[case::resumed_at_the_state(Held::AtTheState, false, false)]
+// nothing was told: the event is the only one the client may get
+#[case::not_resumed(Held::Nothing, false, true)]
+#[tokio::test]
+async fn begin_resumed(#[case] held: Held, #[case] caught_up: bool, #[case] earlier_waits: bool) {
     let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -249,7 +244,13 @@ fn dated_as(name: &str) -> Result<FlagSetState, Box<dyn std::error::Error>> {
 /// semaphore `sse_window_test.go` and `sse_newest_test.go`: what is published after the client subscribed and before it
 /// read the state it connects at is kept when it is of that state or newer, and dropped when it is older; an event with
 /// no order is older than any state.
-async fn an_event_that_waits_for_the_state(snapshot: u64, want: &[&str]) {
+#[rstest]
+#[case::no_order(0, &[])]
+#[case::older_than_the_state(1, &[])]
+#[case::the_swap_of_the_state_with_no_id_held(2, &["waiting"])]
+#[case::newer_than_the_state(3, &["waiting"])]
+#[tokio::test]
+async fn begin_with_an_event_waiting(#[case] snapshot: u64, #[case] want: &[&str]) {
     let hub = Arc::new(Hub::default());
     let mut client = hub.subscribe("set", false);
     hub.publish("set", &config("waiting", snapshot));
@@ -264,50 +265,23 @@ fn catch_up(etag: &str, last: Option<&str>) -> Option<String> {
     client.begin(&config(etag, 1), last).map(|event| event.id)
 }
 
-enum Begin {
-    CatchUp(&'static str, Option<&'static str>, Option<&'static str>),
-    TooLong(usize, bool),
-    ReconnectAtOnce,
-    Resumed(Held, bool, bool),
-    Waits(u64, &'static [&'static str]),
+#[rstest]
+#[case::a_client_that_did_not_resume("now", None, None)]
+#[case::an_empty_id_is_none("now", Some(""), None)]
+#[case::a_client_that_holds_what_is_served("now", Some("now"), None)]
+#[case::a_client_that_is_behind("now", Some("old"), Some("now"))]
+#[case::an_id_with_a_nul("a\0b", Some("a\0b"), Some("a\0b"))]
+fn begin(#[case] etag: &str, #[case] last: Option<&str>, #[case] want: Option<&str>) {
+    assert_eq!(catch_up(etag, last).as_deref(), want);
 }
 
 /// An id of `length` letters is held by a client of a flag set that serves it.
-fn holds_a_long_id(length: usize, caught_up: bool) {
+#[rstest]
+#[case::the_longest_id_that_is_read(MAX_LAST_EVENT_ID, false)]
+#[case::an_id_too_long_to_be_read(MAX_LAST_EVENT_ID + 1, true)]
+fn begin_with_a_long_id(#[case] length: usize, #[case] caught_up: bool) {
     let id = "a".repeat(length);
     assert_eq!(catch_up(&id, Some(&id)).is_some(), caught_up);
-}
-
-#[rstest]
-#[case::a_client_that_did_not_resume(Begin::CatchUp("now", None, None))]
-#[case::an_empty_id_is_none(Begin::CatchUp("now", Some(""), None))]
-#[case::a_client_that_holds_what_is_served(Begin::CatchUp("now", Some("now"), None))]
-#[case::a_client_that_is_behind(Begin::CatchUp("now", Some("old"), Some("now")))]
-#[case::an_id_with_a_nul(Begin::CatchUp("a\0b", Some("a\0b"), Some("a\0b")))]
-#[case::the_longest_id_that_is_read(Begin::TooLong(MAX_LAST_EVENT_ID, false))]
-#[case::an_id_too_long_to_be_read(Begin::TooLong(MAX_LAST_EVENT_ID + 1, true))]
-#[case::every_client_that_reconnects_at_once_is_counted_and_told_once(Begin::ReconnectAtOnce)]
-#[case::resumed_behind(Begin::Resumed(Held::Behind, true, false))]
-#[case::resumed_at_the_state(Begin::Resumed(Held::AtTheState, false, false))]
-// nothing was told: the event is the only one the client may get
-#[case::not_resumed(Begin::Resumed(Held::Nothing, false, true))]
-#[case::no_order(Begin::Waits(0, &[]))]
-#[case::older_than_the_state(Begin::Waits(1, &[]))]
-#[case::the_swap_of_the_state_with_no_id_held(Begin::Waits(2, &["waiting"]))]
-#[case::newer_than_the_state(Begin::Waits(3, &["waiting"]))]
-#[tokio::test]
-async fn begin(#[case] row: Begin) {
-    match row {
-        Begin::CatchUp(etag, last, want) => assert_eq!(catch_up(etag, last).as_deref(), want),
-        Begin::TooLong(length, caught_up) => holds_a_long_id(length, caught_up),
-        Begin::ReconnectAtOnce => {
-            every_client_that_reconnects_at_once_is_counted_and_told_once().await;
-        }
-        Begin::Resumed(held, caught_up, earlier_waits) => {
-            no_event_of_an_earlier_date_follows_the_state(held, caught_up, earlier_waits).await;
-        }
-        Begin::Waits(snapshot, want) => an_event_that_waits_for_the_state(snapshot, want).await,
-    }
 }
 
 /// A client with a publication, a heartbeat, or both waiting: its next two messages.
@@ -451,6 +425,8 @@ async fn the_change() -> (Change, Config) {
 }
 
 /// The publication that follows may be served before a change is told: the id names one configuration all the same.
+#[rstest]
+#[tokio::test]
 async fn the_id_of_a_change_is_of_one_configuration() {
     let set = |date: &str| {
         let text = format!(
@@ -479,12 +455,6 @@ async fn the_id_of_a_change_is_of_one_configuration() {
     assert_eq!(hub::config_of_change(&change, now), want);
 }
 
-enum Changed {
-    IdOfOneConfiguration,
-    At(i64, Option<i128>),
-    Removed,
-}
-
 /// The change as the registry serves it, told at `seconds`; `removed` takes the served flag set out of it.
 async fn of_the_change(seconds: i64, removed: bool) -> (Config, Config) {
     let (mut change, served) = the_change().await;
@@ -497,25 +467,21 @@ async fn of_the_change(seconds: i64, removed: bool) -> (Config, Config) {
 }
 
 #[rstest]
-#[case::the_id_of_a_change_is_of_one_configuration(Changed::IdOfOneConfiguration)]
-#[case::before_every_date(Changed::At(0, None))]
-#[case::after_the_first_date(Changed::At(1_000_000_000, Some(FIRST_STEP)))]
-#[case::a_removed_flag_set_has_no_date(Changed::Removed)]
+#[case::before_every_date(0, false, None)]
+#[case::after_the_first_date(1_000_000_000, false, Some(FIRST_STEP))]
+#[case::a_removed_flag_set_has_no_date(1_000_000_000, true, None)]
 #[tokio::test]
-async fn config_of_change(#[case] row: Changed) {
-    match row {
-        Changed::IdOfOneConfiguration => the_id_of_a_change_is_of_one_configuration().await,
-        Changed::At(seconds, stamp) => {
-            let (got, served) = of_the_change(seconds, false).await;
-            assert_eq!(got, Config { stamp, ..served });
-        }
-        Changed::Removed => {
-            let (got, served) = of_the_change(1_000_000_000, true).await;
-            assert_eq!(got, served);
-        }
-    }
+async fn config_of_change(
+    #[case] seconds: i64,
+    #[case] removed: bool,
+    #[case] stamp: Option<i128>,
+) {
+    let (got, served) = of_the_change(seconds, removed).await;
+    assert_eq!(got, Config { stamp, ..served });
 }
 
+#[rstest]
+#[tokio::test]
 async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
@@ -598,21 +564,10 @@ async fn published_by_the_feed(removed: bool) -> (bool, Vec<String>, u64) {
     (first, later, hub.stale())
 }
 
-enum Publisher {
-    Panics,
-    Tells(bool),
-}
-
 #[rstest]
-#[case::a_panic_in_the_publisher_does_not_stop_the_later_changes(Publisher::Panics)]
-#[case::a_change_reaches_the_clients_of_its_flag_set(Publisher::Tells(false))]
-#[case::a_removed_flag_set_is_not_told(Publisher::Tells(true))]
+#[case::a_change_reaches_the_clients_of_its_flag_set(false)]
+#[case::a_removed_flag_set_is_not_told(true)]
 #[tokio::test]
-async fn publish_changes(#[case] row: Publisher) {
-    match row {
-        Publisher::Panics => a_panic_in_the_publisher_does_not_stop_the_later_changes().await,
-        Publisher::Tells(removed) => {
-            assert_eq!(published_by_the_feed(removed).await, (true, Vec::new(), 0));
-        }
-    }
+async fn publish_changes(#[case] removed: bool) {
+    assert_eq!(published_by_the_feed(removed).await, (true, Vec::new(), 0));
 }
