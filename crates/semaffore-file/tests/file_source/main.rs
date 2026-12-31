@@ -352,6 +352,23 @@ fn a_flag_file_swapped_with_a_fifo_while_it_is_read_never_hangs_the_read() {
     assert_eq!(odd, [], "swapped");
 }
 
+/// What the first of up to `listings` listings got wrong: it failed, or `a.yaml` or `c.yaml` was not in it.
+async fn listing_fault(source: &FileSource, listings: usize) -> Option<String> {
+    for _ in 0..listings {
+        let found = match source.list("").await {
+            Ok(found) => found,
+            Err(err) => return Some(err.to_string()),
+        };
+        let kept = found
+            .iter()
+            .filter(|o| o.key == "a.yaml" || o.key == "c.yaml");
+        if kept.count() != 2 {
+            return Some("a file that stayed is not listed".to_owned());
+        }
+    }
+    None
+}
+
 /// Semaphore `filestore.List` over `os.Root`: a file that goes between the read of the directory and the look at it is
 /// no failure of the listing. The files around it are listed, however often it comes and goes.
 #[rstest]
@@ -382,23 +399,7 @@ async fn a_file_that_vanishes_during_a_listing_does_not_empty_the_source() {
         }
     });
     let source = FileSource::new(base.path());
-    let mut wrong = None;
-    for _ in 0..2000 {
-        match source.list("").await {
-            Ok(found) => {
-                let kept = found
-                    .iter()
-                    .filter(|o| o.key == "a.yaml" || o.key == "c.yaml");
-                if kept.count() != 2 {
-                    wrong = Some("a file that stayed is not listed".to_owned());
-                }
-            }
-            Err(err) => wrong = Some(err.to_string()),
-        }
-        if wrong.is_some() {
-            break;
-        }
-    }
+    let wrong = listing_fault(&source, 2000).await;
     done.store(true, Ordering::Relaxed);
     churn.join().unwrap();
     assert_eq!(wrong, None);
