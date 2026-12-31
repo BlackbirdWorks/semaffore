@@ -1,16 +1,19 @@
 //! What the flag sets share of a connection: `ConnStates` (`of`, `calls_ended`, `end_calls`, `members_installed`,
 //! `time_lookups`) and `ConnState::is_off`. `LookupTimer` is a port that the caller implements.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
+use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    ConnStates, LookupOutcome, LookupTimer, MetaRead, Segments, SnapshotSpec, Store, Trace,
-    meta_key,
+    ConnStates, FlagSetState, InProcess, LookupOutcome, LookupTimer, MetaRead, SegmentSetup,
+    Segments, SegmentsHandle, SnapshotSpec, Store, Trace, default_key, meta_key,
 };
+use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, MemoryStore, SwitchStore};
 
 use crate::snapshot;
@@ -173,4 +176,64 @@ async fn time_lookups(#[case] down: bool, #[case] outcome: LookupOutcome) {
         *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
         [("v".to_owned(), outcome)]
     );
+}
+
+/// A keyed flag set whose one flag asks the static segment `sa` of `segments`.
+fn asking(
+    name: &str,
+    segments: &Arc<Segments>,
+) -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    let yaml = "f:\n  variations: {a: true, b: false}\n  targeting:\n    \
+                - {query: 'targetingKey in segment(\"sa\")', variation: a}\n  \
+                defaultRule: {variation: b}\n";
+    let flags = semaffore_testhelpers::flags(yaml)?.0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .collect();
+    let set = semaffore_testhelpers::flag_set(
+        name.to_owned(),
+        vec![ApiKey::from(name.to_owned())],
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    );
+    let handle = SegmentsHandle(Arc::clone(segments));
+    Ok(set.with_segments(terms, Some(handle)))
+}
+
+/// The snapshot segment `sa`, loaded, with its connection state in `states`.
+async fn loaded(states: &ConnStates) -> Result<Arc<Segments>, Box<dyn std::error::Error>> {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(&default_key("", "sa", Layout::Set), &["alice"]);
+    store.put_version("ver", "1");
+    let shared: Arc<dyn Store> = store;
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("a".to_owned(), shared)]),
+        states: states.clone(),
+        ..semaffore_testhelpers::segment_setup()
+    };
+    let yaml = "segments:\n  - {name: sa, connection: a, mode: snapshot, missingKey: notMember, \
+                onError: notMember, version: {key: ver, interval: 1s}}\n";
+    let body = semaffore_testhelpers::segments_file(yaml);
+    let document = semaffore_testhelpers::segments_document(&body)?;
+    let segments = Arc::new(setup.build(&document.segments));
+    assert_eq!(segments.refresh().await, 0, "loaded");
+    Ok(segments)
+}
+
+// `sets`: the flag sets whose configuration is made for a client, each of which writes the list of `sa` into its rule.
+#[rstest]
+#[case::one_flag_set(1)]
+#[case::three_flag_sets(3)]
+#[tokio::test]
+async fn member_lists(#[case] sets: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let states = ConnStates::default();
+    let segments = loaded(&states).await?;
+    for set in 0..sets {
+        asking(&set.to_string(), &segments)?.flag_configuration(&InProcess::default())?;
+    }
+    assert_eq!(states.member_lists(), sets);
+    Ok(())
 }

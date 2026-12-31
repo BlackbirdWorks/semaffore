@@ -201,3 +201,31 @@ async fn unknown(#[case] down: bool, #[case] store: u64) {
         ]
     );
 }
+
+// `ids`: the ids whose answers the one cache of the lookup segment holds.
+#[rstest]
+#[case::one_answer(&["alice"], 1)]
+#[case::two_answers(&["alice", "bob"], 2)]
+#[tokio::test]
+async fn cache_entries(#[case] ids: &[&str], #[case] want: usize) {
+    let segments = segments(false);
+    for id in ids {
+        segments.prefetch_traced(&[("l", *id)], &Trace::off()).await;
+    }
+    let bindings = bound(&[&segments, &segments]);
+    assert_eq!(bindings.cache_entries().get("v"), Some(&want));
+}
+
+// `flag_sets`: each with its own loaded set of the snapshot segment.
+#[rstest]
+#[case::one_loaded_set(1)]
+#[case::two_loaded_sets(2)]
+#[tokio::test]
+async fn snapshot_sets(#[case] flag_sets: usize) {
+    let mut all = Vec::new();
+    for _ in 0..flag_sets {
+        all.push(used(false).await);
+    }
+    let sets: Vec<&Segments> = all.iter().map(Arc::as_ref).collect();
+    assert_eq!(bound(&sets).snapshot_sets(), flag_sets);
+}

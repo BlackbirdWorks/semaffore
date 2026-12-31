@@ -128,4 +128,59 @@ mod rows {
         assert!(server.becomes_open(0).await, "all are gone");
         server.end().await;
     }
+
+    /// A server with `max` as its limit and `clients` connections, each of which has been served once unless the limit
+    /// keeps it waiting.
+    async fn with_clients(max: usize, clients: usize) -> (Running, Vec<TcpStream>) {
+        let server = Running::start(max).await;
+        let mut streams = Vec::new();
+        for n in 0..clients {
+            let mut stream = server.connect().await;
+            ask(&mut stream, "/ok").await;
+            if max == 0 || n < max {
+                answered(&mut stream).await;
+            }
+            streams.push(stream);
+        }
+        (server, streams)
+    }
+
+    #[rstest]
+    #[case::one_client(0, 1, 1)]
+    #[case::three_clients(0, 3, 3)]
+    #[case::three_clients_under_a_limit_of_two(2, 3, 2)]
+    #[tokio::test]
+    async fn open(#[case] max: usize, #[case] clients: usize, #[case] want: usize) {
+        let (server, streams) = with_clients(max, clients).await;
+        assert_eq!(server.connections.open(), want);
+        drop(streams);
+        assert!(server.becomes_open(0).await, "all are gone");
+        server.end().await;
+    }
+
+    #[rstest]
+    #[case::a_limit_of_two(2, NonZeroUsize::new(2))]
+    #[case::a_limit_of_seven(7, NonZeroUsize::new(7))]
+    #[case::no_limit(0, None)]
+    #[tokio::test]
+    async fn max(#[case] limit: usize, #[case] want: Option<NonZeroUsize>) {
+        let (server, streams) = with_clients(limit, 1).await;
+        assert_eq!(server.connections.max(), want);
+        drop(streams);
+        server.end().await;
+    }
+
+    /// Every accepted connection counts, and keeps counting once it is closed.
+    #[rstest]
+    #[case::one_client(1)]
+    #[case::three_clients(3)]
+    #[tokio::test]
+    async fn accepted_without_delay(#[case] clients: usize) {
+        let (server, streams) = with_clients(0, clients).await;
+        assert_eq!(server.connections.accepted_without_delay(), clients);
+        drop(streams);
+        assert!(server.becomes_open(0).await, "all are gone");
+        assert_eq!(server.connections.accepted_without_delay(), clients);
+        server.end().await;
+    }
 }
