@@ -4,7 +4,7 @@
 use crate::replica::{primary_and_replica, read_only};
 use crate::{DEFS, Server, cluster, connect, segments, state};
 use rstest::rstest;
-use semaffore_core::{Store, default_key};
+use semaffore_core::{Awaited, Store, default_key};
 use semaffore_testhelpers::{test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, WriteError, slot_of};
 use std::sync::Arc;
@@ -149,6 +149,8 @@ async fn transaction_tries(
     })
     .await;
     assert!(ended, "the try did not end");
+    // closing ends a running try, and an ended try is counted: one started by mistake shows
+    store.close().await;
     assert_eq!(store.transaction_tries(), want);
 }
 
