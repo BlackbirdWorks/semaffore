@@ -7,17 +7,18 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::{Rig, decode};
+use crate::Rig;
 
 #[cfg(test)]
 mod refusals;
 
 const CONDITIONAL: &str = include_str!("../fixtures/if_none_match.jsonl");
-const KEY: &str = "dGVuYW50LWtleQ==";
+const KEY: &str = "tenant caller";
 const BULK: &str = "/ofrep/v1/evaluate/flags";
 const BODY: &str = r#"{"context":{"targetingKey":"u"}}"#;
 
@@ -84,7 +85,7 @@ async fn exchange(rig: &Rig, path: &str, headers: &[(&str, Vec<u8>)]) -> Answer 
 fn files(flags: &str, state: &str) -> Vec<(&'static str, String)> {
     let keyed = format!(
         "name: s\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
-        decode(KEY)
+        word_of(KEY)
     );
     let open = |name: &str| format!("name: {name}\npublic: true\nflags:\n  - key: f.yaml\n");
     let mut files = vec![("f.yaml", flags.to_owned())];

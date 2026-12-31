@@ -1,21 +1,19 @@
 //! Flag set files of one name.
 
 use super::{
-    ApiKey, Arc, BASE64, Bucket, Cache, Registry, Restarted, SetRecord, SourceError, Status, down,
-    key_of, listed, loader, lock, look, put, set_id, set_key,
+    ApiKey, Arc, Bucket, Cache, Registry, Restarted, SetRecord, SourceError, Status, down, listed,
+    loader, lock, look, put, set_id, set_key,
 };
-use base64::Engine as _;
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
 /// No flag.
 const NONE: [&str; 0] = [];
 
-const LOSER_KEY: &str = "bG9zZXIta2V5";
+const LOSER_KEY: &str = "loser caller";
 
 fn loser_key() -> String {
-    let key = String::from_utf8(BASE64.decode(LOSER_KEY).unwrap_or_default()).unwrap_or_default();
-    assert!(!key.is_empty(), "the key decodes");
-    key
+    word_of(LOSER_KEY)
 }
 
 /// A flag set file that names `x` and one flag file, with an API key or public.
@@ -267,8 +265,8 @@ async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation()
     }
 }
 
-const SECOND_KEY: &str = "c2Vjb25kLWtleQ==";
-const THIRD_KEY: &str = "dGhpcmQta2V5";
+const SECOND_KEY: &str = "second caller";
+const THIRD_KEY: &str = "third caller";
 
 /// Three files of one name, in the order of their claims: the flag file and the flag of each, and its key.
 const OF_X: [(&str, &str, &str, &str); 3] = [
@@ -342,7 +340,7 @@ fn not_parsed(files: &Bucket) {
 }
 
 fn seen_behind(registry: &Registry) -> [Vec<String>; 4] {
-    let keys = OF_X.map(|(.., key)| key_of(key));
+    let keys = OF_X.map(|(.., key)| word_of(key));
     let [a, b, c] = keys.each_ref().map(|key| flags_behind(registry, Some(key)));
     [a, b, c, flags_behind(registry, None)]
 }
@@ -350,7 +348,7 @@ fn seen_behind(registry: &Registry) -> [Vec<String>; 4] {
 fn put_of_x(files: &Bucket, access: [Option<bool>; 3]) {
     for ((set_file, flags, _, key), public) in OF_X.into_iter().zip(access) {
         if let Some(public) = public {
-            let key = key_of(key);
+            let key = word_of(key);
             put(
                 files,
                 set_file,
@@ -489,7 +487,7 @@ fn of_one_file(record: &SetRecord, public: [bool; 2]) -> bool {
     OF_X.iter()
         .zip(public)
         .any(|((file, flags, _, key), public)| {
-            let keys = (!public).then(|| key_of(key));
+            let keys = (!public).then(|| word_of(key));
             record.id == set_id(Some(("c", file)))
                 && record.objects.iter().all(|o| o.key == *flags)
                 && record

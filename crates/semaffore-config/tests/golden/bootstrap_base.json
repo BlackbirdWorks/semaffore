@@ -130,7 +130,7 @@
       }
     ],
     "apiKeys": [
-      "k1"
+      "{flags}"
     ]
   },
   "flagSets": {
@@ -248,7 +248,7 @@
   },
   "auth": {
     "adminKeys": [
-      "k"
+      "{admin}"
     ]
   },
   "exporters": {

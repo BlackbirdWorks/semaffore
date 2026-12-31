@@ -2,6 +2,7 @@
 //! start: the relay process against a store in the test that counts the requests it gets.
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -13,21 +14,17 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
-/// The start of the API key of every flag set, base64.
-const KEY_B64: &str = "czMtcG9sbC1rZXk=";
+/// The words that start the API key of every flag set.
+const KEY_WORDS: &str = "s3 poll caller";
 const FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// The page size of S3.
 const PAGE: usize = 1000;
 
 fn key_of(set: usize) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(KEY_B64)
-        .unwrap();
-    format!("{}-{set}", String::from_utf8(bytes).unwrap())
+    format!("{}-{set}", word_of(KEY_WORDS))
 }
 
 /// How the store answers.
@@ -213,7 +210,7 @@ impl Relay {
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(
             &config,
-            include_str!("../fixtures/s3_polls_01.txt")
+            semaffore_testhelpers::fill(include_str!("../fixtures/s3_polls_01.txt"))
                 .replace("@endpoint@", &endpoint)
                 .replace("@secret@", &secret.to_string())
                 .replace("@port@", &port.to_string())

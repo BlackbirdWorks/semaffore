@@ -1,17 +1,10 @@
 //! Tests for OpenTelemetry resource construction, detector attributes, precedence, and privacy.
 #![cfg(test)]
 
-use base64::Engine;
 use opentelemetry::Key;
 use rstest::rstest;
 use semaffore_otel::{Variables, build_resource, parse_resource_attributes};
-
-fn decode(text: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
+use semaffore_testhelpers::word_of;
 
 fn vars(pairs: &[(&str, &str)]) -> Variables {
     Variables::read(|name| {
@@ -100,8 +93,8 @@ fn resource_attributes_never_expose_command_args_or_secrets(
     #[case] service: Option<&str>,
     #[case] include_endpoint: bool,
 ) {
-    let header_word = decode("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
-    let endpoint_word = decode("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
+    let header_word = word_of("header value");
+    let endpoint_word = word_of("endpoint word");
     let header_pair = format!("x-api-key={header_word}");
     let endpoint_url = format!("https://collector.invalid:4318?token={endpoint_word}");
     let mut pairs = vec![("OTEL_EXPORTER_OTLP_HEADERS", header_pair.as_str())];

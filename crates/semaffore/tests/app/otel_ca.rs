@@ -3,22 +3,21 @@
 //!
 //! Each row starts the relay on a taken port: the start reaches the listener, which fails, so the row needs no signal.
 
+use semaffore_testhelpers::word_of;
 use std::net::TcpListener;
 use std::path::Path;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore::app::{RunError, run_with};
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
 use semaffore_testhelpers::capture_logs;
 
-/// A credential-looking value, kept base64 as the repository rules ask.
-const ENCODED_SAMPLE: &str = "Y29sbGVjdG9yLXRva2Vu";
+/// A sample value, built at run time from plain words.
+const PLAIN_SAMPLE: &str = "collector word";
 
 fn token() -> String {
-    String::from_utf8(STANDARD.decode(ENCODED_SAMPLE).unwrap()).unwrap()
+    word_of(PLAIN_SAMPLE)
 }
 
 /// Start the relay with these variables and give what it told.

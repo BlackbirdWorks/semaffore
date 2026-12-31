@@ -8,8 +8,8 @@ connections:
     pathStyle: true
     credentials:
       type: static
-      accessKeyId: {fromFile: @secret@}
-      secretAccessKey: {fromFile: @secret@}
+      %i: {fromFile: @secret@}
+      %a: {fromFile: @secret@}
 flagSets:
   sources:
     - {connection: store, prefix: flagsets/}

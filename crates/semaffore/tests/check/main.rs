@@ -27,7 +27,6 @@ mod told;
 #[cfg(test)]
 mod whole;
 
-use base64::Engine as _;
 use rstest::rstest;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
@@ -42,6 +41,7 @@ use semaffore_core::Waiter;
 use semaffore_core::run_lanes;
 use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::test_timeout;
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::write_file;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,12 +52,12 @@ use tokio::sync::watch;
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
-/// The marker API key that no output may hold, base64.
-const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
-/// The API key of set a, base64.
-const KEY_A_B64: &str = "a2V5LW9mLWE=";
-/// The API key of set b, base64.
-const KEY_B_B64: &str = "a2V5LW9mLWI=";
+/// The marker API key that no output may hold, as words.
+const MARKER_WORDS: &str = "marker one zq81";
+/// The API key of set a, as words.
+const KEY_A_WORDS: &str = "one of a";
+/// The API key of set b, as words.
+const KEY_B_WORDS: &str = "one of b";
 /// The words the start logs, which a check must say too.
 const DEFINED_TWICE: &str = "a segment name is defined twice";
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
@@ -65,15 +65,8 @@ const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the co
 /// A flag whose rule names the segment `beta`.
 const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {variation: a}\n";
 
-fn decoded(key: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(key)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
-
 fn marker() -> String {
-    decoded(MARKER_B64)
+    word_of(MARKER_WORDS)
 }
 
 /// Set in the process that the panic row starts: it is the one that panics.
@@ -265,11 +258,11 @@ impl Fixture {
 fn run_fixture(text: &str) -> (Fixture, Ran, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap();
-    let text = text
+    let text = semaffore_testhelpers::fill(text)
         .replace("$ROOT", root)
         .replace("$MARKER", &marker())
-        .replace("$KEY_A", &decoded(KEY_A_B64))
-        .replace("$KEY_B", &decoded(KEY_B_B64));
+        .replace("$KEY_A", &word_of(KEY_A_WORDS))
+        .replace("$KEY_B", &word_of(KEY_B_WORDS));
     let fixture: Fixture = yaml_serde::from_str(&text).unwrap();
     write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     for (name, content) in &fixture.files {

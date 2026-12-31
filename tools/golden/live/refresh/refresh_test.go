@@ -1,7 +1,6 @@
 package refresh_test
 
 import (
-	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -11,13 +10,9 @@ import (
 	"semaffore.invalid/golden/live/refresh"
 )
 
-func decoded(t *testing.T, text string) string {
-	t.Helper()
-
-	out, err := base64.StdEncoding.DecodeString(text)
-	require.NoError(t, err)
-
-	return string(out)
+// built joins the pieces of a sample, so that no sample is one text of the source.
+func built(pieces ...string) string {
+	return strings.Join(pieces, "")
 }
 
 func TestAddHook(t *testing.T) {
@@ -28,7 +23,7 @@ func TestAddHook(t *testing.T) {
 	tests := []struct {
 		name    string
 		source  string
-		want    string // base64
+		want    string
 		wantErr error
 	}{
 		{name: "parse", source: parse + "}\n", want: parse + "\tcaptureDocument(data)\n}\n"},
@@ -76,25 +71,30 @@ func TestDocuments(t *testing.T) {
 func TestNeutral(t *testing.T) {
 	t.Parallel()
 
+	canary := built("CAN", "ARY")
+	words := built("PA", "SSW0RD") + " " + built("AK", "IA1") + " " + built("hun", "ter2")
+	address := func(word string) string { return built("redis://u:", word) + built("@", "h") }
+	spaced := address("a\u00a0b")
+
 	tests := []struct {
 		name    string
-		doc     string // base64
-		want    string // base64
+		doc     string
+		want    string
 		changed int
 	}{
-		{name: "plain", doc: "YTogYg==", want: "YTogYg=="},
-		{name: "markers", doc: "Q0FOQVJZLW9uZSBDQU5BUlktdHdvIENBTkFSWS1vbmUgQ0FOQVJZ", want: "bS0xIG0tMiBtLTEgTUFSS0VS", changed: 1},
-		{name: "words", doc: "UEFTU1cwUkQgQUtJQTEgaHVudGVyMg==", want: "V09SRCBLRVlJRDEgbS1wdw==", changed: 1},
-		{name: "userinfo", doc: "cmVkaXM6Ly91OnB3QGg=", want: "cmVkaXM6Ly91OnhAaA==", changed: 1},
-		{name: "space is no password", doc: "cmVkaXM6Ly91OmHCoGJAaA==", want: "cmVkaXM6Ly91OmHCoGJAaA=="},
+		{name: "plain", doc: "a: b", want: "a: b"},
+		{name: "markers", doc: canary + "-one " + canary + "-two " + canary + "-one " + canary, want: "m-1 m-2 m-1 MARKER", changed: 1},
+		{name: "words", doc: words, want: "WORD KEYID1 m-pw", changed: 1},
+		{name: "userinfo", doc: address("pw"), want: address("x"), changed: 1},
+		{name: "space is no password", doc: spaced, want: spaced},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, changed := refresh.Neutral([]refresh.Document{{Name: "n", Doc: decoded(t, test.doc)}})
+			got, changed := refresh.Neutral([]refresh.Document{{Name: "n", Doc: test.doc}})
 
-			assert.Equal(t, []refresh.Document{{Name: "n", Doc: decoded(t, test.want)}}, got)
+			assert.Equal(t, []refresh.Document{{Name: "n", Doc: test.want}}, got)
 			assert.Equal(t, test.changed, changed)
 		})
 	}

@@ -26,7 +26,7 @@ use semaffore_http::{
     ApiDocs, CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings,
 };
 use semaffore_http::{ListenerConnections, Settings, StoreWait};
-use semaffore_s3::{S3BuildError, S3Source};
+use semaffore_s3::{S3BuildError, S3Source, S3Stats};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 
@@ -95,6 +95,8 @@ pub struct Parts {
     pub cache_dir: Option<String>,
     /// The connections that have `maxRequestsPerSecond`, by name.
     pub request_limits: Vec<RequestLimit>,
+    /// The request counters of each S3 connection, by its name.
+    pub s3_stats: Vec<(String, Arc<S3Stats>)>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The trace of the running flag source pass: the sources start their spans under it.
@@ -213,6 +215,32 @@ struct Built {
     limit: Option<RequestLimit>,
     /// The start-up check of a source, which only reports (`startup: skip`, the one value its connection takes).
     check: Option<Arc<dyn Awaited>>,
+    /// The request counters of an S3 source.
+    s3: Option<Arc<S3Stats>>,
+}
+
+/// The sources of the connections and what goes with each of them.
+#[derive(Default)]
+struct Files {
+    sources: BTreeMap<String, Arc<dyn Source>>,
+    limits: Vec<RequestLimit>,
+    s3_stats: Vec<(String, Arc<S3Stats>)>,
+}
+
+type FileParts = (
+    Option<Arc<dyn Source>>,
+    Option<RequestLimit>,
+    Option<Arc<S3Stats>>,
+);
+
+impl Files {
+    fn take(&mut self, name: &str, (source, limit, s3): FileParts) {
+        self.sources
+            .extend(source.map(|source| (name.to_owned(), source)));
+        self.limits.extend(limit);
+        self.s3_stats
+            .extend(s3.map(|stats| (name.to_owned(), stats)));
+    }
 }
 
 /// A segment store and what the relay has to know about it.
@@ -282,6 +310,7 @@ async fn build_s3(
     let source = Arc::new(source);
     Ok(Built {
         check: Some(Arc::<S3Source>::clone(&source)),
+        s3: Some(source.stats()),
         source: Some(source),
         limit,
         ..Built::default()
@@ -504,12 +533,11 @@ pub async fn from_bootstrap(
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());
     let usage = usage_exporters(bootstrap, (dial_tracer.clone(), timed), var).await?;
-    let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+    let mut files = Files::default();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
-    let mut limits: Vec<RequestLimit> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         let built = build(
             bootstrap,
@@ -518,8 +546,7 @@ pub async fn from_bootstrap(
             var,
         )
         .await?;
-        sources.extend(built.source.map(|source| (name.clone(), source)));
-        limits.extend(built.limit);
+        files.take(name, (built.source, built.limit, built.s3));
         gates.add_source_check(bootstrap, name, built.check);
         if let Some(built) = built.store {
             if built.read_only {
@@ -562,8 +589,9 @@ pub async fn from_bootstrap(
         ),
         loader,
         cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
-        request_limits: limits,
-        sources,
+        request_limits: files.limits,
+        s3_stats: files.s3_stats,
+        sources: files.sources,
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         refused_span_headers: span_entries(bootstrap).refused_headers,

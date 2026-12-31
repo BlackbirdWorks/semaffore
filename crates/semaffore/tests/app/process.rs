@@ -1,8 +1,8 @@
 //! The relay as a process: its variables and its flags, and the signals it handles. Each row starts the real
 //! binary on a free port and waits for what it asserts by polling, with a bound.
 
-use base64::Engine as _;
 use rstest::rstest;
+use semaffore_testhelpers::joined;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -832,17 +832,10 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
     assert!(!output.contains("need a restart"), "{output}");
 }
 
-/// API keys, in base64: plain strings as an operator writes them.
-const FIRST_KEY: &str = "cmVsYXktb2xkLWtleQ==";
-const SECOND_KEY: &str = "cmVsYXktbmV3LWtleQ==";
-const SET_KEY: &str = "cmVsYXktb3RoZXIta2V5";
-
-fn decoded(text: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
+/// API keys, as words: plain strings as an operator writes them.
+const FIRST_KEY: &str = "relay old";
+const SECOND_KEY: &str = "relay new";
+const SET_KEY: &str = "relay other";
 
 /// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key and one that is refused.
 fn site_with_flags_block(port: u16) -> Site {
@@ -852,7 +845,7 @@ fn site_with_flags_block(port: u16) -> Site {
         let text = format!("{flag}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
         std::fs::write(root.join(format!("{flag}.yaml")), text).unwrap();
     }
-    let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decoded(SET_KEY));
+    let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", joined(SET_KEY));
     std::fs::write(root.join("flagsets").join("s.yaml"), set).unwrap();
     // neither keys nor `public: true`: refused, and counted in `/info`
     let open = "flags:\n  - key: g.yaml\n";
@@ -860,9 +853,9 @@ fn site_with_flags_block(port: u16) -> Site {
     site
 }
 
-/// The `flags` block that reads `file` under `keys` (base64).
+/// The `flags` block that reads `file` under `keys`.
 fn flags_block(keys: &[&str], file: &str) -> String {
-    let keys: Vec<String> = keys.iter().map(|key| decoded(key)).collect();
+    let keys: Vec<String> = keys.iter().map(|key| joined(key)).collect();
     format!(
         "flags:\n  apiKeys: [{}]\n  sources: [{{connection: control, key: {file}}}]\n",
         keys.join(", ")
@@ -986,7 +979,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
     );
     assert!(ready(&mut relay, port), "not ready: {}", relay.output());
-    let (first, second, set) = (decoded(FIRST_KEY), decoded(SECOND_KEY), decoded(SET_KEY));
+    let (first, second, set) = (joined(FIRST_KEY), joined(SECOND_KEY), joined(SET_KEY));
     let answers = || {
         (
             evaluate(port, &first).unwrap_or_default(),
@@ -1078,7 +1071,7 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
     site.write(&text(&[FIRST_KEY]));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
-    let (first, second) = (decoded(FIRST_KEY), decoded(SECOND_KEY));
+    let (first, second) = (joined(FIRST_KEY), joined(SECOND_KEY));
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert!(ready(&mut relay, port), "not ready: {}", relay.output());
     assert!(
@@ -1111,7 +1104,7 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
     // the file removes every key: what was saved for key holders is not served without one
     site.write(&text(&[]));
     let mut relay = Relay::start(site.dir.path(), &[], &env);
-    let set = decoded(SET_KEY);
+    let set = joined(SET_KEY);
     assert!(
         until(|| evaluate(port, &set) == Some(200)),
         "the copy does not serve: {}",
@@ -2211,8 +2204,8 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing(#[case] fl
     assert!(state.contains("\"degraded\""), "{state} {}", relay.output());
 }
 
-/// The admin key of the reload test, base64 so that scanners stay quiet.
-const ADMIN_VALUE: &str = "YW4tYWRtaW4tdmFsdWUtb2YtdGhlLXRlc3Q=";
+/// The admin key of the reload test, built at run time from plain words.
+const ADMIN_VALUE: &str = "an admin value of the test";
 
 /// Semaphore `planBootstrap`: a SIGHUP of a file whose admin key cannot be read is a rejected round, which `/info`
 /// counts and names until a later round applies.
@@ -2222,9 +2215,7 @@ fn info_shows_a_rejected_reload_as_semaphore_does() {
     let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
     let site = Site::new(port, &listener);
     let key = site.dir.path().join("admin.key");
-    let value = base64::engine::general_purpose::STANDARD
-        .decode(ADMIN_VALUE)
-        .unwrap();
+    let value = joined(ADMIN_VALUE).into_bytes();
     std::fs::write(&key, value).unwrap();
     let text = format!(
         "{}auth:\n  adminKeys:\n    - {{fromFile: {}}}\n",
@@ -2275,13 +2266,13 @@ struct StartLine {
 /// No header name is in the start line, a secret-looking one or a plain one, nor a piece of it: only how many are set
 /// and where (semaphore tells every name).
 #[rstest::rstest]
-#[case::a_uuid("M2Y5YTFjN2UtNWI0ZC00ZThhLTljMmYtN2QxZTZiOGE0YzNm")]
-#[case::base64("a1E3K3pQeDJMZDlWdytSbTRZYw==")]
-#[case::a_long_hex_name("OWY4NmQwODE4ODRjN2Q2NTlhMmZlYWEwYzU1YWQwMTU=")]
-#[case::a_plain_name("eC1UaW1ldW90cXg=")]
-fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
-    let name = decoded(encoded);
-    let value = decoded(HEADER_VALUE_BASE64);
+#[case::a_uuid(joined("3f9a1c7e- 5b4d-4e8a- 9c2f- 7d1e6b8a 4c3f"))]
+// the marks of base64 that a header name can hold
+#[case::base64(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ">>>>>>>>>>>>"))]
+#[case::a_long_hex_name(joined("9f86d081 884c7d65 9a2feaa0 c55ad015"))]
+#[case::a_plain_name("x-Timeuotqx".to_owned())]
+fn a_header_name_is_not_in_the_start_line(#[case] name: String) {
+    let value = joined(HEADER_VALUE_WORDS);
     let port = free_port();
     let site = Site::new(port, &shutdown("0s"));
     let written = site.bootstrap(port, &shutdown("0s"));
@@ -2525,14 +2516,7 @@ fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
     absent: &["x-all", "x-trace"],
 })]
 fn the_start_says_what_telemetry_is_on(#[case] case: StartLine) {
-    let value = String::from_utf8(
-        base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            HEADER_VALUE_BASE64,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let value = joined(HEADER_VALUE_WORDS);
     let port = free_port();
     let site = Site::new(port, &shutdown("0s"));
     if case.endpoint {
@@ -2568,7 +2552,7 @@ fn the_start_says_what_telemetry_is_on(#[case] case: StartLine) {
 }
 
 /// A header value of the start line row.
-const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
+const HEADER_VALUE_WORDS: &str = "collector word";
 
 /// `maxConnections` is a key of this relay alone; without it the answer has no `connections`, as that of semaphore.
 #[rstest]
@@ -2643,8 +2627,8 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit(
     assert_eq!(warned, want, "{output}");
 }
 
-/// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
-const ENCODED_COLLECTOR: &str = "Y29sbGVjdG9yLXRva2Vu";
+/// A credential-looking value put into the wrong variable, built at run time.
+const PLAIN_COLLECTOR: &str = "collector word";
 
 /// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
 /// OpenTelemetry libraries read too: only what runs is told as running, and a value is never written as it is.
@@ -2720,7 +2704,7 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
     #[case] reason: Option<&str>,
     #[case] failed: Option<&str>,
 ) {
-    let token = decoded(ENCODED_COLLECTOR);
+    let token = joined(PLAIN_COLLECTOR);
     let variables: Vec<(&str, String)> = env
         .iter()
         .map(|(name, value)| {
@@ -2799,7 +2783,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
         &config,
-        include_str!("../fixtures/process_03.txt")
+        semaffore_testhelpers::fill(include_str!("../fixtures/process_03.txt"))
             .replace("@s3@", &s3)
             .replacen("@_@", &(dir.path().join("cache").display()).to_string(), 1)
             .replacen("@_@", &free_port().to_string(), 1)

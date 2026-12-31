@@ -21,7 +21,7 @@ use semaffore_core::{
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{
-    CollectorCounts, ListenerCounts, OtelTracer, RuntimeMetrics, Settings, StreamCounts,
+    CollectorCounts, ListenerCounts, OtelTracer, RuntimeMetrics, S3Counts, Settings, StreamCounts,
     TransportCounts, Variables, WebSocketCounts,
 };
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
@@ -36,6 +36,7 @@ const CLOSED: &[&str] = &[
     "semaphore.exporter.kind",
     "semaphore.flagsource.result",
     "semaphore.listener",
+    "semaphore.s3.operation",
     "semaphore.segment.breaker.state",
     "semaphore.segment.command",
     "semaphore.segment.kind",
@@ -272,6 +273,12 @@ async fn exported() -> (Metrics, Words) {
     surfaces(&metrics);
     calls(&metrics);
     metrics.observe_events(Arc::new(EventIntake::default()));
+    metrics.observe_s3(Arc::new(|| {
+        vec![S3Counts {
+            connection: "store".to_owned(),
+            ..S3Counts::default()
+        }]
+    }));
     let transacting: Arc<dyn Store> = Arc::new(Transacting);
     metrics.observe_segment_stores(Stores(BTreeMap::from([
         ("one".to_owned(), store),

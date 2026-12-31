@@ -1,6 +1,8 @@
 //! `startTimeout` with a flag source that never answers: the start fails at the bound with one error line, as
 //! semaphore's does. The line names the bound that was in force, so a configured value that is ignored shows.
 
+use base64::Engine as _;
+use semaffore_testhelpers::word_of;
 use std::fmt::Debug;
 use std::fs::File;
 use std::net::TcpListener;
@@ -19,9 +21,14 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 
-/// The made-up credentials of the S3 connection, base64 as `fromEnvB64` reads them.
-const ACCESS_KEY: &str = "dGVzdC1hY2Nlc3M=";
-const ENCODED_SAMPLE: &str = "dGVzdC1zZWNyZXQ=";
+/// The made-up credentials of the S3 connection, as words.
+const ACCESS_KEY: &str = "test access";
+const PLAIN_SAMPLE: &str = "test sample";
+
+/// A value as `fromEnvB64` reads it.
+fn encoded(words: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(word_of(words))
+}
 const LINE: &str =
     "flag data: the start timeout is over and a flag source was never read: the relay is not ready";
 /// Not the default of one minute, and no round number that another bound of the start has.
@@ -57,7 +64,7 @@ impl Silent {
         };
         std::fs::write(
             silent.config(),
-            include_str!("../fixtures/start_timeout_01.txt")
+            semaffore_testhelpers::fill(include_str!("../fixtures/start_timeout_01.txt"))
                 .replace("@start_timeout@", start_timeout)
                 .replace("@port@", &port.to_string())
                 .replace("@named@", named)
@@ -88,8 +95,8 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     let started = Instant::now();
     let mut relay = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", silent.config())
-        .env("AK", ACCESS_KEY)
-        .env("SK", ENCODED_SAMPLE)
+        .env("AK", encoded(ACCESS_KEY))
+        .env("SK", encoded(PLAIN_SAMPLE))
         .stdin(Stdio::null())
         .stderr(out.try_clone().unwrap())
         .stdout(out)
@@ -123,7 +130,7 @@ async fn run_to_its_end(silent: &Silent, access: &str) -> (Option<i32>, String) 
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
             .env("AK", access)
-            .env("SK", ENCODED_SAMPLE)
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(out.try_clone().unwrap())
             .stdout(out)
@@ -148,8 +155,8 @@ fn line<'a>(text: &'a str, part: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {part}: {text}"))
 }
 
-/// The made-up marker, base64 as the environment gives it.
-const MARKER_KEY: &str = "bWFya2VyLXZhbHVl";
+/// The made-up marker, as words: the environment gives it as `fromEnvB64` reads it.
+const MARKER_KEY: &str = "marker value";
 
 /// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line
 /// of the bound hold no other content of the bootstrap file and no value of the environment.
@@ -181,7 +188,7 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
         let once = config.replace("bucket: b,", "bucket: b, retry: {maxAttempts: 1},");
         std::fs::write(silent.config(), once).unwrap();
     }
-    let (code, text) = run_to_its_end(&silent, MARKER_KEY).await;
+    let (code, text) = run_to_its_end(&silent, &encoded(MARKER_KEY)).await;
     assert_eq!(code, Some(1), "{text}");
     let bound = line(&text, LINE);
     for part in want {
@@ -201,8 +208,9 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
     for told in [bound, start, zero] {
         for marker in [
             "marker",
-            MARKER_KEY,
-            ENCODED_SAMPLE,
+            &word_of(MARKER_KEY),
+            &encoded(MARKER_KEY),
+            &encoded(PLAIN_SAMPLE),
             "127.0.0.1",
             "us-east-1",
         ] {
@@ -261,8 +269,8 @@ async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
     let _relay = Relay(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
-            .env("AK", ACCESS_KEY)
-            .env("SK", ENCODED_SAMPLE)
+            .env("AK", encoded(ACCESS_KEY))
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())
@@ -362,8 +370,8 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before(
         &Overrides::default(),
         &Variables::default(),
         Arc::new(|name: &str| match name {
-            "AK" => Some(ACCESS_KEY.to_owned()),
-            "SK" => Some(ENCODED_SAMPLE.to_owned()),
+            "AK" => Some(encoded(ACCESS_KEY)),
+            "SK" => Some(encoded(PLAIN_SAMPLE)),
             _ => None,
         }),
     ))
@@ -418,8 +426,8 @@ async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_t
     let mut relay = Relay(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
-            .env("AK", ACCESS_KEY)
-            .env("SK", ENCODED_SAMPLE)
+            .env("AK", encoded(ACCESS_KEY))
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())

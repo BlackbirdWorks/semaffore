@@ -1,8 +1,8 @@
 //! The `client` block of a Valkey connection takes no option that has a setting of its own, and no credential.
 
-use base64::Engine as _;
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
+use semaffore_testhelpers::word_of;
 
 // used by the library of this package
 use jiff as _;
@@ -13,15 +13,11 @@ use thiserror as _;
 use url as _;
 use yaml_serde as _;
 
-/// The store password of this test, base64.
-const MARKER_B64: &str = "bWFya2VyLXNlY3JldC00MQ==";
+/// The words of the marker value.
+const MARKER_WORDS: &str = "marker 41";
 
 fn marker() -> String {
-    base64::engine::general_purpose::STANDARD
-        .decode(MARKER_B64)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_default()
+    word_of(MARKER_WORDS)
 }
 
 /// The refusal of a Valkey connection with this `client` block, `None` when the file loads.

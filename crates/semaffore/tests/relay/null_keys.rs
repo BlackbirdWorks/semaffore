@@ -4,11 +4,12 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
-use crate::{Rig, capture, decode};
+use crate::{Rig, capture};
 
-// The API key of the set, base64.
-const KEY: &str = "c2V0LWtleQ==";
+// The words of the API key of the set.
+const KEY: &str = "set caller";
 const FILE: &str = "flagsets/s.yaml";
 const NULL: &str = "apiKeys must not contain a null entry";
 const EMPTY: &str = "apiKeys must not contain an empty key";
@@ -20,7 +21,7 @@ const NONE: &str = "flag set has no API keys (add apiKeys or set public: true)";
 fn set_file(keys: &str) -> String {
     format!(
         "name: s\n{}flags:\n  - key: f.yaml\n",
-        keys.replace("KEY", &decode(KEY))
+        keys.replace("KEY", &word_of(KEY))
     )
 }
 
@@ -53,7 +54,7 @@ async fn statuses(rig: &Rig) -> [u16; 3] {
     [
         status(rig, None).await,
         status(rig, Some("")).await,
-        status(rig, Some(&decode(KEY))).await,
+        status(rig, Some(&word_of(KEY))).await,
     ]
 }
 
@@ -115,7 +116,7 @@ async fn who_reads_a_set_by_the_form_of_its_api_keys(
         assert!(line.contains(reason.unwrap_or_default()), "{line}");
         assert!(line.contains("s.yaml"), "{line}");
     }
-    assert!(!log.contains(&decode(KEY)), "a key is logged");
+    assert!(!log.contains(&word_of(KEY)), "a key is logged");
     rig.stop().await;
 }
 
@@ -158,7 +159,7 @@ async fn a_reload_to_refused_key_settings_takes_the_set_away(
 
 /// `statuses` of the two routes of an in-process provider: the change hashes, then the flag configuration.
 async fn provider_statuses(rig: &Rig) -> [[u16; 3]; 2] {
-    let key = decode(KEY);
+    let key = word_of(KEY);
     let mut all = [[0; 3]; 2];
     for (route, answers) in all.iter_mut().enumerate() {
         for (who, answer) in [None, Some(""), Some(key.as_str())]

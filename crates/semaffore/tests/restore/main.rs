@@ -18,13 +18,12 @@ mod saves;
 #[cfg(test)]
 mod segments;
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
     BoxFuture, Child, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
@@ -503,13 +502,7 @@ fn put(files: &Bucket, name: &str, text: &str) {
 }
 
 fn set_key() -> String {
-    key_of(SET_KEY)
-}
-
-fn key_of(encoded: &str) -> String {
-    let key = String::from_utf8(BASE64.decode(encoded).unwrap_or_default()).unwrap_or_default();
-    assert!(!key.is_empty(), "the key decodes");
-    key
+    word_of(SET_KEY)
 }
 
 /// `listing` is the prefix or key that the flag set file names for the file at `key`.
@@ -545,12 +538,12 @@ fn listed(status: &Status) -> Vec<String> {
     keys
 }
 
-/// The key of the flag set file, base64.
-const SET_KEY: &str = "c2V0LWtleQ==";
+/// The words of the key of the flag set file.
+const SET_KEY: &str = "set caller";
 
-/// Two keys of the `flags` block, base64.
-const KEY_AAA: &str = "a2V5LWFhYQ==";
-const KEY_BBB: &str = "a2V5LWJiYg==";
+/// The words of two keys of the `flags` block.
+const KEY_AAA: &str = "caller aaa";
+const KEY_BBB: &str = "caller bbb";
 
 /// What happens to a file that a keyed flag set read, in the pass in which its definition becomes public while the
 /// listing marker of the file is the same.

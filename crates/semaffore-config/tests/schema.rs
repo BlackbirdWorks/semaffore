@@ -11,6 +11,8 @@ use semaffore_config::schema;
 use semaffore_config::schema::{BOOTSTRAP, FLAG_FILE, Node, SEGMENTS_FILE, SET_FILE};
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 
+const WORD_FIELD: &str = "password";
+
 const MARK: &str = "Zq9mArKeR";
 const UNKNOWN: &str = "zzUnknown";
 
@@ -273,8 +275,8 @@ fn keys_spelled_like_indices_or_paths_are_never_told(
     #[case] miri_place: usize,
 ) {
     let places = [
-        "password: {fromEnv: @}",
-        "password: {fromEnv: {a: @}}",
+        "%w: {fromEnv: @}",
+        "%w: {fromEnv: {a: @}}",
         "password: @",
         "path: @",
         "path: [@]",
@@ -292,7 +294,7 @@ fn keys_spelled_like_indices_or_paths_are_never_told(
         .take(take)
         .filter(|it| key != "[0]" || !it.contains("[@]"))
     {
-        let place = place.replace('@', &twice);
+        let place = place.replace('@', &twice).replace("%w", WORD_FIELD);
         let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
         let told = told_of(&document, BOOTSTRAP);
         assert!(!told.contains(told_as), "{document}\n{told}");

@@ -1,6 +1,7 @@
 //! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
 //! the store call, and the privacy scan of everything that was exported.
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::json;
 use tower::ServiceExt;
 
-use crate::{Rig, TENANT, decode};
+use crate::{Rig, TENANT};
 
 const SET: &str =
     "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
@@ -35,9 +36,9 @@ gated:
     - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}
   defaultRule: {name: default, variation: b}
 ";
-// base64 of the two ids that must never reach a span
-const TARGETING: &str = "dGFyZ2V0LTQy";
-const MEMBER: &str = "bWVtYmVyLTQy";
+// the words of the two ids that must never reach a span
+const TARGETING: &str = "target 42";
+const MEMBER: &str = "member 42";
 
 struct Tree {
     spans: Vec<SpanData>,
@@ -71,10 +72,10 @@ async fn run(
     let store = Arc::new(MemoryStore::new());
     store.put_set(
         &default_key("", "beta", semaffore_config::Layout::Set),
-        &[&decode(MEMBER)],
+        &[&word_of(MEMBER)],
     );
     let files = [
-        ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+        ("flagsets/s.yaml", SET.replace("KEY", &word_of(TENANT))),
         ("flags.yaml", FLAGS.to_owned()),
         ("segs.yaml", SEGMENTS.to_owned()),
     ];
@@ -117,7 +118,7 @@ async fn run(
             .uri(path)
             .header("host", "relay.local")
             .header("content-type", "application/json")
-            .header("x-api-key", decode(TENANT))
+            .header("x-api-key", word_of(TENANT))
             .body(Body::from(body.to_string()))
             .unwrap();
         async move { app.oneshot(request).await.unwrap().status() }
@@ -135,7 +136,7 @@ async fn run(
             .method("POST")
             .uri(path)
             .header("content-type", "application/json")
-            .header("x-api-key", decode(TENANT))
+            .header("x-api-key", word_of(TENANT))
             .body(Body::from(body.to_string()))
             .unwrap();
         bare.oneshot(request).await.unwrap().status()
@@ -148,11 +149,11 @@ async fn run(
 }
 
 fn context() -> serde_json::Value {
-    json!({"context": {"targetingKey": decode(TARGETING), "userId": decode(MEMBER)}})
+    json!({"context": {"targetingKey": word_of(TARGETING), "userId": word_of(MEMBER)}})
 }
 
 fn assert_private(tree: &Tree) {
-    let secrets = [decode(TARGETING), decode(MEMBER), decode(TENANT)];
+    let secrets = [word_of(TARGETING), word_of(MEMBER), word_of(TENANT)];
     for span in &tree.spans {
         let mut texts = vec![span.name.to_string(), format!("{:?}", span.status)];
         texts.extend(span.attributes.iter().map(|kv| kv.value.to_string()));
@@ -330,7 +331,7 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
         (
             "flagsets/s.yaml",
             "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n"
-                .replace("KEY", &decode(TENANT)),
+                .replace("KEY", &word_of(TENANT)),
         ),
         ("flags.yaml", TAGGED.to_owned()),
     ];
@@ -370,7 +371,7 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
         .uri(path)
         .header("host", "relay.local")
         .header("content-type", "application/json")
-        .header("x-api-key", decode(TENANT))
+        .header("x-api-key", word_of(TENANT))
         .header("x-tenant", "acme")
         .header("x-tenant", "other")
         .header("x-own", "mine")
@@ -533,7 +534,7 @@ async fn readyz_waits(#[case] row: Waits, #[case] probes: &[Probe]) {
     });
     store.inner.set_down(row.down);
     let files = [
-        ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+        ("flagsets/s.yaml", SET.replace("KEY", &word_of(TENANT))),
         ("flags.yaml", FLAGS.to_owned()),
         ("segs.yaml", SEGMENTS.replace("lookup", row.mode)),
     ];
@@ -658,7 +659,7 @@ impl BreakerRig {
             hanging: tokio::sync::Notify::new(),
         });
         let files = [
-            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+            ("flagsets/s.yaml", SET.replace("KEY", &word_of(TENANT))),
             ("flags.yaml", FLAGS.to_owned()),
             ("segs.yaml", SEGMENTS.to_owned()),
         ];
@@ -714,7 +715,7 @@ impl BreakerRig {
             .uri("/ofrep/v1/evaluate/flags/gated")
             .header("host", "relay.local")
             .header("content-type", "application/json")
-            .header("x-api-key", decode(TENANT))
+            .header("x-api-key", word_of(TENANT))
             .body(Body::from(context().to_string()))
             .unwrap();
         async move {
@@ -819,7 +820,7 @@ async fn a_lookup_refused_while_the_probe_is_out_says_half_open() {
             .uri("/ofrep/v1/evaluate/flags/gated")
             .header("host", "relay.local")
             .header("content-type", "application/json")
-            .header("x-api-key", decode(TENANT))
+            .header("x-api-key", word_of(TENANT))
             .body(Body::from(
                 json!({"context": {"targetingKey": "k", "userId": "other"}}).to_string(),
             ))

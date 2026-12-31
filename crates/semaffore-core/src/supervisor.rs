@@ -841,6 +841,9 @@ impl Supervisor {
                 order.push((key, place));
             }
         }
+        // a removed lane holds nothing from the moment its flag sets leave the snapshot
+        let (_, status) = template.state_parts();
+        status.keep_lanes(&order.iter().map(|(_, place)| *place).collect());
         self.gather.reshape(order);
         for (key, place) in added {
             let held = self.gather.held_for(&key);

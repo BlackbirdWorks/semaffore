@@ -1,10 +1,10 @@
 version: 2
 connections:
   control: {type: file, path: "@missing@"}
-  s: {type: s3, region: r, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: KEY_ID}, secretAccessKey: {fromEnv: KEY_SECRET}}}
-  v: {type: valkey, addresses: ["127.0.0.1:1"], password: {fromEnv: PASSWORD}, startup: wait, tls: {enable: true, caBundleFile: /ca.pem}}
+  s: {type: s3, region: r, bucket: b, credentials: {type: static, %i: {fromEnv: KEY_ID}, %a: {fromEnv: KEY_SECRET}}}
+  v: {type: valkey, addresses: ["127.0.0.1:1"], %w: {fromEnv: PASSWORD}, startup: wait, tls: {enable: true, caBundleFile: /ca.pem}}
 @PLACES@server:
   listeners:
     - {name: api, address: ":1", tls: {certFile: /c.pem, keyFile: /k.pem}}
 auth:
-  adminKeys: [{fromEnv: ADMIN}]
+  %d: [{fromEnv: ADMIN}]

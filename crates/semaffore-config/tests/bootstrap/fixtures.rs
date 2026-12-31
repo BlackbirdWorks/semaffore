@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
+use semaffore_testhelpers::word_of;
 use std::time::Duration as Std;
 
 use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, UtcTime, require_yaml};
@@ -14,7 +15,10 @@ macro_rules! fixture {
 
 #[rstest]
 fn bootstrap_s3_valkey_is_typed() {
-    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(&semaffore_testhelpers::fill(fixture!(
+        "bootstrap-s3-valkey.yaml"
+    )))
+    .unwrap();
     assert_eq!(boot.version, 2);
     assert_eq!(boot.connections.len(), 2);
     let Some(Connection::S3(s3)) = boot.connections.get("control") else {
@@ -47,7 +51,10 @@ fn bootstrap_s3_valkey_is_typed() {
 
 #[rstest]
 fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
-    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-full-ignored.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(&semaffore_testhelpers::fill(fixture!(
+        "bootstrap-full-ignored.yaml"
+    )))
+    .unwrap();
     let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
     assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
@@ -241,7 +248,10 @@ fn flag_set_files() {
         Err(ConfigError::Yaml(_))
     ));
 
-    let doc = FlagSetDocument::from_yaml(fixture!("flagset-document.yaml")).unwrap();
+    let doc = FlagSetDocument::from_yaml(&semaffore_testhelpers::fill(fixture!(
+        "flagset-document.yaml"
+    )))
+    .unwrap();
     assert_eq!(doc.flag_sets.len(), 2);
     assert_eq!(doc.flag_sets.first().unwrap().name, "checkout");
 }
@@ -259,11 +269,13 @@ fn only_yaml_is_read() {
 }
 
 #[rstest]
-fn secret_looking_values_stay_encoded() {
-    // built at run time from short plain words so no base64 or secret literal sits in source
-    let plain = ["plain", "key", "one"].join("-");
+fn sample_values_built_at_run_time_are_read() {
+    // sample values are built at run time from plain words
+    let words = "plain one";
+    let bytes = word_of(words).into_bytes();
     let text = format!(
-        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{plain}]\n"
+        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
+        String::from_utf8(bytes).unwrap()
     );
     assert_eq!(
         semaffore_testhelpers::bootstrap(&text)

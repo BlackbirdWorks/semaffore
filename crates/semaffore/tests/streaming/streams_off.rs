@@ -3,14 +3,13 @@
 use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::response::Response;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::Timestamp;
 use semaffore::streaming::{Members, prepare, start};
 use semaffore::wire::from_bootstrap;
@@ -28,8 +27,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tower::Service;
 
-/// A test key, base64.
-const KEY_ONE: &str = "a2V5LW9uZQ==";
+/// The words of a test key.
+const KEY_ONE: &str = "caller one";
 
 /// `tasks` run, and each transport has its settings only when it is on.
 #[rstest]
@@ -226,7 +225,7 @@ async fn seen(server: &str) -> Seen {
     let client = Client {
         http: reqwest::Client::new(),
         api,
-        key: String::from_utf8(BASE64.decode(KEY_ONE).expect("base64")).expect("text"),
+        key: word_of(KEY_ONE),
     };
 
     let seen = Seen {

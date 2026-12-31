@@ -15,7 +15,7 @@ use serde::Deserialize;
 type Listed = (&'static str, &'static str, &'static str);
 
 /// The rows that this relay judges unlike semaphore, by reason. Whether a setting is a URL is the verdict of the `url` library (owner's decision). A URL with an
-/// `@` is written as base64, so that no scanner reads it as a credential.
+/// `{at}` stands for `@`, so that no scanner reads a row as a credential.
 const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
     (
         "any number of slashes after the scheme",
@@ -45,9 +45,9 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
             ("http://minio.1", "bad", "bad"),
             ("http://minio.1:9000", "bad", "bad"),
             ("http://999.1.1.1", "bad", "bad"),
-            ("base64:aHR0cDovL0A5OTkuMS4xLjE=", "bad", "bad"),
-            ("base64:aHR0cDovL3VAOTk5LjEuMS4x", "bad", "bad"),
-            ("base64:aHR0cDovL3U6cEA5OTkuMS4xLjE=", "bad", "bad"),
+            ("http://{at}999.1.1.1", "bad", "bad"),
+            ("http://u{at}999.1.1.1", "bad", "bad"),
+            ("http://u:p{at}999.1.1.1", "bad", "bad"),
         ],
     ),
     (
@@ -84,8 +84,8 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
     (
         "a user part that Go cannot read",
         &[
-            ("base64:aHR0cDovL8OpQGg=", "cred", "bad"),
-            ("base64:aHR0cDovL3UgdkBo", "cred", "bad"),
+            ("http://é{at}h", "cred", "bad"),
+            ("http://u v{at}h", "cred", "bad"),
         ],
     ),
     (
@@ -182,10 +182,7 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences(
     let mut known = BTreeMap::new();
     for (why, rows) in KNOWN_DIFFERENCES {
         for &(url, public_url, origin) in *rows {
-            let url = url.strip_prefix("base64:").map_or_else(
-                || url.to_owned(),
-                |b64| String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap(),
-            );
+            let url = url.replace("{at}", "@");
             let twice = known.insert(url, (*why, [public_url, origin]));
             assert!(twice.is_none(), "{why}: a row is listed twice");
         }

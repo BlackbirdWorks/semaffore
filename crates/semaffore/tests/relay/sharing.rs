@@ -2,6 +2,7 @@
 //! (semaphore `flagdata`: unchanged content never raises the generation, a changed object rebuilds only the flag sets
 //! that name it).
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,10 +13,10 @@ use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{Prepared, Rig, decode};
+use crate::{Prepared, Rig};
 
-const KEY_ONE: &str = "b3RoZXI=";
-const KEY_TWO: &str = "c2Vjb25k";
+const KEY_ONE: &str = "other";
+const KEY_TWO: &str = "second";
 
 fn flag_file(value: &str) -> String {
     format!(
@@ -24,7 +25,7 @@ fn flag_file(value: &str) -> String {
 }
 
 fn set_file(key: &str, flags: &str) -> String {
-    format!("apiKeys: [{}]\nflags:\n  - key: {flags}\n", decode(key))
+    format!("apiKeys: [{}]\nflags:\n  - key: {flags}\n", word_of(key))
 }
 
 fn files() -> Vec<(&'static str, String)> {
@@ -37,7 +38,7 @@ fn files() -> Vec<(&'static str, String)> {
 }
 
 fn set_of(rig: &Rig, key: &str) -> Arc<FlagSetState> {
-    rig.registry.load().resolve(&decode(key)).unwrap()
+    rig.registry.load().resolve(&word_of(key)).unwrap()
 }
 
 /// What a pass over the two sets of `files()` leaves as it was.
@@ -156,7 +157,7 @@ fn set_of_files(key: &str, files: &[&str]) -> String {
         .iter()
         .map(|file| format!("  - key: {file}\n"))
         .collect();
-    format!("apiKeys: [{}]\nflags:\n{}", decode(key), entries.concat())
+    format!("apiKeys: [{}]\nflags:\n{}", word_of(key), entries.concat())
 }
 
 #[rstest]
@@ -428,7 +429,7 @@ async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
     let rig = Rig::start(&files, "").await;
     assert_eq!(set_of(&rig, KEY_ONE).flags.len(), 1);
     assert!(
-        rig.registry.load().resolve(&decode(KEY_TWO)).is_none(),
+        rig.registry.load().resolve(&word_of(KEY_TWO)).is_none(),
         "refused for its name, also with its content held"
     );
     rig.stop().await;
@@ -440,7 +441,7 @@ async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
 #[case::nothing_changed(None, (0, 0))]
 #[case::a_flag_file_of_one_set_changed(Some(("one.yaml", Some(flag_file("11")))), (1, 1))]
 #[case::one_set_has_another_api_key(
-    Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))),
+    Some(("flagsets/two.yaml", Some(set_file("third", "two.yaml")))),
     (1, 1)
 )]
 #[case::a_set_left(Some(("flagsets/two.yaml", None)), (1, 0))]
@@ -551,7 +552,7 @@ async fn the_flag_sets_that_left_are_listed_up_to_256() {
         .iter()
         .chain([&"z".to_owned()])
         .map(|name| {
-            let keys = format!("apiKeys: [{}-{name}]\n", decode(KEY_ONE));
+            let keys = format!("apiKeys: [{}-{name}]\n", word_of(KEY_ONE));
             let path = format!("flagsets/{name}.yaml");
             (path, format!("{keys}flags:\n  - key: one.yaml\n"))
         })
