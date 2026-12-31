@@ -165,22 +165,23 @@ async fn watch_overdue(#[case] at: u64, #[case] want: usize) {
     assert_eq!(rig.segments.info().store_error, want);
 }
 
-// `lines`: the warnings that the pass leaves to be written.
+// `want`: the segments that could not be read, and the warnings that the pass leaves to be written.
 #[rstest]
-#[case::the_store_answers(false, 0)]
-#[case::the_store_is_down(true, 1)]
+#[case::the_store_answers(false, (0, 0))]
+#[case::the_store_is_down(true, (1, 1))]
 #[tokio::test]
-async fn watch_pass_lines(#[case] down: bool, #[case] want: usize) {
+async fn watch_pass_lines(#[case] down: bool, #[case] want: (usize, usize)) {
     let mut rig = rig();
     rig.segments.add_snapshot("n", snapshot("v"));
     rig.store.set_down(down);
     let mut lines = PassLines::default();
-    rig.segments
+    let unread = rig
+        .segments
         .watch_pass_lines("v", Due::ALL, None, &mut lines)
         .await;
     let log = semaffore_testhelpers::capture_all_logs();
     lines.write("v", false);
-    assert_eq!(log.lines_with(" WARN "), want);
+    assert_eq!((unread, log.lines_with(" WARN ")), want);
 }
 
 #[rstest]

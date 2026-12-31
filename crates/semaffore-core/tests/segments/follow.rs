@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{Segments, SnapshotSpec, meta_key};
+use semaffore_core::{LookupSpec, Segments, SnapshotSpec, meta_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 use crate::snapshot;
@@ -34,16 +34,24 @@ async fn refresh(#[case] down: bool, #[case] failed: usize) {
     assert_eq!(segments.refresh().await, failed);
 }
 
-// A segment whose set was not read for want of its metadata is read once that is followed.
+// `lookup`: whether the lookup segment `l` follows its metadata too. `want`: the segments that could not be read, which
+// counts no snapshot segment, and the version held for `n`.
 #[rstest]
-#[case::the_store_answers(false, Some(3))]
-#[case::the_store_is_down(true, None)]
+#[case::the_store_answers(false, false, (0, Some(3)))]
+#[case::the_store_is_down(true, false, (0, None))]
+#[case::the_store_answers_with_a_lookup(false, true, (0, Some(3)))]
+#[case::the_store_is_down_with_a_lookup(true, true, (1, None))]
 #[tokio::test]
-async fn follow_meta(#[case] down: bool, #[case] want: Option<i64>) {
-    let segments = segments(down);
-    segments.follow_meta().await;
+async fn follow_meta(#[case] down: bool, #[case] lookup: bool, #[case] want: (usize, Option<i64>)) {
+    let mut segments = segments(down);
+    if lookup {
+        let spec = semaffore_testhelpers::lookup_spec("set".to_owned());
+        let meta_key = Some(meta_key("", "l"));
+        segments.add_lookup("l", LookupSpec { meta_key, ..spec });
+    }
+    let unread = segments.follow_meta().await;
     let version = segments.meta_of("n").and_then(|held| held.meta.version);
-    assert_eq!(version, want);
+    assert_eq!((unread, version), want);
 }
 
 #[rstest]

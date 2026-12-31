@@ -68,12 +68,21 @@ async fn leave(segments: &Segments) {
     assert!(!over(asked).await);
 }
 
-// `left`: whether a call is still out when the wait begins. It ends once the store answers.
+/// A lookup of the id `w`: whether it failed.
+async fn asked_later(segments: &Segments) -> bool {
+    let trace = Trace::off();
+    let asked = segments.prefetch_traced(&[("l", "w")], &trace);
+    let answer = semaffore_testhelpers::within_test_timeout("a later lookup", asked).await;
+    answer.unwrap().tally().failed
+}
+
+// `left`: whether a call is still out when the wait begins; it ends once the store answers. A later lookup still reaches
+// the store: `want` is the calls made in all and whether that lookup failed.
 #[rstest]
-#[case::no_call(false)]
-#[case::a_call_of_a_request_that_left(true)]
+#[case::no_call(false, (1, false))]
+#[case::a_call_of_a_request_that_left(true, (2, false))]
 #[tokio::test(start_paused = true)]
-async fn calls_ended(#[case] left: bool) {
+async fn calls_ended(#[case] left: bool, #[case] want: (usize, bool)) {
     let states = ConnStates::default();
     let store = Arc::new(SwitchStore::gated());
     let segments = segments(&states, Arc::<SwitchStore>::clone(&store));
@@ -83,20 +92,25 @@ async fn calls_ended(#[case] left: bool) {
     }
     let mut wait = pin!(states.calls_ended());
     assert_eq!(over(wait.as_mut()).await, !left);
+    // one permit for the call that is out, one for the later one
+    store.gate.add_permits(2);
     if left {
-        store.gate.add_permits(1);
-        tokio::time::timeout(semaffore_testhelpers::test_timeout(), wait)
+        semaffore_testhelpers::within_test_timeout("the end of the calls", wait)
             .await
             .unwrap();
     }
+    let failed = asked_later(&segments).await;
+    assert_eq!((store.calls(), failed), want);
 }
 
-// The store never answers: a call that is out is ended rather than waited for.
+// The store never answers: a call that is out is ended rather than waited for, and a later lookup fails before it
+// reaches the store. `want`: the calls that are gone when the wait ends, the calls made after a later lookup and whether
+// that lookup failed.
 #[rstest]
-#[case::no_call(false)]
-#[case::a_call_of_a_request_that_left(true)]
+#[case::no_call(false, (0, 0, true))]
+#[case::a_call_of_a_request_that_left(true, (1, 1, true))]
 #[tokio::test(start_paused = true)]
-async fn end_calls(#[case] left: bool) {
+async fn end_calls(#[case] left: bool, #[case] want: (usize, usize, bool)) {
     let states = ConnStates::default();
     let store = Arc::new(SwitchStore::silent());
     let segments = segments(&states, Arc::<SwitchStore>::clone(&store));
@@ -106,7 +120,10 @@ async fn end_calls(#[case] left: bool) {
     }
     // under the bound of one call, which would end it too
     let ended = tokio::time::timeout(Duration::from_secs(1), states.end_calls()).await;
-    assert!(ended.is_ok());
+    assert_eq!(ended, Ok(()));
+    let gone = store.ended.available_permits();
+    let failed = asked_later(&segments).await;
+    assert_eq!((gone, store.calls(), failed), want);
 }
 
 #[rstest]

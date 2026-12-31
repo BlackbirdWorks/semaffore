@@ -2,6 +2,7 @@
 //! them.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -51,34 +52,31 @@ async fn new(#[case] max_id: usize, #[case] length: usize, #[case] want: Segment
     assert_eq!(ask(&segments, "l", &id).await, want);
 }
 
-/// A timer whose every wait is over at once.
-struct Over;
+/// A timer whose every wait is over at once; it counts the waits asked of it.
+#[derive(Default)]
+struct Over(AtomicUsize);
 
 impl Waiter for Over {
     fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
     }
 }
 
-// A refresh of a set that the store never answers ends when the waiter says so: the sets that failed.
+// A refresh of a set that the store never answers ends when the waiter says so: the set failed.
 #[rstest]
-#[case::the_store_never_answers(true, 1)]
-#[case::the_store_answers(false, 0)]
 #[tokio::test]
-async fn set_waiter(#[case] hangs: bool, #[case] want: usize) {
+async fn set_waiter() {
     let store = Arc::new(MemoryStore::new());
-    if hangs {
-        store.hang();
-    }
+    store.hang();
+    let timer = Arc::new(Over::default());
     let mut segments = empty();
-    if hangs {
-        segments.set_waiter(Arc::new(Over));
-    }
-    segments.add_store("w", Arc::<MemoryStore>::clone(&store));
+    segments.set_waiter(Arc::<Over>::clone(&timer));
+    segments.add_store("w", store);
     segments.add_snapshot("n", snapshot("w"));
     let failed =
         tokio::time::timeout(semaffore_testhelpers::test_timeout(), segments.refresh()).await;
-    assert_eq!(failed, Ok(want));
+    assert_eq!((failed, timer.0.load(Ordering::SeqCst)), (Ok(1), 1));
 }
 
 #[rstest]
