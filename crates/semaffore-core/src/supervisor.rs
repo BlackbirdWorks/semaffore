@@ -18,9 +18,8 @@ use crate::{
 };
 use semaffore_config::MIN_POLL_INTERVAL;
 use std::collections::{BTreeMap, BTreeSet};
-use std::mem::ManuallyDrop;
 use std::ops::ControlFlow;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -48,17 +47,6 @@ pub const JOIN_BOUND: Duration = Duration::from_secs(5);
 /// The wait before a lane is started again, doubled for each end in a row (semaphore has no such state: its lanes are
 /// goroutines that recover every panic).
 const RESTART_WAIT: Duration = Duration::from_secs(1);
-
-/// Drops what the panic of an ended task carried. A payload whose drop panics again must not stop the restart: what
-/// that drop threw is leaked, not run. `guard::discard_panic` replaces this once present.
-fn discard_panic(error: JoinError) {
-    let Ok(payload) = error.try_into_panic() else {
-        return;
-    };
-    if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
-        let _kept = ManuallyDrop::new(second);
-    }
-}
 
 /// The wait before the restart that follows `ends` ends in a row, at most the poll interval.
 fn restart_wait(ends: u32, settings: &PollSettings) -> Duration {
@@ -132,7 +120,8 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let pass: BoxFuture<'_, PassReport> = Box::pin(lane.marked_pass(&abandoned));
     tokio::select! {
         done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
-            |_| {
+            |payload| {
+                crate::guard::discard_panic(payload);
                 tracing::error!("a flag source pass panicked; the previous state stays");
                 Ended::Failed
             },
@@ -587,9 +576,14 @@ impl Supervisor {
         let (id, panicked) = match ended {
             Ok((id, ())) => (id, false),
             Err(error) => {
-                let told = (error.id(), error.is_panic());
-                discard_panic(error);
-                told
+                let id = error.id();
+                (
+                    id,
+                    error
+                        .try_into_panic()
+                        .map(crate::guard::discard_panic)
+                        .is_ok(),
+                )
             }
         };
         // before the lane is looked for: one that was left behind is no longer in `running`
@@ -941,7 +935,8 @@ pub async fn run_lanes(
                     .catch_unwind()
                     .map(|restored| {
                         restored
-                            .map_err(|_| {
+                            .map_err(|payload| {
+                                crate::guard::discard_panic(payload);
                                 tracing::error!(
                                     "the restore from the cache directory panicked, nothing is saved until a restart"
                                 );

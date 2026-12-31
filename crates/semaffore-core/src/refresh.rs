@@ -227,11 +227,15 @@ impl Refresher {
     /// waited for the same end.
     /// None when the place retired during the wait: there is nothing to ask.
     async fn ask_in_turn(&self, cause: Option<SpanLink>) -> Result<Option<u64>, RefreshError> {
-        // before the state is looked at: a change that is sent after the look is then not missed by the wait
-        let mut progress = self.0.progress.subscribe();
-        let slot = match self.ask_if_free(cause)? {
-            Ok(need) => return Ok(Some(need)),
-            Err(slot) => slot,
+        // one guard for the ask and the subscription: a `retire`, a `stop` or a lost lane is either seen here or wakes
+        // the wait
+        let (slot, mut progress) = {
+            let mut state = self.state();
+            match self.ask_if_free_in(&mut state, cause)? {
+                Ok(need) => return Ok(Some(need)),
+                Err(_) if state.reader == Reader::Retired => return Ok(None),
+                Err(slot) => (slot, self.0.progress.subscribe()),
+            }
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
         let mut interval = std::pin::pin!(self.0.waiter.wait(delay));
@@ -270,12 +274,8 @@ impl Refresher {
         Ok(Some(state.asked_need))
     }
 
-    /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval.
-    fn ask_if_free(&self, cause: Option<SpanLink>) -> Result<Result<u64, Duration>, RefreshError> {
-        // one guard for the check of the interval and the ask, so two callers cannot both find it free
-        self.ask_if_free_in(&mut self.state(), cause)
-    }
-
+    /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval. The guard of
+    /// the caller holds the check of the interval and the ask together, so two callers cannot both find it free.
     fn ask_if_free_in(
         &self,
         state: &mut State,
@@ -391,13 +391,9 @@ impl Refresher {
         self.0.progress.send_replace(());
     }
 
-    /// No lane looks at this place: a call for it ends at once, without a pass.
+    /// No lane looks at this place: a call for it ends without a pass, one that already waits too.
     pub fn retire(&self) {
         self.state().reader = Reader::Retired;
-    }
-
-    fn retire_now(&self) {
-        self.retire();
         self.0.progress.send_replace(());
     }
 
@@ -519,7 +515,7 @@ impl Places {
             next
         });
         if let Some(gate) = before.get(&place) {
-            gate.retire_now();
+            gate.retire();
         }
     }
 
@@ -630,7 +626,8 @@ impl Job {
             biased;
             // told to stop, or the gate is gone
             _ = stopping.wait_for(|stop| *stop) => false,
-            checked = AssertUnwindSafe(self.check(&names)).catch_unwind() => checked.unwrap_or_else(|_| {
+            checked = AssertUnwindSafe(self.check(&names)).catch_unwind() => checked.unwrap_or_else(|payload| {
+                crate::guard::discard_panic(payload);
                 tracing::error!("a flag source check panicked");
                 false
             }),

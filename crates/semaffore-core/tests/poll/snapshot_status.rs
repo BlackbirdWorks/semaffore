@@ -15,13 +15,14 @@ fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
     Arc::<MemoryStore>::clone(store)
 }
 
-fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
+fn rig(missing: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
+    let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(store))]),
         prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
@@ -29,11 +30,12 @@ fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
     let yaml = format!(
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"
     );
-    setup.build(
+    let segments = setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
             .unwrap()
             .segments,
-    )
+    );
+    (segments, clock)
 }
 
 /// How the store and the set got to the state a row asks about.
@@ -79,7 +81,7 @@ async fn first_refresh(setup: Setup, store: &MemoryStore, segments: &Segments) {
 }
 
 /// What happens to the set after the first refresh.
-async fn then(setup: Setup, store: &MemoryStore, segments: &Segments) {
+async fn then(setup: Setup, store: &MemoryStore, segments: &Segments, clock: &ManualTicker) {
     match setup {
         Setup::StaleAfterAnError | Setup::MissingThenFails => {
             store.set_down(true);
@@ -92,8 +94,9 @@ async fn then(setup: Setup, store: &MemoryStore, segments: &Segments) {
             let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
                 std::time::Duration::ZERO
             });
-            segments.watch_overdue("a", std::time::Duration::ZERO);
-            segments.watch_overdue("a", std::time::Duration::from_secs(4));
+            segments.watch_overdue("a");
+            clock.advance(std::time::Duration::from_secs(4));
+            segments.watch_overdue("a");
         }
         Setup::NeverLoaded | Setup::FirstLoadFailed | Setup::Loaded | Setup::Missing => {}
     }
@@ -120,9 +123,9 @@ async fn a_snapshot_answers_by_what_the_store_last_said(
     #[case] want: (SegmentState, bool, bool),
 ) {
     let store = Arc::new(MemoryStore::new());
-    let segments = rig(missing, &store);
+    let (segments, clock) = rig(missing, &store);
     first_refresh(setup, &store, &segments).await;
-    then(setup, &store, &segments).await;
+    then(setup, &store, &segments, &clock).await;
     let got = segments.prefetch_traced(&[("sa", id)], &Trace::off()).await;
     let subject = serde_json::Value::String(id.to_owned());
     let have = (

@@ -444,7 +444,8 @@ impl Reads {
                     tokio::time::timeout(time_limit, request.catch_unwind())
                         .await
                         .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
-                        .unwrap_or_else(|_| {
+                        .unwrap_or_else(|payload| {
+                            crate::guard::discard_panic(payload);
                             tracing::error!(
                                 object = %name,
                                 "flag source: the read of an object panicked"
