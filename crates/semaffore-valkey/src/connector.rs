@@ -416,18 +416,20 @@ impl Dial {
             match Box::pin(AssertUnwindSafe(self.step()).catch_unwind()).await {
                 Ok(true) => return,
                 Ok(false) => {}
-                Err(_) => {
+                Err(payload) => {
+                    semaffore_core::discard_panic(payload);
                     tracing::error!(connection = %self.name, "the valkey dial panicked: the connection is dialled again");
                     self.phases
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));
                     self.phases.classed(None);
                     // the retry delay holds after a panic too; a waiter that panics as well gets a plain sleep, so no
                     // path redials without a pause
-                    if AssertUnwindSafe(async { self.waiter.wait(self.retry).await })
-                        .catch_unwind()
-                        .await
-                        .is_err()
+                    if let Err(payload) =
+                        AssertUnwindSafe(async { self.waiter.wait(self.retry).await })
+                            .catch_unwind()
+                            .await
                     {
+                        semaffore_core::discard_panic(payload);
                         tokio::time::sleep(self.retry).await;
                     }
                 }
