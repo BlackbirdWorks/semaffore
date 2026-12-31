@@ -7,9 +7,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use tokio::sync::watch;
 
-use super::Waiter;
 use super::served::{Resting, bindings, connection_down};
 use crate::{
+    poll::Waiter,
     segments::{PassLines, Segments, StoreCheck},
     source::BoxFuture,
     state::{Registry, Snapshot},

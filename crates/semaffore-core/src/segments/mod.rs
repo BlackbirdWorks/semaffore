@@ -10,6 +10,7 @@ mod build;
 mod call;
 mod flight;
 mod gate;
+mod holder;
 mod info;
 mod inline;
 pub(crate) use inline::{Definition, HeldMembers, NoList};
@@ -18,10 +19,12 @@ mod members;
 mod meta;
 mod probe;
 mod request;
+mod served;
 mod snapshots;
 mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
+mod watch;
 
 use crate::{TimerWaiter, Waiter, poll, report::ContentDigest, trace::SharedTracer};
 use arc_swap::ArcSwap;
@@ -52,6 +55,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
+pub use holder::run_holder_traced;
 pub use info::{
     Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
     VersionSource, connection_counts,
@@ -67,6 +71,7 @@ pub use store::{
     Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
     WatchRead, WriterHints,
 };
+pub use watch::{MetaWatch, run_meta_watch};
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

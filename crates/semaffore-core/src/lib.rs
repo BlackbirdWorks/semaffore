@@ -65,9 +65,8 @@ pub use loader::{
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
-    MetaWatch, PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter,
-    TlsFault, Verdict, Waiter, run_after_connections_refreshable, run_bounded, run_check,
-    run_holder_traced, run_meta_watch, run_refreshable,
+    PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter, TlsFault, Verdict,
+    Waiter, run_after_connections_refreshable, run_bounded, run_check, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
 pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
@@ -83,12 +82,13 @@ pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,
     ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
     FileId, HeldSets, InitError, LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru,
-    Members, MetaFault, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched,
-    ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates,
-    SegmentTally, Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState,
-    SnapshotVersion, SpanNames, Store, StoreCalls, StoreCheck, StoreError, Stores, SystemTicker,
-    Ticker, TooLong, VersionSource, WatchRead, WriterHints, client_span, connection_counts,
-    default_key, meta_key, normalize_id, segment_id, sent_span,
+    Members, MetaFault, MetaRead, MetaStatus, MetaWatch, Normalize, PROBE_ID, PassLines, Plan,
+    Prefetched, ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup,
+    SegmentStates, SegmentTally, Segments, SettingMismatch, SnapshotProbe, SnapshotSpec,
+    SnapshotState, SnapshotVersion, SpanNames, Store, StoreCalls, StoreCheck, StoreError, Stores,
+    SystemTicker, Ticker, TooLong, VersionSource, WatchRead, WriterHints, client_span,
+    connection_counts, default_key, meta_key, normalize_id, run_holder_traced, run_meta_watch,
+    segment_id, sent_span,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,

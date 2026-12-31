@@ -8,9 +8,9 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::watch;
 
-use super::Waiter;
 use super::served::{Resting, bindings, connection_down};
 use crate::{
+    poll::Waiter,
     segments::Segments,
     source::BoxFuture,
     state::{Registry, Snapshot},
