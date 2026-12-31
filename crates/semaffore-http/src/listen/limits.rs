@@ -29,6 +29,9 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// `IdleTimeout` (`defaultIdleTimeout`): a kept-alive connection may stay silent this long between two requests.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The graceful stop when nothing else is given: `gracefulShutdownTimeout` of the Go relay.
+///
+/// A caller that embeds the listeners and has no shutdown timeout of its own passes it to [`ListenLimits::api`] or
+/// [`ListenLimits::ops`].
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
 /// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -218,7 +221,20 @@ impl TlsListener {
         }
     }
 
-    /// The time a client has to finish the handshake.
+    /// The time a client has to finish the handshake. An embedding caller raises it for clients on slow links, or
+    /// lowers it to free the places of silent ones sooner.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_http::TlsListener;
+    ///
+    /// fn tuned(listener: TlsListener) -> TlsListener {
+    ///     listener.with_handshake_timeout(Duration::from_secs(30))
+    /// }
+    /// ```
     #[must_use]
     pub const fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
         self.handshake_timeout = timeout;
@@ -226,7 +242,20 @@ impl TlsListener {
     }
 
     /// How many handshakes may be in progress at once, 1024 without this call. One more waits for a free place; while it
-    /// waits, a handshake that is older than a few seconds is closed to make room.
+    /// waits, a handshake that is older than a few seconds is closed to make room. An embedding caller sets it to bound
+    /// the memory and the work that unfinished handshakes may take.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    ///
+    /// use semaffore_http::TlsListener;
+    ///
+    /// fn tuned(listener: TlsListener) -> TlsListener {
+    ///     listener.with_max_pending_handshakes(NonZeroUsize::new(256).expect("not zero"))
+    /// }
+    /// ```
     #[must_use]
     pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
         self.max_pending = count.get();

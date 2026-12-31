@@ -98,7 +98,6 @@ pub struct S3Stats {
     lists: AtomicU64,
     gets: AtomicU64,
     heads: AtomicU64,
-    requests: AtomicU64,
     holds: AtomicU64,
     retries: AtomicU64,
 }
@@ -128,12 +127,6 @@ impl S3Stats {
         self.heads.load(Ordering::Acquire)
     }
 
-    /// HTTP requests sent, retries included.
-    #[must_use]
-    pub fn requests(&self) -> u64 {
-        self.requests.load(Ordering::Acquire)
-    }
-
     /// Throttling answers whose `Retry-After` made the relay wait.
     ///
     /// # Examples
@@ -161,7 +154,7 @@ impl Storable for Attempted {
     type Storer = StoreReplace<Self>;
 }
 
-/// Counts every HTTP attempt of the client, and apart those that follow the first of their operation.
+/// Counts the HTTP attempts of the client that follow the first of their operation.
 #[derive(Debug)]
 struct CountAttempts(Arc<S3Stats>);
 
@@ -176,7 +169,6 @@ impl Intercept for CountAttempts {
         _runtime_components: &RuntimeComponents,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        self.0.requests.fetch_add(1, Ordering::AcqRel);
         if cfg.load::<Attempted>().is_some() {
             self.0.retries.fetch_add(1, Ordering::AcqRel);
         } else {

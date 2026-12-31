@@ -624,20 +624,28 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     for _ in 0..8 {
         let _ = limited.list("sets/").await;
     }
-    assert_eq!(stats.requests(), 3);
+    assert_eq!(sent(&stats), 3);
     assert_eq!(limit.refused(), 5);
     // half a second later: 1.5 tokens, one more request
     *now.lock().unwrap() = Duration::from_millis(500);
     for _ in 0..4 {
         let _ = limited.list("sets/").await;
     }
-    assert_eq!(stats.requests(), 4);
+    assert_eq!(sent(&stats), 4);
     // two seconds later the bucket is full again, never above the burst
     *now.lock().unwrap() = Duration::from_secs(3);
     for _ in 0..8 {
         let _ = limited.list("sets/").await;
     }
-    assert_eq!(stats.requests(), 7);
+    assert_eq!(sent(&stats), 7);
+}
+
+/// The requests an S3 source has sent: its operations and the retries of them, except the `HeadBucket` of the start
+/// check, which no counter holds.
+fn sent(stats: &S3Stats) -> u64 {
+    [stats.lists(), stats.gets(), stats.heads(), stats.retries()]
+        .into_iter()
+        .sum()
 }
 
 /// A proxy that answers 500 to the first request it sees and forwards everything else to the emulator.
@@ -1002,9 +1010,9 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     ));
     let mut made = Vec::new();
     loop {
-        let before = stats.requests();
+        let before = sent(&stats);
         let report = loader.pass().await;
-        made.push(stats.requests().saturating_sub(before));
+        made.push(sent(&stats).saturating_sub(before));
         if report.sets == 60 || made.len() > 20 {
             break;
         }

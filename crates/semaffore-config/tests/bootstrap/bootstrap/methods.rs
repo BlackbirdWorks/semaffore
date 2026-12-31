@@ -90,8 +90,8 @@ fn declared_names(#[case] text: &str, #[case] want: &[&str]) {
 #[case::a_file_that_decodes(GOOD, 0)]
 #[case::two_values("version: 2\nflags: 1\nflagSets: 2\n", 2)]
 #[case::one_value("version: 2\nflagSets: 2\n", 1)]
-fn read_faults(#[case] text: &str, #[case] want: usize) {
-    let faults = Bootstrap::read_faults(text);
+fn check_rules_tells_each_value_that_does_not_decode(#[case] text: &str, #[case] want: usize) {
+    let faults = Bootstrap::check_rules(text, &Overrides::default()).faults;
     assert_eq!(faults.len(), want, "{faults:?}");
 }
 

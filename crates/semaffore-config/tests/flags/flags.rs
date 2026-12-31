@@ -2,7 +2,6 @@
 
 use rstest::rstest;
 use semaffore_config::Flags;
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The number of flags and of unknown keys; none for a text that is refused.
@@ -94,17 +93,15 @@ fn bomb() -> String {
 #[rstest]
 #[case::keys_that_are_not_strings(
     "a: {}\n123: {}\ntrue: {}\n".to_owned(),
-    &[("123", 2), ("a", 1), ("true", 3)]
+    &[("123", Some(2)), ("a", Some(1)), ("true", Some(3))]
 )]
-#[case::merges_past_the_alias_bound(bomb(), &[])]
-#[case::each_flag("a:\n  disable: true\nb: {}\n".to_owned(), &[("a", 1), ("b", 3)])]
-#[case::no_yaml("a: [\n".to_owned(), &[])]
-fn lines(#[case] text: String, #[case] want: &[(&str, usize)]) {
-    let want: BTreeMap<String, usize> = want
-        .iter()
-        .map(|(key, line)| ((*key).to_owned(), *line))
-        .collect();
-    assert_eq!(Flags::lines(&text), want);
+#[case::merges_past_the_alias_bound(bomb(), &[("m0", None)])]
+#[case::each_flag("a:\n  disable: true\nb: {}\n".to_owned(), &[("a", Some(1)), ("b", Some(3))])]
+#[case::no_yaml("a: [\n".to_owned(), &[("a", None)])]
+fn lines_of_a_flag_and_no_part(#[case] text: String, #[case] want: &[(&str, Option<usize>)]) {
+    let got = Flags::lines_of(&text, want.iter().map(|(flag, _)| (*flag, "")));
+    let want: Vec<Option<usize>> = want.iter().map(|(_, line)| *line).collect();
+    assert_eq!(got, want);
 }
 
 fn flag(extra: &str) -> String {

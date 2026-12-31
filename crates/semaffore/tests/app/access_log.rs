@@ -961,6 +961,9 @@ async fn a_writer_that_takes_nothing_stops_no_request_and_counts_the_dropped_lin
     .with_subscriber(subscriber)
     .await;
     // 20 lines at least, one in the hands of the writer and four in the queue
-    assert!(output.dropped() >= 15, "{}", output.dropped());
+    let status = Status::new();
+    status.set_line_drops(output.drops());
+    let dropped = status.dropped_log_lines().expect("counted");
+    assert!(dropped >= 15, "{dropped}");
     drop(release);
 }

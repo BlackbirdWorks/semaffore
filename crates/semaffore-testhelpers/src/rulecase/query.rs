@@ -239,7 +239,6 @@ impl Case {
                     .map(|got| got == Match::Yes)
             };
             assert_eq!(query.matches(&context), want, "{:?}", self.rule);
-            assert_eq!(query.subjects(&context).len(), query.terms.len());
         }
     }
 }

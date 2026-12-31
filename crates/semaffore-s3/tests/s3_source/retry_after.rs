@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use crate::common::{answer, connection, file_credentials, source_of};
@@ -27,7 +28,7 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
 }
 
-async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
+async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>, Receiver<String>) {
     // one answer for each attempt of the SDK
     let steps = answers
         .iter()
@@ -36,7 +37,7 @@ async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
             vec![answer(*status, header, &body); 3]
         })
         .collect();
-    let endpoint = crate::common::server(steps).await.0;
+    let (endpoint, requests) = crate::common::server(steps).await;
     let clock = Arc::new(Clock::default());
     let source = source_of(&connection(&endpoint, &file_credentials())).await;
     let wall = Arc::<Clock>::clone(&clock);
@@ -47,7 +48,7 @@ async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
             Timestamp::from_millisecond(NOW.saturating_mul(1000).saturating_add(passed)).unwrap()
         }),
     );
-    (source, clock)
+    (source, clock, requests)
 }
 
 #[rstest]
@@ -99,7 +100,7 @@ async fn asked_wait(
     #[case] answered_at_ms: u64,
     #[case] want: Option<(u64, i64)>,
 ) {
-    let (source, clock) = held(&[(status, header, code)]).await;
+    let (source, clock, _) = held(&[(status, header, code)]).await;
     clock.0.store(answered_at_ms, Ordering::Release);
     let failed = source.list("p/").await.unwrap_err();
     let wait = want.map(|(left_ms, end)| Asked {
@@ -121,7 +122,7 @@ async fn asked_wait(
 #[case::just_before_the_end(59_999)]
 #[tokio::test]
 async fn one_wait_has_one_end(#[case] later_ms: u64) {
-    let (source, clock) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
+    let (source, clock, _) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
     drop(source.list("p/").await);
     clock.0.store(later_ms, Ordering::Release);
     let until = source.asked_wait().map(|asked| asked.until);
@@ -132,9 +133,12 @@ async fn one_wait_has_one_end(#[case] later_ms: u64) {
 #[rstest]
 #[tokio::test]
 async fn a_held_connection_sends_nothing_until_the_wait_ends() {
-    let (source, clock) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
+    // spare answers keep the server listening, so a request sent during the wait would be recorded
+    let (source, clock, requests) =
+        held(&[(503, "Retry-After: 60\r\n", "SlowDown"), (200, "", "")]).await;
     drop(source.list("p/").await);
-    let sent = source.stats().requests();
+    // the requests of the first answer are read off; none may follow
+    assert!(requests.try_iter().count() > 0);
     let waiting = SourceError::Waiting {
         until: at(NOW_AND_A_MINUTE),
     };
@@ -145,7 +149,7 @@ async fn a_held_connection_sends_nothing_until_the_wait_ends() {
             source.head("k").await.0.err(),
             source.list_folder("p/", None).await.err(),
             source.check().await,
-            source.stats().requests(),
+            requests.try_iter().count(),
         ),
         (
             Some(waiting.clone()),
@@ -153,7 +157,7 @@ async fn a_held_connection_sends_nothing_until_the_wait_ends() {
             Some(waiting.clone()),
             Some(waiting),
             Check::Failed(Class::Waiting(at(NOW_AND_A_MINUTE)), ""),
-            sent,
+            0,
         )
     );
     clock.0.store(60_000, Ordering::Release);

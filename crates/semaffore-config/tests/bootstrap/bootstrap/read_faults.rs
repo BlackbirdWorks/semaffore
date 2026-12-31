@@ -1,12 +1,12 @@
-//! `Bootstrap::read_faults` and `check_rules`: what is told of a file with faults.
+//! `Bootstrap::check_rules`: what is told of a file with faults.
 
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
 
 #[rstest]
-fn read_faults_the_repeated_keys_of_a_file_are_cut_at_twenty() {
+fn check_rules_the_repeated_keys_of_a_file_are_cut_at_twenty() {
     let text = "version: 2\n".repeat(31);
-    let faults = Bootstrap::read_faults(&text);
+    let faults = Bootstrap::check_rules(&text, &Overrides::default()).faults;
     let mut want: Vec<String> = (2..22)
         .map(|line| format!("version: the key is written twice at line {line}"))
         .collect();

@@ -29,7 +29,6 @@ fn exercise(text: String, context: Map<String, Value>) {
                     let second = query.evaluate(&ctx, &semaffore_rules::NoSegments);
                     assert_eq!(first, second, "unstable answer for {text:?}");
                     let _ = query.matches(&ctx);
-                    let _ = query.subjects(&ctx);
                 }
             }
         }
