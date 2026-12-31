@@ -55,5 +55,5 @@ flowchart TB
 
 ## Testing & links
 
-- Unit, contract, and emulator tests: `tests/valkey_store/data_contract.rs` (golden rows from `tools/golden/data_contract`), `tests/valkey_store/deadline.rs`, `tests/dial.rs`, `tests/reply.rs`, `tests/shards.rs`, `tests/valkey.rs` (the rig) with `tests/valkey/` (one module for each surface), `tests/valkey_store/write_codes.rs`.
+- Unit, contract, and emulator tests: `tests/valkey_store/data_contract.rs` (golden rows from `tools/golden/data_contract`), `tests/valkey_store/deadline.rs`, `tests/dial.rs`, `tests/errors.rs`, `tests/slots.rs`, `tests/recovery.rs`, `tests/reply.rs`, `tests/shards.rs`, `tests/valkey.rs` (the rig) with `tests/valkey/` (one module for each surface).
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#segments) · [docs/dev/README.md](../../docs/dev/README.md).
