@@ -6,6 +6,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,7 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
     use semaffore_core::{InProcess, UsageLedger};
-    use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
+    use semaffore_core::{Registry, SegmentsHandle, Status};
     use semaffore_eval::Queries;
     use semaffore_http::COLLECT;
     use semaffore_http::Refusal;
@@ -52,6 +53,7 @@ mod rows {
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
     const BODY_KEY: &str = r#"{"message":"Unauthorized"}
 "#;
+    const SCHEME_ALONE: &str = "Bearer ";
     const BODY_BEARER: &str = r#"{"message":"authenticating the API key: code=401, message=invalid key"}
 "#;
     const BODY_MISSING: &str = r#"{"message":"missing value in request header"}
@@ -111,7 +113,7 @@ mod rows {
             Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         );
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
         let state = app_state(
             registry,
@@ -167,7 +169,7 @@ mod rows {
 
     #[rstest]
     #[case::wrong_x_api_key(Some(("x-api-key", "")), BODY_KEY, Refusal::Key)]
-    #[case::wrong_bearer(Some(("authorization", "Bearer ")), BODY_BEARER, Refusal::Bearer)]
+    #[case::wrong_bearer(Some(("authorization", SCHEME_ALONE)), BODY_BEARER, Refusal::Bearer)]
     #[case::no_key(None, BODY_MISSING, Refusal::Missing)]
     #[case::no_scheme(Some(("authorization", "")), BODY_INVALID, Refusal::Invalid)]
     #[tokio::test]
@@ -344,15 +346,21 @@ mod rows {
             "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
         );
         let seen = exchanged(address, &request).await;
-        assert!(seen.starts_with(&format!("HTTP/1.1 {status} ")), "{seen}");
+        assert!(
+            seen.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{framing:?}: {seen}"
+        );
         for header in [
             "connection: close",
             "content-type: application/json",
             "cache-control: private, no-store",
         ] {
-            assert!(seen.contains(&format!("\r\n{header}\r\n")), "{seen}");
+            assert!(
+                seen.contains(&format!("\r\n{header}\r\n")),
+                "{framing:?}: {seen}"
+            );
         }
-        assert!(seen.ends_with(&body), "{seen}");
+        assert!(seen.ends_with(&body), "{framing:?}: {seen}");
         stop(server).await;
     }
 
@@ -426,7 +434,7 @@ mod rows {
             admin.iter().map(|k| ApiKey::from(decoded(k))).collect(),
             Arc::clone(&status),
         ));
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         let app = router(AppState {
             registry: Arc::clone(&registry),
             status,
@@ -555,7 +563,7 @@ mod rows {
         let lines: [(&str, &[u8]); 1] = [("x-api-key", key.as_bytes())];
         let relay = relay();
         let pending = relay.app.clone().call(post(path, &lines));
-        relay.state.registry.store(Snapshot::new(Vec::new()));
+        relay.state.registry.store(snapshot_of(Vec::new()));
         let response = match pending.await {
             Ok(response) => response,
             Err(never) => match never {},

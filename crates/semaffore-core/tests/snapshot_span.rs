@@ -5,11 +5,12 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, CallBound, Component, ConnStates, Due, FileId, MetaRead, MetaWatch, PassLines, Registry,
-    SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Snapshot, Span, SpanEnd,
+    Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, MetaWatch, PassLines,
+    Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Span, SpanEnd,
     Store, Trace, Tracer, run_meta_watch,
 };
 use semaffore_eval::Queries;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -178,10 +179,10 @@ fn apply(store: &MemoryStore, step: &Do) {
     (vec![Do::FailMetaRead], false),
 ])]
 #[case::newly_malformed_metadata([FIXED, FOLLOWING_LOOKUP].concat(), vec![
-    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad))], true),
+    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad(MetaFault::NotAHash)))], true),
     (vec![], false),
     (vec![Do::Meta(LOOKUP_META, None)], false),
-    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad))], true),
+    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad(MetaFault::NotAHash)))], true),
 ])]
 #[case::unsupported_format_replaces_the_last_class(FOLLOWS, vec![
     (vec![Do::WrongType(true)], true),
@@ -222,7 +223,7 @@ fn publish(registry: &Registry, segments: &[&Arc<Segments>]) {
         )
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))))
     });
-    registry.store(Snapshot::new(sets.collect()));
+    registry.store(snapshot_of(sets.collect()));
 }
 
 /// Ticks the watcher until `spans` snapshot refresh spans have ended.

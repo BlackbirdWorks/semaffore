@@ -7,6 +7,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
@@ -25,7 +26,7 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ConfigIdentity, Difference};
-    use semaffore_core::{FlagSetState, Registry, Snapshot};
+    use semaffore_core::{FlagSetState, Registry};
     use semaffore_http::{Broadcaster, Closed, WS_PATH, serve_socket};
     use semaffore_http::{MainService, Settings};
     use semaffore_http::{OpenStream, StreamGate};
@@ -104,7 +105,7 @@ mod rows {
         ) -> Poll<Result<(), Self::Error>> {
             if let Some(limiter) = self.stops.take() {
                 if let Some(registry) = self.revokes.take() {
-                    registry.store(Snapshot::new(vec![set(Vec::new())]));
+                    registry.store(snapshot_of(vec![set(Vec::new())]));
                 }
                 limiter.end_all();
                 context.waker().wake_by_ref();
@@ -184,7 +185,7 @@ mod rows {
 
         fn with_places(places: u64) -> Self {
             let registry = Arc::new(Registry::new());
-            registry.store(Snapshot::new(vec![set(vec![ApiKey::from(key())])]));
+            registry.store(snapshot_of(vec![set(vec![ApiKey::from(key())])]));
             // one place: a second stream is admitted only once the first gave it up
             let caps = Caps {
                 max: Some(places),
@@ -334,7 +335,7 @@ mod rows {
     async fn a_revoked_client_is_let_go_even_when_it_takes_no_close(#[case] mode: Mode) {
         let rig = Rig::new();
         let client = rig.client(mode).await;
-        rig.registry.store(Snapshot::new(vec![set(Vec::new())]));
+        rig.registry.store(snapshot_of(vec![set(Vec::new())]));
         ends(client, "revoked").await;
         assert_eq!(rig.broadcaster.flag_sets(), 0);
         assert_eq!(rig.broadcaster.closed(), Closed::default());
@@ -405,7 +406,7 @@ mod rows {
 
     impl Rig {
         fn revoke(&self) {
-            self.registry.store(Snapshot::new(vec![set(Vec::new())]));
+            self.registry.store(snapshot_of(vec![set(Vec::new())]));
         }
 
         /// A connection that `ending` ends.

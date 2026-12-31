@@ -41,6 +41,9 @@ fn missing(flag: &str, value: &str) -> UsageError {
 #[case::version_and_help(&["--version", "--help"], Ok((true, true)))]
 #[case::short_flags_together(&["-vh"], Ok((true, true)))]
 #[case::version_twice(&["-v", "-v"], Ok((false, true)))]
+// semaphore refuses these two; a listed difference
+#[case::short_version_false(&["-v=false"], Ok((false, false)))]
+#[case::short_help_false(&["-h=false"], Ok((false, false)))]
 #[case::the_last_help_counts(&["--help", "--help=NO"], Ok((false, false)))]
 #[case::unknown_flag(&["--nope", "-v"], Err(unknown("--nope")))]
 #[case::unknown_flag_after_help(&["--help", "--nope"], Err(unknown("--nope")))]

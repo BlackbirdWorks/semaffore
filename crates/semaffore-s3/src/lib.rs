@@ -40,9 +40,13 @@ use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
+mod hold;
+
+use jiff::Timestamp;
 use semaffore_core::{
-    Attr, BoxFuture, Child, FolderPage, Limit, Lookup, MAX_OBJECT_BYTES, Object, ObjectInfo,
-    PassTrace, Source, SourceError, SpanKind, TimedCall, Version, resolve_secret_with,
+    Asked, Attr, Awaited, BoxFuture, Check, Child, Class, Elapsed, FolderPage, Limit, Lookup,
+    MAX_OBJECT_BYTES, Monotonic, Object, ObjectInfo, PassTrace, Source, SourceError, SpanKind,
+    Target, TimedCall, TlsFault, Version, resolve_secret_with,
 };
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
@@ -247,6 +251,9 @@ impl Intercept for TimeCalls {
     }
 }
 
+/// The wall clock of the deadlines that are told.
+pub type WallTime = Arc<dyn Fn() -> Timestamp + Send + Sync>;
+
 /// A listing that the request limit stopped: the pages it got and where the next one starts.
 type Partial = (Option<String>, Vec<ObjectInfo>);
 
@@ -254,9 +261,14 @@ type Partial = (Option<String>, Vec<ObjectInfo>);
 pub struct S3Source {
     client: aws_sdk_s3::Client,
     bucket: String,
+    region: String,
     page_size: usize,
     stats: Arc<S3Stats>,
     limit: Option<Arc<Limit>>,
+    // one for the connection: every read, list and head of it waits
+    hold: Mutex<hold::Hold>,
+    clock: Arc<dyn Elapsed>,
+    wall: WallTime,
     partial: Mutex<HashMap<String, Partial>>,
     pass: PassTrace,
     // the handle of `pass`, for the interceptor that the client holds
@@ -469,9 +481,13 @@ impl S3Source {
         Ok(Self {
             client: aws_sdk_s3::Client::from_conf(config),
             bucket,
+            region: connection.region.clone(),
             page_size: MAX_PAGE,
             stats,
             limit: None,
+            hold: Mutex::new(hold::Hold::default()),
+            clock: Arc::new(Monotonic::start()),
+            wall: Arc::new(Timestamp::now),
             partial: Mutex::new(HashMap::new()),
             pass: PassTrace::default(),
             timed,
@@ -602,6 +618,60 @@ impl S3Source {
         span
     }
 
+    /// The clocks of the wait that the store asks for: the deadline is kept on `clock` and told on `wall`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::Monotonic;
+    /// use semaffore_s3::S3Source;
+    ///
+    /// fn timed(source: S3Source) -> S3Source {
+    ///     source.with_clocks(Arc::new(Monotonic::start()), Arc::new(jiff::Timestamp::now))
+    /// }
+    /// ```
+    #[must_use]
+    pub fn with_clocks(mut self, clock: Arc<dyn Elapsed>, wall: WallTime) -> Self {
+        (self.clock, self.wall) = (clock, wall);
+        self
+    }
+
+    fn waiting(&self) -> Option<Asked> {
+        let left = self
+            .hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .left(self.clock.elapsed())?;
+        Some(Asked {
+            left,
+            until: hold::until((self.wall)(), left),
+        })
+    }
+
+    /// Fails while the store's wait runs: nothing is sent.
+    fn held(&self) -> Result<(), SourceError> {
+        self.waiting().map_or(Ok(()), |asked| {
+            Err(SourceError::Waiting { until: asked.until })
+        })
+    }
+
+    /// Keeps the wait that a throttling answer asks for; the failure is then told as that wait.
+    fn failed<E: ProvideErrorMetadata>(&self, err: &S3Error<E>, other: SourceError) -> SourceError {
+        let header = err
+            .raw_response()
+            .and_then(|answer| answer.headers().get("retry-after"));
+        let Some(value) = header.filter(|_| hold::throttles(code_of(err), status_of(err))) else {
+            return other;
+        };
+        self.hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(self.clock.elapsed(), hold::wait_of(value, (self.wall)()));
+        self.held().err().unwrap_or(other)
+    }
+
     fn take(&self) -> Result<(), SourceError> {
         self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
     }
@@ -613,7 +683,7 @@ impl S3Source {
         key: &str,
         reached: bool,
     ) -> (Result<Vec<ObjectInfo>, SourceError>, bool) {
-        if let Err(err) = self.take() {
+        if let Err(err) = self.held().and_then(|()| self.take()) {
             return (Err(err), false);
         }
         self.stats.heads.fetch_add(1, Ordering::AcqRel);
@@ -649,13 +719,18 @@ impl S3Source {
                         found.retain(|o| o.key == key);
                         Ok(found)
                     }
-                    Err(SourceError::Throttled) => Err(SourceError::Throttled),
+                    Err(err @ (SourceError::Throttled | SourceError::Waiting { .. })) => Err(err),
                     Err(_) => Err(SourceError::Unseen { down: true }),
                 };
                 return (found, paged);
             }
             // the object is read next, and that read says why the store does not give it (semaphore `probe`)
-            Err(_) => return (Err(SourceError::Unseen { down: false }), false),
+            Err(err) => {
+                return (
+                    Err(self.failed(&err, SourceError::Unseen { down: false })),
+                    false,
+                );
+            }
         };
         (Ok(vec![info]), false)
     }
@@ -675,6 +750,7 @@ impl S3Source {
             .remove(prefix)
             .unwrap_or_default();
         loop {
+            self.held()?;
             if let Err(err) = self.take() {
                 if matches!(err, SourceError::Throttled) {
                     self.partial
@@ -696,7 +772,7 @@ impl S3Source {
                 .send()
                 .await;
             end(span, sent.is_ok());
-            let page = sent.map_err(|e| listing_error(&e))?;
+            let page = sent.map_err(|e| self.failed(&e, listing_error(&e)))?;
             *paged = true;
             found.extend(page.contents().iter().filter_map(entry_of));
             if found.len() > max_keys {
@@ -716,6 +792,7 @@ impl S3Source {
         folder: &str,
         token: Option<&str>,
     ) -> Result<FolderPage, SourceError> {
+        self.held()?;
         self.take()?;
         self.stats.lists.fetch_add(1, Ordering::AcqRel);
         let span = self.span("S3.ListObjectsV2", "ListObjectsV2");
@@ -730,7 +807,7 @@ impl S3Source {
             .send()
             .await;
         end(span, sent.is_ok());
-        let page = sent.map_err(|e| listing_error(&e))?;
+        let page = sent.map_err(|e| self.failed(&e, listing_error(&e)))?;
         Ok(FolderPage {
             entries: page.contents().iter().filter_map(entry_of).collect(),
             next: page
@@ -791,6 +868,91 @@ const RETRYABLE_CODES: [&str; 7] = [
 
 type S3Error<E> = SdkError<E, aws_sdk_s3::config::http::HttpResponse>;
 
+/// The longest code and message of a refusal that are told.
+const ANSWER_LIMIT: usize = 300;
+
+/// One word of a message of the store, hidden when it can hold an address, a signature, an identity or a key id.
+fn shown(word: &str) -> &str {
+    let key_id = word
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| {
+            part.len() >= 16
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        });
+    if key_id
+        || ["://", "arn:", "X-Amz-"]
+            .iter()
+            .any(|mark| word.contains(mark))
+    {
+        "[hidden]"
+    } else {
+        word
+    }
+}
+
+/// The code and message of a refusal on one line; the status where the answer has no body.
+fn told(code: Option<&str>, message: Option<&str>, status: Option<u16>) -> String {
+    let words: Vec<&str> = [code, message]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect();
+    if words.is_empty() {
+        return status.map_or_else(
+            || "no answer".to_owned(),
+            |status| format!("status {status}"),
+        );
+    }
+    let joined = words.join(": ");
+    let clean: Vec<&str> = joined.split_whitespace().map(shown).collect();
+    clean.join(" ").chars().take(ANSWER_LIMIT).collect()
+}
+
+/// The class of an answer to the start-up check (semaphore `s3store.classOf`): by the code, else by the status.
+fn class_of(code: Option<&str>, status: Option<u16>) -> Option<Class> {
+    let by_code = code.and_then(|code| match code {
+        NO_BUCKET | "NotFound" | PERMANENT_REDIRECT | "MovedPermanently" => Some(Class::NotFound),
+        "AccessDenied" | "Forbidden" => Some(Class::Permission),
+        "InvalidAccessKeyId"
+        | "SignatureDoesNotMatch"
+        | "InvalidToken"
+        | "ExpiredToken"
+        | "AuthorizationHeaderMalformed" => Some(Class::Auth),
+        _ => None,
+    });
+    by_code.or(match status {
+        Some(404 | 301) => Some(Class::NotFound),
+        Some(403) => Some(Class::Permission),
+        Some(401) => Some(Class::Auth),
+        Some(_) => Some(Class::Other),
+        None => None,
+    })
+}
+
+/// The class of a request that got no answer, from the errors below it.
+fn unanswered(err: &(dyn std::error::Error + 'static), timed_out: bool) -> Class {
+    let causes = std::iter::successors(Some(err), |err| err.source());
+    let class = causes.into_iter().find_map(|cause| {
+        if cause.to_string() == "dns error" {
+            return Some(Class::Dns);
+        }
+        let io = cause.downcast_ref::<std::io::Error>()?;
+        match io.kind() {
+            std::io::ErrorKind::ConnectionRefused => Some(Class::Refused),
+            std::io::ErrorKind::TimedOut => Some(Class::Timeout),
+            std::io::ErrorKind::InvalidData => Some(Class::Tls(TlsFault::Other)),
+            _ => None,
+        }
+    });
+    class.unwrap_or(if timed_out {
+        Class::Timeout
+    } else {
+        Class::Other
+    })
+}
+
 fn code_of<E: ProvideErrorMetadata>(err: &S3Error<E>) -> Option<&str> {
     err.as_service_error().and_then(ProvideErrorMetadata::code)
 }
@@ -814,11 +976,22 @@ fn answer<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
     }
 }
 
+/// Why a listing failed; a refusal carries the code and message of the answer.
 fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
     if status_of(err) == Some(404) && code_of(err) != Some(NO_BUCKET) {
         SourceError::failed("bucket not found")
     } else {
-        answer(err)
+        match answer(err) {
+            SourceError::Denied => SourceError::ListingDenied {
+                answer: told(
+                    code_of(err),
+                    err.as_service_error()
+                        .and_then(ProvideErrorMetadata::message),
+                    status_of(err),
+                ),
+            },
+            other => other,
+        }
     }
 }
 
@@ -917,7 +1090,41 @@ fn version_of(etag: Option<&str>, size: Option<u64>) -> Version {
     }
 }
 
+/// The start-up check of the connection: one `HeadBucket` (semaphore `s3store.Check`).
+impl Awaited for S3Source {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async move {
+            if let Some(asked) = self.waiting() {
+                return Check::Failed(Class::Waiting(asked.until), "");
+            }
+            let span = self.span("S3.HeadBucket", "HeadBucket");
+            let sent = self.client.head_bucket().bucket(&self.bucket).send().await;
+            end(span, sent.is_ok());
+            let Err(err) = sent else {
+                return Check::Passed;
+            };
+            // for the hold only: the check tells its own class
+            let _told = self.failed(&err, SourceError::failed("check"));
+            let class = class_of(code_of(&err), status_of(&err))
+                .unwrap_or_else(|| unanswered(&err, matches!(err, SdkError::TimeoutError(_))));
+            Check::Failed(class, "")
+        })
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            kind: "s3",
+            endpoint: format!("s3://{} ({})", self.bucket, self.region),
+            dial_bound: Duration::ZERO,
+        }
+    }
+}
+
 impl Source for S3Source {
+    fn asked_wait(&self) -> Option<Asked> {
+        self.waiting()
+    }
+
     fn request_limit(&self) -> Option<u32> {
         self.limit.as_ref().map(|limit| limit.per_second())
     }
@@ -984,6 +1191,7 @@ impl Source for S3Source {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            self.held()?;
             self.take()?;
             self.stats.gets.fetch_add(1, Ordering::AcqRel);
             let span = self.span("S3.GetObject", "GetObject");
@@ -1001,7 +1209,7 @@ impl Source for S3Source {
                 Err(err) => {
                     return match status_of(&err) {
                         Some(404) if code_of(&err) != Some(NO_BUCKET) => Err(SourceError::NotFound),
-                        _ => Err(answer(&err)),
+                        _ => Err(self.failed(&err, answer(&err))),
                     };
                 }
             };

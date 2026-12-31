@@ -16,6 +16,8 @@ use semaffore_testhelpers::{
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::{JoinHandle, JoinSet};
 
 const LAST_LIVE_SLOT: u16 = 8191;
 const EVERY: Duration = Duration::from_millis(20);
@@ -101,11 +103,40 @@ async fn serve(mut socket: TcpStream, node: Arc<Node>) {
     }
 }
 
-/// Serves every connection that comes.
-async fn listen(listener: TcpListener, node: Arc<Node>) {
-    while let Ok((socket, _)) = listener.accept().await {
-        tokio::spawn(serve(socket, Arc::clone(&node)));
+/// A listener of the node: it owns the task of every connection it serves.
+struct Served {
+    stop: oneshot::Sender<()>,
+    accepts: JoinHandle<()>,
+}
+
+impl Served {
+    fn start(listener: TcpListener, node: Arc<Node>) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let accepts = tokio::spawn(listen(listener, node, stopped));
+        Self { stop, accepts }
     }
+
+    /// Closes the listener and every connection, and waits until their tasks are gone.
+    async fn stop(self) {
+        // a listener that has ended takes no word: the join below tells how it ended
+        let _ = self.stop.send(());
+        self.accepts.await.unwrap();
+    }
+}
+
+/// Serves every connection that comes, until told to stop.
+async fn listen(listener: TcpListener, node: Arc<Node>, mut stopped: oneshot::Receiver<()>) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = &mut stopped => break,
+            accepted = listener.accept() => {
+                let Ok((socket, _)) = accepted else { break };
+                connections.spawn(serve(socket, Arc::clone(&node)));
+            }
+        }
+    }
+    connections.shutdown().await;
 }
 
 /// The words of the first command of `text` and its length, `None` while it is not whole.
@@ -176,7 +207,7 @@ async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'sta
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
-    let fake = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let fake = Served::start(listener, Arc::clone(&node));
     let store = cluster_store(node.live, "1m").await;
     let key = (0..1000)
         .map(|n| format!("set-{n}"))
@@ -196,7 +227,7 @@ async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'sta
     let early = store.reconnects();
     node.failed_over.store(true, Ordering::SeqCst);
     let counted = wait_until(EVERY, async || store.reconnects() > 0).await;
-    fake.abort();
+    fake.stop().await;
     assert_eq!((refused, early, counted), (true, 0, true));
 }
 
@@ -221,7 +252,7 @@ async fn one_unanswered_lookup_of_a_node_is_followed_until_the_node_answers(
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
-    let live = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let live = Served::start(listener, Arc::clone(&node));
     let store = cluster_store(node.live, connect).await;
     let key = (0..1000)
         .map(|n| format!("set-{n}"))
@@ -239,10 +270,10 @@ async fn one_unanswered_lookup_of_a_node_is_followed_until_the_node_answers(
     // the node is back, with no further lookup to tell of it
     let back = TcpListener::bind(("127.0.0.1", node.dead)).await.unwrap();
     node.failed_over.store(true, Ordering::SeqCst);
-    let returned = tokio::spawn(listen(back, Arc::clone(&node)));
+    let returned = Served::start(back, Arc::clone(&node));
     let counted = wait_until(EVERY, async || store.reconnects() > 0).await;
-    live.abort();
-    returned.abort();
+    live.stop().await;
+    returned.stop().await;
     assert!(counted, "no reconnect after one unanswered lookup");
 }
 
@@ -262,7 +293,7 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
-    let fake = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let fake = Served::start(listener, Arc::clone(&node));
     let store = cluster_store(node.live, "1m").await;
     let key = (0..1000)
         .map(|n| format!("set-{n}:alice"))
@@ -290,7 +321,7 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
     })
     .await;
     let again = of_the_request();
-    fake.abort();
+    fake.stop().await;
     assert_eq!((probed, again), (true, sent));
 }
 
@@ -307,7 +338,7 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
-    let fake = tokio::spawn(listen(listener, Arc::clone(&node)));
+    let fake = Served::start(listener, Arc::clone(&node));
     let waiter = Arc::new(ManualWaiter::new());
     let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
     let store = cluster_store_waiting(node.live, "1m", Some(hand)).await;
@@ -338,6 +369,6 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
         store.reconnects() > 1
     })
     .await;
-    fake.abort();
+    fake.stop().await;
     assert_eq!((first, second), (true, true));
 }

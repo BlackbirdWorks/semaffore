@@ -6,8 +6,9 @@
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
 use rstest::rstest;
-use semaffore_core::{PassTrace, START_CUT, SharedTracer};
+use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,8 +21,8 @@ use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, FlagSetState, Gather, IncompleteSource,
     LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo,
     ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
-    SegmentSetup, SetRecord, SetSource, Snapshot, SnapshotCache, Source, SourceError, Spread,
-    Status, Store, Version, Waiter, run_lanes, set_id,
+    SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store,
+    Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
@@ -52,6 +53,8 @@ struct Double {
     fail: AtomicBool,
     /// A prefix that can never be listed.
     denied: Mutex<Option<&'static str>>,
+    /// The wait that the store asked for: every listing answers it, unless `fail` is set.
+    wait: Mutex<Option<Asked>>,
     /// More prefixes whose listing is denied.
     unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
@@ -181,6 +184,7 @@ impl Double {
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
             denied: Mutex::new(None),
+            wait: Mutex::new(None),
             unlisted: Mutex::new(Vec::new()),
             panics: AtomicBool::new(false),
             gated: AtomicBool::new(false),
@@ -343,6 +347,10 @@ impl Source for Double {
         })
     }
 
+    fn asked_wait(&self) -> Option<Asked> {
+        *self.wait.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn request_limit(&self) -> Option<u32> {
         let throttled = self
             .throttled
@@ -353,6 +361,11 @@ impl Source for Double {
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            let failing = self.fail.load(Ordering::SeqCst);
+            if let Some(asked) = self.asked_wait().filter(|_| !failing) {
+                self.lists.send_modify(|n| *n = n.saturating_add(1));
+                return Err(SourceError::Waiting { until: asked.until });
+            }
             let held = *self
                 .hang_list
                 .lock()
@@ -622,7 +635,7 @@ impl Rig {
         Self::start_set_up(doubles, which, cache, default_set, (reads, None))
     }
 
-    /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, which is also
+    /// One lane in a start of `START`, with a poll interval of a minute: its bound of one read is 30 s, more than
     /// half of the start. `reads` measures it, so it ends at a tick only.
     fn start_timed(double: &Arc<Double>, reads: &Arc<ManualWaiter>) -> Self {
         let reads: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(reads);
@@ -1937,7 +1950,7 @@ async fn a_source_list_followed_around_the_stop(#[case] case: SourceListCase) {
         for left in ["b", "c"] {
             let sets = served.sets().filter(|set| set.name == left);
             let sets = sets.map(|set| FlagSetState::clone(set)).collect();
-            rig.registry.store(Snapshot::new(sets));
+            rig.registry.store(snapshot_of(sets));
             let saved =
                 tokio::time::timeout(test_timeout(), names.subscribe().wait_for(|n| n == &[left]))
                     .await
@@ -2891,6 +2904,7 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told(#[case] case: SegmentsP
         [IncompleteSource {
             source: "c0/seg/".to_owned(),
             code: "unavailable",
+            detail: "the store refuses the object (denied)".to_owned(),
         }],
         "/info"
     );
@@ -3455,7 +3469,7 @@ struct LoserServesCase {
     want: Option<usize>,
 }
 
-const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+const OWN_SET: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
 const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
@@ -3464,14 +3478,14 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
 /// definition said while it lost (semaphore `choose`, `serveLastGood`).
 #[rstest]
 #[case::a_name_to_another_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: false,
     want: Some(2),
 })]
 #[case::a_name_in_one_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: true,
@@ -3479,7 +3493,7 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
     want: Some(2),
 })]
 #[case::an_api_key_in_one_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: true,
@@ -3493,7 +3507,7 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
     want: Some(2),
 })]
 #[case::a_file_that_the_losing_definition_leaves_out(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
     losing: Some("name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
     same_place: false,
@@ -5157,10 +5171,10 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
     const BODY: &str = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
-    const SECRET: &str =
+    const HIDDEN: &str =
         "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let key = decoded(SERVED_KEY);
-    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), SECRET);
+    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), HIDDEN);
     double.put("g.yaml", ONE);
     let rig = Rig::start(&[Arc::clone(&double)]);
     let keyed = || rig.registry.load().resolve(&key).is_some();
@@ -6943,6 +6957,7 @@ async fn read_that_works(rig: &Rig, a: &Double, first: Read, beside: bool) {
     read_again(rig, a).await;
     // one read that works restores `serving`, and the row looks right after it. The exception is the row that abandons
     // beside another source: a tick of the bound that the pass of that source gave back late may fail this read
+    // (no row abandons a read beside a source, so `Abandoned` needs no such wait)
     if beside && matches!(first, Read::Hangs) {
         let status = Arc::clone(&rig.status);
         rig.ticks_until("the read of the block beside a source is merged", || {
@@ -9781,10 +9796,10 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     rig.stopped().await;
 }
 
-const START: Duration = Duration::from_secs(60);
+const START: Duration = Duration::from_secs(40);
 
 /// Half of `START`: how long the start waits for a flag set file that hangs.
-const SET_FILE_BOUND: Duration = Duration::from_secs(30);
+const SET_FILE_BOUND: Duration = Duration::from_secs(20);
 
 /// 100 flag set files, each with a flag file of its own; `x.yaml` is not one of them.
 fn hundred_sets() -> Arc<Double> {
@@ -9827,7 +9842,8 @@ struct OneHungCase {
     hung: "sets/150.yaml",
     answers_in_time: true,
 })]
-#[tokio::test(flavor = "multi_thread")]
+// one thread: what `run_until_idle` shows as idle is every worker
+#[tokio::test]
 async fn one_hung_set_file_among_100_is_waited_for_to_its_bound(#[case] case: OneHungCase) {
     let name = case.name;
     let double = hundred_sets();
@@ -10912,4 +10928,71 @@ async fn a_lost_flag_set_file_takes_its_own_files_only(
     hand.read(0).await;
     hand.read(1).await;
     assert_listed(&hand, want);
+}
+
+struct AskedCase {
+    seconds: u64,
+    fail: bool,
+    /// The least wait before the next pass.
+    wait: u64,
+}
+
+/// The pass after a wait that a store asked for is not scheduled before its end (the backoff still applies when it is
+/// longer), and a refresh is told of the wait unless the pass also failed for another reason.
+#[rstest]
+#[case::a_wait_longer_than_the_backoff(AskedCase { seconds: 86_400, fail: false, wait: 86_400 })]
+#[case::a_wait_shorter_than_the_backoff(AskedCase { seconds: 1, fail: false, wait: 60 })]
+#[case::another_failure_is_named(AskedCase { seconds: 86_400, fail: true, wait: 86_400 })]
+#[tokio::test]
+async fn a_wait_that_a_store_asked_for(#[case] case: AskedCase) {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let until = jiff::Timestamp::UNIX_EPOCH;
+    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+        left: Duration::from_secs(case.seconds),
+        until,
+    });
+    double.fail.store(case.fail, Ordering::SeqCst);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let gate = rig.places.get(0).unwrap();
+    let told = tokio::time::timeout(test_timeout(), gate.refresh_for(None))
+        .await
+        .unwrap();
+    let want = if case.fail {
+        RefreshError::Pass
+    } else {
+        RefreshError::Waiting { until }
+    };
+    assert_eq!(told, Err(want));
+    let first = rig.schedule.delays()[0];
+    assert!(first >= Duration::from_secs(case.wait), "{first:?}");
+    // one line for the wait, however many passes meet it
+    assert_eq!(
+        logs.lines_with("flag source: waiting, as its store asked"),
+        1
+    );
+}
+
+/// A wait that ends after `startTimeout` is told as one that fails the start, and the next pass still waits for it.
+#[tokio::test]
+async fn a_wait_past_the_start_deadline_is_told_as_one() {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let wait = Duration::from_hours(24);
+    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+        left: wait,
+        until: jiff::Timestamp::UNIX_EPOCH,
+    });
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_timed(&double, &reads);
+    rig.passes(1).await;
+    assert!(wait_until(Duration::from_millis(1), async || rig.schedule.waits() >= 1).await);
+    assert_eq!(
+        (
+            logs.lines_with("past the start deadline"),
+            rig.schedule.delays().first().copied()
+        ),
+        (1, Some(wait))
+    );
 }

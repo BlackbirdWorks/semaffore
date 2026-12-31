@@ -1,11 +1,10 @@
 //! Parity tests: real semaphore documents load into typed values.
 
 use rstest::rstest;
+use semaffore_testhelpers::set_file_from_yaml;
 use std::time::Duration as Std;
 
-use semaffore_config::{
-    ApiKey, ConfigError, Connection, FlagSetDocument, SetFile, UtcTime, require_yaml,
-};
+use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, UtcTime, require_yaml};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -227,7 +226,7 @@ fn segments_files() {
 
 #[test]
 fn flag_set_files() {
-    let set = SetFile::from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
+    let set = set_file_from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
     assert_eq!(
         set.flags.first().unwrap().key.as_deref(),
         Some("flags/checkout.yaml")
@@ -237,7 +236,7 @@ fn flag_set_files() {
         Some("segments/audiences.yaml")
     );
     assert!(matches!(
-        SetFile::from_yaml("name: a\nbogus: 1\n"),
+        set_file_from_yaml("name: a\nbogus: 1\n"),
         Err(ConfigError::Yaml(_))
     ));
 

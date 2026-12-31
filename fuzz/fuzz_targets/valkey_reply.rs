@@ -56,7 +56,7 @@ fn check_scan(input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
 fn check_meta(reply: &ValkeyValue) {
     let meta = decode_meta(reply);
     if !matches!(reply, ValkeyValue::Array(items) if items.len() == META_FIELDS.len()) {
-        assert!(matches!(meta, MetaRead::Bad));
+        assert!(matches!(meta, MetaRead::Bad(_)));
     }
 }
 

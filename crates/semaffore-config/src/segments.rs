@@ -165,6 +165,39 @@ pub struct SegmentDefinition {
     pub breaker: Option<BreakerSettings>,
 }
 
+impl SegmentDefinition {
+    /// The members written in the definition: all that decides who is in a static segment, beside its name. An id is
+    /// matched as it is, with no `normalize` and no length bound; whatever else comes to decide it belongs in the digest
+    /// of the segment, which the bulk tag holds. Every field is named here, so a new one is looked at.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: beta, members: [u]}]\n";
+    /// let (document, _) = SegmentsDocument::from_yaml_noting(text)?;
+    /// assert_eq!(document.segments[0].static_members().count(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn static_members(&self) -> impl Iterator<Item = &String> {
+        let Self {
+            name: _,
+            connection: _,
+            members,
+            mode: _,
+            key: _,
+            layout: _,
+            missing_key: _,
+            on_error: _,
+            version: _,
+            lru: _,
+            breaker: _,
+        } = self;
+        members.iter().flatten()
+    }
+}
+
 /// A segments file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

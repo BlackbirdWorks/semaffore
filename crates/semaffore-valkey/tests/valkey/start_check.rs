@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// A password built at run time, never a literal.
-fn runtime_password(tag: &str) -> String {
+fn runtime_word(tag: &str) -> String {
     format!("{tag}-{}-{}", std::process::id(), free_port())
 }
 
@@ -170,19 +170,19 @@ fn refusals(server: &Server, command: &str) -> u64 {
 #[tokio::test]
 async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_intervals() {
     let server = Server::start("probe-acl-log").await;
-    let password = runtime_password("acl-log");
+    let word = runtime_word("acl-log");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
-    std::fs::write(&file, &password).unwrap();
+    std::fs::write(&file, &word).unwrap();
     let key = default_key("", "big", semaffore_config::Layout::Set);
     server.cli(&["SADD", &key, "alice"]);
-    let secret = format!(">{password}");
+    let rule = format!(">{word}");
     let acl = [
         "ACL",
         "SETUSER",
         "narrow",
         "on",
-        &secret,
+        &rule,
         "~*",
         "-@all",
         "+ping",
@@ -302,13 +302,13 @@ async fn a_connection_that_no_segment_uses_is_not_used() {
 /// A refused login ends `startup: wait` at once (`ErrCredentials`): the wrong password and no password at all.
 #[tokio::test]
 async fn the_start_check_classifies_a_refused_login_as_auth() {
-    let password = runtime_password("auth");
+    let word = runtime_word("auth");
     let port = free_port();
     let server = Server::start_with("probe-auth", port, &[], &[]).await;
-    server.cli(&["CONFIG", "SET", "requirepass", &password]);
+    server.cli(&["CONFIG", "SET", "requirepass", &word]);
     let dir = tempfile::tempdir().unwrap();
     let wrong = dir.path().join("wrong");
-    std::fs::write(&wrong, format!("{password}-wrong")).unwrap();
+    std::fs::write(&wrong, format!("{word}-wrong")).unwrap();
     let wrong_pw = server
         .store_with(&format!(
             ", password: {{fromFile: \"{}\"}}",
@@ -317,7 +317,7 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
         .await;
     let none = server.store().await;
     let right = dir.path().join("right");
-    std::fs::write(&right, &password).unwrap();
+    std::fs::write(&right, &word).unwrap();
     let right_pw = server
         .store_with(&format!(
             ", password: {{fromFile: \"{}\"}}",
@@ -465,11 +465,11 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
             let server = Server::start("class").await;
             let address = server.address();
             if matches!(target, Target::Locked) {
-                let secret = runtime_password("class");
-                server.cli(&["CONFIG", "SET", "requirepass", &secret]);
+                let word = runtime_word("class");
+                server.cli(&["CONFIG", "SET", "requirepass", &word]);
                 let dir = tempfile::tempdir().unwrap();
                 let wrong = dir.path().join("wrong");
-                std::fs::write(&wrong, format!("{secret}-wrong")).unwrap();
+                std::fs::write(&wrong, format!("{word}-wrong")).unwrap();
                 extra = extra.replace("WRONG", &wrong.display().to_string());
                 held.dir = Some(dir);
             }
@@ -870,12 +870,12 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
     let mut wide = vec!["SADD", "k:wide", "alice"];
     wide.extend(members.iter().map(String::as_str));
     server.cli(&wide);
-    let password = runtime_password("users");
+    let word = runtime_word("users");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
-    std::fs::write(&file, &password).unwrap();
-    let secret = format!(">{password}");
-    let mut acl = vec!["ACL", "SETUSER", user, "on", &secret, "~k:*", "-@all"];
+    std::fs::write(&file, &word).unwrap();
+    let rule = format!(">{word}");
+    let mut acl = vec!["ACL", "SETUSER", user, "on", &rule, "~k:*", "-@all"];
     acl.extend(["+ping", "+multi", "+exec"]);
     acl.extend(grants);
     assert_eq!(server.cli(&acl), "OK");

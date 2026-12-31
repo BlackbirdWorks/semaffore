@@ -4,6 +4,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::prepare_flag;
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
@@ -90,19 +91,19 @@ fn per_date(flag: &Flag, at: i128, role: &str) -> String {
     let mut stepped = with_due_steps(flag, at).unwrap_or_else(|| flag.clone());
     stepped.scheduled_rollout = None;
     let queries = Queries::for_flags([&stepped]);
-    answer(&PreparedFlag::new(stepped, &queries), at, role)
+    answer(&prepare_flag(stepped, &queries), at, role)
 }
 
 // `want`: stages held and steps applied to build them
 #[rstest]
-#[case::before_the_first_date_the_next_three(|flag: Flag, queries: &Queries| PreparedFlag::new(flag, queries), (3, 3))]
+#[case::before_the_first_date_the_next_three(|flag: Flag, queries: &Queries| prepare_flag(flag, queries), (3, 3))]
 #[case::loaded_halfway_the_current_date_and_the_next_three(
     |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(HALF))),
     (4, LOADED_HALFWAY)
 )]
 #[case::advanced_halfway_the_steps_already_applied_are_not_applied_again(
     |flag: Flag, queries: &Queries| {
-        PreparedFlag::new(flag, queries)
+        prepare_flag(flag, queries)
             .advanced(second(date_of(HALF)))
             .unwrap()
     },
@@ -126,7 +127,7 @@ fn stages_are_bounded_and_each_step_is_applied_once(
 fn every_date_answers_as_its_steps_applied_alone() {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);
-    let from_start = PreparedFlag::new(flag.clone(), &queries);
+    let from_start = prepare_flag(flag.clone(), &queries);
     let late = PreparedFlag::new_at(flag.clone(), &queries, second(date_of(STEPS - 2)));
     let advanced = from_start.advanced(second(date_of(1))).unwrap();
     let prepared = [
@@ -169,7 +170,7 @@ fn blank_queries_and_shares_are_those_of_the_stage_of_the_date(
         .remove("f")
         .unwrap();
     let queries = Queries::for_flags([&flag]);
-    let flag = PreparedFlag::new(flag, &queries);
+    let flag = prepare_flag(flag, &queries);
     let got = answer(&flag, at, "none");
     assert!(got.starts_with(want) && got.contains("blank"), "{got}");
 }

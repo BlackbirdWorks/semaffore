@@ -12,6 +12,8 @@ license.workspace = true
 valkey-glide = "=0.10.0"
 futures = "0.3"
 arc-swap.workspace = true
+# the breaker and recovery decisions; this adapter wires its calls into them
+semaffore-breaker = { path = "../semaffore-breaker" }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 jiff.workspace = true

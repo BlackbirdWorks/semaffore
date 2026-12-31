@@ -46,6 +46,39 @@ const NOT_SERVED: [&str; 4] = [
     "a keyless flag set follows the same loop",
 ];
 
+/// The steps that expect another answer of this relay, by the sequence, the step and the tag that the client sends: the
+/// bulk tag is derived from the inputs of the answer and not from its body (`docs/dev/architecture.md`, "Known
+/// differences"), so a changed flag of the request and another context are a 200.
+const TAG_OF_INPUTS: [(&str, usize, &str); 2] = [
+    (
+        "bulk ETag: a change that cannot affect the result of this context keeps the tag",
+        5,
+        "t1",
+    ),
+    (
+        "bulk ETag: a tag of one context never validates another context whose result differs",
+        2,
+        "tfree",
+    ),
+];
+
+/// `file` with the steps of [`TAG_OF_INPUTS`] expecting a whole answer under another tag.
+fn by_inputs(mut file: SequenceFile) -> SequenceFile {
+    for (name, index, held) in TAG_OF_INPUTS {
+        let step = file
+            .sequences
+            .iter_mut()
+            .find(|sequence| sequence.name == name)
+            .and_then(|sequence| sequence.steps.get_mut(index))
+            .unwrap_or_else(|| panic!("no step {index}: {name}"));
+        assert_eq!(step.expect.status, 304, "{name}: the step changed");
+        step.expect.status = 200;
+        step.expect.empty_body = false;
+        step.expect.etag = Some(format!("differs:{held}"));
+    }
+    file
+}
+
 fn shared(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../provider_tests")
@@ -1010,7 +1043,12 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
         match step.r#do {
             Do::Publish => run.publish(&at, step),
             Do::Connect | Do::Event => run.stream_step(&at, step),
-            Do::Request => run.request(&at, step).await,
+            Do::Request => {
+                // the steps after it would wait out the whole guard too, before the failures are printed
+                if !run.request(&at, step).await {
+                    break;
+                }
+            }
         }
     }
     run.finish().await
@@ -1083,7 +1121,8 @@ impl<'a> SequenceRun<'a> {
         self.ran.stream = self.ran.stream.saturating_add(1);
     }
 
-    async fn request(&mut self, at: &str, step: &Step) {
+    /// Whether to go on: `false` when an `eventually` step did not converge within the guard.
+    async fn request(&mut self, at: &str, step: &Step) -> bool {
         let streams = match step.expect.event_streams {
             Some(Streams::Url) if self.not_served => Some(Streams::Absent),
             other => other,
@@ -1106,14 +1145,13 @@ impl<'a> SequenceRun<'a> {
                 .collect(),
         };
         let client = &self.client;
-        if step.eventually {
-            // what it still lacks at the bound is reported by the request below
-            let _ = wait_until(TICK, async || {
+        // what it still lacks at the bound is reported by the request below
+        let converged = !step.eventually
+            || wait_until(TICK, async || {
                 let answer = call.send(client).await;
                 step_failures(&answer, step, streams, vars).is_empty()
             })
             .await;
-        }
         let answer = call.send(client).await;
         let wrong = step_failures(&answer, step, streams, vars);
         self.failures
@@ -1124,11 +1162,12 @@ impl<'a> SequenceRun<'a> {
                 .insert(name.clone(), BTreeMap::from([("etag", tag)]));
         }
         self.ran.requests = self.ran.requests.saturating_add(1);
+        converged
     }
 
     async fn finish(mut self) -> (Ran, Vec<String>) {
         assert!(
-            !self.not_served || self.ran.stream > 0,
+            !self.failures.is_empty() || !self.not_served || self.ran.stream > 0,
             "{} needs no stream: take it out of NOT_SERVED",
             self.name
         );
@@ -1156,7 +1195,7 @@ macro_rules! sequence_cases {
         $(#[case::$case($name, Ran { requests: $requests, publishes: $publishes, stream: $stream })])*
         #[tokio::test]
         async fn every_sequence_step(#[case] name: &str, #[case] steps: Ran) {
-            let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+            let file = by_inputs(parsed("ofrep-scenarios/sequences.json"));
             let sequence = file
                 .sequences
                 .iter()

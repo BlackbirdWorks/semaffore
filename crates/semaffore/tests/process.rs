@@ -2378,7 +2378,7 @@ fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
     warns: false,
     env: &[(
         "OTEL_EXPORTER_OTLP_HEADERS",
-        "x-team=@VALUE@,x-auth=@VALUE@",
+        "x-team=@VALUE@,x-first=@VALUE@",
     )],
     endpoint: true,
     logged: &[
@@ -2405,11 +2405,11 @@ fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
     warns: false,
     env: &[(
         "OTEL_EXPORTER_OTLP_HEADERS",
-        "x-auth=abc,@VALUE@==,a/@VALUE@=b",
+        "x-first=abc,@VALUE@==,a/@VALUE@=b",
     )],
     endpoint: true,
     logged: &["\"otlp_headers\":2"],
-    absent: &["otlp_header_names", "x-auth"],
+    absent: &["otlp_header_names", "x-first"],
 })]
 // the exporter decodes a value and then refuses a line break or an accent; bytes that are no UTF-8 stay as written
 #[case::values_that_are_refused_only_after_percent_decoding(StartLine {
@@ -2645,7 +2645,7 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit(
 }
 
 /// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
-const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
+const ENCODED_COLLECTOR: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 /// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
 /// OpenTelemetry libraries read too: only what runs is told as running, and a value is never written as it is.
@@ -2721,7 +2721,7 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
     #[case] reason: Option<&str>,
     #[case] failed: Option<&str>,
 ) {
-    let token = decoded(COLLECTOR_TOKEN);
+    let token = decoded(ENCODED_COLLECTOR);
     let variables: Vec<(&str, String)> = env
         .iter()
         .map(|(name, value)| {

@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -16,8 +17,8 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use semaffore_core::{
     CallBound, ConnStates, EventIntake, FlagSetState, FlushSettings, Flusher, LineDrops,
-    LoadReport, Monotonic, Registry, SegmentSetup, SegmentsHandle, ServerStart, Snapshot,
-    SourceReport, SpanEnd, Status, Store, Stores, TimedCall, Trace, Tracer as _, UsageLedger,
+    LoadReport, Monotonic, Registry, SegmentSetup, SegmentsHandle, ServerStart, SourceReport,
+    SpanEnd, Status, Store, Stores, TimedCall, Trace, Tracer as _, UsageLedger,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{
@@ -132,7 +133,7 @@ async fn segments(metrics: &RuntimeMetrics, registry: &Arc<Registry>) -> Arc<dyn
         registry.rule_failure_log(),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
-    registry.store(Snapshot::new(vec![flag_set]));
+    registry.store(snapshot_of(vec![flag_set]));
     let off = Trace::off();
     failing.set_down(true);
     for id in ["c", "d", "e", "f", "g", "h"] {
@@ -208,8 +209,7 @@ fn calls(metrics: &RuntimeMetrics) {
         user_agent: None,
         http_version: "1.1",
         tls: false,
-        traceparent: None,
-        tracestate: None,
+        headers: &(),
     });
     span.finish(SpanEnd {
         status: Some(200),

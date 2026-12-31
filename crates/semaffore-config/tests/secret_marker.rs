@@ -3,6 +3,7 @@
 
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
+use semaffore_testhelpers::set_file_from_yaml;
 
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
@@ -51,7 +52,7 @@ const CASES: &[Case] = &[
     top("an admin key indented under auth", "auth: {'{M}': x}"),
     connection(
         "a password",
-        "v: {type: valkey, addresses: ['h:1'], password: '{M}'}",
+        "v: {type: valkey, addresses: ['h:1'], password: {M}}",
     ),
     connection(
         "a password as a map key",
@@ -83,11 +84,11 @@ const CASES: &[Case] = &[
     ),
     connection(
         "a password in the client block",
-        "v: {type: valkey, addresses: ['h:1'], client: {Password: '{M}'}}",
+        "v: {type: valkey, addresses: ['h:1'], client: {Password: {M}}}",
     ),
     connection(
         "a password nested in the client block",
-        "v: {type: valkey, addresses: ['h:1'], client: {Auth: {Password: '{M}'}}}",
+        "v: {type: valkey, addresses: ['h:1'], client: {Auth: {Password: {M}}}}",
     ),
     connection(
         "a password in an address",
@@ -327,7 +328,7 @@ fn a_key_below_a_secret_setting_is_never_told() {
     for key in semaffore_testhelpers::sample(KEYS.to_vec(), 3) {
         let yaml = format!("apiKeys: {key}\nflags: [{{connection: v, key: f.yaml}}]\n")
             .replace("{M}", MARKER);
-        let load = SetFile::from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));
+        let load = set_file_from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));
         let told = format!("{load:?} {:?}", SetFile::read_faults(&yaml));
         if told.contains(MARKER) {
             shown.push(format!("a set file {key}: {told}"));

@@ -403,7 +403,7 @@ impl Loader {
             self.round
                 .note::<()>(connection, folder, &Err(error.clone()));
         }
-        if matches!(error, SourceError::Denied) {
+        if error.is_denied() {
             self.round.refuse_folder(connection, folder);
         }
     }

@@ -15,6 +15,7 @@ use crate::segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
+mod digest;
 mod events;
 mod json;
 mod yamltree;
@@ -432,6 +433,23 @@ impl Metadata {
         self.0.iter().map(|(name, value)| (name, value))
     }
 
+    /// The value of the entry `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// let mut metadata = Metadata::default();
+    /// metadata.insert("team".to_owned(), "core".into());
+    /// assert!(metadata.get("team").is_some() && metadata.get("owner").is_none());
+    /// ```
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        let at = self.0.binary_search_by(|(held, _)| held.as_str().cmp(name));
+        Some(&self.0.get(at.ok()?)?.1)
+    }
+
     /// The values, in the order of the names.
     ///
     /// # Examples
@@ -536,7 +554,7 @@ impl Flags {
         Ok((Self(flags), unknown))
     }
 
-    /// Each of `paths` (`flag.targeting[2].disable`, as [`Flags::read_faults`] tells one) with its place in a list
+    /// Each of `paths` (`flag.targeting[2].disable`, as [`Flags::read_each`] tells one) with its place in a list
     /// counted as the flag check counts it: without the null items before it.
     ///
     /// # Examples
@@ -659,24 +677,8 @@ impl Flags {
         )
     }
 
-    /// Every fault of a flag file that does not decode, each as `path: what at line N`, never a value. A text that is
-    /// not YAML has the one fault of its reader. Empty for a file that decodes.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// let faults = Flags::read_faults("a: {targeting: 1}\nb: {disable: [1]}\n");
-    /// assert_eq!(faults, ["a.targeting: decode error at line 1", "b.disable: decode error at line 2"]);
-    /// ```
-    #[must_use]
-    pub fn read_faults(text: &str) -> Vec<String> {
-        Self::read_each(text).1
-    }
-
     /// Each flag decoded on its own: every flag that can be read, without the values that are refused, to be judged by
-    /// the flag check, the key paths of those values, and the faults as [`Self::read_faults`] tells them, a value that only the flag check refuses
+    /// the flag check, the key paths of those values, and the faults as [`Self::read_each`] tells them, a value that only the flag check refuses
     /// among them.
     ///
     /// # Examples

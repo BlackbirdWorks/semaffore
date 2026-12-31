@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use semaffore_testhelpers::snapshot_of;
 use std::fmt::Write as _;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot, Status, UsageLedger};
+use semaffore_core::{Registry, Status, UsageLedger};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::{AppState, MainService, Settings, router};
 use serde_json::{Value, json};
@@ -91,7 +92,7 @@ fn counted_relay(events: &Events, usage: Option<Arc<UsageLedger>>) -> MainServic
     if let Some(usage) = &usage {
         registry.count_into(Arc::clone(usage));
     }
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     router(AppState {
         registry,
         status: Arc::new(Status::new()),

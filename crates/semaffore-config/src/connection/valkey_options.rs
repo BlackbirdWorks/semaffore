@@ -319,9 +319,19 @@ fn nearest(key: &str, fields: &[Field]) -> String {
 // would be accepted unseen
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
     use super::{CLIENT, Field, Kind};
 
     const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
+
+    /// Is there a row of this client block? A row whose block names a password holds it as base64.
+    fn recorded(block: &str) -> bool {
+        let encoded = STANDARD.encode(block);
+        ROWS.contains(&format!("{{\"client\":\"{block}\","))
+            || ROWS.contains(&format!("{{\"clientB64\":\"{encoded}\","))
+    }
 
     /// The names of `fields` that semaphore's struct was not recorded with, in either spelling.
     fn extra(fields: &[Field], open: &str, shut: &str, out: &mut Vec<String>) {
@@ -330,7 +340,7 @@ mod tests {
                 format!("{open}{camel}: null{shut}"),
                 format!("{open}{name}: word{shut}"),
             ] {
-                if !ROWS.contains(&format!("{{\"client\":\"{block}\",")) {
+                if !recorded(&block) {
                     out.push(block);
                 }
             }

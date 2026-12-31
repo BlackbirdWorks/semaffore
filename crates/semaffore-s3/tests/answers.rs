@@ -120,7 +120,10 @@ async fn a_paged_listing_says_whether_a_page_was_answered(
     let steps = vec![answer(first, "", PAGE), answer(403, "", "")];
     let (endpoint, _requests) = server(steps).await;
     let (found, paged) = source(&endpoint, "").await.list_paged("p/").await;
-    assert_eq!((found, paged), (Err(SourceError::Denied), answered));
+    let refused = SourceError::ListingDenied {
+        answer: "status 403".to_owned(),
+    };
+    assert_eq!((found, paged), (Err(refused), answered));
 }
 
 /// `None`: the connection opens and no answer ever comes, within the request timeout.

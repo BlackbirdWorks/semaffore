@@ -222,28 +222,12 @@ struct Keyless<'a> {
 }
 
 impl SetFile {
-    /// Why `apiKeys` and `public` do not say who may read the flag set, or `None` when they do (semaphore
-    /// `validateSetKeys`): a blank key, both of them, or neither.
+    /// Every such reason with the key path it is about; the first is the one the loader tells.
     ///
     /// ```
     /// use semaffore_config::SetFile;
     ///
-    /// assert!(SetFile::from_yaml("public: true\n")?.key_settings_fault().is_none());
-    /// assert!(SetFile::from_yaml("name: x\n")?.key_settings_fault().is_some());
-    /// # Ok::<(), semaffore_config::ConfigError>(())
-    /// ```
-    #[must_use]
-    pub fn key_settings_fault(&self) -> Option<&'static str> {
-        let first = self.key_settings_faults().into_iter().next();
-        first.map(|(_, reason)| reason)
-    }
-
-    /// Every such reason with the key path it is about; the first is that of [`SetFile::key_settings_fault`].
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let set = SetFile::from_yaml("apiKeys: [' ', ' ']\npublic: true\n")?;
+    /// let set = SetFile::from_yaml_told("apiKeys: [' ', ' ']\npublic: true\n", &Default::default())?;
     /// assert_eq!(set.key_settings_faults().len(), 3);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
@@ -338,7 +322,7 @@ impl SetFile {
     /// use semaffore_config::SetFile;
     ///
     /// let text = "flags:\n  - {connection: q1, key: a.yaml}\n";
-    /// let mut set = SetFile::from_yaml(text)?;
+    /// let mut set = SetFile::from_yaml_told(text, &Default::default())?;
     /// let entries = set.flags.iter_mut().enumerate().map(|(at, entry)| ("flags", at, entry));
     /// SetFile::tell_undeclared(text, entries, |name| name == "files");
     /// assert_eq!(set.flags[0].connection.as_deref(), Some("<name on line 2 column 18>"));
@@ -386,7 +370,7 @@ impl SetFile {
     /// ```
     /// use semaffore_config::SetFile;
     ///
-    /// let set = SetFile::from_yaml("name: checkout\napiKeys: [example]\n")?;
+    /// let set = SetFile::from_yaml_told("name: checkout\napiKeys: [example]\n", &Default::default())?;
     /// assert!(!set.without_keys().contains("example"));
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
@@ -410,32 +394,13 @@ impl SetFile {
         serde_json::to_string(&keyless).unwrap_or_default()
     }
 
-    /// Read a YAML flag set file.
+    /// The flag set file that `text` writes, where a refused `connection` that `told` holds, written name to told form
+    /// ([`Checked::told_names`](crate::Checked::told_names)), is told in that form.
     ///
     /// # Errors
     /// A YAML error (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for `apiKeys`
     /// with a null, empty or non-string entry or a `public` that is no boolean, or [`ConfigError::Invalid`] for a
     /// text without a document. Whether the keys and `public` fit together is for the reader of the flag set.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let set = SetFile::from_yaml("name: checkout\nflags:\n  - key: flags/checkout.yaml\n")?;
-    /// assert_eq!(set.flags[0].key.as_deref(), Some("flags/checkout.yaml"));
-    /// assert!(set.segments.is_empty());
-    /// # Ok::<(), semaffore_config::ConfigError>(())
-    /// ```
-    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Self::from_yaml_told(text, &BTreeMap::new())
-    }
-
-    /// [`SetFile::from_yaml`], where a refused `connection` that `told` holds, written name to told form
-    /// ([`Checked::told_names`](crate::Checked::told_names)), is told in that form.
-    ///
-    /// # Errors
-    /// Those of [`SetFile::from_yaml`].
     ///
     /// # Examples
     ///
@@ -471,22 +436,7 @@ impl SetFile {
     }
 
     /// The `flags` and `segments` entries that decode on their own, of a file that may not decode as a whole: what a
-    /// check can still look at.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let [flags, segments] = SetFile::sound_entries("public: 1\nflags:\n  - {key: a.yaml}\n  - {key: [1]}\n");
-    /// assert_eq!((flags.len(), segments.len()), (2, 0));
-    /// ```
-    #[must_use]
-    pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
-        Self::sound_entries_told(text, &BTreeMap::new())
-    }
-
-    /// [`SetFile::sound_entries`], the refused connections told as [`SetFile::from_yaml_told`] tells them.
+    /// check can still look at. The refused connections are told as [`SetFile::from_yaml_told`] tells them.
     ///
     /// # Examples
     ///

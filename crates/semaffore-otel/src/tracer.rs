@@ -16,8 +16,8 @@ use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
 use semaffore_core::{
-    Attr, Component, Elapsed, Monotonic, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace,
-    Tracer,
+    Attr, Component, Elapsed, HeaderLookup, Monotonic, Parent, ServerStart, Span, SpanEnd,
+    SpanLink, Trace, Tracer,
 };
 
 use crate::{
@@ -195,22 +195,17 @@ impl std::fmt::Debug for OtelTracer {
     }
 }
 
-struct Carrier<'a> {
-    traceparent: Option<&'a str>,
-    tracestate: Option<&'a str>,
-}
+struct Carrier<'a>(&'a dyn HeaderLookup);
 
 impl Extractor for Carrier<'_> {
+    // each propagator asks for the headers of its own format; `baggage` is not taken from a caller
     fn get(&self, key: &str) -> Option<&str> {
-        match key {
-            "traceparent" => self.traceparent,
-            "tracestate" => self.tracestate,
-            _ => None,
-        }
+        (key != "baggage").then(|| self.0.header(key)).flatten()
     }
 
+    // neither trace context nor B3 walks the names
     fn keys(&self) -> Vec<&str> {
-        vec!["traceparent", "tracestate"]
+        Vec::new()
     }
 }
 
@@ -392,36 +387,6 @@ impl OtelTracer {
     #[must_use]
     pub const fn export_timeout(&self) -> Duration {
         self.export_timeout
-    }
-
-    /// The sorted, deduplicated header field names of the configured propagator.
-    ///
-    /// ```
-    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
-    /// use semaffore_otel::{OtelTracer, Settings, Variables};
-    ///
-    /// let settings = Settings {
-    ///     endpoint: None,
-    ///     service_name: None,
-    ///     sampler: None,
-    ///     skip_paths: Vec::new(),
-    ///     trusted_caller: false,
-    ///     version: "test".to_owned(),
-    ///     ca_pem: None,
-    ///     variables: Variables::default(),
-    /// };
-    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
-    /// assert_eq!(
-    ///     tracer.propagator_fields(),
-    ///     vec!["baggage", "traceparent", "tracestate"]
-    /// );
-    /// ```
-    #[must_use]
-    pub fn propagator_fields(&self) -> Vec<String> {
-        let mut fields: Vec<String> = self.propagator.fields().map(str::to_owned).collect();
-        fields.sort();
-        fields.dedup();
-        fields
     }
 
     /// Flush the spans that are queued and stop the exporter, within `bound`. Blocking: call it off the runtime, on a
@@ -750,10 +715,7 @@ impl Tracer for OtelTracer {
             (false, Some(route)) => format!("HTTP {route}"),
             (false, None) => "HTTP".to_owned(),
         };
-        let carrier = Carrier {
-            traceparent: start.traceparent,
-            tracestate: start.tracestate,
-        };
+        let carrier = Carrier(start.headers);
         let remote = self.propagator.extract(&carrier);
         let remote_context: SpanContext = remote.span().span_context().clone();
         let mut builder: SpanBuilder = self

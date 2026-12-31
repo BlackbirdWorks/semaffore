@@ -44,6 +44,16 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 | `<prefix>:v1:{tenant}:m:<instance>` | String/marker | Delivery deduplication marker for one exporter instance. |
 | `<prefix>:v1:retention` | String | JSON note of configured retentions (no hash tag). |
 
+### Clocks
+
+Each replica dates its counts with its own clock, in UTC, so keep the clocks synchronized. A use is never dated later than the flush that takes it, so a clock that was wrong for a moment does not move the uses after it.
+
+A flush that runs while the clock is ahead writes the future time it reads. `:last` keeps the newest time of a flag, so such an entry stays until the real clock passes it. Remove it by hand (add `-c` on a cluster); the next flush after a use writes it again:
+
+```shell
+valkey-cli ZREM 'semaphore:usage:v1:{tenant}:last' my-flag
+```
+
 ### Notes on retries and ignored keys
 
 - `readConnection`, `maxBytes`, `blockTimeout`, and `overflowPolicy` (other than `dropNewest`) are ignored with a startup warning.

@@ -5,6 +5,7 @@
 
 use semaffore_testhelpers::checked_by_file;
 use semaffore_testhelpers::probe_store;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -13,8 +14,8 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::SegmentsDocument;
 use semaffore_core::{
-    ConnStates, InitError, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot,
-    Store, Trace, run_holder_traced, run_meta_watch,
+    ConnStates, InitError, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Store,
+    Trace, run_holder_traced, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, Passes, capture_logs, wait_until};
@@ -210,7 +211,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down(
             .await;
     }
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![
+    registry.store(snapshot_of(vec![
         semaffore_testhelpers::flag_set(
             "set".to_owned(),
             Vec::new(),
@@ -292,7 +293,7 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
         })
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -351,7 +352,7 @@ impl Watched {
             })
             .collect();
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(states));
+        registry.store(snapshot_of(states));
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());
         let (stop, stopped) = watch::channel(false);

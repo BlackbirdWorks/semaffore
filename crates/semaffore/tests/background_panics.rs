@@ -1,6 +1,7 @@
 //! A background task whose port panics once does its next round. Waits are injected, nothing sleeps.
 #![cfg(test)]
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,8 +10,8 @@ use std::time::Duration;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, MetaWatch,
     Monotonic, Object, ObjectInfo, Places, PollSettings, RefreshError, Registry, ReloadedPlaces,
-    Schedule, SegmentSetup, SegmentsHandle, SetSource, Snapshot, Source, SourceError, Spread,
-    Status, Store, Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
+    Schedule, SegmentSetup, SegmentsHandle, SetSource, Source, SourceError, Spread, Status, Store,
+    Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
 };
 use semaffore_eval::{Clock, Queries};
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, test_timeout};
@@ -201,7 +202,7 @@ fn segmented_sets(sets: &[(&str, Arc<dyn Ticker>)]) -> Arc<Registry> {
         .map(|(name, clock)| segmented_set(name, Arc::clone(clock)))
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     registry
 }
 

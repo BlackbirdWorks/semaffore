@@ -240,10 +240,12 @@ that directory with `GOWORK=off go run ./<name>`.
   `info_otel_*.json`.
 - `live/cache` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
 
+`live/info_config` takes out of what it writes the members that this relay does not show (`live/notshown`).
+
 The last two compare without what changes by run, and keep the recorded bytes when nothing else differs. A hand-edited
 vector fails the `vectors` job, except in what the recorders keep as recorded:
 
-- `info_config/*.json` and `info_otel_*.json`: the value (not its type) of `lastPass`, `lastConfirmed`,
+- `info_config/*.json` and `info_otel_*.json`: the value (not its type) of `lastConfirmed`,
   `lastSuccessfulReload`, `at`, `lastErrorAt`, `ageSeconds`, `passes`, `passesSeen`, `contentChecksum` and `reason`,
   and, in a `flagSets` document, of `checksum`, `checksumHeld`, `checksumListed` and `size`.
 - `cache-go` and `cache-go-sets`: the `generation`, `createdAt` and `modified` lines of the manifest, and the `etag`

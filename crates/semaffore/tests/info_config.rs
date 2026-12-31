@@ -341,11 +341,7 @@ fn comparable(value: &mut Value) {
             let set_document = map.get("kind").is_some_and(|kind| kind == "flagSets");
             for (key, child) in map.iter_mut() {
                 let varies = match key.as_str() {
-                    "lastPass"
-                    | "lastConfirmed"
-                    | "lastSuccessfulReload"
-                    | "at"
-                    | "lastErrorAt" => {
+                    "lastConfirmed" | "lastSuccessfulReload" | "at" | "lastErrorAt" => {
                         let text = child.as_str().unwrap();
                         assert!(
                             text.ends_with('Z') && text.parse::<Timestamp>().is_ok(),
@@ -420,8 +416,8 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup::default()).await;
     let flags = "f.yaml";
     let set = "flagsets/s.yaml";
-    let secret = STANDARD.encode("key-one");
-    let good_set = set_file("s", &secret, "{key: f.yaml}");
+    let encoded = STANDARD.encode("key-one");
+    let good_set = set_file("s", &encoded, "{key: f.yaml}");
     let steps: [Step<'_>; 7] = [
         ("fresh", None, fixture!("fresh")),
         ("changed", Some((flags, Some(FLAG_B))), fixture!("changed")),
@@ -496,7 +492,10 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     let sources = &failed["flagSources"];
     assert_eq!(sources["failures"], 2);
     assert_eq!(sources["passes"], 1);
-    assert_eq!(sources["lastPass"], before["flagSources"]["lastPass"]);
+    assert_eq!(
+        failed["staleness"]["lastConfirmed"],
+        before["staleness"]["lastConfirmed"]
+    );
     assert_eq!(
         sources["lastError"],
         "polling: pass failed: cannot list control/flagsets/: unavailable"
@@ -544,8 +543,8 @@ async fn refused_requests_and_cache_saves_are_counted() {
 
 #[tokio::test]
 async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
-    let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
-    let admin = ApiKey::from(String::from_utf8(secret).unwrap());
+    let opened = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
+    let admin = ApiKey::from(String::from_utf8(opened).unwrap());
     let relay = Relay::start(Setup {
         two: true,
         admin: vec![admin],

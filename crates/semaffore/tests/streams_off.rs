@@ -4,6 +4,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use semaffore::wire::from_bootstrap;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Due, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
-    Segments, SegmentsHandle, Snapshot, Status, Store, SystemTicker,
+    Segments, SegmentsHandle, Status, Store, SystemTicker,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, ops_router, router};
@@ -154,7 +155,7 @@ async fn values_seen(registry: &Registry, client: &Client) -> Vec<(u64, u64)> {
     let context = r#"{"context":{"targetingKey":"u"}}"#;
     let mut values = Vec::new();
     for value in 1..=3 {
-        registry.store(Snapshot::new(vec![flag_set(&client.key, &segments, value)]));
+        registry.store(snapshot_of(vec![flag_set(&client.key, &segments, value)]));
         let (status, single) = client.post("/ofrep/v1/evaluate/flags/f", context).await;
         assert_eq!(status, 200, "{single}");
         let (status, bulk) = client.post("/ofrep/v1/evaluate/flags", context).await;
@@ -346,7 +347,7 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
         Arc::default(),
     )
     .with_segments(terms, Some(SegmentsHandle(Arc::clone(&segments))));
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let tag = || {
         let snapshot = registry.load();
         let set = snapshot.told_set("a").expect("the flag set");

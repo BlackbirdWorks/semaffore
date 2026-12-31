@@ -267,3 +267,64 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
         "version, metadata, watch, size"
     );
 }
+
+/// The commands of the user guide, "Quick local testing with `valkey-cli`" (`segments-sdk.md`): the hash they write is
+/// used, and raising its `version` shows each change within one metadata interval, with no wait for the cache to end.
+#[rstest]
+#[case::set_snapshot("snapshot", "set", "semaphore:segment:{beta-testers}", "beta-testers")]
+#[case::set_lookup("lookup", "set", "semaphore:segment:{beta-testers}", "beta-testers")]
+#[case::keys_lookup(
+    "lookup",
+    "keys",
+    "semaphore:segment:enterprise-accounts:acct-9",
+    "enterprise-accounts"
+)]
+#[tokio::test]
+async fn a_version_raised_by_hand_shows_the_change(
+    #[case] mode: &str,
+    #[case] layout: &str,
+    #[case] member_key: &str,
+    #[case] name: &str,
+) {
+    let server = Server::start("by-hand").await;
+    let id = "acct-9";
+    let add: &[&str] = match layout {
+        "keys" => &["SET", member_key, "1"],
+        _ => &["SADD", member_key, id],
+    };
+    let remove: &[&str] = match layout {
+        "keys" => &["DEL", member_key],
+        _ => &["SREM", member_key, id],
+    };
+    let meta = format!("semaphore:segment:{{{name}}}:meta");
+    server.cli(add);
+    server.cli(&[
+        "HSET",
+        &meta,
+        "format",
+        "1",
+        "version",
+        "1",
+        "updatedAt",
+        "2026-01-01T00:00:00Z",
+        "layout",
+        layout,
+        "mode",
+        mode,
+    ]);
+    let yaml =
+        format!("segments:\n  - {{name: {name}, connection: v, mode: {mode}, layout: {layout}}}\n");
+    let segments = segments(server.store().await, &yaml);
+    pass(&segments).await;
+    assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
+    // The same command each time: the version has to move on every change, not on the first alone.
+    let bump: &[&str] = &["HINCRBY", &meta, "version", "1"];
+    server.cli(remove);
+    server.cli(bump);
+    pass(&segments).await;
+    assert_eq!(state(&segments, name, id).await.0, SegmentState::NotMember);
+    server.cli(add);
+    server.cli(bump);
+    pass(&segments).await;
+    assert_eq!(state(&segments, name, id).await.0, SegmentState::Member);
+}

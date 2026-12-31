@@ -8,6 +8,7 @@
 
 use super::BreakerState;
 use super::gate::Gate;
+use super::snapshots::PullEnd;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -18,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{
-    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, MetaTable, PassLines, SdkMeta, Segments,
-    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaFault, MetaRead, MetaTable, PassLines, SdkMeta,
+    Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
 use crate::{
     PassLine, ReadClass,
@@ -518,7 +519,7 @@ impl ConnStates {
 struct MetaPass {
     seen: HashMap<String, SdkMeta>,
     failed: HashSet<String>,
-    bad: HashSet<String>,
+    bad: HashMap<String, MetaFault>,
     /// With the number of the format, when it is one.
     unsupported: HashMap<String, (Option<u64>, bool)>,
     denied: bool,
@@ -547,13 +548,13 @@ impl<'a> Answered<'a> {
     }
 }
 
-/// What the last good read said of the segments that failed now stands; a newly malformed one is told. Returns
-/// whether there was one.
+/// What the last good read said of the segments that failed now stands; a hash that is newly malformed, or
+/// malformed in another way, is told. Returns whether there was one.
 fn keep_last_read(
     table: &MetaTable,
     answered: &Answered<'_>,
     seen: &mut HashMap<String, SdkMeta>,
-    bad: &mut HashSet<String>,
+    bad: &mut HashMap<String, MetaFault>,
 ) -> bool {
     let connection = answered.connection;
     for (name, _) in answered.segs {
@@ -561,16 +562,16 @@ fn keep_last_read(
             if let Some(meta) = table.seen.get(name) {
                 seen.insert(name.clone(), meta.clone());
             }
-            if table.bad.contains(name) {
-                bad.insert(name.clone());
+            if let Some(fault) = table.bad.get(name) {
+                bad.insert(name.clone(), fault.clone());
             }
         }
     }
     let mut newly = false;
-    for name in &*bad {
-        if !table.bad.contains(name) {
+    for (name, fault) in &*bad {
+        if table.bad.get(name) != Some(fault) {
             newly = true;
-            tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
+            tracing::warn!(connection = %connection, segment = %name, fault = %fault, "the metadata of the segment is malformed: read as a segment with no metadata");
         }
     }
     newly
@@ -1404,7 +1405,10 @@ impl Segments {
             {
                 continue;
             }
-            let class = self.refresh_class(name, snap, read).await;
+            // discarded: nothing is told or counted of it, here or in another binding of this pass
+            let Some(class) = self.refresh_class(name, snap, read).await else {
+                continue;
+            };
             // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
             if snap.unsupported.load(Ordering::Acquire) {
                 self.refreshed(connection, name, snap, false);
@@ -1423,30 +1427,29 @@ impl Segments {
         failed
     }
 
-    /// Refresh one snapshot set; how it failed, if it did.
+    /// Refresh one snapshot set; how it failed, if it did. `None` when the pull was discarded.
     async fn refresh_class(
         &self,
         name: &str,
         snap: &super::SnapshotSegment,
         read: Option<Result<Option<String>, StoreError>>,
-    ) -> Option<ReadClass> {
+    ) -> Option<Option<ReadClass>> {
         match self.decide(name, snap, read) {
-            Refresh::Current => None,
-            Refresh::Failed => Some(ReadClass::Version),
-            Refresh::Pull(token) => {
-                self.load_snapshot(snap, token)
-                    .await
-                    .err()
-                    .map(|error| match error {
-                        StoreError::WrongType => ReadClass::Set,
-                        StoreError::Unavailable
-                        | StoreError::Unreached(_)
-                        | StoreError::Timeout
-                        | StoreError::ReadOnly
-                        | StoreError::Protocol
-                        | StoreError::CursorLoop => ReadClass::Read,
-                    })
-            }
+            Refresh::Current => Some(None),
+            Refresh::Failed => Some(Some(ReadClass::Version)),
+            Refresh::Pull(token) => match self.load_snapshot(snap, token).await {
+                Ok(PullEnd::Stands) => Some(None),
+                Ok(PullEnd::Discarded) => None,
+                Err(StoreError::WrongType) => Some(Some(ReadClass::Set)),
+                Err(
+                    StoreError::Unavailable
+                    | StoreError::Unreached(_)
+                    | StoreError::Timeout
+                    | StoreError::ReadOnly
+                    | StoreError::Protocol
+                    | StoreError::CursorLoop,
+                ) => Some(Some(ReadClass::Read)),
+            },
         }
     }
 
@@ -1601,9 +1604,9 @@ impl Segments {
                     pass.answered = true;
                     pass.seen.insert(name, meta);
                 }
-                MetaRead::Bad => {
+                MetaRead::Bad(fault) => {
                     pass.answered = true;
-                    pass.bad.insert(name);
+                    pass.bad.insert(name, fault);
                 }
                 MetaRead::Unsupported(format, pending) => {
                     pass.answered = true;

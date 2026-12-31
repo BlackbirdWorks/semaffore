@@ -189,7 +189,8 @@ impl Budget {
         self.sets.load().len()
     }
 
-    /// How often the map of the shares was written again, since the start: once for each share that was added.
+    /// How often the map of the shares was written again, since the start: once for each request that found no share of
+    /// its flag set and wrote the map, however many shares that write added or removed.
     ///
     /// ```
     /// assert_eq!(semaffore_http::Budget::default().rewrites(), 0);

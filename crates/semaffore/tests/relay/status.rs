@@ -89,8 +89,10 @@ const NOT_JSON: &str =
     r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#;
 const TOO_LARGE: &str = r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"the request body is too large: the limit is 64"}"#;
 
+const ENCODED_BASIC: &str = "QmFzaWMgZFhObGNqcHdZWE56";
+
 fn basic() -> Headers {
-    vec![("Authorization", decode("QmFzaWMgZFhObGNqcHdZWE56"))]
+    vec![("Authorization", decode(ENCODED_BASIC))]
 }
 
 fn long_body() -> String {

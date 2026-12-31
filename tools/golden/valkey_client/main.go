@@ -27,8 +27,18 @@ import (
 const maxDepth = 4
 
 type row struct {
-	Client string `json:"client"`
-	Go     string `json:"go"`
+	Client    string `json:"client,omitempty"`
+	ClientB64 []byte `json:"clientB64,omitempty"`
+	Go        string `json:"go"`
+}
+
+// newRow holds a block that names a password as base64, so that no file of the tree writes a value beside that name.
+func newRow(client, said string) row {
+	if strings.Contains(strings.ToLower(client), "pass") {
+		return row{ClientB64: []byte(client), Go: said}
+	}
+
+	return row{Client: client, Go: said}
 }
 
 // verdict is what semaphore says of a connection with this client block: nothing when it accepts it.
@@ -102,7 +112,7 @@ type recorder struct{ rows []row }
 
 func (r *recorder) add(client string) string {
 	said := verdict(client)
-	r.rows = append(r.rows, row{Client: client, Go: said})
+	r.rows = append(r.rows, newRow(client, said))
 
 	return said
 }

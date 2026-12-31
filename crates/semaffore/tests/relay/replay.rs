@@ -394,6 +394,26 @@ fn etag_shape(tag: &str) -> bool {
         })
 }
 
+/// The bulk tag of this relay: `"in-<hex>"`, the hash of the inputs of the answer, where semaphore sends that of the
+/// body (`docs/dev/architecture.md`, known differences). The value is checked by this form alone.
+pub(crate) fn input_tag(tag: &str) -> bool {
+    tag.strip_prefix("\"in-")
+        .and_then(|t| t.strip_suffix('"'))
+        .is_some_and(|hex| {
+            hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// The tag a later step revalidates with: the one this relay issues for the request where it is an input tag, else the
+/// recorded one, which this relay must take as its own.
+async fn held_tag(rig: &crate::Rig, case: &Case, recorded: String) -> String {
+    let (_, headers, _) = send(rig, case, None).await;
+    match headers.get("etag") {
+        Some(issued) if input_tag(issued) => issued.clone(),
+        _ => recorded,
+    }
+}
+
 async fn send(
     rig: &crate::Rig,
     case: &Case,
@@ -432,8 +452,8 @@ async fn fixtures_of_semaphore_are_replayed() {
             Marker::No => send(&rig, &case, None).await,
             Marker::Literal(tag) => send(&rig, &case, Some(tag)).await,
             Marker::Strong | Marker::Weak => {
-                // the tag the recorded answer of semaphore carries: this relay must take it as its own
                 let tag = expected.headers.get("etag").cloned().unwrap_or_default();
+                let tag = held_tag(&rig, &case, tag).await;
                 let held = if case.marker == Marker::Weak {
                     format!("W/{tag}")
                 } else {
@@ -471,6 +491,9 @@ async fn fixtures_of_semaphore_are_replayed() {
         }
         match (headers.get("etag"), expected.headers.get("etag")) {
             (Some(got), Some(want)) if etag_shape(got) && got == want => {}
+            (Some(got), Some(want))
+                if case.path.ends_with("/evaluate/flags") && input_tag(got) && etag_shape(want) => {
+            }
             (None, None) => {}
             (got, want) => problems.push(format!("etag {got:?} vs {want:?}")),
         }

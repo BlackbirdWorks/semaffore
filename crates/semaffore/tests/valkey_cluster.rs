@@ -43,7 +43,7 @@ const TENANT: &str = "dGVuYW50LWtleQ==";
 /// How often a container is asked whether it is ready.
 const POLL: Duration = Duration::from_millis(100);
 /// The password of the ACL users, base64 for the same reason.
-const PASSWORD: &str = "cGFzc3dvcmQ=";
+const ENCODED_WORD: &str = "cGFzc3dvcmQ=";
 
 fn decode(text: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -355,7 +355,12 @@ impl Relay {
         Self {
             base,
             http: reqwest::Client::new(),
-            flusher: parts.flushers.into_iter().next(),
+            // dated with the clock of the requests, not with the wall clock of the wiring
+            flusher: parts.flushers.into_iter().next().map(|flusher| {
+                let flusher = Arc::into_inner(flusher).expect("the wiring keeps no other handle");
+                let clock = FixedClock(jiff::Timestamp::from_second(AT).unwrap());
+                Arc::new(flusher.with_clock(Arc::new(clock)))
+            }),
             stop,
             task,
             _dir: dir,
@@ -718,7 +723,7 @@ async fn a_user_without_info_is_connected_as_semaphore_does(
         seed(&alone, &[]).await;
         vec![alone]
     };
-    let password = decode(PASSWORD);
+    let password = decode(ENCODED_WORD);
     let secret = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(secret.path(), &password).unwrap();
     let denied: &[&str] = if user == "noboth" {

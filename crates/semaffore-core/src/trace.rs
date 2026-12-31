@@ -123,10 +123,21 @@ pub struct ServerStart<'a> {
     pub http_version: &'static str,
     /// Whether the request came over TLS, which the relay ended (the `url.scheme` is then `https`).
     pub tls: bool,
-    /// The incoming `traceparent`.
-    pub traceparent: Option<&'a str>,
-    /// The incoming `tracestate`.
-    pub tracestate: Option<&'a str>,
+    /// The headers of the request, for the trace context that the caller sends in the configured format.
+    pub headers: &'a dyn HeaderLookup,
+}
+
+/// The headers of a request by name, whatever their letter case. A tracer reads the trace context alone from them.
+pub trait HeaderLookup: std::fmt::Debug {
+    /// The first value of the header `name`, when it is text.
+    fn header(&self, name: &str) -> Option<&str>;
+}
+
+/// A request without headers.
+impl HeaderLookup for () {
+    fn header(&self, _name: &str) -> Option<&str> {
+        None
+    }
 }
 
 /// How a span ended.

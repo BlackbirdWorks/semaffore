@@ -2851,9 +2851,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-breaker"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "futures",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "constant_time_eq",
  "http",
@@ -2883,6 +2892,7 @@ dependencies = [
  "jiff",
  "lru 0.19.2",
  "radix_fmt",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
@@ -2949,11 +2959,11 @@ dependencies = [
  "base64 0.23.1",
  "dashmap",
  "futures-util",
+ "h2",
  "http-body-util",
  "hyper",
  "hyper-util",
  "jiff",
- "lru 0.19.2",
  "percent-encoding",
  "rcgen",
  "rustls",
@@ -2964,6 +2974,7 @@ dependencies = [
  "semaffore-stream",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "thiserror 2.0.21",
  "time",
@@ -3064,6 +3075,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-webpki",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-core",
  "thiserror 2.0.21",
