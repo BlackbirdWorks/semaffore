@@ -1,4 +1,4 @@
-//! `logs::Output`: the thread that writes the log and its queue.
+//! `logs::Output`: the thread that writes the log and its queue. The table of `write_out` is in `log_exit.rs`.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -127,23 +127,6 @@ mod writer {
         let mut handles = [output.writer(), output.writer()];
         for (handle, line) in writes {
             handles[*handle].write_all(line.as_bytes()).unwrap();
-        }
-        assert_eq!(written_out(output, &sink), want);
-    }
-}
-
-mod write_out {
-    use super::{Output, Sink, Write, rstest, written_out};
-
-    #[rstest]
-    #[case::nothing_was_written(0, "")]
-    #[case::every_queued_line(3, "line 0\nline 1\nline 2\n")]
-    fn table(#[case] lines: usize, #[case] want: &str) {
-        let sink = Sink::default();
-        let output = Output::new(sink.clone(), 16);
-        let mut writer = output.writer();
-        for n in 0..lines {
-            writer.write_all(format!("line {n}\n").as_bytes()).unwrap();
         }
         assert_eq!(written_out(output, &sink), want);
     }

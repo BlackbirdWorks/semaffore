@@ -159,7 +159,7 @@ impl Write for Gate {
 /// took is written when it returns.
 #[rstest]
 #[tokio::test]
-async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
+async fn write_out() {
     let (gate, in_write, release, written) = gate();
     let output = Output::new(gate, 1);
     // declared after `output`, so dropped before it when an assertion fails
