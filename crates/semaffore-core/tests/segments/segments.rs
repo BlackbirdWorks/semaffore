@@ -1,6 +1,7 @@
 //! Segment membership against an in-memory store double: both layouts, the round trip count, the cache, onError,
 //! missing keys and snapshots.
 
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
@@ -119,7 +120,7 @@ async fn cache_ttl_capacity_and_zero_calls(#[case] layout: Layout, #[case] name:
     assert_eq!(ask(&segments, name, "alice").await, Member);
     assert_eq!(ask(&segments, name, "alice").await, Member); // hit: no call
     assert_eq!(store.calls(), 1);
-    let view = segments.stats();
+    let view = segment_stats(&segments);
     assert_eq!(
         (view.lru_hits, view.lru_misses, view.round_trips),
         (1, 1, 1)
@@ -174,7 +175,7 @@ async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts(#[case] cou
         assert_eq!(state, Member);
     }
     assert_eq!(store.calls(), 1);
-    assert_eq!(segments.stats().round_trips, 1);
+    assert_eq!(segment_stats(&segments).round_trips, 1);
     // all hits now: no call
     let _ = segments.prefetch_traced(&pairs, &Trace::off()).await;
     assert_eq!(store.calls(), 1, "all hits");
@@ -229,7 +230,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     // same version: no reload; new members without a version bump are not seen
     store.put_set("semaphore:segment:{s}", &["alice", "dora"]);
     assert_eq!(segments.refresh().await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     assert_eq!(ask(&segments, "snap", "dora").await, NotMember);
     // a version bump reloads
     store.put_version("ver", "2");
@@ -237,7 +238,7 @@ async fn static_snapshot_normalisation_and_undefined() {
         watch_pass(&segments, "v", semaffore_core::Due::ALL, None).await,
         0
     );
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
     // the store goes down: last good set keeps answering
     store.set_down(true);
@@ -305,7 +306,7 @@ async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
         (0, 0, 0),
         "the tally"
     );
-    let stats = segments.stats();
+    let stats = segment_stats(&segments);
     assert_eq!(
         (stats.lru_hits, stats.lru_misses, stats.round_trips),
         (0, 0, 0),

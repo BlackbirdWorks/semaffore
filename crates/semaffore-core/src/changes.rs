@@ -504,7 +504,6 @@ struct Queue {
     waiting: HashMap<String, Waiting>,
     /// The names of `waiting`, the first to wait first.
     order: VecDeque<String>,
-    merged: u64,
     closed: bool,
 }
 
@@ -555,7 +554,6 @@ impl Lane {
             // a flag set that came and went while it waited: there is nothing to tell, and names that keep changing
             // must not pile up
             let undone = waiting.change.removed && waiting.change.difference.is_empty();
-            queue.merged = queue.merged.saturating_add(1);
             if undone {
                 queue.forget(&change.flag_set);
             }
@@ -760,11 +758,5 @@ impl ChangeLane {
     #[must_use]
     pub fn waiting(&self) -> usize {
         self.0.queue().order.len()
-    }
-
-    /// How many changes were merged into one that waited, because the reader had not taken it yet.
-    #[must_use]
-    pub fn merged(&self) -> u64 {
-        self.0.queue().merged
     }
 }

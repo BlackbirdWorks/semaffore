@@ -108,9 +108,10 @@ async fn behind(#[case] left: u32, #[case] want: Result<Vec<ObjectInfo>, SourceE
 #[case::two(3, 2)]
 #[tokio::test]
 async fn limited_refused(#[case] reads: usize, #[case] want: u64) {
-    let source = Limited::behind(Nothing, limit(1).0);
+    let (limit, _) = limit(1);
+    let source = Limited::behind(Nothing, Arc::clone(&limit));
     for _ in 0..reads {
         let _ = source.read("a").await;
     }
-    assert_eq!(source.refused(), want);
+    assert_eq!(limit.refused(), want);
 }

@@ -23,6 +23,7 @@ mod rows {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot::error::TryRecvError;
     use tokio::sync::{mpsc, oneshot, watch};
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -358,7 +359,11 @@ mod rows {
             read_until(&mut client, "\r\n\r\n").await;
             (Some(client), None)
         };
-        assert!(gone.try_recv().is_err(), "h2 {h2}: open before the signal");
+        assert_eq!(
+            gone.try_recv(),
+            Err(TryRecvError::Empty),
+            "h2 {h2}: open before the signal"
+        );
         cut.send(true).expect("listened to");
         // a guard against a hang only: a cut that does not happen fails here
         let ended = tokio::time::timeout(semaffore_testhelpers::test_timeout(), gone).await;
@@ -749,7 +754,11 @@ mod rows {
         for round in 0..STREAM_WRITE_TIMEOUT.as_secs().saturating_mul(3) {
             client.read_exact(&mut part).await.expect("still open");
             tokio::time::sleep(SECOND).await;
-            assert!(cut.try_recv().is_err(), "cut in round {round}");
+            assert_eq!(
+                cut.try_recv(),
+                Err(TryRecvError::Empty),
+                "cut in round {round}"
+            );
         }
         let began = tokio::time::Instant::now();
         let held = cut.await.expect("cut once it stops").duration_since(began);

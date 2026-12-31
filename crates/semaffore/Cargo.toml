@@ -59,6 +59,9 @@ regex = "1"
 proptest.workspace = true
 opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "testing"] }
+# the metric exports of the relay process, decoded
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics"] }
+prost = { version = "0.14", default-features = false, features = ["std"] }
 # the HTTP/1.1 and HTTP/2 clients of `rolling_deploy.rs`, which see how a connection ends
 bytes = "1"
 http-body-util = "0.1"

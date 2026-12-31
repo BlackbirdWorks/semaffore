@@ -6,6 +6,7 @@
 pub mod common;
 
 mod behaviour;
+mod bulk;
 mod bulk_yields;
 mod flag_key;
 mod pretag;
