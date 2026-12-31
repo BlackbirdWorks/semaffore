@@ -1,13 +1,16 @@
 //! The values of the TLS settings (`Redacted`, `SelfSignedSpec`, `CertRegistry`) and the `Identity` made of them.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::FutureExt as _;
 
 use rstest::rstest;
 use semaffore_http::{
     CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, Redacted, SelfSignedSpec,
     TlsError, TlsSettings,
 };
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, ManualWaiter};
 
 #[rstest]
 #[case::text(b"plain words".to_vec())]
@@ -115,4 +118,53 @@ async fn identity_http2(#[case] http2: bool) {
     let source = CertSource::SelfSigned(SelfSignedSpec::default());
     let identity = loaded(source, http2).await.expect("identity");
     assert_eq!(identity.http2(), http2);
+}
+
+fn static_pair() -> (CertSource, Option<tempfile::TempDir>) {
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("a pair");
+    let source = CertSource::Pem {
+        cert: made.cert.pem().into_bytes(),
+        key: Redacted::new(made.signing_key.serialize_pem().into_bytes()),
+    };
+    (source, None)
+}
+
+fn file_pair() -> (CertSource, Option<tempfile::TempDir>) {
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("a pair");
+    let dir = tempfile::tempdir().expect("dir");
+    let (cert_file, key_file) = (dir.path().join("tls.crt"), dir.path().join("tls.key"));
+    std::fs::write(&cert_file, made.cert.pem()).expect("cert");
+    std::fs::write(&key_file, made.signing_key.serialize_pem()).expect("pair");
+    let source = CertSource::Files {
+        cert_file,
+        key_file,
+    };
+    (source, Some(dir))
+}
+
+fn generated() -> (CertSource, Option<tempfile::TempDir>) {
+    (CertSource::SelfSigned(SelfSignedSpec::default()), None)
+}
+
+/// `asks`: how often the first look asks the waiter for the next one.
+#[rstest]
+#[case::a_pair_given_as_text_never_looks(static_pair(), 0)]
+#[case::files_are_looked_at_again(file_pair(), 1)]
+#[case::a_generated_certificate_is_looked_at_for_renewal(generated(), 1)]
+#[tokio::test]
+async fn identity_keep_fresh(
+    #[case] pair: (CertSource, Option<tempfile::TempDir>),
+    #[case] asks: usize,
+) {
+    let (source, _dir) = pair;
+    let identity = loaded(source, false).await.expect("identity");
+    let waiter = ManualWaiter::new();
+    let interval = Duration::from_secs(7);
+    assert!(
+        identity
+            .keep_fresh(&waiter, interval)
+            .now_or_never()
+            .is_none()
+    );
+    assert_eq!(waiter.delays(), vec![interval; asks]);
 }
