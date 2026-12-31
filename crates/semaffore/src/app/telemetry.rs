@@ -1,13 +1,12 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{
-    BoundedCheck, Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter,
-};
+use semaffore_core::{Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter};
 use semaffore_http::Budget;
 use semaffore_http::ListenerConnections;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
+use semaffore_loader::BoundedCheck;
 use semaffore_otel::{
     CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, S3Counts, Variables,
 };
@@ -47,6 +46,7 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
         "semaffore_eval",
         "semaffore_file",
         "semaffore_http",
+        "semaffore_loader",
         "semaffore_otel",
         "semaffore_rules",
         "semaffore_s3",
@@ -325,7 +325,7 @@ impl Telemetry {
     /// Export the checks that clients asked for and that run.
     pub(super) fn report_config_checks(&self, checks: &Arc<BoundedCheck>) {
         if let Some(metrics) = &self.metrics {
-            metrics.observe_config_checks(checks);
+            metrics.observe_config_checks(Arc::<BoundedCheck>::clone(checks));
         }
     }
 

@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, Monotonic, Places,
-    PollSettings, RefreshError, Registry, ReloadedPlaces, Schedule, SegmentSetup, SegmentsHandle,
-    SetSource, Source, Spread, Status, Store, Ticker, Waiter, run_lanes,
+    BoxFuture, CallBound, ConnStates, Elapsed, Monotonic, Registry, ReloadedPlaces, SegmentSetup,
+    SegmentsHandle, SetSource, Source, Spread, Status, Store, Ticker, Waiter,
 };
 use semaffore_eval::{Clock, Queries};
+use semaffore_loader::{
+    JOIN_BOUND, Loader, LoaderConfig, Places, PollSettings, RefreshError, Schedule, run_lanes,
+};
 use semaffore_segments::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_testhelpers::{
     ManualWaiter, MemoryStore, ScriptedSource, capture_logs, test_timeout, yield_until,

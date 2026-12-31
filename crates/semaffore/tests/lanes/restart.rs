@@ -4,7 +4,7 @@ use opentelemetry_sdk::metrics::data::{
 };
 use opentelemetry_sdk::metrics::data::{GaugeDataPoint, SumDataPoint};
 use rstest::rstest;
-use semaffore_core::RefreshError;
+use semaffore_loader::RefreshError;
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::word_of;
 use std::sync::atomic::Ordering;

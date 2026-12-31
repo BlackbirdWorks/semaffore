@@ -415,7 +415,7 @@ impl Looked {
 impl InProcess {
     /// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
     /// cannot be written into the rules, or they hold an integer outside the 32-bit range.
-    pub(crate) fn refused_count(set: &FlagSetState, shown: &Self) -> usize {
+    pub fn refused_count(set: &FlagSetState, shown: &Self) -> usize {
         let held = Held::now(set, Some(&shown.limits));
         let segments = set.segments.as_ref().map(|handle| &handle.0);
         let mut inliner = segments.map(|segments| Inliner::new(segments, &held, &shown.limits));

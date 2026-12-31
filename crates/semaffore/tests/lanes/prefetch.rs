@@ -1,5 +1,6 @@
 use rstest::rstest;
-use semaffore_core::{Asked, RefreshError};
+use semaffore_core::Asked;
+use semaffore_loader::RefreshError;
 use semaffore_testhelpers::word_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};

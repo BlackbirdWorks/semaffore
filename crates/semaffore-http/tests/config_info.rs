@@ -16,13 +16,15 @@ use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
-    LaneOut, LineDrops, Listing, LoadReport, MetaFault, MetaRead, Normalize, PlaceReport, Registry,
-    RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, SourceReport, Status, Store,
-    WriterHints, meta_key, set_id,
+    CallBound, ConnStates, Due, IncompleteSource, LineDrops, LoadReport, MetaFault, MetaRead,
+    Normalize, PlaceReport, Registry, SdkMeta, SegmentSetup, SegmentsHandle, SetSource,
+    SourceReport, Status, Store, WriterHints, meta_key, set_id,
 };
 use semaffore_eval::{Clock, Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
+use semaffore_loader::{
+    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane,
+};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -111,13 +113,13 @@ fn entry(name: &str, key: &str) -> LaneEntry {
 
 fn answer(entries: Vec<LaneEntry>) -> LaneOut {
     LaneOut {
-        listed: semaffore_core::Listed::Nothing,
+        listed: semaffore_loader::Listed::Nothing,
         entries: entries.into_iter().map(Arc::new).collect(),
         modified: BTreeMap::new(),
         unread: false,
         degraded: false,
         incomplete: false,
-        missed: semaffore_core::Missed::Place,
+        missed: semaffore_loader::Missed::Place,
         coverage: Coverage::All,
         listing: Listing::Read,
         set_files: None,

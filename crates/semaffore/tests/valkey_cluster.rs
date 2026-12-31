@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{Loader, Registry, Status};
+use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, router};
+use semaffore_loader::Loader;
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_usage::Flusher;
 use semaffore_valkey::slot_of;

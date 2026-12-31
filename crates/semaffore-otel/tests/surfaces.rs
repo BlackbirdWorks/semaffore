@@ -13,9 +13,8 @@ use opentelemetry_sdk::metrics::data::{
     AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics,
 };
 use rstest::rstest;
-use semaffore_core::{
-    BoundedCheck, BoxFuture, ConfigCheck as _, Elapsed, Monotonic, Places, Waiter,
-};
+use semaffore_core::{BoxFuture, ConfigCheck as _, Elapsed, Monotonic, RunningChecks, Waiter};
+use semaffore_loader::{BoundedCheck, Places};
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::wait_until;
 use semaffore_usage::UsageLedger;
@@ -103,7 +102,7 @@ async fn observe_config_checks(#[case] asks: usize) {
         clock,
         Duration::ZERO,
     ));
-    metrics.observe_config_checks(&check);
+    metrics.observe_config_checks(Arc::<BoundedCheck>::clone(&check));
     // calls of one slot may share one check, so each call has its own slot of the one flag set
     let calls: Vec<_> = (0..asks)
         .map(|n| {
@@ -124,6 +123,29 @@ async fn observe_config_checks(#[case] asks: usize) {
         expected(&[("semaffore.configsync.checks.running ", want)])
     );
     calls.iter().for_each(tokio::task::JoinHandle::abort);
+}
+
+/// A second implementation of the port: a fixed count.
+struct Fixed(usize);
+
+impl RunningChecks for Fixed {
+    fn running(&self) -> usize {
+        self.0
+    }
+}
+
+#[rstest]
+#[case::none(0)]
+#[case::some(7)]
+#[tokio::test(flavor = "multi_thread")]
+async fn observe_config_checks_of_the_port(#[case] running: usize) {
+    let (metrics, exporter) = exporting();
+    metrics.observe_config_checks(Arc::new(Fixed(running)));
+    let want = u64::try_from(running).expect("count");
+    assert_eq!(
+        points(&metrics, &exporter, "semaffore.configsync."),
+        expected(&[("semaffore.configsync.checks.running ", want)])
+    );
 }
 
 #[rstest]

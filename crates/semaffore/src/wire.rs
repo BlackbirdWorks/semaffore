@@ -14,9 +14,9 @@ use thiserror::Error;
 
 use semaffore_core::{
     Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, InProcess,
-    InlineLimits, Limit, Limited, Loader, LoaderConfig, Lookup, Monotonic, Normalize, PassTrace,
-    PollSettings, ReloadedPlaces, RequestLimit, SegmentSetup, SetSource, SharedTracer,
-    ShownEnrichment, Source, Store, SystemTicker, TimerWaiter, UsageSink,
+    InlineLimits, Limit, Limited, Lookup, Monotonic, Normalize, PassTrace, ReloadedPlaces,
+    RequestLimit, SegmentSetup, SetSource, SharedTracer, ShownEnrichment, Source, Store,
+    SystemTicker, TimerWaiter, UsageSink,
 };
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
@@ -25,6 +25,7 @@ use semaffore_http::{
     ApiDocs, CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings,
 };
 use semaffore_http::{ListenerConnections, Settings, StoreWait};
+use semaffore_loader::{Loader, LoaderConfig, PollSettings};
 use semaffore_s3::{S3BuildError, S3Source, S3Stats};
 use semaffore_usage::{FlushSettings, Flusher, RetrySettings, UsageLedger};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};

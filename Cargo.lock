@@ -3571,6 +3571,7 @@ dependencies = [
  "semaffore-eval",
  "semaffore-file",
  "semaffore-http",
+ "semaffore-loader",
  "semaffore-otel",
  "semaffore-rules",
  "semaffore-s3",
@@ -3710,6 +3711,7 @@ dependencies = [
  "rstest",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-loader",
  "semaffore-testhelpers",
  "serde",
  "serde_json",
@@ -3745,6 +3747,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
+ "semaffore-loader",
  "semaffore-rules",
  "semaffore-stream",
  "semaffore-testhelpers",
@@ -3766,6 +3769,29 @@ dependencies = [
  "utoipa-axum",
  "utoipa-swagger-ui",
  "x509-parser",
+]
+
+[[package]]
+name = "semaffore-loader"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "dashmap",
+ "futures-util",
+ "jiff",
+ "rstest",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-rules",
+ "semaffore-testhelpers",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3793,6 +3819,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
+ "semaffore-loader",
  "semaffore-stream",
  "semaffore-testhelpers",
  "semaffore-usage",
@@ -3891,6 +3918,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
+ "semaffore-loader",
  "semaffore-rules",
  "semaffore-usage",
  "semver",

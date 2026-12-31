@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{Loader, Registry, Status, Stores, default_key};
+use semaffore_core::{Registry, Status, Stores, default_key};
 use semaffore_http::{AppState, router};
+use semaffore_loader::Loader;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 

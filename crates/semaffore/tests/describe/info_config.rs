@@ -15,14 +15,15 @@ use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, Elapsed, Limit, Limited, Loader, LoaderConfig, Object,
-    ObjectInfo, PollSettings, Registry, RequestLimit, Schedule, SegmentSetup, SetSource, Source,
-    SourceError, Spread, Status, Store, SystemTicker, Trace, Waiter, run_lanes,
+    BoxFuture, CallBound, ConnStates, Elapsed, Limit, Limited, Object, ObjectInfo, Registry,
+    RequestLimit, SegmentSetup, SetSource, Source, SourceError, Spread, Status, Store,
+    SystemTicker, Trace, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::{AppState, Settings, ops_router, router};
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule, run_lanes};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;

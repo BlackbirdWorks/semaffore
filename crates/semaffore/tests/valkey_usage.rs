@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{CallTimer, Loader, PassTrace, Registry, Status, TimedCall};
+use semaffore_core::{CallTimer, PassTrace, Registry, Status, TimedCall};
 use semaffore_http::{AppState, router};
+use semaffore_loader::Loader;
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
 };

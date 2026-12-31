@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use semaffore_config::{ApiKey, Entry};
 
+use crate::BoxFuture;
 use crate::SetRecord;
 use crate::SnapshotCache;
+use crate::SpanLink;
 use crate::cache::BOOTSTRAP_CONNECTION;
 
 /// One place that holds flag set files: a connection and a prefix.
@@ -17,6 +19,14 @@ pub struct SetSource {
     /// Every object below this prefix is a flag set file.
     /// Empty for the whole connection.
     pub prefix: String,
+}
+
+impl SetSource {
+    /// Whether the flag set file `key` of `connection` is one that the source looks at.
+    #[must_use]
+    pub fn covers(&self, connection: &str, key: &str) -> bool {
+        self.connection == connection && key.starts_with(&self.prefix)
+    }
 }
 
 /// The flag set of the `flags` block of the bootstrap file.
@@ -34,13 +44,15 @@ pub struct DefaultSet {
 
 impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
-    pub(crate) fn definition_id(&self) -> String {
+    #[must_use]
+    pub fn definition_id(&self) -> String {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
     }
 
     /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
     /// has keys, under the keys of the block now.
-    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+    #[must_use]
+    pub fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
         let id = self.definition_id();
         let refused = records
             .iter()
@@ -117,8 +129,10 @@ pub struct LoaderStats {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
-    pub(crate) live: Arc<AtomicUsize>,
-    pub(crate) started: Arc<AtomicU64>,
+    /// The lanes that run now; the supervisor of the lanes counts them.
+    pub live: Arc<AtomicUsize>,
+    /// The lane tasks spawned so far.
+    pub started: Arc<AtomicU64>,
 }
 
 impl LaneCount {
@@ -133,4 +147,47 @@ impl LaneCount {
     pub fn started(&self) -> u64 {
         self.started.load(Ordering::SeqCst)
     }
+}
+
+/// What a request that is behind asks of the relay: look at the flag sources now, and wait for it, but only so long
+/// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
+pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
+    /// Ask for a check of the places of the named flag sets that starts after this call and wait for it, at most the
+    /// bound. `slot` is the stable identity of what is asked (the flag set name, and `""` for the merged public flag
+    /// set, whose members change): the checks of one slot keep the minimum interval between them whatever the names. True when a check that started after the call ended without a failure; false when the wait ended first
+    /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
+    /// answers an error for it).
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool>;
+
+    /// [`ConfigCheck::check_now`] for a request whose span is `cause`: the check links to it (`Gate.cause`).
+    fn check_for(
+        &self,
+        slot: &str,
+        flag_sets: &[String],
+        cause: Option<SpanLink>,
+    ) -> BoxFuture<'_, bool> {
+        let _ = cause;
+        self.check_now(slot, flag_sets)
+    }
+}
+
+/// The count of the checks of the flag sources that run now. The loader's gate of the checks answers it; the
+/// metrics adapter reads it once for each collection.
+///
+/// ```
+/// use semaffore_core::RunningChecks;
+///
+/// struct Idle;
+///
+/// impl RunningChecks for Idle {
+///     fn running(&self) -> usize {
+///         0
+///     }
+/// }
+///
+/// assert_eq!(Idle.running(), 0);
+/// ```
+pub trait RunningChecks: Send + Sync {
+    /// The checks that run.
+    fn running(&self) -> usize;
 }

@@ -8,11 +8,11 @@ use crate::common_serve::serve;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_core::{
-    LaneKey, Loader, LoaderConfig, LoaderStats, PassReport, Readiness, Registry, SegmentSetup,
-    SetSource, Source, Status, Store,
+    LoaderStats, Readiness, Registry, SegmentSetup, SetSource, Source, Status, Store,
 };
 use semaffore_eval::Clock;
 use semaffore_http::{AppState, Settings, router};
+use semaffore_loader::{LaneKey, Loader, LoaderConfig, PassReport};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, word_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

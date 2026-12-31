@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use crate::common_serve::serve;
 use crate::from_bootstrap::from_bootstrap;
-use semaffore_core::{Loader, Registry, Status, Stores};
+use semaffore_core::{Registry, Status, Stores};
 use semaffore_http::{AppState, ops_router, router};
+use semaffore_loader::Loader;
 use semaffore_testhelpers::{FixedClock, free_port, test_timeout, wait_until, within_test_timeout};
 use tokio::net::TcpListener;
 

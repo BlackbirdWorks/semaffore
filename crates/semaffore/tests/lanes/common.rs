@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, Gather, IncompleteSource, JOIN_BOUND,
-    LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo, Places,
-    PollSettings, Registry, ReloadedPlaces, Schedule, SegmentSetup, SetRecord, SetSource,
-    SnapshotCache, Source, SourceError, Spread, Status, Store, Version, Waiter, run_lanes,
+    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, IncompleteSource, LaneCount,
+    LoaderStats, Monotonic, Object, ObjectInfo, Registry, ReloadedPlaces, SegmentSetup, SetRecord,
+    SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store, Version, Waiter,
+};
+use semaffore_loader::{
+    Gather, JOIN_BOUND, LaneOut, Loader, LoaderConfig, Places, PollSettings, Schedule, run_lanes,
 };
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, panic_at_logs, test_timeout, wait_until,

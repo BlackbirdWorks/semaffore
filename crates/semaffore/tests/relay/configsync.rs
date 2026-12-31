@@ -15,12 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common_serve::serve;
-use semaffore_core::{
-    BoundedCheck, Elapsed, Places, PollSettings, Polling, Registry, Spread, WAIT, Waiter,
-    run_refreshable,
-};
+use semaffore_core::{Elapsed, Registry, Spread, Waiter};
 use semaffore_http::{Target, behind};
 use semaffore_http::{ops_router, router};
+use semaffore_loader::{BoundedCheck, Places, PollSettings, Polling, WAIT, run_refreshable};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};

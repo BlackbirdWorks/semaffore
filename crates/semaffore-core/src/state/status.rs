@@ -386,7 +386,7 @@ impl Status {
     }
 
     /// Keep what the lane of `place` has counted, unless a reload removed it.
-    pub(crate) fn record_lane(&self, place: usize, stats: LoaderStats) {
+    pub fn record_lane(&self, place: usize, stats: LoaderStats) {
         let lanes = self.lane_stats.load();
         if lanes.gone(place) || lanes.counted.get(&place) == Some(&stats) {
             return;
@@ -401,7 +401,7 @@ impl Status {
     }
 
     /// A reload left the lanes of the places in `live`: the others hold nothing any more.
-    pub(crate) fn keep_lanes(&self, live: &BTreeSet<usize>) {
+    pub fn keep_lanes(&self, live: &BTreeSet<usize>) {
         self.lane_stats.rcu(|before| {
             let mut lanes = Lanes::clone(before);
             lanes.keep(live);
@@ -511,12 +511,12 @@ impl Status {
 
     /// Say, before [`Status::pass_done`] with `unread`, whether no unread place has failed and they only wait for
     /// their first look.
-    pub(crate) fn unread_only_waits(&self, only_waits: bool) {
+    pub fn unread_only_waits(&self, only_waits: bool) {
         self.only_waiting.store(only_waits, Ordering::Release);
     }
 
     /// Say that the copy of the cache directory is being restored, or that it is.
-    pub(crate) fn set_restoring(&self, restoring: bool) {
+    pub fn set_restoring(&self, restoring: bool) {
         self.restoring.store(restoring, Ordering::Release);
     }
 
@@ -564,17 +564,18 @@ impl Status {
         self.start_places.load_full()
     }
 
-    pub(crate) fn publish_start_places(&self, places: StartPlaces) {
+    /// Say which places the start waits for.
+    pub fn publish_start_places(&self, places: StartPlaces) {
         self.start_places.store(Some(Arc::new(places)));
     }
 
     /// The start bound left a place unread: `/readyz` says `degraded`.
-    pub(crate) fn degraded_at_bound(&self) {
+    pub fn degraded_at_bound(&self) {
         self.degraded.store(true, Ordering::Release);
     }
 
     /// Call `hook` when the start bound ends the first pull: one merge of places runs over a status.
-    pub(crate) fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
+    pub fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
         let _ = self.bound_hook.set(BoundHook(Box::new(hook)));
     }
 
@@ -698,19 +699,23 @@ impl Status {
         self.slow_objects.load(Ordering::Acquire)
     }
 
-    pub(crate) fn slow_object_told(&self) {
+    /// Count an object that was told as slow to read.
+    pub fn slow_object_told(&self) {
         self.slow_objects.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(crate) fn slow_objects_forgotten(&self, count: usize) {
+    /// Take `count` forgotten objects off the slow ones.
+    pub fn slow_objects_forgotten(&self, count: usize) {
         self.slow_objects.fetch_sub(count, Ordering::AcqRel);
     }
 
-    pub(crate) fn slow_read_started(&self) {
+    /// Count a slow read that began.
+    pub fn slow_read_started(&self) {
         self.slow_reads.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(crate) fn slow_read_ended(&self) {
+    /// Count a slow read that ended.
+    pub fn slow_read_ended(&self) {
         self.slow_reads.fetch_sub(1, Ordering::AcqRel);
     }
 
@@ -747,7 +752,7 @@ impl Status {
         self.passes_tx.subscribe()
     }
 
-    /// The lanes of the run, when [`run_lanes`](crate::run_lanes) is not given a count of its own.
+    /// The lanes of the run, when `run_lanes` of `semaffore-loader` is not given a count of its own.
     ///
     /// ```
     /// use semaffore_core::Status;

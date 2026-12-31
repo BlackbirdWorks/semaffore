@@ -1,0 +1,34 @@
+[package]
+name = "semaffore-loader"
+description = "The loading of the flag sets of semaffore: the loader, its lanes, the poll loop and the checks clients ask for"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+semaffore-core = { path = "../semaffore-core" }
+semaffore-config = { path = "../semaffore-config" }
+semaffore-eval = { path = "../semaffore-eval" }
+semaffore-rules = { path = "../semaffore-rules" }
+arc-swap.workspace = true
+dashmap = "6"
+jiff.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+sha2.workspace = true
+thiserror.workspace = true
+# the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet` and `spawn_blocking`; no runtime is chosen here
+tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[lints]
+workspace = true

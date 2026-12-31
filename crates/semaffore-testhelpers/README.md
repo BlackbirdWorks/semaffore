@@ -4,7 +4,7 @@ Shared dev-dependency-only test doubles, port conformance runners, network/store
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-rules`, `semaffore-usage`, `axum`, `tokio` (`net`, `io-util`, `process`, `rt`, `sync`, `time`).
+- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-loader`, `semaffore-rules`, `semaffore-usage`, `axum`, `tokio` (`net`, `io-util`, `process`, `rt`, `sync`, `time`).
 - **Depended on by**: dev-dependencies of workspace crates only (never linked into the `semaffore` release binary).
 - **Excludes**: AWS SDK, Valkey/GLIDE, and OpenTelemetry exporters.
 

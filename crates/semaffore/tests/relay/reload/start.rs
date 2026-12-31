@@ -6,11 +6,11 @@ use super::{
 use crate::common_serve::serve;
 use rstest::rstest;
 use semaffore_core::{
-    Awaited, BoxFuture, CHECK_RETRY_EVERY, Check, Class, Loader, PollSettings, Polling, Readiness,
-    Registry, SegmentSetup, Spread, StartGate, Status, Store, Waiter, default_key,
-    run_after_connections_refreshable,
+    Awaited, BoxFuture, CHECK_RETRY_EVERY, Check, Class, Readiness, Registry, SegmentSetup, Spread,
+    StartGate, Status, Store, Waiter, default_key,
 };
 use semaffore_http::{AppState, Settings, router};
+use semaffore_loader::{Loader, PollSettings, Polling, run_after_connections_refreshable};
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use std::collections::BTreeMap;

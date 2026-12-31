@@ -14,12 +14,13 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rstest::rstest;
 use semaffore_core::{
-    BoundedCheck, BoxFuture, CallBound, Command, ConnStates, Elapsed, EventIntake, FlagSetState,
-    Limit, LineDrops, LoadReport, Members, Monotonic, Places, Registry, Reply, RequestLimit,
-    SegmentSetup, SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status, Store, StoreError,
-    Stores, TimedCall, TimerWaiter, Trace, Tracer as _, Waiter,
+    BoxFuture, CallBound, Command, ConnStates, Elapsed, EventIntake, FlagSetState, Limit,
+    LineDrops, LoadReport, Members, Monotonic, Registry, Reply, RequestLimit, SegmentSetup,
+    SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status, Store, StoreError, Stores,
+    TimedCall, TimerWaiter, Trace, Tracer as _, Waiter,
 };
 use semaffore_eval::RuleFailure;
+use semaffore_loader::{BoundedCheck, Places};
 use semaffore_otel::{
     CollectorCounts, ListenerCounts, OtelTracer, RuntimeMetrics, S3Counts, Settings, StreamCounts,
     TransportCounts, Variables, WebSocketCounts,
@@ -212,7 +213,7 @@ fn surfaces(metrics: &RuntimeMetrics) {
     let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
     let second = Duration::from_secs(1);
     let check = BoundedCheck::new(places, second, (Arc::clone(&waiter), waiter), clock, second);
-    metrics.observe_config_checks(&Arc::new(check));
+    metrics.observe_config_checks(Arc::new(check));
     metrics.observe_usage_ledger(&Arc::new(UsageLedger::new()));
     metrics.observe_collector(CollectorCounts::default);
     metrics.observe_listeners(Arc::new(|| {

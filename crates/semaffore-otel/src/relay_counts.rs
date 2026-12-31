@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Meter, MeterProvider as _};
-use semaffore_core::{BoundedCheck, Status};
+use semaffore_core::{RunningChecks, Status};
 use semaffore_usage::UsageLedger;
 
 use crate::RuntimeMetrics;
@@ -99,10 +99,9 @@ impl RuntimeMetrics {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use std::time::Duration;
     ///
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::{BoundedCheck, Elapsed, Monotonic, Places, TimerWaiter, Waiter};
+    /// use semaffore_core::RunningChecks;
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     ///
     /// # let settings = Settings {
@@ -117,16 +116,18 @@ impl RuntimeMetrics {
     ///     runtime.handle(),
     /// )
     /// .unwrap();
-    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
-    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
-    /// let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
-    /// let second = Duration::from_secs(1);
-    /// let check = BoundedCheck::new(places, second, (waiter.clone(), waiter), clock, second);
-    /// metrics.observe_config_checks(&Arc::new(check));
+    /// struct Idle;
+    ///
+    /// impl RunningChecks for Idle {
+    ///     fn running(&self) -> usize {
+    ///         0
+    ///     }
+    /// }
+    ///
+    /// metrics.observe_config_checks(Arc::new(Idle));
     /// ```
-    pub fn observe_config_checks(&self, checks: &Arc<BoundedCheck>) {
+    pub fn observe_config_checks(&self, checks: Arc<dyn RunningChecks>) {
         let meter = self.meter_provider().meter("semaffore.relay");
-        let checks = Arc::clone(checks);
         meter
             .u64_observable_gauge("semaffore.configsync.checks.running")
             .with_unit("{check}")

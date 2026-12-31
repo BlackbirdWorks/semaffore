@@ -13,9 +13,9 @@ use crate::{
 };
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
 use semaffore_core::{
-    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, ExporterStatus, Loader, LoaderConfig,
-    Lookup, Monotonic, PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer,
-    Source, StartFailed, StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+    Awaited, Builds, CheckTally, Elapsed, ExporterStatus, Lookup, Monotonic, PassTrace, Registry,
+    ReloadedPlaces, SegmentSetup, SharedTracer, Source, StartFailed, StartGate, Status, Stores,
+    TimerWaiter, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
@@ -23,6 +23,7 @@ use semaffore_http::Identity;
 use semaffore_http::ListenLimits;
 use semaffore_http::Settings;
 use semaffore_http::VERSION;
+use semaffore_loader::{BoundedCheck, Loader, LoaderConfig, Places, WAIT};
 use semaffore_otel::Variables;
 use semaffore_usage::Flusher;
 use thiserror::Error;

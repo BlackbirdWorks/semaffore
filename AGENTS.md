@@ -41,6 +41,7 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
   segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`),
   `semaffore-usage` (usage ledger and flush),
   `semaffore-segments` (segment watcher and held-set refresh),
+  `semaffore-loader` (loader, lanes, poll loop, config-sync checks),
   `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
 - Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
   `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
@@ -52,7 +53,7 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
    `semaffore-config` for its settings), nothing else from the workspace; the client library stays inside it.
 2. Implement the port: `Source` (`semaffore-core/src/source.rs`, flags), `Store` (`core/src/store.rs`,
    segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters).
-   `crates/semaffore-core/tests/segments/new_adapter.rs` is a source and a store written from the public API alone.
+   `crates/semaffore-loader/tests/segments/new_adapter.rs` is a source and a store written from the public API alone.
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
    keys, ids or credentials. A source answers `SourceError::failed(words)`; a used-up request limit is
    `SourceError::Throttled`, which `Limit::take` returns.
@@ -137,7 +138,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
     the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher is run again after one
     flush interval, and the counts it had in hand at the panic are counted as dropped and are not sent again
-    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll/`,
+    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-loader/src/poll/`,
     `crates/semaffore-core/src/guard.rs`, `panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers

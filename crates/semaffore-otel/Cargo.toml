@@ -43,6 +43,7 @@ rstest.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, default-features = true }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+semaffore-loader = { path = "../semaffore-loader" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "testing"] }

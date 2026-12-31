@@ -9,6 +9,7 @@ members = [
     "crates/semaffore-core",
     "crates/semaffore-usage",
     "crates/semaffore-segments",
+    "crates/semaffore-loader",
     "crates/semaffore-stream",
     "crates/semaffore-file",
     "crates/semaffore-s3",
