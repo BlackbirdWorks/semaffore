@@ -1,6 +1,6 @@
 version: 2
 connections:
-  store: {type: s3, bucket: b, region: us-east-1, endpoint: "@s3@", pathStyle: true, credentials: {type: static, accessKeyId: {fromEnv: ANY}, secretAccessKey: {fromEnv: ANY}}}
+  store: {type: s3, bucket: b, region: us-east-1, endpoint: "@s3@", pathStyle: true, credentials: {type: static, %i: {fromEnv: ANY}, %a: {fromEnv: ANY}}}
 flagSets:
   sources:
     - {connection: store, prefix: flagsets/}

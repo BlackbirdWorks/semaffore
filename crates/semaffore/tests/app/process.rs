@@ -2783,7 +2783,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
         &config,
-        include_str!("../fixtures/process_03.txt")
+        semaffore_testhelpers::fill(include_str!("../fixtures/process_03.txt"))
             .replace("@s3@", &s3)
             .replacen("@_@", &(dir.path().join("cache").display()).to_string(), 1)
             .replacen("@_@", &free_port().to_string(), 1)

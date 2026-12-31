@@ -46,8 +46,8 @@ connections:
     responseChecksumValidation: whenRequired
     credentials:
       type: static
-      accessKeyId: {fromEnv: DEV_S3_ACCESS_KEY}
-      secretAccessKey:
+      %i: {fromEnv: DEV_S3_ACCESS_KEY}
+      %a:
         fromFile: /run/secrets/dev-s3-secret
   events-kinesis: {type: kinesis, region: us-east-1, stream: acme-flag-evals}
   events-queue: {type: sqs, region: us-east-1, queueUrl: "https://sqs.us-east-1.amazonaws.com/123456789012/evals"}
@@ -57,7 +57,7 @@ connections:
     type: valkey
     addresses: ["valkey-1:6379", "valkey-2:6379"]
     username: semaphore
-    password:
+    %w:
       fromEnv: VALKEY_PASSWORD
     tls: {enable: true, caBundleFile: /etc/ssl/valkey-ca.pem, serverName: valkey.internal}
     timeouts: {connect: 2s, io: 1s}
@@ -71,7 +71,7 @@ connections:
     type: redis
     addresses: ["redis:6379"]
     db: 2
-    password:
+    %w:
       fromFile: /run/secrets/redis-password
     timeouts: {connect: 2s, read: 1s, write: 1s}
     maxRetries: 2
@@ -94,7 +94,7 @@ exporters:
     kind: webhook
     endpointUrl: {fromEnv: EVALS_WEBHOOK_URL}
     headers:
-      Authorization:
+      %h:
         fromEnv: EVALS_WEBHOOK_TOKEN
   evals-warehouse:
     kind: redshift
@@ -112,10 +112,10 @@ notifiers:
   audit-hook:
     kind: webhook
     endpointUrl: {fromFile: /run/secrets/audit-url}
-    secret:
+    %s:
       fromFile: /run/secrets/audit-signing
 auth:
-  adminKeys:
+  %d:
     - <admin-key>
     - {fromEnv: SEMAPHORE_ADMIN_KEY}
 flags:

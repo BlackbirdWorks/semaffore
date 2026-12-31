@@ -302,7 +302,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
-        include_str!("../fixtures/log_credentials_02.txt")
+        semaffore_testhelpers::fill(include_str!("../fixtures/log_credentials_02.txt"))
             .replace("@address@", &address)
             .replacen("@_@", &joined(ROLE_ARN), 1)
             .replacen("@_@", &(external_id.path().display()).to_string(), 1)

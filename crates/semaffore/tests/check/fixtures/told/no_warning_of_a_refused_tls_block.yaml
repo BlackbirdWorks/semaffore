@@ -6,7 +6,7 @@ files:
       cache:
         type: valkey
         addresses: ["a:1"]
-        password:
+        %w:
           fromEnv: PW
         tls: 5
     flagSets:

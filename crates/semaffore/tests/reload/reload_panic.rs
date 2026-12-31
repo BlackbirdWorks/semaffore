@@ -33,7 +33,9 @@ impl Clock for PanickingClock {
 /// The words of the admin key of the reload.
 const ADMIN_KEY_WORDS: &str = "reload admin";
 
-const FILE: &str = include_str!("../fixtures/reload_panic_bootstrap.yaml");
+fn bootstrap_file() -> String {
+    semaffore_testhelpers::fill(include_str!("../fixtures/reload_panic_bootstrap.yaml"))
+}
 
 /// `clock_panics` is how often the clock panics: the first time in the apply step, then where the rejection is dated.
 /// `lookup_panics`: the read step panics, in the secret lookup.
@@ -49,8 +51,8 @@ async fn a_panic_in_a_reload_refuses_it_whole_and_the_next_one_applies(
     let log = capture_logs();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bootstrap.yaml");
-    std::fs::write(&config, FILE).unwrap();
-    let running = Bootstrap::from_yaml_with(FILE, &Overrides::default()).unwrap();
+    std::fs::write(&config, bootstrap_file()).unwrap();
+    let running = Bootstrap::from_yaml_with(&bootstrap_file(), &Overrides::default()).unwrap();
     let started = ReloadedPlaces {
         set_sources: Vec::new(),
         default_set: None,
@@ -134,8 +136,8 @@ async fn a_panic_after_the_settings_changed_leaves_them_applied_and_not_rejected
     let _logs = tracing::subscriber::set_default(logs);
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bootstrap.yaml");
-    std::fs::write(&config, FILE).unwrap();
-    let running = Bootstrap::from_yaml_with(FILE, &Overrides::default()).unwrap();
+    std::fs::write(&config, bootstrap_file()).unwrap();
+    let running = Bootstrap::from_yaml_with(&bootstrap_file(), &Overrides::default()).unwrap();
     let (sources, places) = watch::channel(ReloadedPlaces::default());
     let status = Arc::new(Status::new());
     let registry = Arc::new(Registry::default());

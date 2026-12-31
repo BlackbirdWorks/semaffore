@@ -9,7 +9,7 @@ connections:
     type: valkey
     addresses: ["valkey.internal:6379"]
     username: semaphore
-    password:
+    %w:
       fromEnv: VALKEY_PASSWORD
     tls: {enable: true}
     timeouts: {connect: 5s, io: 1s}

@@ -62,10 +62,14 @@ fn read(text: String) -> bool {
 
 /// The documents of the golden rows and the complete fixtures: valid or nearly valid bootstrap files.
 fn seeds() -> Vec<String> {
-    let mut out = vec![include_str!("../fixtures/bootstrap-s3-valkey.yaml").to_owned()];
+    let mut out = vec![semaffore_testhelpers::fill(include_str!(
+        "../fixtures/bootstrap-s3-valkey.yaml"
+    ))];
     // Miri reads about a kilobyte of YAML in a minute: the fixture of 4 KB is left to normal CI
     if !cfg!(miri) {
-        out.push(include_str!("../fixtures/bootstrap-full-ignored.yaml").to_owned());
+        out.push(semaffore_testhelpers::fill(include_str!(
+            "../fixtures/bootstrap-full-ignored.yaml"
+        )));
     }
     // Under Miri, cutting the lines of this file of megabytes alone takes minutes, and `bootstrap_golden` samples it
     let rows = if cfg!(miri) {

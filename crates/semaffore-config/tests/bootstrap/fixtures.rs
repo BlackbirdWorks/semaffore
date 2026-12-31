@@ -15,7 +15,10 @@ macro_rules! fixture {
 
 #[rstest]
 fn bootstrap_s3_valkey_is_typed() {
-    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(&semaffore_testhelpers::fill(fixture!(
+        "bootstrap-s3-valkey.yaml"
+    )))
+    .unwrap();
     assert_eq!(boot.version, 2);
     assert_eq!(boot.connections.len(), 2);
     let Some(Connection::S3(s3)) = boot.connections.get("control") else {
@@ -48,7 +51,10 @@ fn bootstrap_s3_valkey_is_typed() {
 
 #[rstest]
 fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
-    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-full-ignored.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(&semaffore_testhelpers::fill(fixture!(
+        "bootstrap-full-ignored.yaml"
+    )))
+    .unwrap();
     let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
     assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
@@ -242,7 +248,10 @@ fn flag_set_files() {
         Err(ConfigError::Yaml(_))
     ));
 
-    let doc = FlagSetDocument::from_yaml(fixture!("flagset-document.yaml")).unwrap();
+    let doc = FlagSetDocument::from_yaml(&semaffore_testhelpers::fill(fixture!(
+        "flagset-document.yaml"
+    )))
+    .unwrap();
     assert_eq!(doc.flag_sets.len(), 2);
     assert_eq!(doc.flag_sets.first().unwrap().name, "checkout");
 }

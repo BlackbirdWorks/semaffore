@@ -210,7 +210,7 @@ impl Relay {
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(
             &config,
-            include_str!("../fixtures/s3_polls_01.txt")
+            semaffore_testhelpers::fill(include_str!("../fixtures/s3_polls_01.txt"))
                 .replace("@endpoint@", &endpoint)
                 .replace("@secret@", &secret.to_string())
                 .replace("@port@", &port.to_string())

@@ -7,7 +7,7 @@ files:
     flagSets:
       sources:
         - {connection: control, prefix: flagsets/}
-    auth: {adminKeys: [{fromEnv: [$MARKER], fromFile: x}]}
+    auth: {%d: [{fromEnv: [$MARKER], fromFile: x}]}
     server:
       listeners:
         - {name: a, address: ':1', protocols: [http1], tls: {keyFile: [$MARKER]}}

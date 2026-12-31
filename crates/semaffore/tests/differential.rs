@@ -380,7 +380,7 @@ fn lookup_set_key() -> String {
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
-    include_str!("fixtures/differential_01.txt")
+    semaffore_testhelpers::fill(include_str!("fixtures/differential_01.txt"))
         .replace("@s3_port@", &s3_port.to_string())
         .replace("@valkey_port@", &valkey_port.to_string())
         .replace("@api_port@", &api_port.to_string())
@@ -2425,7 +2425,7 @@ enum BlockRead {
 /// ports of their `ports` (api, ops).
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
-        let text = include_str!("fixtures/differential_03.txt")
+        let text = semaffore_testhelpers::fill(include_str!("fixtures/differential_03.txt"))
             .replace("@start@", start)
             .replace("@store_port@", &store_port.to_string())
             .replace("@api@", &api.to_string())
@@ -3555,7 +3555,7 @@ impl Behind {
             dir.join(format!("{name}-cache")).display().to_string()
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
-        let text = include_str!("fixtures/differential_07.txt")
+        let text = semaffore_testhelpers::fill(include_str!("fixtures/differential_07.txt"))
             .replace("@settings@", settings)
             .replace("@cache@", &cache)
             .replacen("@_@", &self.proxy.port().to_string(), 1)

@@ -183,7 +183,7 @@ fn bootstrap_with_sources(
     sources: &str,
 ) -> Bootstrap {
     let api_port = semaffore_testhelpers::free_port();
-    let yaml = include_str!("fixtures/emulator_01.txt")
+    let yaml = semaffore_testhelpers::fill(include_str!("fixtures/emulator_01.txt"))
         .replace("@endpoint@", endpoint)
         .replace("@bucket@", bucket)
         .replace("@credentials@", credentials)

@@ -1,6 +1,6 @@
 files:
   flagsets/a.yaml: |
-    apiKeys: >-
+    %k: >-
       q, expected $MARKER
 code: 1
 told:

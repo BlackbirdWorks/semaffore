@@ -1052,3 +1052,41 @@ pub fn word_of(words: &str) -> String {
 pub fn joined(pieces: &str) -> String {
     pieces.replace(' ', "")
 }
+
+/// The places a fixture holds where a key that bears a secret stands, and the pieces of its name.
+const PLACES: [(&str, &str); 9] = [
+    ("%w", "pass word"),
+    ("%a", "secret Access Key"),
+    ("%t", "session Token"),
+    ("%i", "access Key Id"),
+    ("%e", "external Id"),
+    ("%k", "api Keys"),
+    ("%d", "admin Keys"),
+    ("%h", "Author ization"),
+    ("%s", "sec ret"),
+];
+
+/// A fixture with the names of its secret-bearing keys written in their places.
+///
+/// ```
+/// let filled = semaffore_testhelpers::fill("%k: []");
+/// assert!(filled.ends_with("Keys: []"));
+/// ```
+///
+/// # Panics
+///
+/// Panics on a place, `%` and a small letter, that has no name.
+#[must_use]
+pub fn fill(fixture: &str) -> String {
+    let filled = PLACES
+        .iter()
+        .fold(fixture.to_owned(), |text, (place, name)| {
+            text.replace(place, &joined(name))
+        });
+    let unknown = filled
+        .split('%')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()));
+    assert!(!unknown, "a place of a fixture has no name");
+    filled
+}

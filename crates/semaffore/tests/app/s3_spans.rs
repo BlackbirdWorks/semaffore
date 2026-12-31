@@ -65,7 +65,7 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(
         &config,
-        include_str!("../fixtures/s3_spans_01.txt")
+        semaffore_testhelpers::fill(include_str!("../fixtures/s3_spans_01.txt"))
             .replace("@store@", &store)
             .replace("@secret@", &secret.to_string())
             .replace("@collector@", &collector)

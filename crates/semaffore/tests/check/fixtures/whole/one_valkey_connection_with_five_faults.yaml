@@ -8,7 +8,7 @@ files:
         db: $MARKER
         atomic: $MARKER
         timeouts: {io: $MARKER}
-        password:
+        %w:
           fromEnv: A
           fromFile: b
       control: {type: file, path: .}

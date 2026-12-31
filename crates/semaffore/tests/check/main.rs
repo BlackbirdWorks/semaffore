@@ -258,7 +258,7 @@ impl Fixture {
 fn run_fixture(text: &str) -> (Fixture, Ran, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap();
-    let text = text
+    let text = semaffore_testhelpers::fill(text)
         .replace("$ROOT", root)
         .replace("$MARKER", &marker())
         .replace("$KEY_A", &word_of(KEY_A_WORDS))
