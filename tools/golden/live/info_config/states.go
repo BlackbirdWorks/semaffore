@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"semaffore.invalid/golden/live/relay"
 )
 
 const (
@@ -60,7 +62,7 @@ func prepare(dir string, ports []int, how setup) error {
 func (r runner) serveFiles(ctx context.Context, name string, how setup) (files, error) {
 	dir := filepath.Join(r.work, name)
 
-	ports, err := freePorts(ctx, 2)
+	ports, err := relay.FreePorts(ctx, 2)
 	if err != nil {
 		return files{}, err
 	}
