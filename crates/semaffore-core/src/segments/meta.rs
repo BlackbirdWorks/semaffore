@@ -442,7 +442,7 @@ pub struct ConnStates {
     installed: Arc<tokio::sync::Notify>,
     /// Shared with every [`ConnState`].
     timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
-    /// Lists of members written into rules, see [`crate::Bindings::member_lists`].
+    /// Lists of members written into rules, see [`ConnStates::member_lists`].
     member_lists: Arc<AtomicU64>,
     /// The owner of the store calls of lookups, which may outlive their requests. Lock-free, as a request spawns here
     /// (`AGENTS.md`, rule 6).
@@ -560,7 +560,15 @@ impl ConnStates {
         self.member_lists.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(super) fn member_lists(&self) -> u64 {
+    /// How many lists of members were made for the rules that are evaluated in the client, since the relay started.
+    ///
+    /// ```
+    /// use semaffore_core::ConnStates;
+    ///
+    /// assert_eq!(ConnStates::default().member_lists(), 0);
+    /// ```
+    #[must_use]
+    pub fn member_lists(&self) -> u64 {
         self.member_lists.load(Ordering::Relaxed)
     }
 

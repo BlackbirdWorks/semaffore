@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
-use semaffore_core::{Bindings, ConnectionCounts, Flusher, Registry, Status, Store, Stores};
+use semaffore_core::{
+    Bindings, ConnStates, ConnectionCounts, Flusher, Registry, Status, Store, Stores,
+};
 
 use crate::relay_metrics::{CONNECTION, segment_counts};
 
@@ -212,7 +214,7 @@ fn cache_entries(meter: &Meter, registry: &Arc<Registry>) {
         .build();
 }
 
-/// The members, sets and lists, which have no connection of their own.
+/// The members and sets, which have no connection of their own.
 fn held(meter: &Meter, registry: &Arc<Registry>) {
     let read = Arc::clone(registry);
     meter
@@ -242,13 +244,17 @@ fn held(meter: &Meter, registry: &Arc<Registry>) {
             observer.observe(wide(bindings(&read).snapshot_sets()), &[]);
         })
         .build();
-    let read = Arc::clone(registry);
+}
+
+/// The member lists, counted by the states of the connections: a reload keeps them, whatever it leaves served.
+pub(crate) fn member_lists(meter: &Meter, states: &ConnStates) {
+    let states = states.clone();
     meter
         .u64_observable_counter("semaffore.segment.inline.lists")
         .with_unit("{list}")
         .with_description("Member lists written into rules that clients evaluate")
         .with_callback(move |observer| {
-            observer.observe(bindings(&read).member_lists(), &[]);
+            observer.observe(states.member_lists(), &[]);
         })
         .build();
 }

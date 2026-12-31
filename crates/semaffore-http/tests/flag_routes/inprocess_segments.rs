@@ -280,7 +280,7 @@ async fn both_answers_follow_the_members_of_a_snapshot() {
         "the same members, read again"
     );
     assert_eq!(
-        segment_stats(&relay.segments).member_lists,
+        relay.states.member_lists(),
         1,
         "written once for the same members"
     );
@@ -319,11 +319,7 @@ async fn requests_at_once_share_one_build_of_the_newest_members() {
             relay.answers(false)
         );
         assert!(a == b && b == c, "{name}: one answer for all");
-        assert_eq!(
-            segment_stats(&relay.segments).member_lists,
-            lists,
-            "{name}: lists"
-        );
+        assert_eq!(relay.states.member_lists(), lists, "{name}: lists");
     }
     assert_eq!(
         relay.query().await,
@@ -751,17 +747,9 @@ async fn the_readiness_probe_builds_nothing(#[case] segments: &str) {
     relay.load().await;
     let both = tokio::join!(relay.unready(), relay.unready());
     assert_eq!(both, (None, None), "two probes at once");
-    assert_eq!(
-        segment_stats(&relay.segments).member_lists,
-        0,
-        "after the probes"
-    );
+    assert_eq!(relay.states.member_lists(), 0, "after the probes");
     let _ = relay.answers(false).await;
-    assert_eq!(
-        segment_stats(&relay.segments).member_lists,
-        1,
-        "after a client"
-    );
+    assert_eq!(relay.states.member_lists(), 1, "after a client");
 }
 
 /// What was made for an earlier answer does not keep the set that a newer one replaced.
@@ -833,7 +821,7 @@ async fn nothing_is_written_while_in_process_evaluation_is_off(
         .header(header::CONTENT_TYPE, "application/json");
     let (status, _, _) = relay.send(request).await;
     assert_ne!(status, StatusCode::NOT_FOUND, "the evaluation route");
-    assert_eq!(segment_stats(&relay.segments).member_lists, lists);
+    assert_eq!(relay.states.member_lists(), lists);
 }
 
 #[rstest]

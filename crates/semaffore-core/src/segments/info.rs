@@ -130,14 +130,11 @@ pub struct Bindings {
     held_members: usize,
     lookups: Vec<LookupEntries>,
     snapshot_sets: usize,
-    member_lists: u64,
 }
 
 impl Bindings {
     /// Add the segments of one flag set.
     pub fn add(&mut self, segments: &Segments) {
-        // one count for all flag sets of a relay, so the largest seen is it
-        self.member_lists = self.member_lists.max(segments.states.member_lists());
         self.live.extend(
             segments
                 .checks
@@ -238,18 +235,6 @@ impl Bindings {
     #[must_use]
     pub const fn snapshot_sets(&self) -> usize {
         self.snapshot_sets
-    }
-
-    /// How many lists of members were made for the rules that are evaluated in the client, since the relay started.
-    ///
-    /// ```
-    /// use semaffore_core::Bindings;
-    ///
-    /// assert_eq!(Bindings::default().member_lists(), 0);
-    /// ```
-    #[must_use]
-    pub const fn member_lists(&self) -> u64 {
-        self.member_lists
     }
 
     /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.

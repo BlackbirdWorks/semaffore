@@ -23,8 +23,6 @@ pub struct SegmentStats {
     pub entries: u64,
     /// `semaffore.segment.snapshot.sets`.
     pub snapshot_sets: usize,
-    /// `semaffore.segment.inline.lists`.
-    pub member_lists: u64,
 }
 
 /// The counts that are published for `segments`.
@@ -55,7 +53,6 @@ pub fn segment_stats(segments: &Segments) -> SegmentStats {
         meta_reads: 0,
         entries,
         snapshot_sets: bindings.snapshot_sets(),
-        member_lists: bindings.member_lists(),
     };
     for one in connection_counts([segments]).into_values() {
         let calls = one.calls;

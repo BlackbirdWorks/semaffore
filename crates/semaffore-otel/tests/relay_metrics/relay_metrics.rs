@@ -11,14 +11,15 @@ use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use rstest::rstest;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_config::{ApiKey, Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, FlushSettings, Flusher, Limit,
-    LineDrops, LoadReport, LookupSpec, MAX_FLAG_SERIES, Members, MetaRead, Monotonic, Normalize,
-    PassLines, Registry, Reply, RequestLimit, SegmentSetup, Segments, SegmentsHandle, SetReport,
-    SourceReport, Status, Store, StoreError, Stores, TimedCall, Trace, UsageError, UsageLedger,
+    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, FlushSettings, Flusher,
+    InProcess, Limit, LineDrops, LoadReport, LookupSpec, MAX_FLAG_SERIES, Members, MetaRead,
+    Monotonic, Normalize, PassLines, Registry, Reply, RequestLimit, SegmentSetup, Segments,
+    SegmentsHandle, SetReport, SourceReport, Status, Store, StoreError, Stores, TimedCall, Trace,
+    UsageError, UsageLedger,
 };
-use semaffore_eval::RuleFailure;
+use semaffore_eval::{Queries, RuleFailure};
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
@@ -276,6 +277,7 @@ async fn the_state_of_the_relay_is_exported() {
     );
     status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
     metrics.observe_relay(&registry, &status, Arc::new(EPOCH));
+    metrics.observe_lookups(&ConnStates::default());
 
     // before the first pass there is no age
     let start = [
@@ -462,6 +464,7 @@ async fn the_segment_counts_are_exported_by_connection() {
     });
     registry.store(snapshot_of(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
+    metrics.observe_lookups(&ConnStates::default());
     let of_segments = || {
         let mut found = exported(&metrics, &exporter);
         found.retain(|name, _| name.starts_with("semaffore.segment."));
@@ -917,4 +920,69 @@ async fn a_transaction_that_is_not_asked_for_has_no_series(
             .copied(),
         series
     );
+}
+
+/// Member lists are counted since the start of the relay: a reload that leaves no served flag set with segments does not
+/// take the count down.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_member_lists_stay_counted_after_a_reload_without_segments() {
+    let settings = crate::common::settings();
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let states = ConnStates::default();
+    let setup = SegmentSetup {
+        states: states.clone(),
+        call: CallBound::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let body =
+        semaffore_testhelpers::segments_file("segments:\n  - {name: staff, members: [alice]}\n");
+    let document = semaffore_testhelpers::segments_document(&body).unwrap();
+    let segments = Arc::new(setup.build(&document.segments));
+    let flags = semaffore_testhelpers::flags(
+        "flag:\n  variations: {on: true, off: false}\n  targeting: [{query: 'targetingKey in segment(\"staff\")', variation: on}]\n  defaultRule: {variation: off}\n",
+    )
+    .unwrap()
+    .0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .collect();
+    let flag_set = semaffore_testhelpers::flag_set(
+        "main".to_owned(),
+        // a public flag set has no member written into its rules
+        vec![ApiKey::from(["plain", "key"].join("-"))],
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(segments)));
+    let configuration = flag_set.flag_configuration(&InProcess::default()).unwrap();
+    let body = String::from_utf8(configuration.body(&[]).0.to_vec()).unwrap();
+    assert!(body.contains(r#"[\"alice\"]"#), "{body}");
+    let registry = Arc::new(Registry::default());
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
+    metrics.observe_lookups(&states);
+    let lists = || {
+        exported(&metrics, &exporter)
+            .get("semaffore.segment.inline.lists ")
+            .copied()
+    };
+    registry.store(snapshot_of(vec![flag_set]));
+    assert_eq!(lists(), Some(1));
+    registry.store(snapshot_of(Vec::new()));
+    assert_eq!(lists(), Some(1));
 }
