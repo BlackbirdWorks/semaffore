@@ -4,6 +4,7 @@ use crate::common::{answer, server, source};
 use rstest::rstest;
 use semaffore_core::Source as _;
 use semaffore_s3::S3Stats;
+use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -14,15 +15,18 @@ enum Operation {
     ReadTwice,
 }
 
-/// The counters after `operation`, whose first request fails `failures` times.
-async fn counted(operation: Operation, failures: usize) -> std::sync::Arc<S3Stats> {
+/// The counters after `operation`, whose first request fails `failures` times, and the requests the server got.
+async fn counted(
+    operation: Operation,
+    failures: usize,
+) -> (std::sync::Arc<S3Stats>, Receiver<String>) {
     let mut steps = vec![answer(500, "", ""); failures];
     let body = match operation {
         Operation::List => "<ListBucketResult></ListBucketResult>",
         Operation::Nothing | Operation::Read | Operation::Head | Operation::ReadTwice => "{}",
     };
     steps.extend(vec![answer(200, "ETag: \"e\"\r\n", body); 2]);
-    let (endpoint, _requests) = server(steps).await;
+    let (endpoint, requests) = server(steps).await;
     let store = source(&endpoint, "").await;
     match operation {
         Operation::Nothing => {}
@@ -34,7 +38,7 @@ async fn counted(operation: Operation, failures: usize) -> std::sync::Arc<S3Stat
             store.read("f.json").await.unwrap();
         }
     }
-    store.stats()
+    (store.stats(), requests)
 }
 
 #[rstest]
@@ -43,7 +47,7 @@ async fn counted(operation: Operation, failures: usize) -> std::sync::Arc<S3Stat
 #[case::a_read(Operation::Read, 0)]
 #[tokio::test]
 async fn lists(#[case] operation: Operation, #[case] want: u64) {
-    assert_eq!(counted(operation, 0).await.lists(), want);
+    assert_eq!(counted(operation, 0).await.0.lists(), want);
 }
 
 #[rstest]
@@ -52,7 +56,7 @@ async fn lists(#[case] operation: Operation, #[case] want: u64) {
 #[case::two_reads(Operation::ReadTwice, 2)]
 #[tokio::test]
 async fn gets(#[case] operation: Operation, #[case] want: u64) {
-    assert_eq!(counted(operation, 0).await.gets(), want);
+    assert_eq!(counted(operation, 0).await.0.gets(), want);
 }
 
 #[rstest]
@@ -61,7 +65,7 @@ async fn gets(#[case] operation: Operation, #[case] want: u64) {
 #[case::a_read(Operation::Read, 0)]
 #[tokio::test]
 async fn heads(#[case] operation: Operation, #[case] want: u64) {
-    assert_eq!(counted(operation, 0).await.heads(), want);
+    assert_eq!(counted(operation, 0).await.0.heads(), want);
 }
 
 #[rstest]
@@ -69,8 +73,17 @@ async fn heads(#[case] operation: Operation, #[case] want: u64) {
 #[case::one_attempt(0, Operation::Read, 1)]
 #[case::a_retry_is_a_request(1, Operation::Read, 2)]
 #[tokio::test]
-async fn requests(#[case] failures: usize, #[case] operation: Operation, #[case] want: u64) {
-    assert_eq!(counted(operation, failures).await.requests(), want);
+async fn the_counters_add_up_to_the_requests_sent(
+    #[case] failures: usize,
+    #[case] operation: Operation,
+    #[case] want: u64,
+) {
+    let (stats, requests) = counted(operation, failures).await;
+    let added = [stats.lists(), stats.gets(), stats.heads(), stats.retries()]
+        .into_iter()
+        .sum::<u64>();
+    let sent = u64::try_from(requests.try_iter().count()).unwrap();
+    assert_eq!((sent, added), (want, want));
 }
 
 #[rstest]
@@ -79,5 +92,5 @@ async fn requests(#[case] failures: usize, #[case] operation: Operation, #[case]
 #[case::answered_at_the_third_attempt(2, Operation::Read, 2)]
 #[tokio::test]
 async fn retries(#[case] failures: usize, #[case] operation: Operation, #[case] want: u64) {
-    assert_eq!(counted(operation, failures).await.retries(), want);
+    assert_eq!(counted(operation, failures).await.0.retries(), want);
 }
