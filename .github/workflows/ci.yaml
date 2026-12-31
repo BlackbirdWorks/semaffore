@@ -455,27 +455,31 @@ jobs:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
+      # The runner's triple, the one `toolkit fuzz run` passes: the pinned cargo-fuzz is a musl binary and would otherwise
+      # build for musl, which AddressSanitizer refuses. Otherwise the same defaults, so the runs reuse this build.
       - name: Build every fuzz target
-        run: cargo fuzz build
+        run: cargo fuzz build --fuzz-dir fuzz --target x86_64-unknown-linux-gnu
       # Every target replays its corpus, then fuzzes for 10 seconds, one target on each core. A target's log is printed
       # whole when it ends (flock keeps two apart). A failed target does not stop the others and fails the step.
       - name: Run fuzz smoke
         run: |
-          toolkit fuzz list --lang rust > "$RUNNER_TEMP/fuzz-targets"
-          test -s "$RUNNER_TEMP/fuzz-targets"
-          xargs -P "$(nproc)" -I '{}' bash -c '
-            log="$RUNNER_TEMP/fuzz-$1.log"
-            status=0
+          fuzz_one() {
+            local log="$RUNNER_TEMP/fuzz-$1.log" status=0
             toolkit fuzz run --lang rust --config fuzz/targets.yaml --target "$1" \
               --keep-dir fuzz/kept --seconds 10 > "$log" 2>&1 || status=1
-            exec 9> "$RUNNER_TEMP/fuzz-print.lock"
-            flock 9
-            echo "::group::$1"
-            cat "$log"
-            echo "::endgroup::"
-            if ((status)); then echo "::error::fuzz target $1 failed (its log is in the group above)"; fi
-            exit "$status"
-          ' fuzz '{}' < "$RUNNER_TEMP/fuzz-targets"
+            {
+              flock 9
+              echo "::group::$1"
+              cat "$log"
+              echo "::endgroup::"
+              if ((status)); then echo "::error::fuzz target $1 failed (its log is in the group above)"; fi
+            } 9> "$RUNNER_TEMP/fuzz-print.lock"
+            return "$status"
+          }
+          export -f fuzz_one
+          toolkit fuzz list --lang rust > "$RUNNER_TEMP/fuzz-targets"
+          test -s "$RUNNER_TEMP/fuzz-targets"
+          xargs -P "$(nproc)" -I '{}' bash -c "fuzz_one \"\$0\"" '{}' < "$RUNNER_TEMP/fuzz-targets"
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
