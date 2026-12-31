@@ -38,7 +38,8 @@ fn expose(#[case] text: &str) {
 /// What a key was printed as, and the text that must not be in it.
 fn printed(print: fn(ApiKey) -> String) -> (String, String) {
     let text = "not-a-real-value".to_owned();
-    (print(ApiKey::from(text.clone())), text)
+    // not even the start of the key may be shown
+    (print(ApiKey::from(text)), "not-a-real".to_owned())
 }
 
 /// The same for the admin key of a parsed bootstrap file.

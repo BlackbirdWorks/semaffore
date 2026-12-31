@@ -26,6 +26,17 @@ fn collector(keys: &str) -> Collector {
     server(&format!("collector: {{{keys}}}")).server.collector
 }
 
+/// Both streams and the advertisement are served: no key of these blocks is listed as ignored.
+#[rstest]
+#[case::the_keys_of_the_streams_are_applied(
+    "streams: {sse: {enabled: true, publicUrl: \"https://f.example.com\", inactivityDelaySec: 3}, websocket: {enabled: true}}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true"
+)]
+fn from_yaml_with_ignored(#[case] block: &str) {
+    let ignored = server(block).ignored;
+    let keys: Vec<String> = ignored.iter().map(ToString::to_string).collect();
+    assert_eq!(keys, Vec::<String>::new());
+}
+
 #[rstest]
 #[case::absent("", false)]
 #[case::enabled("sse: {enabled: true}", true)]
