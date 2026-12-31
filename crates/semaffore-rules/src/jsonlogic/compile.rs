@@ -10,6 +10,37 @@ use super::{
 use crate::ast::SegmentTerm;
 use crate::limits::{Limit, LimitError, MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS};
 
+/// The operators that walk an array.
+fn array_op_of(name: &str) -> Option<ArrOp> {
+    match name {
+        "map" => Some(ArrOp::Map),
+        "filter" => Some(ArrOp::Filter),
+        "reduce" => Some(ArrOp::Reduce),
+        "all" => Some(ArrOp::All),
+        "some" => Some(ArrOp::Some),
+        "none" => Some(ArrOp::None),
+        _ => None,
+    }
+}
+
+/// What an array operator with too few operands compiles to.
+fn too_few(op: ArrOp) -> Expr {
+    match op {
+        ArrOp::Map | ArrOp::Filter => Expr::Lit(Value::Array(Vec::new())),
+        ArrOp::Reduce => Expr::Lit(Value::from(0)),
+        ArrOp::All | ArrOp::Some | ArrOp::None => Expr::Fail,
+    }
+}
+
+/// The name of a variable as written; a number names one too.
+fn var_name(node: &Value) -> Option<String> {
+    match node {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(format_number(number.as_f64().unwrap_or(f64::NAN))),
+        _ => None,
+    }
+}
+
 impl JsonLogic {
     /// Compile a document; the segment terms (`inSegment`) come out beside it, in order of appearance.
     ///
@@ -362,19 +393,7 @@ impl Compiler {
         depth: usize,
     ) -> Result<Expr, JsonLogicError> {
         match name {
-            "var" => {
-                // the library's `bindVars` does not look for variables inside the operands of a variable
-                let outside = self.fallible.len();
-                let before = self.weight;
-                let var = Arc::new(self.var(args, depth)?);
-                self.fallible.truncate(outside);
-                if var.can_fail_early() {
-                    // one for the variable itself, and what it holds
-                    let kept = self.weight.saturating_sub(before).saturating_add(1);
-                    self.fallible.push((Arc::clone(&var), kept));
-                }
-                return Ok(Expr::Var(var));
-            }
+            "var" => return self.variable(args, depth),
             "and" | "or" => {
                 let (before, found) = (self.weight, self.fallible.len());
                 let parsed = self.args(args, depth)?;
@@ -400,16 +419,7 @@ impl Compiler {
             }
             _ => {}
         }
-        let array_op = match name {
-            "map" => Some(ArrOp::Map),
-            "filter" => Some(ArrOp::Filter),
-            "reduce" => Some(ArrOp::Reduce),
-            "all" => Some(ArrOp::All),
-            "some" => Some(ArrOp::Some),
-            "none" => Some(ArrOp::None),
-            _ => None,
-        };
-        if let Some(op) = array_op {
+        if let Some(op) = array_op_of(name) {
             return self.array_op(op, args, depth);
         }
         let Some(op) = op_of(name) else {
@@ -441,12 +451,22 @@ impl Compiler {
         Ok(Expr::Op { op, args: parsed })
     }
 
+    /// The `var` operation, noted among the fallible ones when its lookup can fail.
+    fn variable(&mut self, args: &Value, depth: usize) -> Result<Expr, JsonLogicError> {
+        // the library's `bindVars` does not look for variables inside the operands of a variable
+        let outside = self.fallible.len();
+        let before = self.weight;
+        let var = Arc::new(self.var(args, depth)?);
+        self.fallible.truncate(outside);
+        if var.can_fail_early() {
+            // one for the variable itself, and what it holds
+            let kept = self.weight.saturating_sub(before).saturating_add(1);
+            self.fallible.push((Arc::clone(&var), kept));
+        }
+        Ok(Expr::Var(var))
+    }
+
     fn var(&mut self, args: &Value, depth: usize) -> Result<Var, JsonLogicError> {
-        let name = |node: &Value| match node {
-            Value::String(text) => Some(text.clone()),
-            Value::Number(number) => Some(format_number(number.as_f64().unwrap_or(f64::NAN))),
-            _ => None,
-        };
         match args {
             Value::String(text) => {
                 return Ok(Var::Named {
@@ -456,37 +476,13 @@ impl Compiler {
                     bindable: self.binding && !(text.is_empty() || text.starts_with('.')),
                 });
             }
-            Value::Array(list) => match list.first().and_then(name) {
-                Some(first) => {
-                    let mut default = None;
-                    let mut extra = Vec::new();
-                    for (index, item) in list.iter().enumerate().skip(1) {
-                        let compiled = self.expr(item, depth)?;
-                        if index == 1 && list.len() == 2 {
-                            default = Some(Box::new(compiled));
-                        } else {
-                            extra.push(compiled);
-                        }
-                    }
-                    return Ok(Var::Named {
-                        path: self.path(&first)?,
-                        default,
-                        extra,
-                        bindable: self.binding,
-                    });
+            Value::Array(list) => {
+                if let Some(var) = self.listed_var(list, depth)? {
+                    return Ok(var);
                 }
-                None if list.is_empty() => {
-                    return Ok(Var::Named {
-                        path: Vec::new(),
-                        default: None,
-                        extra: Vec::new(),
-                        bindable: self.binding,
-                    });
-                }
-                None => {}
-            },
+            }
             Value::Number(_) => {
-                if let Some(text) = name(args) {
+                if let Some(text) = var_name(args) {
                     return Ok(Var::Named {
                         path: self.path(&text)?,
                         default: None,
@@ -498,6 +494,34 @@ impl Compiler {
             _ => {}
         }
         Ok(Var::Computed(Box::new(self.expr(args, depth)?)))
+    }
+
+    /// The variable of a written list: its name is the first operand. `None` for a name that is computed.
+    fn listed_var(&mut self, list: &[Value], depth: usize) -> Result<Option<Var>, JsonLogicError> {
+        let Some(first) = list.first().and_then(var_name) else {
+            return Ok(list.is_empty().then(|| Var::Named {
+                path: Vec::new(),
+                default: None,
+                extra: Vec::new(),
+                bindable: self.binding,
+            }));
+        };
+        let mut default = None;
+        let mut extra = Vec::new();
+        for (index, item) in list.iter().enumerate().skip(1) {
+            let compiled = self.expr(item, depth)?;
+            if index == 1 && list.len() == 2 {
+                default = Some(Box::new(compiled));
+            } else {
+                extra.push(compiled);
+            }
+        }
+        Ok(Some(Var::Named {
+            path: self.path(&first)?,
+            default,
+            extra,
+            bindable: self.binding,
+        }))
     }
 
     /// The parts of a variable name, held.
@@ -535,33 +559,14 @@ impl Compiler {
                 let before = self.nodes;
                 let found = self.fallible.len();
                 let weight = self.weight;
-                let expr = match item {
-                    // a written subject list: its items are kept as data, not compiled
-                    Value::Array(items) if index == 0 => {
-                        self.count(depth)?;
-                        if !items.iter().all(is_scalar) {
-                            slots = Some(self.scan(items, depth.saturating_add(1))?);
-                        }
-                        None
-                    }
-                    other => Some(self.expr(other, depth)?),
-                };
+                let expr = self.array_operand(item, index == 0, depth, &mut slots)?;
                 if index >= used {
                     self.discard(weight, found);
                 }
                 if index == 1
                     && matches!(op, ArrOp::Filter | ArrOp::All | ArrOp::Some | ArrOp::None)
                 {
-                    early = self
-                        .fallible
-                        .get(found..)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|(var, _)| Arc::clone(var))
-                        .collect();
-                    self.hold(early.len())?;
-                    self.references = self.references.saturating_add(early.len());
-                    self.within_limit()?;
+                    early = self.early_vars(found)?;
                 }
                 Ok::<_, JsonLogicError>((expr, self.nodes.saturating_sub(before)))
             })
@@ -569,11 +574,7 @@ impl Compiler {
             .into_iter();
         if list.len() < needed {
             self.discard(start, outside);
-            return Ok(match op {
-                ArrOp::Map | ArrOp::Filter => Expr::Lit(Value::Array(Vec::new())),
-                ArrOp::Reduce => Expr::Lit(Value::from(0)),
-                ArrOp::All | ArrOp::Some | ArrOp::None => Expr::Fail,
-            });
+            return Ok(too_few(op));
         }
         let first = compiled.next().and_then(|(expr, _)| expr);
         let subject = match (list.first(), first) {
@@ -606,6 +607,41 @@ impl Compiler {
             rule,
             init,
         })
+    }
+
+    /// One operand of an array operator: the items of a written subject list are kept as data, not compiled.
+    fn array_operand(
+        &mut self,
+        item: &Value,
+        subject: bool,
+        depth: usize,
+        slots: &mut Option<Vec<(usize, Slot)>>,
+    ) -> Result<Option<Expr>, JsonLogicError> {
+        match item {
+            Value::Array(items) if subject => {
+                self.count(depth)?;
+                if !items.iter().all(is_scalar) {
+                    *slots = Some(self.scan(items, depth.saturating_add(1))?);
+                }
+                Ok(None)
+            }
+            other => Ok(Some(self.expr(other, depth)?)),
+        }
+    }
+
+    /// The fallible variables of the rule operand, noted since `found`, which are read before the operator runs.
+    fn early_vars(&mut self, found: usize) -> Result<Vec<Arc<Var>>, JsonLogicError> {
+        let early: Vec<Arc<Var>> = self
+            .fallible
+            .get(found..)
+            .unwrap_or_default()
+            .iter()
+            .map(|(var, _)| Arc::clone(var))
+            .collect();
+        self.hold(early.len())?;
+        self.references = self.references.saturating_add(early.len());
+        self.within_limit()?;
+        Ok(early)
     }
 
     /// Check the items of a written subject list and keep the places of its variables. What else is compiled here is
@@ -649,45 +685,60 @@ impl Compiler {
         let at = format!("{path}.{operation}");
         match operation.as_str() {
             "inSegment" => self.term(args, &at),
-            "and" | "or" => {
-                let Some(list) = args.as_array().filter(|list| !list.is_empty()) else {
-                    return Err(segment_error(
-                        &at,
-                        &format!("{operation} needs a non-empty list of operands"),
-                    ));
-                };
-                let mut children = Vec::with_capacity(list.len());
-                for (index, arg) in list.iter().enumerate() {
-                    children.push(self.skeleton(arg, &format!("{at}[{index}]"), next)?);
-                }
-                Ok(if operation == "or" {
-                    Skel::Or(children)
-                } else {
-                    Skel::And(children)
-                })
-            }
-            "!" | "!!" => {
-                let (operand, place) = match args {
-                    Value::Array(list) => match (list.first(), list.len()) {
-                        (Some(only), 1) => (only, format!("{at}[0]")),
-                        _ => {
-                            return Err(segment_error(
-                                &at,
-                                &format!("{operation} takes one operand"),
-                            ));
-                        }
-                    },
-                    other => (other, at.clone()),
-                };
-                let child = Box::new(self.skeleton(operand, &place, next)?);
-                Ok(if operation == "!!" {
-                    Skel::Truthy(child)
-                } else {
-                    Skel::Not(child)
-                })
-            }
+            "and" | "or" => self.junction(operation, args, &at, next),
+            "!" | "!!" => self.negation(operation, args, &at, next),
             _ => self.leaf(node, path, operation, next),
         }
+    }
+
+    /// `and` and `or` around segment terms.
+    fn junction(
+        &mut self,
+        operation: &str,
+        args: &Value,
+        at: &str,
+        depth: usize,
+    ) -> Result<Skel, JsonLogicError> {
+        let Some(list) = args.as_array().filter(|list| !list.is_empty()) else {
+            return Err(segment_error(
+                at,
+                &format!("{operation} needs a non-empty list of operands"),
+            ));
+        };
+        let mut children = Vec::with_capacity(list.len());
+        for (index, arg) in list.iter().enumerate() {
+            children.push(self.skeleton(arg, &format!("{at}[{index}]"), depth)?);
+        }
+        Ok(if operation == "or" {
+            Skel::Or(children)
+        } else {
+            Skel::And(children)
+        })
+    }
+
+    /// `!` and `!!` around segment terms.
+    fn negation(
+        &mut self,
+        operation: &str,
+        args: &Value,
+        at: &str,
+        depth: usize,
+    ) -> Result<Skel, JsonLogicError> {
+        let (operand, place) = match args {
+            Value::Array(list) => match (list.first(), list.len()) {
+                (Some(only), 1) => (only, format!("{at}[0]")),
+                _ => {
+                    return Err(segment_error(at, &format!("{operation} takes one operand")));
+                }
+            },
+            other => (other, at.to_owned()),
+        };
+        let child = Box::new(self.skeleton(operand, &place, depth)?);
+        Ok(if operation == "!!" {
+            Skel::Truthy(child)
+        } else {
+            Skel::Not(child)
+        })
     }
 
     fn leaf(

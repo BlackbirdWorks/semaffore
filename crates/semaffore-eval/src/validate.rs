@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use semaffore_config::{
-    Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule, SpanHeaderError, Variations,
-    check_span_header,
+    Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, SpanHeaderError,
+    Variations, check_span_header,
 };
 use semaffore_rules::jsonlogic::is_json_logic;
 use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query, has_segment_call, str_trim};
@@ -309,88 +309,86 @@ fn percentage_finite(rule: &Rule) -> Option<FindingKind> {
 }
 
 fn check_finite(flag: &Flag, found: &mut Found<'_>) {
-    for value in flag
+    let metadata = flag
         .metadata
         .iter()
-        .flat_map(semaffore_config::Metadata::values)
-    {
-        if let Some(kind) = servable(value) {
-            found.push(("metadata".to_owned(), kind));
-        }
-    }
+        .flat_map(semaffore_config::Metadata::values);
+    check_values(metadata, "metadata", found);
     let rules = flag
         .targeting
         .iter()
         .flatten()
         .chain(flag.default_rule.iter());
-    for rule in rules {
-        if let Some(kind) = percentage_finite(rule) {
-            found.push(("rules".to_owned(), kind));
-        }
-    }
+    check_rule_numbers(rules, "rules", found);
     for (i, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
-        let path = format!("scheduledRollout[{i}]");
-        for value in step
-            .metadata
-            .iter()
-            .flat_map(semaffore_config::Metadata::values)
-        {
-            if let Some(kind) = servable(value) {
-                found.push((path.clone(), kind));
-            }
-        }
-        for value in step.variations.iter().flat_map(Variations::values) {
-            if let Some(kind) = servable(value) {
-                found.push((path.clone(), kind));
-            }
-        }
-        for rule in step
-            .targeting
-            .iter()
-            .flatten()
-            .chain(step.default_rule.iter())
-        {
-            if let Some(kind) = percentage_finite(rule) {
-                found.push((path.clone(), kind));
-            }
-        }
+        check_step_finite(i, step, found);
     }
+}
+
+/// A finding at `path` for every value that JSON cannot carry.
+fn check_values<'v>(values: impl Iterator<Item = &'v Value>, path: &str, found: &mut Found<'_>) {
+    for kind in values.filter_map(servable) {
+        found.push((path.to_owned(), kind));
+    }
+}
+
+/// A finding at `path` for every rule with a percentage that is not finite.
+fn check_rule_numbers<'r>(
+    rules: impl Iterator<Item = &'r Rule>,
+    path: &str,
+    found: &mut Found<'_>,
+) {
+    for kind in rules.filter_map(percentage_finite) {
+        found.push((path.to_owned(), kind));
+    }
+}
+
+fn check_step_finite(index: usize, step: &ScheduledStep, found: &mut Found<'_>) {
+    let path = format!("scheduledRollout[{index}]");
+    let metadata = step
+        .metadata
+        .iter()
+        .flat_map(semaffore_config::Metadata::values);
+    check_values(metadata, &path, found);
+    let variations = step.variations.iter().flat_map(Variations::values);
+    check_values(variations, &path, found);
+    let rules = step
+        .targeting
+        .iter()
+        .flatten()
+        .chain(step.default_rule.iter());
+    check_rule_numbers(rules, &path, found);
 }
 
 fn check_variations(variations: &Variations, found: &mut Found<'_>) {
     let mut expected: Option<&'static str> = None;
     let mut mismatched = false;
     for (name, value) in variations.iter() {
-        if matches!(value, Value::Null) {
-            found.push((
-                "variations".to_owned(),
-                FindingKind::NilVariationValue(name.to_owned()),
-            ));
-            if found.every {
-                continue;
-            }
-            return;
-        }
-        if let Some(kind) = servable(value) {
-            found.push((format!("variations.{name}"), kind));
+        if let Some(fault) = value_fault(name, value) {
+            found.push(fault);
             if found.every {
                 continue;
             }
             return;
         }
         let current = type_name(value);
-        match expected {
-            None => expected = Some(current),
-            Some(first) if first != current && !mismatched => {
-                mismatched = true;
-                found.push(("variations".to_owned(), FindingKind::VariationTypeMismatch));
-                if !found.every {
-                    return;
-                }
+        if *expected.get_or_insert(current) != current && !mismatched {
+            mismatched = true;
+            found.push(("variations".to_owned(), FindingKind::VariationTypeMismatch));
+            if !found.every {
+                return;
             }
-            Some(_) => {}
         }
     }
+}
+
+/// Why the value of the variation `name` cannot be served, and where.
+fn value_fault(name: &str, value: &Value) -> Option<(String, FindingKind)> {
+    if matches!(value, Value::Null) {
+        let kind = FindingKind::NilVariationValue(name.to_owned());
+        return Some(("variations".to_owned(), kind));
+    }
+    servable(value).map(|kind| (format!("variations.{name}"), kind))
 }
 
 fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
@@ -432,6 +430,11 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
     if refused_share {
         return;
     }
+    check_sum(sum, path, found);
+}
+
+/// The sum of shares that are each accepted.
+fn check_sum(sum: f64, path: &str, found: &mut Found<'_>) {
     if sum == 0.0 {
         found.push((path.to_owned(), FindingKind::PercentageSumZero));
     } else if sum * PERCENTAGE_MULTIPLIER > U32_MAX {
@@ -455,7 +458,6 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
     // a load tells the first of them
     let most = if found.every { usize::MAX } else { 1 };
     let mut tell = |kind| found.push((path.to_owned(), kind));
-    let invalid = |what: &str| FindingKind::InvalidPercentage(what.to_owned());
     let mut faults = Vec::new();
     for step in [initial, end].into_iter().flatten() {
         if step.date.is_none() {
@@ -465,21 +467,7 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
             faults.push(FindingKind::ProgressiveVariationRequired);
         }
     }
-    let initial_pct = initial.and_then(|step| step.percentage).unwrap_or(0.0);
-    let end_pct = end.map_or_else(
-        || initial_pct.max(0.0),
-        |step| step.percentage.unwrap_or(0.0),
-    );
-    if initial_pct < 0.0 || !initial_pct.is_finite() {
-        faults.push(invalid("initial step percentage"));
-    } else if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {
-        faults.push(invalid("initial step percentage is above 100"));
-    }
-    if end_pct < 0.0 || !end_pct.is_finite() {
-        faults.push(invalid("end step percentage"));
-    } else if end_pct < initial_pct {
-        faults.push(FindingKind::RolloutInitialNotLowerThanEnd);
-    }
+    check_step_shares(initial, end, &mut faults);
     let unknown = |step: &ProgressiveRolloutStep| {
         step.variation
             .clone()
@@ -497,49 +485,73 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
     faults.into_iter().take(most).for_each(&mut tell);
 }
 
+/// The percentages of the two steps of a progressive rollout, each alone and against each other.
+fn check_step_shares(
+    initial: Option<&ProgressiveRolloutStep>,
+    end: Option<&ProgressiveRolloutStep>,
+    faults: &mut Vec<FindingKind>,
+) {
+    let invalid = |what: &str| FindingKind::InvalidPercentage(what.to_owned());
+    let initial_pct = initial.and_then(|step| step.percentage).unwrap_or(0.0);
+    let end_pct = end.map_or_else(
+        || initial_pct.max(0.0),
+        |step| step.percentage.unwrap_or(0.0),
+    );
+    if initial_pct < 0.0 || !initial_pct.is_finite() {
+        faults.push(invalid("initial step percentage"));
+    } else if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {
+        faults.push(invalid("initial step percentage is above 100"));
+    }
+    if end_pct < 0.0 || !end_pct.is_finite() {
+        faults.push(invalid("end step percentage"));
+    } else if end_pct < initial_pct {
+        faults.push(FindingKind::RolloutInitialNotLowerThanEnd);
+    }
+}
+
 fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found<'_>) -> bool {
     if is_default {
-        if let Some(text) = rule.query.as_deref().map(str::trim) {
-            let has_segment = match Query::parse_rule(text) {
-                Ok(query) => !query.terms.is_empty(),
-                Err(_) => text.contains("segment") || text.contains("inSegment"),
-            };
-            if has_segment {
-                found.push((path.to_owned(), FindingKind::SegmentInDefaultRule));
-            }
-        }
+        check_default_query(rule, path, found);
         return true;
     }
     let Some(text) = rule.query.as_deref() else {
         found.push((path.to_owned(), FindingKind::MissingQuery));
         return false;
     };
-    let trimmed = text.trim();
-    match Query::parse_rule(trimmed) {
-        Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => {
-            found.push((path.to_owned(), FindingKind::InvalidJsonLogic));
-            false
+    let Some(kind) = written_query_fault(text.trim()) else {
+        return true;
+    };
+    found.push((path.to_owned(), kind));
+    false
+}
+
+/// The default rule needs no query, and one that calls a segment is refused.
+fn check_default_query(rule: &Rule, path: &str, found: &mut Found<'_>) {
+    let Some(text) = rule.query.as_deref().map(str::trim) else {
+        return;
+    };
+    let has_segment = match Query::parse_rule(text) {
+        Ok(query) => !query.terms.is_empty(),
+        Err(_) => text.contains("segment") || text.contains("inSegment"),
+    };
+    if has_segment {
+        found.push((path.to_owned(), FindingKind::SegmentInDefaultRule));
+    }
+}
+
+/// Why the query of a targeting rule is refused: it does not parse, or it cannot be run.
+fn written_query_fault(text: &str) -> Option<FindingKind> {
+    match Query::parse_rule(text) {
+        Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => Some(FindingKind::InvalidJsonLogic),
+        Err(error) => Some(FindingKind::InvalidQuery(error.to_string())),
+        Ok(query) if query.terms.is_empty() => {
+            let attributes = Map::new();
+            query
+                .matches(&EvalContext::new(&attributes, "", false))
+                .err()
+                .map(|error| FindingKind::InvalidQuery(error.to_string()))
         }
-        Err(error) => {
-            found.push((
-                path.to_owned(),
-                FindingKind::InvalidQuery(error.to_string()),
-            ));
-            false
-        }
-        Ok(query) => {
-            if query.terms.is_empty() {
-                let attributes = Map::new();
-                if let Err(error) = query.matches(&EvalContext::new(&attributes, "", false)) {
-                    found.push((
-                        path.to_owned(),
-                        FindingKind::InvalidQuery(error.to_string()),
-                    ));
-                    return false;
-                }
-            }
-            true
-        }
+        Ok(_) => None,
     }
 }
 
@@ -652,6 +664,34 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found<'_>) 
     let Some(steps) = flag.scheduled_rollout.as_deref() else {
         return;
     };
+    let order = dated_steps(steps);
+    let mut merged = flag.clone();
+    let mut touched = Touched::default();
+    for (pos, &index) in order.iter().enumerate() {
+        let Some(step) = steps.get(index) else {
+            continue;
+        };
+        crate::schedule::apply_step(&mut merged, step);
+        touched.note(step);
+        let next_same_date = order
+            .get(pos.saturating_add(1))
+            .and_then(|n| steps.get(*n))
+            .is_some_and(|n| n.date == step.date);
+        if next_same_date {
+            continue;
+        }
+        let path = format!("scheduledRollout[{index}]");
+        for kind in merged_faults(&merged, variations, &touched, found.every) {
+            found.push((path.clone(), kind));
+            if !found.every {
+                return;
+            }
+        }
+    }
+}
+
+/// The places of the steps that have a date, in the order of the dates.
+fn dated_steps(steps: &[ScheduledStep]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..steps.len())
         .filter(|i| steps.get(*i).is_some_and(|s| s.date.is_some()))
         .collect();
@@ -661,58 +701,62 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found<'_>) 
             .and_then(|s| s.date)
             .map(semaffore_config::UtcTime::unix_nanos)
     });
-    let mut merged = flag.clone();
-    let mut touched_names: Vec<String> = Vec::new();
-    let (mut touched_default, mut touched_unnamed) = (false, false);
-    for (pos, &index) in order.iter().enumerate() {
-        let Some(step) = steps.get(index) else {
-            continue;
-        };
-        crate::schedule::apply_step(&mut merged, step);
+    order
+}
+
+/// The rules that the steps merged so far have named.
+#[derive(Default)]
+struct Touched {
+    names: Vec<String>,
+    default: bool,
+    unnamed: bool,
+}
+
+impl Touched {
+    fn note(&mut self, step: &ScheduledStep) {
         if step
             .default_rule
             .as_ref()
             .is_some_and(|r| r.progressive_rollout.is_some())
         {
-            touched_default = true;
+            self.default = true;
         }
         for rule in step.targeting.iter().flatten() {
             match rule.name.as_deref().filter(|n| !n.is_empty()) {
-                Some(name) => touched_names.push(name.to_owned()),
-                None => touched_unnamed = true,
-            }
-        }
-        let next_same_date = order
-            .get(pos.saturating_add(1))
-            .and_then(|n| steps.get(*n))
-            .is_some_and(|n| n.date == step.date);
-        if next_same_date {
-            continue;
-        }
-        let path = format!("scheduledRollout[{index}]");
-        let mut list = Vec::new();
-        let mut take = |_, kind| list.push(kind);
-        let mut judged = Found::new(found.every, &mut take);
-        if let (true, Some(rule)) = (touched_default, &merged.default_rule) {
-            check_rollout_complete(rule, variations, "defaultRule", &mut judged);
-        }
-        for rule in merged.targeting.iter().flatten() {
-            let touched = rule
-                .name
-                .as_deref()
-                .filter(|n| !n.is_empty())
-                .map_or(touched_unnamed, |n| touched_names.iter().any(|t| t == n));
-            if rule.disable != Some(true) && touched {
-                check_rollout_complete(rule, variations, "targeting", &mut judged);
-            }
-        }
-        for kind in list {
-            found.push((path.clone(), kind));
-            if !found.every {
-                return;
+                Some(name) => self.names.push(name.to_owned()),
+                None => self.unnamed = true,
             }
         }
     }
+
+    /// Whether a step named the targeting rule.
+    fn covers(&self, rule: &Rule) -> bool {
+        rule.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map_or(self.unnamed, |n| self.names.iter().any(|t| t == n))
+    }
+}
+
+/// What is wrong with the rollouts of the touched rules of the merged flag.
+fn merged_faults(
+    merged: &Flag,
+    variations: &Variations,
+    touched: &Touched,
+    every: bool,
+) -> Vec<FindingKind> {
+    let mut list = Vec::new();
+    let mut take = |_, kind| list.push(kind);
+    let mut judged = Found::new(every, &mut take);
+    if let (true, Some(rule)) = (touched.default, &merged.default_rule) {
+        check_rollout_complete(rule, variations, "defaultRule", &mut judged);
+    }
+    for rule in merged.targeting.iter().flatten() {
+        if rule.disable != Some(true) && touched.covers(rule) {
+            check_rollout_complete(rule, variations, "targeting", &mut judged);
+        }
+    }
+    list
 }
 
 fn check_rollout_complete(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
@@ -830,6 +874,22 @@ fn check_span_attributes(flag: &Flag, found: &mut Found<'_>) {
     }
 }
 
+/// Every targeting rule, and that no name is used twice.
+fn check_targeting(flag: &Flag, variations: &Variations, found: &mut Found<'_>) {
+    let mut names: Vec<&str> = Vec::new();
+    for (i, rule) in flag.targeting.iter().flatten().enumerate() {
+        let path = format!("targeting[{i}]");
+        check_rule(rule, false, variations, &path, found);
+        if let Some(name) = rule.name.as_deref().filter(|n| !n.is_empty()) {
+            if names.contains(&name) {
+                found.push((path, FindingKind::DuplicatedRuleName(name.to_owned())));
+            } else {
+                names.push(name);
+            }
+        }
+    }
+}
+
 fn validate_flag(flag: &Flag, found: &mut Found<'_>) {
     let empty = Variations::default();
     let variations = flag.variations().unwrap_or(&empty);
@@ -860,18 +920,7 @@ fn validate_flag(flag: &Flag, found: &mut Found<'_>) {
     if let Some(default) = &flag.default_rule {
         check_rule(default, true, variations, "defaultRule", found);
     }
-    let mut names: Vec<&str> = Vec::new();
-    for (i, rule) in flag.targeting.iter().flatten().enumerate() {
-        let path = format!("targeting[{i}]");
-        check_rule(rule, false, variations, &path, found);
-        if let Some(name) = rule.name.as_deref().filter(|n| !n.is_empty()) {
-            if names.contains(&name) {
-                found.push((path, FindingKind::DuplicatedRuleName(name.to_owned())));
-            } else {
-                names.push(name);
-            }
-        }
-    }
+    check_targeting(flag, variations, found);
     let before = found.len();
     check_step_queries(flag, found);
     if found.stops(before) {
