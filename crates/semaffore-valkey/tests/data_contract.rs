@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use semaffore_config::{Connection, Layout as SegmentLayout};
 use semaffore_core::{
-    CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
+    CallBound, ConnStates, MetaFault, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
     SystemTicker, Trace, UsageRecord, UsageSink, default_key, meta_key, normalize_id,
 };
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
@@ -345,7 +345,7 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
                 MetaRead::Unsupported(row.format, row.fields.contains_key("pending"))
             }
             ("absent", None) => MetaRead::Absent,
-            ("bad", None) => MetaRead::Bad,
+            ("bad", None) => MetaRead::Bad(MetaFault::NotAHash),
             ("found", Some(meta)) => MetaRead::Found(SdkMeta {
                 version: meta.version,
                 updated_at: meta.updated_at,
@@ -475,7 +475,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
         );
         let want = match vector.want.as_str() {
             "absent" => MetaRead::Absent,
-            "badMeta" => MetaRead::Bad,
+            "badMeta" => MetaRead::Bad(MetaFault::NotAHash),
             "unsupportedFormat" => MetaRead::Unsupported(
                 vector
                     .want_format_label
@@ -510,13 +510,14 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
     assert_eq!(replayed, 12);
 }
 
-/// The rows of the golden files and vectors record no writer hint.
+/// The rows of the golden files and vectors record no writer hint, and not why a hash is bad.
 fn without_hints(read: MetaRead) -> MetaRead {
     match read {
         MetaRead::Found(meta) => MetaRead::Found(SdkMeta {
             writer: semaffore_core::WriterHints::default(),
             ..meta
         }),
+        MetaRead::Bad(_) => MetaRead::Bad(MetaFault::NotAHash),
         other => other,
     }
 }

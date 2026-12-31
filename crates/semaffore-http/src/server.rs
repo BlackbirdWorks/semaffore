@@ -48,7 +48,6 @@ use crate::{
     listen::{Connections, Streamed},
     ofrep,
     otel_info::OpenTelemetryInfo,
-    pretag::TagMemo,
     spanattr::SpanEntries,
     sse,
     streams::StreamGate,
@@ -204,8 +203,6 @@ pub struct Settings {
     /// Whether `/readyz` still waits for the snapshot segments that the flag configuration needs; it is asked only with
     /// [`Self::in_process`].
     pub snapshot_wait: Arc<StoreWait>,
-    /// The tags of the bulk answers that need no evaluation to be answered 304.
-    pub tag_memo: Arc<TagMemo>,
     /// The limits of a request of the data collector (`server.collector`).
     pub collector: collect::CollectLimits,
     /// The bytes that the bodies of the data collector hold, all requests together.
@@ -293,7 +290,6 @@ impl Default for Settings {
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
             snapshot_wait: Arc::new(StoreWait::off()),
-            tag_memo: Arc::new(TagMemo::default()),
             collector: collect::CollectLimits::default(),
             collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
@@ -1186,6 +1182,10 @@ struct Info<'a> {
     cache_refresh: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     flagsets: BTreeMap<String, String>,
+    /// Not in semaphore: the content digest of each flag set served, the same on every relay that serves the same
+    /// content.
+    #[serde(rename = "flagsetDigests", skip_serializing_if = "BTreeMap::is_empty")]
+    flagset_digests: BTreeMap<String, String>,
     config: ConfigInfo,
     #[serde(rename = "openTelemetry", skip_serializing_if = "Option::is_none")]
     open_telemetry: Option<&'a OpenTelemetryInfo>,
@@ -1268,6 +1268,10 @@ async fn info(State(state): State<AppState>) -> Response {
         flagsets: modified
             .iter()
             .map(|(name, at)| (name.clone(), at.to_string()))
+            .collect(),
+        flagset_digests: snapshot
+            .sets()
+            .map(|set| (set.name.clone(), set.content_digest()))
             .collect(),
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),

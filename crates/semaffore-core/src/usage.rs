@@ -144,6 +144,8 @@ pub struct SetCounters {
     /// whole flag set does not depend on its size.
     all: AtomicI64,
     all_last: AtomicI64,
+    /// The latest `all_last` a fold took; only a fold, under the ledger's lock, touches it (see [`latest`]).
+    all_taken: AtomicI64,
 }
 
 impl SetCounters {
@@ -202,10 +204,22 @@ impl SetCounters {
         if whole == 0 {
             return;
         }
-        let last = self.all_last.load(Ordering::Relaxed);
+        let last = latest(&self.all_last, self.all_taken.load(Ordering::Relaxed));
+        self.all_taken.store(last, Ordering::Relaxed);
         for slot in self.index.values() {
             slot.add(whole, last);
         }
+    }
+}
+
+/// The last use since the drain (or fold) before, which starts it again; `before` is what that one took.
+///
+/// Call it after the count was taken with `Acquire`. A request writes its time and then adds its count, so a count taken
+/// with no time beside it is of a request whose time the drain before already took: `before` is that time or a later one.
+fn latest(last: &AtomicI64, before: i64) -> i64 {
+    match last.swap(0, Ordering::Relaxed) {
+        0 => before,
+        since => since,
     }
 }
 
@@ -217,6 +231,8 @@ struct Held {
     refs: usize,
     /// Set by a drain that found the slot unused and unheld.
     idle: bool,
+    /// The latest last use a drain took from the slot.
+    taken: i64,
 }
 
 /// What the publishers of flag sets and the drain share; no request touches it.
@@ -322,6 +338,7 @@ impl UsageLedger {
             index,
             all: AtomicI64::new(0),
             all_last: AtomicI64::new(0),
+            all_taken: AtomicI64::new(0),
         });
         // here and not only in a drain, so that reloads do not pile up sets while nothing drains
         book.release_unheld();
@@ -385,24 +402,47 @@ impl UsageLedger {
         self.registrations.load(Ordering::Relaxed)
     }
 
-    /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters again. A
-    /// flag that no flag set holds keeps its counter for one whole drain without use, then it is dropped (semaphore
-    /// `retire`).
+    /// [`Self::drain_at`] with no bound on the dates, for a caller that has no clock.
     #[must_use]
     pub fn drain(&self) -> Vec<UsageRecord> {
+        self.drain_at(i64::MAX)
+    }
+
+    /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters and their
+    /// last uses again. A flag that no flag set holds keeps its counter for one whole drain without use, then it is
+    /// dropped (semaphore `retire`).
+    ///
+    /// `now` (Unix seconds) is the time of this drain: no last use is later than it, so a request dated by a clock that
+    /// was ahead does not date the uses after it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::UsageLedger;
+    ///
+    /// let ledger = UsageLedger::new();
+    /// let counters = ledger.retain("default", std::iter::once("a"));
+    /// counters.count("a", 90_000);
+    /// assert_eq!(ledger.drain_at(1_000)[0].last_used, 1_000);
+    /// counters.count("a", 1_060);
+    /// assert_eq!(ledger.drain_at(1_100)[0].last_used, 1_060);
+    /// ```
+    #[must_use]
+    pub fn drain_at(&self, now: i64) -> Vec<UsageRecord> {
         let mut book = self.book();
         book.fold_sets();
         let mut out = Vec::new();
         book.slots.retain(|flag_set, flags| {
             flags.retain(|flag, held| {
                 let count = held.slot.count.swap(0, Ordering::Acquire);
+                held.taken = latest(&held.slot.last, held.taken);
                 if count > 0 {
                     held.idle = false;
                     out.push(UsageRecord {
                         flag_set: flag_set.clone(),
                         flag: flag.clone(),
                         count,
-                        last_used: held.slot.last.load(Ordering::Relaxed),
+                        last_used: held.taken.min(now),
                     });
                     return true;
                 }

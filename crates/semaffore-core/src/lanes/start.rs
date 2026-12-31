@@ -92,7 +92,7 @@ fn start_causes<'a>(
                 return StartCause {
                     source: name,
                     reason: part.code,
-                    detail: Cow::Borrowed(""),
+                    detail: Cow::Owned(part.detail.clone()),
                 };
             }
             match out.and_then(|out| out.report.unread_files.as_ref()) {

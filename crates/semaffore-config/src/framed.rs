@@ -1,0 +1,105 @@
+//! Domain-separated framing over SHA-256: every part is told by a type tag, and every part of variable size by its
+//! length, so two different inputs never give one stream of bytes.
+
+use aws_lc_rs::digest::{Context, SHA256};
+
+/// The SHA-256 of a sequence of typed, length-prefixed parts.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Framed;
+///
+/// let digest = |parts: [&str; 2]| {
+///     let mut framed = Framed::new("example");
+///     parts.iter().for_each(|part| framed.text(part));
+///     framed.finish()
+/// };
+/// assert_ne!(digest(["ab", "c"]), digest(["a", "bc"]));
+/// ```
+pub struct Framed(Context);
+
+impl std::fmt::Debug for Framed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Framed")
+    }
+}
+
+impl Framed {
+    /// A stream for one purpose: `domain` is its first part.
+    #[must_use]
+    pub fn new(domain: &str) -> Self {
+        let mut framed = Self(Context::new(&SHA256));
+        framed.text(domain);
+        framed
+    }
+
+    /// The kind of what follows.
+    pub fn tag(&mut self, tag: u8) {
+        self.0.update(&[tag]);
+    }
+
+    /// A number of fixed size, big endian.
+    pub fn number(&mut self, value: u64) {
+        self.tag(b'u');
+        self.0.update(&value.to_be_bytes());
+    }
+
+    /// A count of the parts that follow.
+    pub fn count(&mut self, count: usize) {
+        self.number(u64::try_from(count).unwrap_or(u64::MAX));
+    }
+
+    /// A signed number of fixed size.
+    pub fn signed(&mut self, value: i128) {
+        self.tag(b'i');
+        self.0.update(&value.to_be_bytes());
+    }
+
+    /// A float by its bits. Every NaN is one value; the infinities and both zeros have their own.
+    pub fn float(&mut self, value: f64) {
+        self.tag(b'f');
+        let bits = if value.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            value.to_bits()
+        };
+        self.0.update(&bits.to_be_bytes());
+    }
+
+    /// A truth value.
+    pub fn truth(&mut self, value: bool) {
+        self.tag(if value { b'T' } else { b'F' });
+    }
+
+    /// Bytes, after their length.
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        self.tag(b'b');
+        self.count(bytes.len());
+        self.0.update(bytes);
+    }
+
+    /// Text, after its length.
+    pub fn text(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
+    }
+
+    /// A value that may be absent: its presence, then the value.
+    pub fn option<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        match value {
+            None => self.tag(b'0'),
+            Some(value) => {
+                self.tag(b'1');
+                write(self, value);
+            }
+        }
+    }
+
+    /// The digest of the parts.
+    #[must_use]
+    pub fn finish(self) -> [u8; 32] {
+        let mut out = [0; 32];
+        out.copy_from_slice(self.0.finish().as_ref());
+        out
+    }
+}

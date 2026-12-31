@@ -10,7 +10,7 @@ use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::{MetaRead, SdkMeta, Segments, Trace, VersionSource, meta_key};
+use semaffore_core::{MetaFault, MetaRead, SdkMeta, Segments, Trace, VersionSource, meta_key};
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
@@ -97,7 +97,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
     assert_eq!(segments.stats().snapshot_loads, 3);
     assert!(segments.meta_of("s").unwrap().meta.pending);
     // a hash that cannot be decoded is read as absent
-    store.put_meta(META, MetaRead::Bad);
+    store.put_meta(META, MetaRead::Bad(MetaFault::NotAHash));
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 4);
     assert_eq!(segments.meta_of("s"), None);
@@ -447,4 +447,41 @@ async fn an_unsupported_format_stops_a_lookup_that_has_no_cache_too() {
     let calls = store.calls();
     assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
     assert_eq!(store.calls(), calls, "nothing is asked");
+}
+
+/// A hash that cannot be used is told once, again only when what is wrong with it changes, and `/info` holds the
+/// reason until the hash can be read.
+#[rstest]
+#[case::snapshot(SNAPSHOT)]
+#[case::lookup(LOOKUP)]
+#[tokio::test]
+async fn metadata_that_cannot_be_used_is_told_once_for_each_change(#[case] yaml: &str) {
+    let log = semaffore_testhelpers::capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let (segments, _) = segments_on(yaml, &store);
+    let faults = |segments: &Segments| {
+        let info = segments.info();
+        let listed = info.snapshots.iter().chain(&info.lookups);
+        listed
+            .filter_map(|state| state.fault.clone())
+            .collect::<Vec<_>>()
+    };
+    let by_hand = MetaFault::Missing(vec!["updatedAt", "layout", "mode"]);
+    store.put_meta(META, MetaRead::Bad(by_hand.clone()));
+    pass(&segments).await;
+    pass(&segments).await;
+    assert_eq!(log.lines_with("malformed"), 1);
+    assert_eq!(log.lines_with("missing updatedAt, layout, mode"), 1);
+    assert_eq!(faults(&segments), [by_hand]);
+    let other = MetaFault::Unreadable("updatedAt");
+    store.put_meta(META, MetaRead::Bad(other.clone()));
+    pass(&segments).await;
+    pass(&segments).await;
+    assert_eq!(log.lines_with("malformed"), 2);
+    assert_eq!(faults(&segments), [other]);
+    store.put_meta(META, announced(1));
+    pass(&segments).await;
+    assert_eq!(faults(&segments), []);
+    assert_eq!(log.lines_with("malformed"), 2);
 }

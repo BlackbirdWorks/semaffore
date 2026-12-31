@@ -5,9 +5,9 @@ use semaffore_core::{
     AttemptId, BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, Settlement,
     UsageError, UsageLedger, UsageRecord, UsageSink,
 };
-use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::conformance;
 use semaffore_testhelpers::count;
+use semaffore_testhelpers::{FixedClock, NoWait};
 use semaffore_valkey::{Retention, ValkeyUsageSink};
 use std::sync::Arc;
 use std::time::Duration;
@@ -218,5 +218,30 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
     assert_eq!(
         server.cli(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
         "7"
+    );
+}
+
+/// One request while the clock was a day ahead: the counts are in the hash of the real hour and day.
+#[tokio::test]
+async fn a_clock_that_was_ahead_once_leaves_the_counts_in_the_real_hour_and_day() {
+    let server = Server::start("usage-step").await;
+    let sink = Arc::new(usage_sink(server.store().await, Retention::default()));
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, FlushSettings::default())
+        .with_clock(Arc::new(FixedClock(
+            jiff::Timestamp::from_second(NOW).unwrap(),
+        )));
+    count(&ledger, "s", "a", NOW + 86_400);
+    count(&ledger, "s", "a", NOW);
+    flusher.flush(&NoWait).await;
+    count(&ledger, "s", "a", NOW - 1);
+    flusher.flush(&NoWait).await;
+    for key in ["h:2099-12-31T23", "d:2099-12-31"] {
+        let key = format!("semaphore:usage:v1:{{s}}:{key}");
+        assert_eq!(server.cli(&["HGET", &key, "a"]), "3", "{key}");
+    }
+    assert_eq!(
+        server.cli(&["ZSCORE", "semaphore:usage:v1:{s}:last", "a"]),
+        NOW.to_string()
     );
 }

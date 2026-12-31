@@ -145,6 +145,11 @@ impl UnreadConnections {
                     .entry(connection.to_owned())
                     .or_insert_with(|| format!("the store could not be read now ({detail})"));
             }
+            Some(error @ SourceError::Waiting { .. }) => {
+                self.down
+                    .entry(connection.to_owned())
+                    .or_insert_with(|| format!("the store could not be read now ({error})"));
+            }
             Some(SourceError::StillRunning(_) | SourceError::StartCut) => {
                 let count = self.deadlined.entry(connection.to_owned()).or_default();
                 *count = count.saturating_add(1);
@@ -156,7 +161,8 @@ impl UnreadConnections {
                 | SourceError::BadKey
                 | SourceError::TooLarge
                 | SourceError::Empty
-                | SourceError::Denied,
+                | SourceError::Denied
+                | SourceError::ListingDenied { .. },
             ) => {
                 self.answered.insert(connection.to_owned());
             }
@@ -230,6 +236,8 @@ pub(super) struct PassState {
     pub(super) listing_failures: Vec<ListingFailure>,
     /// The pass could not read everything (a listing failed, the request limit stopped it).
     pub(super) incomplete: bool,
+    /// Something failed for another reason than a wait that a store asked for.
+    pub(super) failed_otherwise: bool,
     /// The keys the listings held, for the span of the pass (`semaphore.flagsource.listed`).
     pub(super) listed_keys: usize,
     /// The places that could not be listed, for `/info`.
@@ -275,6 +283,7 @@ impl Default for PassState {
             unlisted_problems: BTreeSet::new(),
             listing_failures: Vec::new(),
             incomplete: false,
+            failed_otherwise: false,
             listed_keys: 0,
             unlisted: Vec::new(),
             unlisted_entries: Vec::new(),

@@ -8,7 +8,8 @@ use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
-use std::time::Duration;
+
+use semaffore_testhelpers::test_timeout;
 
 /// Reads one request with its body, and answers 200 with `body`.
 fn answer(mut stream: TcpStream, body: &str) -> Vec<u8> {
@@ -85,7 +86,7 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
             "semaphore.flagsource.result",
             "semaphore.flagsource.incomplete",
         ];
-        while let Ok(request) = exported.recv_timeout(Duration::from_secs(30)) {
+        while let Ok(request) = exported.recv_timeout(test_timeout()) {
             names.retain(|name| !request.windows(name.len()).any(|w| w == name.as_bytes()));
             if names.is_empty() {
                 break;

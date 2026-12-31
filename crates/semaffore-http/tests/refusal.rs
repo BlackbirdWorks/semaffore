@@ -344,15 +344,21 @@ mod rows {
             "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
         );
         let seen = exchanged(address, &request).await;
-        assert!(seen.starts_with(&format!("HTTP/1.1 {status} ")), "{seen}");
+        assert!(
+            seen.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{framing:?}: {seen}"
+        );
         for header in [
             "connection: close",
             "content-type: application/json",
             "cache-control: private, no-store",
         ] {
-            assert!(seen.contains(&format!("\r\n{header}\r\n")), "{seen}");
+            assert!(
+                seen.contains(&format!("\r\n{header}\r\n")),
+                "{framing:?}: {seen}"
+            );
         }
-        assert!(seen.ends_with(&body), "{seen}");
+        assert!(seen.ends_with(&body), "{framing:?}: {seen}");
         stop(server).await;
     }
 

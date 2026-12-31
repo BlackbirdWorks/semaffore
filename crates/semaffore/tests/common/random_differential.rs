@@ -542,7 +542,7 @@ async fn compare(world: &World, ports: [u16; 2], tally: &mut Tally) -> Result<()
             tally.outcomes.extend(outcome.map(str::to_owned));
         }
         tally.requests = tally.requests.saturating_add(1);
-        let differ = categories(&go, &rs);
+        let differ = categories(&go, &rs, &request.path);
         let known = KNOWN_DIFFERENCES.iter().any(|(prefixes, expected, _)| {
             prefixes.iter().any(|p| request.name.starts_with(p)) && differ == *expected
         });

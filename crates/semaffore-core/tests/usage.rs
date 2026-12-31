@@ -3,6 +3,7 @@
 use semaffore_testhelpers::count;
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{UsageLedger, UsageRecord};
 use std::collections::BTreeSet;
 
@@ -135,4 +136,60 @@ fn a_drain_beside_a_first_count_never_reads_a_zero_time() {
             .iter()
             .all(|one| (one.count, one.last_used) == (1, 7))
     );
+}
+
+/// A day, the step of a clock that was ahead.
+const AHEAD: i64 = 86_400 + 1_000;
+
+#[rstest]
+// one request of a clock a day ahead, then the clock is right again: the window of that request ends at its real time
+#[case::inside_a_window(&[(&[AHEAD, 1_010][..], 1_060, 1_060), (&[1_070][..], 1_120, 1_070), (&[1_130][..], 1_180, 1_130)])]
+// a drain ran while the clock was ahead: it can only say what the clock said, and the next one starts again
+#[case::over_a_whole_drain(&[(&[AHEAD][..], AHEAD, AHEAD), (&[1_070][..], 1_120, 1_070), (&[1_130][..], 1_180, 1_130)])]
+#[case::a_step_back_between_drains(&[(&[500][..], 600, 500), (&[400][..], 450, 400)])]
+fn a_clock_that_was_ahead_does_not_date_the_later_windows(
+    #[values(false, true)] whole_set: bool,
+    #[case] windows: &[(&[i64], i64, i64)],
+) {
+    let ledger = UsageLedger::new();
+    let set = ledger.retain("s", std::iter::once("f"));
+    for &(requests, now, last) in windows {
+        for &at in requests {
+            if whole_set {
+                set.count_all(at);
+            } else {
+                set.count("f", at);
+            }
+        }
+        let count = i64::try_from(requests.len()).unwrap();
+        assert_eq!(ledger.drain_at(now), [record("s", "f", count, last)]);
+    }
+}
+
+/// A request that counts while a drain takes its time and its count keeps a date: the one it was made at.
+#[rstest]
+#[case::one_flag(false)]
+#[case::whole_set(true)]
+fn a_request_that_counts_while_a_drain_runs_keeps_its_own_time(#[case] whole_set: bool) {
+    let ledger = UsageLedger::new();
+    let set = ledger.retain("s", std::iter::once("f"));
+    let records = std::thread::scope(|scope| {
+        let requests = scope.spawn(|| {
+            for _ in 0..20_000 {
+                if whole_set {
+                    set.count_all(7);
+                } else {
+                    set.count("f", 7);
+                }
+            }
+        });
+        let mut records = Vec::new();
+        while !requests.is_finished() {
+            records.extend(ledger.drain_at(100));
+        }
+        records.extend(ledger.drain_at(100));
+        records
+    });
+    assert_eq!(records.iter().map(|r| r.count).sum::<i64>(), 20_000);
+    assert_eq!(records.iter().find(|r| r.last_used != 7), None);
 }

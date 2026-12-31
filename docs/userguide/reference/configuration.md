@@ -120,7 +120,7 @@ A key that is not on this page is refused. The exceptions are in [Ignored keys](
 | `connections.<name>.requestChecksumCalculation` | `whenSupported`, `whenRequired` | `whenSupported` | AWS SDK checksum mode of requests. |
 | `connections.<name>.responseChecksumValidation` | `whenSupported`, `whenRequired` | `whenSupported` | AWS SDK checksum mode of responses. |
 | `connections.<name>.client` | mapping | none | Client library options as semaphore writes them. S3 applies `retryMode` (`standard` or `adaptive`); Valkey checks them and applies none. |
-| `connections.<name>.startup` | `skip` | `skip` | S3 and file have no start-up check. For Valkey see below. |
+| `connections.<name>.startup` | `skip` | `skip` | S3 is checked once at start (`HeadBucket`), which only logs the result. File has no check. For Valkey see below. |
 | `connections.<name>.credentials` | mapping | default provider chain | S3 credentials. |
 | `connections.<name>.credentials.type` | `chain`, `static`, `assumeRole`, `webIdentity` | `chain` | Provider. |
 | `connections.<name>.credentials.accessKeyId` | secret reference | | `static`: required. |
@@ -293,6 +293,17 @@ listener of each role, and one of them must be `api`.
 | `server.ops.swagger` | mapping | off | |
 | `server.ops.swagger.enabled` | boolean | `false` | Serves the [OpenAPI document and Swagger page](../relay-proxy/probes-and-observability.md#openapi-document) on the `ops` listener, which it needs. |
 | `server.ops.swagger.publicUrl` | URL | none | Where clients reach the main listener. Needs `enabled: true`. |
+
+### HTTP/2 limits
+
+These are fixed. One connection may have 250 requests open at once.
+
+A client that gives up a request resets its stream, and the relay cancels it. A relay that stood still for a moment (CPU
+throttling, a busy node) can read requests together with their resets. The connection stays with up to 250 such requests
+waiting to be taken: as many as a client can have open. One more ends the connection with `GOAWAY`
+(`ENHANCE_YOUR_CALM`), and every request on it is cut. This is the bound against a flood of opened and reset streams.
+The log then has two `warn` lines: one names the limit, the other is `an HTTP/2 connection was ended with
+ENHANCE_YOUR_CALM, for too many reset streams or header frames`, with `in_flight_requests`.
 
 ### Requests and shutdown
 

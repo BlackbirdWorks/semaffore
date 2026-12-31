@@ -5,9 +5,9 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, CallBound, Component, ConnStates, Due, FileId, MetaRead, MetaWatch, PassLines, Registry,
-    SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Snapshot, Span, SpanEnd,
-    Store, Trace, Tracer, run_meta_watch,
+    Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, MetaWatch, PassLines,
+    Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Snapshot, Span,
+    SpanEnd, Store, Trace, Tracer, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
@@ -178,10 +178,10 @@ fn apply(store: &MemoryStore, step: &Do) {
     (vec![Do::FailMetaRead], false),
 ])]
 #[case::newly_malformed_metadata([FIXED, FOLLOWING_LOOKUP].concat(), vec![
-    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad))], true),
+    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad(MetaFault::NotAHash)))], true),
     (vec![], false),
     (vec![Do::Meta(LOOKUP_META, None)], false),
-    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad))], true),
+    (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad(MetaFault::NotAHash)))], true),
 ])]
 #[case::unsupported_format_replaces_the_last_class(FOLLOWS, vec![
     (vec![Do::WrongType(true)], true),

@@ -7,6 +7,7 @@ mod connection;
 mod date;
 mod error;
 mod flags;
+mod framed;
 pub mod gojson;
 mod ignored;
 mod overrides;
@@ -57,6 +58,7 @@ pub use flags::{
     ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, UnknownKeys, Variations,
     WRITTEN_TWICE,
 };
+pub use framed::Framed;
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};

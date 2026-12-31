@@ -108,6 +108,8 @@ cat answer.json
 
 Within one `pollInterval` (2 seconds), Semaffore picks up the change and serves `"value":false`.
 
+With an S3 source, a throttled relay can pick a change up later: when S3 answers with `Retry-After`, nothing is asked of that connection before the time it named, and the last good flags stay served (see [Troubleshooting](troubleshooting.md)).
+
 ## 7. Clean up
 
 ```shell
