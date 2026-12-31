@@ -38,8 +38,7 @@ use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
     Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
-    drain_delay, end_run, join_bounded, last_lines_written, start_watchdog, stop_tasks,
-    tell_bounds,
+    drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, tell_bounds,
 };
 use shutdown::{Ended, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
@@ -213,6 +212,9 @@ async fn wired(
 }
 
 /// Run until SIGTERM or SIGINT.
+///
+/// The entry point of an application that embeds the relay: it keeps its own allocator and takes nothing back. The
+/// relay program uses [`run_announcing`].
 ///
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
 /// stops the relay at once. SIGHUP reads the bootstrap file again.
