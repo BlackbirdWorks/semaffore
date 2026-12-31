@@ -4,7 +4,8 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use semaffore_config::{ConfigError, SetFile};
+use semaffore_config::ConfigError;
+use semaffore_testhelpers::set_file_from_yaml;
 
 fn aliases(count: usize) -> String {
     vec!["*x"; count].join(", ")
@@ -36,7 +37,7 @@ fn aliases_count_against_the_ratio_as_in_semaphore(
     let got = match kind {
         "list" => flags("[1,2,3,4,5,6,7,8,9]"),
         "number" => flags("1"),
-        _ => SetFile::from_yaml(&format!("name: a\napiKeys: [&x k, {}]\n", aliases(count))).is_ok(),
+        _ => set_file_from_yaml(&format!("name: a\napiKeys: [&x k, {}]\n", aliases(count))).is_ok(),
     };
     assert_eq!(got, want);
 }
@@ -118,7 +119,7 @@ fn the_forms_of_api_keys_and_the_keys_they_give(
     #[case] input: &str,
     #[case] want: Option<Vec<&str>>,
 ) {
-    let got = SetFile::from_yaml(input).map(|file| {
+    let got = set_file_from_yaml(input).map(|file| {
         file.api_keys
             .iter()
             .map(|key| key.expose().to_owned())
@@ -144,7 +145,7 @@ fn a_repeated_key_and_a_bad_key_setting_give_the_fault_that_semaphore_names(
     #[case] input: &str,
     #[case] keys: bool,
 ) {
-    let got = SetFile::from_yaml(input);
+    let got = set_file_from_yaml(input);
     assert!(got.is_err(), "the file is refused");
     assert_eq!(
         matches!(got, Err(ConfigError::SetFileKeys { .. })),

@@ -10,13 +10,14 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::sync::Arc;
 
     use axum::body::{Body, Bytes};
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
     use rstest::rstest;
-    use semaffore_core::{Registry, Snapshot};
+    use semaffore_core::Registry;
     use semaffore_eval::Queries;
     use semaffore_http::{Settings, router};
     use serde_json::{Value, json};
@@ -42,7 +43,7 @@ mod rows {
         let flags = semaffore_testhelpers::flags(FLAGS).expect("flags").0;
         let queries = Queries::for_flags(flags.values());
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+        registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
             "open".to_owned(),
             Vec::new(),
             (flags, queries),

@@ -1,6 +1,7 @@
 //! One OFREP evaluation through the whole router of the main port: headers layer, routing, handler. No sockets
 //! (`tower::ServiceExt::oneshot`). One public set and one with an API key (authentication, `Cache-Control`). The number is a report; it guards the cost of the router wrapping.
 
+use semaffore_testhelpers::snapshot_of;
 use std::error::Error;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use axum::body::Body;
 use axum::http::{self, Request, StatusCode, header};
 use criterion::Criterion;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot, Status};
+use semaffore_core::{Registry, Status};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::FixedClock;
@@ -39,7 +40,7 @@ fn state(keyed: bool) -> Result<AppState, Box<dyn Error>> {
         Arc::default(),
     );
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     Ok(AppState {
         registry,
         status: Arc::new(Status::new()),

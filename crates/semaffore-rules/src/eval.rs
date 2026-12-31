@@ -334,7 +334,7 @@ fn compare<'a>(
 fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
     match right {
         Literal::Ints(list) => match left {
-            Operand::Int(i) => Some(list.contains(&i)),
+            Operand::Int(i) => Some(list.contains(i)),
             Operand::Missing
             | Operand::Bool(_)
             | Operand::Float(_)

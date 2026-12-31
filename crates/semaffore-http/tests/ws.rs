@@ -7,6 +7,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::fmt::Write as _;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -104,7 +105,7 @@ mod rows {
             let registry = Arc::new(Registry::new());
             let feed = Arc::new(ChangeFeed::new());
             registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-            registry.store(Snapshot::new(vec![
+            registry.store(snapshot_of(vec![
                 set("a", Some(KEY_A_B64), &["f"], 1),
                 set("b", Some(KEY_B_B64), &["f"], 1),
             ]));
@@ -208,10 +209,10 @@ mod rows {
             let other = Registry::new();
             let feed = Arc::new(ChangeFeed::new());
             other.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-            other.store(Snapshot::new(vec![self::set("a", None, &["f"], 1)]));
+            other.store(snapshot_of(vec![self::set("a", None, &["f"], 1)]));
             let mut lane = feed.subscribe(Transport::WebSocket);
             let both: Vec<&str> = std::iter::once("f").chain(added.iter().copied()).collect();
-            other.store(Snapshot::new(vec![self::set("a", None, &both, 1)]));
+            other.store(snapshot_of(vec![self::set("a", None, &both, 1)]));
             let difference: Difference = futures_util::FutureExt::now_or_never(lane.next())
                 .flatten()
                 .expect("a change")
@@ -830,7 +831,7 @@ mod rows {
                 set("open", None, &["p"], open),
             ]
         };
-        rig.registry.store(Snapshot::new(sets(1, 1)));
+        rig.registry.store(snapshot_of(sets(1, 1)));
         let mut anonymous = rig.connect(WS_PATH, None, None).await.expect("open");
         until("registered", || rig.broadcaster.clients() == 1).await;
         for (keyed, open) in [(2, 1), (2, 2)] {

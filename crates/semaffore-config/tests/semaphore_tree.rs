@@ -1,8 +1,9 @@
 //! Walks the YAML documents of a semaphore checkout (`SEMAPHORE_SRC`) and loads every in-scope one.
 
+use semaffore_testhelpers::set_file_from_yaml;
 use std::path::{Path, PathBuf};
 
-use semaffore_config::{ConfigError, FlagSetDocument, SetFile};
+use semaffore_config::{ConfigError, FlagSetDocument};
 use yaml_serde::Value;
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -154,7 +155,7 @@ fn load(kind: &Kind, text: &str) -> Result<(), ConfigError> {
         Kind::Bootstrap => semaffore_testhelpers::bootstrap(text).map(drop),
         Kind::Segments => semaffore_testhelpers::segments_document(text).map(drop),
         Kind::FlagSetDoc => FlagSetDocument::from_yaml(text).map(drop),
-        Kind::SetFile => SetFile::from_yaml(text).map(drop),
+        Kind::SetFile => set_file_from_yaml(text).map(drop),
         Kind::Flags => semaffore_testhelpers::flags(text).map(drop),
     }
 }

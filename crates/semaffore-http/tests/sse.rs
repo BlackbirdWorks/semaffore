@@ -4,6 +4,7 @@
 pub mod common;
 
 use common::app_state;
+use semaffore_testhelpers::snapshot_of;
 use std::convert::Infallible;
 use std::io::Read as _;
 use std::sync::Arc;
@@ -63,7 +64,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![
+        registry.store(snapshot_of(vec![
             set("a", Some(key(KEY_A_B64)), "1"),
             set("b", Some(key(KEY_B_B64)), "1"),
             set("open", None, "1"),
@@ -533,7 +534,7 @@ async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case]
     } else {
         rig.state
             .registry
-            .store(Snapshot::new(vec![set("b", Some(key(KEY_B_B64)), "2")]));
+            .store(snapshot_of(vec![set("b", Some(key(KEY_B_B64)), "2")]));
     }
     let mut body = response.into_body().into_data_stream();
     assert_eq!(frame(&mut body).await, None);
@@ -548,7 +549,7 @@ async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
     assert!(old.upgrade().is_some(), "served");
     rig.state
         .registry
-        .store(Snapshot::new(vec![set("a", Some(key(KEY_A_B64)), "2")]));
+        .store(snapshot_of(vec![set("a", Some(key(KEY_A_B64)), "2")]));
     assert!(
         old.upgrade().is_none(),
         "the stream holds the replaced flag set"

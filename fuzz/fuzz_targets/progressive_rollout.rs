@@ -7,8 +7,9 @@ use arbitrary::Arbitrary;
 use jiff::{SignedDuration, Timestamp};
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, Queries, evaluate};
 use semaffore_rules::NoSegments;
+use semaffore_testhelpers::prepare_flag;
 
 /// 2026-01-01T00:00:00Z: only the distance to it matters.
 const START: i64 = 1_767_225_600;
@@ -50,7 +51,7 @@ fuzz_target!(|input: Input| {
         return;
     }
     let queries = Queries::for_flags(flags.0.values());
-    let flag = PreparedFlag::new(flags.0["ramp"].clone(), &queries);
+    let flag = prepare_flag(flags.0["ramp"].clone(), &queries);
     let context = Context {
         key: input.key,
         ..Context::default()

@@ -52,7 +52,7 @@ pub enum Literal {
     /// A semantic version such as `1.2.3-rc.1`.
     Version(Version),
     /// A list of integers.
-    Ints(Vec<i64>),
+    Ints(IntList),
     /// A list of decimals.
     Floats(Vec<f64>),
     /// A list of strings.
@@ -114,6 +114,63 @@ impl StrList {
 
 impl From<Vec<String>> for StrList {
     fn from(mut list: Vec<String>) -> Self {
+        list.sort_unstable();
+        Self(list)
+    }
+}
+
+/// The integers of a list literal, sorted and searched by halves as [`StrList`] is; repeats stay.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::IntList;
+///
+/// let list = IntList::from(vec![3, 1, 3]);
+/// assert!(list.contains(1) && !list.contains(2));
+/// assert_eq!(list.len(), 3);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntList(Vec<i64>);
+
+impl IntList {
+    /// Whether `item` is in the list.
+    #[must_use]
+    pub fn contains(&self, item: i64) -> bool {
+        self.0.binary_search(&item).is_ok()
+    }
+
+    /// The number of elements, repeats included.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::IntList;
+    ///
+    /// assert_eq!(IntList::from(vec![1]).len(), 1);
+    /// ```
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the list has no element.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::IntList;
+    ///
+    /// assert!(IntList::from(Vec::new()).is_empty());
+    /// ```
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<i64>> for IntList {
+    fn from(mut list: Vec<i64>) -> Self {
         list.sort_unstable();
         Self(list)
     }

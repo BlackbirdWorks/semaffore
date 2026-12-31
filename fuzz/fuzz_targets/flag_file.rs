@@ -8,6 +8,7 @@ mod marker;
 #[path = "../shared/spelling.rs"]
 mod spelling;
 
+use semaffore_testhelpers::prepare_flag;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -18,7 +19,7 @@ use semaffore_core::MAX_OBJECT_BYTES;
 use semaffore_eval::bucket::MULTIPLIER;
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_eval::{
-    Clock, Context, ErrorCode, EvalInputs, PreparedFlag, Queries, evaluate, validate_flag_file,
+    Clock, Context, ErrorCode, EvalInputs, Queries, evaluate, validate_flag_file,
 };
 use semaffore_rules::NoSegments;
 use serde_json::json;
@@ -134,7 +135,7 @@ fn evaluates(flags: &Flags) {
         if flag.scheduled_rollout.as_ref().map_or(0, Vec::len) > MAX_EVALUATED {
             continue;
         }
-        let prepared = PreparedFlag::new(flag.clone(), &queries);
+        let prepared = prepare_flag(flag.clone(), &queries);
         for date in dates(flag) {
             let Ok(now) = Timestamp::from_nanosecond(date) else {
                 continue;

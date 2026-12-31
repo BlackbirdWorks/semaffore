@@ -2,6 +2,7 @@
 
 //! Fuzz target for bulk-route request header parsing (`If-None-Match`, dates, credentials).
 
+use semaffore_testhelpers::snapshot_of;
 use std::sync::{Arc, OnceLock};
 
 use arbitrary::Arbitrary;
@@ -10,7 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libfuzzer_sys::fuzz_target;
-use semaffore_core::{FlagSetState, Registry, RuleFailureLog, Snapshot, Status};
+use semaffore_core::{FlagSetState, Registry, RuleFailureLog, Status};
 use semaffore_eval::Clock;
 use semaffore_http::{AppState, MainService, Settings, router};
 use tower::ServiceExt;
@@ -43,7 +44,7 @@ fn app() -> &'static MainService<Router> {
     static APP: OnceLock<MainService<Router>> = OnceLock::new();
     APP.get_or_init(|| {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![FlagSetState::shared(
+        registry.store(snapshot_of(vec![FlagSetState::shared(
             "open".to_owned(),
             Vec::new(),
             (Arc::default(), Arc::default()),

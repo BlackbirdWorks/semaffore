@@ -2,7 +2,8 @@
 //! quadratic time of a parser that scans all of it first.
 
 use rstest::rstest;
-use semaffore_config::{ConfigError, FlagSetDocument, SetFile};
+use semaffore_config::{ConfigError, FlagSetDocument};
+use semaffore_testhelpers::set_file_from_yaml;
 
 const TOO_DEEP: &str = "too deep";
 
@@ -21,7 +22,7 @@ impl Reader {
             Self::Flags => semaffore_testhelpers::flags(text).map(drop),
             Self::Segments => semaffore_testhelpers::segments_document(text).map(drop),
             Self::FlagSets => FlagSetDocument::from_yaml(text).map(drop),
-            Self::SetFile => SetFile::from_yaml(text).map(drop),
+            Self::SetFile => set_file_from_yaml(text).map(drop),
             Self::Bootstrap => semaffore_testhelpers::bootstrap(text).map(drop),
         }
     }
