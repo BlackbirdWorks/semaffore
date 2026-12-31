@@ -16,9 +16,9 @@ use crate::poll::{TimerWaiter, Waiter};
 
 use super::Guard;
 use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, SegmentConflict,
-    Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key,
-    lru::DEFAULT_SHARDS, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSegment, LookupSpec, NameMap, Normalize,
+    SegmentConflict, Segments, SnapshotSegment, SnapshotSpec, SnapshotVersion, StaticMembers,
+    Store, StoreCheck, Ticker, default_key, lru::DEFAULT_SHARDS, meta_key,
 };
 use crate::Definition;
 
@@ -226,6 +226,41 @@ impl Segments {
         setup: &SegmentSetup,
         files: &[(FileId, Arc<SegmentsDocument>)],
     ) -> Self {
+        let (units, units_in_order) = self.units_of(setup, files);
+        self.conflicts = conflicts(files);
+        let one_at_a_time = self.states.adopting();
+        // the file whose definition stands, for each name
+        let standing: HashMap<&str, &FileId> = files
+            .iter()
+            .rev()
+            .flat_map(|(id, file)| file.segments.iter().map(move |d| (d.name.as_str(), id)))
+            .collect();
+        // the files and connections whose store these segments use
+        let mut used: HashSet<(&FileId, String)> = HashSet::new();
+        for (name, id) in standing {
+            if let Some(unit) = units.get(id) {
+                let own = (&mut self.statics, &mut self.lookups, &mut self.snapshots);
+                take_shared(own, name, id, unit, &mut used);
+            }
+        }
+        drop(one_at_a_time);
+        for (id, unit) in units_in_order {
+            let checks = unit.checks.iter();
+            self.checks.extend(
+                checks
+                    .filter(|check| used.contains(&(id, check.connection.clone())))
+                    .cloned(),
+            );
+        }
+        self
+    }
+
+    /// The unit of each file, each made or taken once, and in the order of the files; `self` holds every one.
+    fn units_of<'f>(
+        &mut self,
+        setup: &SegmentSetup,
+        files: &'f [(FileId, Arc<SegmentsDocument>)],
+    ) -> (HashMap<&'f FileId, Arc<Self>>, Units<'f>) {
         let mut units: HashMap<&FileId, Arc<Self>> = HashMap::new();
         let mut units_in_order = Vec::new();
         for (id, file) in files {
@@ -243,60 +278,7 @@ impl Segments {
             self.units.push(Arc::clone(&unit));
             units.insert(id, unit);
         }
-        self.conflicts = conflicts(files);
-        let one_at_a_time = self.states.adopting();
-        // the file whose definition stands, for each name
-        let standing: HashMap<&str, &FileId> = files
-            .iter()
-            .rev()
-            .flat_map(|(id, file)| file.segments.iter().map(move |d| (d.name.as_str(), id)))
-            .collect();
-        // the files and connections whose store these segments use
-        let mut used: HashSet<(&FileId, String)> = HashSet::new();
-        for (name, id) in standing {
-            let Some(unit) = units.get(id) else {
-                continue;
-            };
-            if let (Some(own), Some(shared)) = (self.lookups.get_mut(name), unit.lookups.get(name))
-            {
-                // no flag set holds it: nothing read before stands
-                if Arc::strong_count(shared) == 1 {
-                    unit.forget(name);
-                }
-                used.insert((id, shared.spec.connection.clone()));
-                shared.taken.store(true, Ordering::Release);
-                *own = Arc::clone(shared);
-            }
-            if let (Some(own), Some(shared)) =
-                (self.snapshots.get_mut(name), unit.snapshots.get(name))
-            {
-                // a set kept from the earlier content stands for the first flag set that takes it
-                if Arc::strong_count(shared) == 1 && !shared.carried.swap(false, Ordering::AcqRel) {
-                    unit.forget(name);
-                }
-                used.insert((id, shared.spec.connection.clone()));
-                shared.taken.store(true, Ordering::Release);
-                *own = Arc::clone(shared);
-            }
-            if let Some(own) = self.statics.get_mut(name) {
-                let mut shared = super::lock(&unit.shared_statics);
-                if let Some(set) = shared.get(name).and_then(Weak::upgrade) {
-                    *own = set;
-                } else {
-                    shared.insert(name.to_owned(), Arc::downgrade(own));
-                }
-            }
-        }
-        drop(one_at_a_time);
-        for (id, unit) in units_in_order {
-            let checks = unit.checks.iter();
-            self.checks.extend(
-                checks
-                    .filter(|check| used.contains(&(id, check.connection.clone())))
-                    .cloned(),
-            );
-        }
-        self
+        (units, units_in_order)
     }
 }
 
@@ -544,4 +526,51 @@ fn shard_count(own: Option<SegmentLru>, base: Option<LruSettings>) -> usize {
         .or_else(|| base.and_then(|l| l.shards))
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(DEFAULT_SHARDS)
+}
+
+/// The unit of each file, in the order of the files.
+type Units<'f> = Vec<(&'f FileId, Arc<Segments>)>;
+
+/// The maps of the segments of a flag set that are shared by file.
+type OwnMaps<'m> = (
+    &'m mut NameMap<Arc<StaticMembers>>,
+    &'m mut NameMap<Arc<LookupSegment>>,
+    &'m mut NameMap<Arc<SnapshotSegment>>,
+);
+
+/// Put what the unit of the file `id` holds for `name` in the place of what the flag set made, and note in `used` the
+/// connection whose store that uses.
+fn take_shared<'f>(
+    (statics, lookups, snapshots): OwnMaps<'_>,
+    name: &str,
+    id: &'f FileId,
+    unit: &Segments,
+    used: &mut HashSet<(&'f FileId, String)>,
+) {
+    if let (Some(own), Some(shared)) = (lookups.get_mut(name), unit.lookups.get(name)) {
+        // no flag set holds it: nothing read before stands
+        if Arc::strong_count(shared) == 1 {
+            unit.forget(name);
+        }
+        used.insert((id, shared.spec.connection.clone()));
+        shared.taken.store(true, Ordering::Release);
+        *own = Arc::clone(shared);
+    }
+    if let (Some(own), Some(shared)) = (snapshots.get_mut(name), unit.snapshots.get(name)) {
+        // a set kept from the earlier content stands for the first flag set that takes it
+        if Arc::strong_count(shared) == 1 && !shared.carried.swap(false, Ordering::AcqRel) {
+            unit.forget(name);
+        }
+        used.insert((id, shared.spec.connection.clone()));
+        shared.taken.store(true, Ordering::Release);
+        *own = Arc::clone(shared);
+    }
+    if let Some(own) = statics.get_mut(name) {
+        let mut shared = super::lock(&unit.shared_statics);
+        if let Some(set) = shared.get(name).and_then(Weak::upgrade) {
+            *own = set;
+        } else {
+            shared.insert(name.to_owned(), Arc::downgrade(own));
+        }
+    }
 }
