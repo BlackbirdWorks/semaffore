@@ -1,7 +1,5 @@
 //! The published cognitive complexity definition on small known sources.
 
-use std::path::Path;
-
 use rstest::rstest;
 use semaffore_testhelpers::complexity::{Scored, complexity_of, over_the_limit};
 
@@ -65,24 +63,32 @@ fn complexity_of_text_that_is_not_rust(#[case] source: &str) {
     assert!(complexity_of(source).is_err(), "{source}");
 }
 
+const DEEP: &str = include_str!("fixtures/complexity/deep.txt");
+const DEEPER: &str = include_str!("fixtures/complexity/deeper.txt");
+const JUST_OVER: &str = include_str!("fixtures/complexity/just_over.txt");
+const AT_THE_LIMIT: &str = include_str!("fixtures/complexity/at_the_limit.txt");
+
 #[rstest]
-#[case::nothing_over_the_limit("within", 1, &[])]
+#[case::nothing_over_the_limit(&[("one/src/lib.rs", AT_THE_LIMIT)], &[])]
 #[case::highest_first_over_crates_folders_and_methods(
-    "over",
-    3,
+    &[("one/src/lib.rs", DEEP), ("one/src/inner/more.rs", DEEPER), ("two/src/lib.rs", JUST_OVER)],
     &[
         " 22  crates/one/src/inner/more.rs  Held::deeper",
         " 21  crates/one/src/lib.rs  deep",
         " 16  crates/two/src/lib.rs  just_over",
     ]
 )]
-fn over_the_limit_lists(#[case] folder: &str, #[case] files: usize, #[case] want: &[&str]) {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/complexity")
-        .join(folder);
+fn over_the_limit_lists(#[case] sources: &[(&str, &str)], #[case] want: &[&str]) {
+    // laid out here: a `.rs` file of the repository that no crate builds is an unused file to cargo-shear
+    let crates = tempfile::tempdir().unwrap();
+    for (path, source) in sources {
+        let path = crates.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
 
-    let got = over_the_limit(&crates).unwrap();
+    let got = over_the_limit(crates.path()).unwrap();
 
     let want: Vec<String> = want.iter().map(|line| (*line).to_owned()).collect();
-    assert_eq!(got, (files, want));
+    assert_eq!(got, (sources.len(), want));
 }

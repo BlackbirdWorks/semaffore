@@ -33,8 +33,10 @@ pub const LIMIT: u32 = 15;
 /// ```
 /// use semaffore_testhelpers::complexity::over_the_limit;
 ///
-/// let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complexity/within");
-/// assert_eq!(over_the_limit(&crates)?, (1, Vec::new()));
+/// // the folder that holds the crates of this repository
+/// let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+/// let (files, _over) = over_the_limit(&crates)?;
+/// assert!(files > 100);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn over_the_limit(crates: &Path) -> std::io::Result<(usize, Vec<String>)> {
