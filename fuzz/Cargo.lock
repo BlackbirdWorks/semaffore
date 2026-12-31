@@ -3053,6 +3053,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
