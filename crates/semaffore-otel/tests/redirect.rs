@@ -15,7 +15,7 @@ use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
 /// The value of a custom credential header of the exporter, base64.
-const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
+const ENCODED_COLLECTOR: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 /// Answer one request with a redirect to `location`; gives back the head of the request.
 fn redirecting_collector(
@@ -65,7 +65,7 @@ fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
     if !common::own_process() {
         return;
     }
-    let token = String::from_utf8(STANDARD.decode(COLLECTOR_TOKEN).unwrap()).unwrap();
+    let token = String::from_utf8(STANDARD.decode(ENCODED_COLLECTOR).unwrap()).unwrap();
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
