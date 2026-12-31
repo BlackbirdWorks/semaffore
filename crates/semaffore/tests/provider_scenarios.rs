@@ -714,6 +714,21 @@ fn step_failures(
     failures
 }
 
+/// The metadata entries that `want` expects of the flags in `found`, and they do not have.
+fn metadata_failures(found: &BTreeMap<String, Map<String, Value>>, want: &Expect) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (flag, entries) in &want.flag_metadata {
+        let metadata = found.get(flag).and_then(|item| item.get("metadata"));
+        for (name, value) in entries {
+            let got = metadata.and_then(|metadata| metadata.get(name));
+            if got != Some(value) {
+                failures.push(format!("{flag} metadata {name}: want {value}, got {got:?}"));
+            }
+        }
+    }
+    failures
+}
+
 /// What `want` expects of the flags in `found`, by name, and they do not have.
 fn flag_failures(found: &BTreeMap<String, Map<String, Value>>, want: &Expect) -> Vec<String> {
     let mut failures = Vec::new();
@@ -738,14 +753,7 @@ fn flag_failures(found: &BTreeMap<String, Map<String, Value>>, want: &Expect) ->
             failures.push(format!("{flag}: want the reason {reason}"));
         }
     }
-    for (flag, entries) in &want.flag_metadata {
-        for (name, value) in entries {
-            let got = field(flag, "metadata").and_then(|metadata| metadata.get(name));
-            if got != Some(value) {
-                failures.push(format!("{flag} metadata {name}: want {value}, got {got:?}"));
-            }
-        }
-    }
+    failures.extend(metadata_failures(found, want));
     failures
 }
 

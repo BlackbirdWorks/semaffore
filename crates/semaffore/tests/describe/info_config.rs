@@ -320,36 +320,46 @@ fn source(connection: &str, prefix: &str) -> SetSource {
     }
 }
 
+/// Whether the value of `key` differs by run or by relay and has the type that it is replaced with; a time is held to
+/// its form here.
+#[track_caller]
+fn varies_by_run(key: &str, child: &Value, set_document: bool) -> bool {
+    match key {
+        "lastConfirmed" | "lastSuccessfulReload" | "at" | "lastErrorAt" => {
+            let text = child.as_str().unwrap();
+            assert!(
+                text.ends_with('Z') && text.parse::<Timestamp>().is_ok(),
+                "{text}"
+            );
+            true
+        }
+        "ageSeconds" | "passes" | "passesSeen" => child.is_number(),
+        "contentChecksum" | "reason" => child.is_string(),
+        "checksum" | "checksumHeld" | "checksumListed" | "size" => set_document,
+        _ => false,
+    }
+}
+
+/// Removes the additions of this relay, which semaphore does not write (`semaffore-http/tests/config_info.rs`):
+/// `flagSources.sources`, and the `file` of a flag set (the one map with `apiKeys`).
+fn drop_relay_additions(map: &mut serde_json::Map<String, Value>) {
+    if map.contains_key("contentChecksum") {
+        map.remove("sources");
+    }
+    if map.contains_key("apiKeys") {
+        map.remove("file");
+    }
+}
+
 /// Replace what differs by run (times, pass counts) and by relay (the checksum of the content, the checksum and size
 /// of the document semaphore makes of a flag set file, the wording of a reason) with its type, when it has that type.
 fn comparable(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            // additions of this relay, which semaphore does not write (`semaffore-http/tests/config_info.rs`):
-            // `flagSources.sources`, and the `file` of a flag set (the one map with `apiKeys`)
-            if map.contains_key("contentChecksum") {
-                map.remove("sources");
-            }
-            if map.contains_key("apiKeys") {
-                map.remove("file");
-            }
+            drop_relay_additions(map);
             let set_document = map.get("kind").is_some_and(|kind| kind == "flagSets");
             for (key, child) in map.iter_mut() {
-                let varies = match key.as_str() {
-                    "lastConfirmed" | "lastSuccessfulReload" | "at" | "lastErrorAt" => {
-                        let text = child.as_str().unwrap();
-                        assert!(
-                            text.ends_with('Z') && text.parse::<Timestamp>().is_ok(),
-                            "{text}"
-                        );
-                        true
-                    }
-                    "ageSeconds" | "passes" | "passesSeen" => child.is_number(),
-                    "contentChecksum" | "reason" => child.is_string(),
-                    "checksum" | "checksumHeld" | "checksumListed" | "size" => set_document,
-                    _ => false,
-                };
-                if varies {
+                if varies_by_run(key, child, set_document) {
                     *child = Value::from(if child.is_string() { "text" } else { "number" });
                 } else {
                     comparable(child);

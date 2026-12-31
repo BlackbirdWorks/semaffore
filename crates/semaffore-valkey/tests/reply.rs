@@ -452,6 +452,30 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
     script
 }
 
+/// Answers one command; false when the connection is to be closed.
+#[cfg(test)]
+async fn answer(
+    socket: &mut TcpStream,
+    shared: &Shared,
+    session: &mut Session,
+    words: Vec<String>,
+    cluster: Option<u16>,
+) -> bool {
+    let script = script_for(shared, &words, session).await;
+    let name = words
+        .first()
+        .map_or_else(String::new, |w| w.to_ascii_uppercase());
+    match session.scripted_line(&script, &name, &words) {
+        Some(LostAnswer::Close) => return false,
+        Some(LostAnswer::Reply(raw)) => return socket.write_all(&raw).await.is_ok(),
+        None => {}
+    }
+    match session.reply(script, words, cluster) {
+        Some(reply) => socket.write_all(reply.as_bytes()).await.is_ok(),
+        None => true,
+    }
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut session = Session::default();
@@ -466,24 +490,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
         pending.extend_from_slice(chunk.get(..n).unwrap_or_default());
         while let Some((words, used)) = parse(&pending) {
             pending.drain(..used);
-            let script = script_for(&shared, &words, &mut session).await;
-            let name = words
-                .first()
-                .map_or_else(String::new, |w| w.to_ascii_uppercase());
-            match session.scripted_line(&script, &name, &words) {
-                Some(LostAnswer::Close) => return,
-                Some(LostAnswer::Reply(raw)) => {
-                    if socket.write_all(&raw).await.is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                None => {}
-            }
-            let Some(reply) = session.reply(script, words, cluster) else {
-                continue;
-            };
-            if socket.write_all(reply.as_bytes()).await.is_err() {
+            if !answer(&mut socket, &shared, &mut session, words, cluster).await {
                 return;
             }
         }

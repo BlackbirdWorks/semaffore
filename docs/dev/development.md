@@ -22,8 +22,9 @@ failing the run, use `cargo clippy --workspace --all-targets --all-features -- -
 functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code. The one
 exception is `unsafe_code` in `crates/semaffore-yaml`.
 
-A second gate counts nesting, which Clippy's lint does not: no function of `crates/*/src` may be over 15 by the published
-cognitive complexity definition (`crates/semaffore/tests/complexity.rs`; `task complexity` lists what is over).
+A second gate counts nesting, which Clippy's lint does not: no function, in product code, tests, benches, fuzz targets
+or test support, may be over 15 by the published cognitive complexity definition
+(`crates/semaffore/tests/complexity.rs`; `task complexity` lists what is over).
 
 ## Provider tests
 

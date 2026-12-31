@@ -50,25 +50,31 @@ fn key(name: &str) -> Option<String> {
 
 fn write_json(value: &Value, out: &mut String) -> Option<()> {
     match value {
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                out.push(if index == 0 { '[' } else { ',' });
-                write_json(item, out)?;
-            }
-            out.push_str(if items.is_empty() { "[]" } else { "]" });
-        }
-        Value::Object(map) => {
-            for (index, (name, item)) in map.iter().enumerate() {
-                out.push(if index == 0 { '{' } else { ',' });
-                out.push_str(&key(name)?);
-                out.push(':');
-                write_json(item, out)?;
-            }
-            out.push_str(if map.is_empty() { "{}" } else { "}" });
-        }
+        Value::Array(items) => write_json_list(items, out)?,
+        Value::Object(map) => write_json_map(map, out)?,
         Value::String(text) => out.push_str(&quoted(text)),
         Value::Null | Value::Bool(_) | Value::Number(_) => out.push_str(&value.to_string()),
     }
+    Some(())
+}
+
+fn write_json_list(items: &[Value], out: &mut String) -> Option<()> {
+    for (index, item) in items.iter().enumerate() {
+        out.push(if index == 0 { '[' } else { ',' });
+        write_json(item, out)?;
+    }
+    out.push_str(if items.is_empty() { "[]" } else { "]" });
+    Some(())
+}
+
+fn write_json_map(map: &serde_json::Map<String, Value>, out: &mut String) -> Option<()> {
+    for (index, (name, item)) in map.iter().enumerate() {
+        out.push(if index == 0 { '{' } else { ',' });
+        out.push_str(&key(name)?);
+        out.push(':');
+        write_json(item, out)?;
+    }
+    out.push_str(if map.is_empty() { "{}" } else { "}" });
     Some(())
 }
 

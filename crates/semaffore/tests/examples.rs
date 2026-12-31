@@ -66,6 +66,29 @@ fn is_k8s_resource(value: &Value) -> bool {
     )
 }
 
+/// The kind of a document with a `segments` key alone: a section of the bootstrap when its value is a mapping.
+fn segments_kind(map: &Mapping) -> Kind {
+    if map.get("segments").is_some_and(Value::is_mapping) {
+        Kind::Section
+    } else {
+        Kind::SegmentList
+    }
+}
+
+/// Whether the document holds sections of a bootstrap and nothing else.
+fn is_section(map: &Mapping) -> bool {
+    (has_key(map, "exporters")
+        || has_key(map, "observability")
+        || has_key(map, "auth")
+        || has_key(map, "evaluation"))
+        && map.iter().all(|(k, _)| {
+            matches!(
+                k.as_str(),
+                Some("version" | "exporters" | "observability" | "auth" | "evaluation")
+            )
+        })
+}
+
 fn classify_section(at: &str, map: &Mapping) -> Kind {
     if has_key(map, "connections") && has_key(map, "version") {
         Kind::Bootstrap
@@ -78,25 +101,11 @@ fn classify_section(at: &str, map: &Mapping) -> Kind {
     } else if has_key(map, "apiVersion") {
         Kind::Segments
     } else if has_key(map, "segments") && map.len() == 1 {
-        if map.get("segments").is_some_and(Value::is_mapping) {
-            Kind::Section
-        } else {
-            Kind::SegmentList
-        }
+        segments_kind(map)
     } else if !map.is_empty() && map.iter().all(|(_, flag)| flag.get("variations").is_some()) {
         // Check flag documents before section names so flags named `auth`, `evaluation`, etc. stay flags.
         Kind::Flags
-    } else if (has_key(map, "exporters")
-        || has_key(map, "observability")
-        || has_key(map, "auth")
-        || has_key(map, "evaluation"))
-        && map.iter().all(|(k, _)| {
-            matches!(
-                k.as_str(),
-                Some("version" | "exporters" | "observability" | "auth" | "evaluation")
-            )
-        })
-    {
+    } else if is_section(map) {
         Kind::Section
     } else {
         panic!("{at}: an example of no kind this test knows: add it here")
@@ -184,6 +193,17 @@ fn shell_yaml_heredocs(name: &str, fence_line: usize, script: &str) -> Vec<(Stri
     found
 }
 
+/// The documents of one closed fence: of the body itself, or of the YAML files that a shell script writes.
+fn fenced_blocks(name: &str, is_shell: bool, line: usize, body: String) -> Vec<Block> {
+    if !is_shell {
+        return parse_blocks(format!("{name}:{line}"), body);
+    }
+    shell_yaml_heredocs(name, line, &body)
+        .into_iter()
+        .flat_map(|(at, doc)| parse_blocks(at, doc))
+        .collect()
+}
+
 fn yaml_blocks(root: &Path, file: &Path) -> Vec<Block> {
     let text = std::fs::read_to_string(file).unwrap();
     let name = file.strip_prefix(root).unwrap().display().to_string();
@@ -208,13 +228,7 @@ fn yaml_blocks(root: &Path, file: &Path) -> Vec<Block> {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((is_shell, line, body)) = open.take() {
-                    if is_shell {
-                        for (at, doc) in shell_yaml_heredocs(&name, line, &body) {
-                            blocks.extend(parse_blocks(at, doc));
-                        }
-                    } else {
-                        blocks.extend(parse_blocks(format!("{name}:{line}"), body));
-                    }
+                    blocks.extend(fenced_blocks(&name, is_shell, line, body));
                 }
             }
             _ => {}
