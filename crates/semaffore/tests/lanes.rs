@@ -11391,7 +11391,8 @@ async fn a_reload_that_removes_a_place_without_a_lane_does_not_bring_it_back() {
     a.ends.store(0, Ordering::SeqCst);
     rig.sources.send_replace(vec![source_of(1)]);
     b.listed(1).await;
-    rig.tick_until("the schedule goes on", || b.lists() >= 3)
+    // the pending restart takes a tick of its own and no pass is counted for it
+    rig.ticks_until("the schedule goes on", || b.lists() >= 3)
         .await;
     assert_eq!(
         (rig.lane_counts(), a.lists(), rig.flags_of_x()),
