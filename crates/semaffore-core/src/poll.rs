@@ -1206,7 +1206,8 @@ fn watch_work(
                                     .watch_pass_shared((&name, due), tracer, &mut lines, &mut share)
                                     .await;
                             });
-                            if read.catch_unwind().await.is_err() {
+                            if let Err(payload) = read.catch_unwind().await {
+                                crate::guard::discard_panic(payload);
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
