@@ -10,6 +10,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures::FutureExt as _;
+use futures::channel::oneshot;
+use futures::future::Shared;
 use rstest::rstest;
 use semaffore_breaker::{
     Breaker, BreakerTuning, CallOutcome, Claim, Lifeline, Looked, Note, Pending, Probed,
@@ -703,6 +705,78 @@ async fn a_held_node_that_goes_silent_ends_the_round(#[case] cluster: bool, #[ca
         (node.gave_up.load(Ordering::SeqCst), succeeded),
         (true, counted)
     );
+}
+
+/// Node `b` replies after the time of its try is over, while the answer of node `a` is being counted.
+struct SlowCount {
+    time: Shared<oneshot::Receiver<()>>,
+    end_time: Mutex<Option<oneshot::Sender<()>>>,
+    reply: Mutex<Option<oneshot::Receiver<()>>>,
+    send_reply: Mutex<Option<oneshot::Sender<()>>>,
+    asked: Mutex<Vec<Key>>,
+}
+
+impl Lifeline<Key> for SlowCount {
+    fn cluster(&self) -> bool {
+        true
+    }
+    fn probe(&self, asked: Key) -> Pending<'_, Probed> {
+        self.asked.lock().unwrap().push(asked);
+        let late = (asked == "b").then(|| self.reply.lock().unwrap().take());
+        Box::pin(async move {
+            if let Some(Some(reply)) = late {
+                reply.await.unwrap();
+            }
+            Probed::Answered
+        })
+    }
+    fn probe_over(&self) -> Pending<'_, ()> {
+        Box::pin(self.time.clone().map(Result::unwrap))
+    }
+    fn wait(&self, _: Duration) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+    fn round_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn answered(&self) -> Pending<'_, ()> {
+        let (end, reply) = (
+            self.end_time.lock().unwrap().take(),
+            self.send_reply.lock().unwrap().take(),
+        );
+        Box::pin(async move {
+            if let (Some(end), Some(reply)) = (end, reply) {
+                end.send(()).unwrap();
+                tokio::task::yield_now().await;
+                // nothing waits for the reply when the try of `b` has ended
+                let _ = reply.send(());
+                tokio::task::yield_now().await;
+            }
+        })
+    }
+    fn report(&self, _: Note) {}
+}
+
+/// The try of a node ends at its own time also while the answer of another is counted: a later reply is no answer, and
+/// the node is asked again.
+#[tokio::test]
+async fn a_count_holds_back_no_try() {
+    let (end_time, time) = oneshot::channel();
+    let (send_reply, reply) = oneshot::channel();
+    let node = SlowCount {
+        time: time.shared(),
+        end_time: Mutex::new(Some(end_time)),
+        reply: Mutex::new(Some(reply)),
+        send_reply: Mutex::new(Some(send_reply)),
+        asked: Mutex::default(),
+    };
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a", "b"], second_node, Some);
+    claims(&recovery, NO_PRIMARY, true)
+        .unwrap()
+        .run(&node)
+        .await;
+    assert_eq!(*node.asked.lock().unwrap(), ["a", "b", "b"]);
 }
 
 /// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.

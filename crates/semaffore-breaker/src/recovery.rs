@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use futures::stream::{FuturesUnordered, StreamExt as _};
+use futures::stream::{FuturesUnordered, Stream, StreamExt as _};
 
 /// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
 /// `reviveAfterFailures`). A cluster needs one: the answers of the other nodes start a count again, and a breaker
@@ -573,6 +573,31 @@ impl<P: Clone> Claim<P> {
         }
     }
 
+    /// Counts these answers while the other tries go on, so that each of them still ends at its own time, and gives
+    /// what they answered meanwhile.
+    async fn count_beside(
+        &self,
+        link: &dyn Lifeline<P>,
+        answers: Vec<(usize, Probed)>,
+        tries: &mut (impl Stream<Item = Vec<(usize, Probed)>> + Unpin),
+    ) -> Vec<(usize, Probed)> {
+        let mut counting = std::pin::pin!(self.count(link, &answers));
+        let mut arrived = Vec::new();
+        loop {
+            match select(counting, tries.next()).await {
+                Either::Left(_) => return arrived,
+                Either::Right((Some(more), rest)) => {
+                    arrived.extend(more);
+                    counting = rest;
+                }
+                Either::Right((None, rest)) => {
+                    rest.await;
+                    return arrived;
+                }
+            }
+        }
+    }
+
     /// Asks until every node noted has answered (true), or the time of the round is over (false). A node that answers
     /// is counted at once, whatever the others do.
     async fn round(&self, link: &dyn Lifeline<P>) -> bool {
@@ -588,14 +613,18 @@ impl<P: Clone> Claim<P> {
                 .map(|(node, probe)| try_one(link, node, probe))
                 .collect::<FuturesUnordered<_>>()
                 .ready_chunks(MAX_ASKED);
+            let mut arrived = Vec::new();
             loop {
-                let Some(next) = before(tries.next(), &mut over).await else {
-                    return false;
-                };
-                let Some(answers) = next else {
-                    break;
-                };
-                self.count(link, &answers).await;
+                if arrived.is_empty() {
+                    let Some(next) = before(tries.next(), &mut over).await else {
+                        return false;
+                    };
+                    let Some(answers) = next else {
+                        break;
+                    };
+                    arrived = answers;
+                }
+                arrived = self.count_beside(link, arrived, &mut tries).await;
             }
             if self.recovery.idle() {
                 return true;
