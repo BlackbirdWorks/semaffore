@@ -712,6 +712,19 @@ impl Flusher {
     }
 
     /// The writes of the sink whose answer was lost and that are not yet settled, see [`UsageSink::open_attempts`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{FlushSettings, Flusher, UsageLedger};
+    /// use semaffore_testhelpers::MemoryUsageSink;
+    ///
+    /// let sink = Arc::new(MemoryUsageSink::default());
+    /// let flusher = Flusher::new("usage", Arc::new(UsageLedger::new()), sink, FlushSettings::default());
+    /// assert_eq!(flusher.open_attempts(), 0);
+    /// ```
     #[must_use]
     pub fn open_attempts(&self) -> usize {
         self.sink.open_attempts()

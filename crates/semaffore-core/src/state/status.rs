@@ -660,6 +660,12 @@ impl Status {
     }
 
     /// The lanes of the run, when [`run_lanes`](crate::run_lanes) is not given a count of its own.
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// assert_eq!(Status::new().lanes().live(), 0);
+    /// ```
     #[must_use]
     pub const fn lanes(&self) -> &LaneCount {
         &self.lanes

@@ -104,6 +104,12 @@ struct StoreCallCounters {
 }
 
 /// What the relay asked of the store of one connection, since it started.
+///
+/// ```
+/// use semaffore_core::StoreCalls;
+///
+/// assert_eq!(StoreCalls::default().round_trips, 0);
+/// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StoreCalls {
     /// Store calls made for lookups.

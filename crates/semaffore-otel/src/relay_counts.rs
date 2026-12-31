@@ -16,6 +16,12 @@ const LISTENER: &str = "semaphore.listener";
 type Named = (&'static str, &'static str, &'static str);
 
 /// What the data collector holds and has refused, at one moment.
+///
+/// ```
+/// use semaffore_otel::CollectorCounts;
+///
+/// assert_eq!(CollectorCounts::default().refused, 0);
+/// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CollectorCounts {
     /// Requests refused because the bytes for bodies were taken.
@@ -31,6 +37,13 @@ pub struct CollectorCounts {
 }
 
 /// The connections of one listener, at one moment.
+///
+/// ```
+/// use semaffore_otel::ListenerCounts;
+///
+/// let api = ListenerCounts { listener: "api", ..ListenerCounts::default() };
+/// assert_eq!(api.handshake_failures, None);
+/// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListenerCounts {
     /// `api` or `ops`.

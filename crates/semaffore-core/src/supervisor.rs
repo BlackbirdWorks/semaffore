@@ -460,7 +460,6 @@ struct Entry {
 /// ```
 /// let count = semaffore_core::LaneCount::default();
 /// assert_eq!((count.live(), count.started()), (0, 0));
-/// assert_eq!(*count.watch_live().borrow(), 0);
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
@@ -476,6 +475,11 @@ impl LaneCount {
     }
 
     /// [`LaneCount::live`] as it changes.
+    ///
+    /// ```
+    /// let mut live = semaffore_core::LaneCount::default().watch_live();
+    /// assert_eq!(*live.borrow_and_update(), 0);
+    /// ```
     #[must_use]
     pub fn watch_live(&self) -> watch::Receiver<usize> {
         self.live.subscribe()
