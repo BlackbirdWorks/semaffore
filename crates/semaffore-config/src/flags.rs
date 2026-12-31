@@ -661,8 +661,9 @@ impl Flags {
     }
 
     /// Each flag decoded on its own: every flag that can be read, without the values that are refused, to be judged by
-    /// the flag check, the key paths of those values, and the faults as [`Self::read_each`] tells them, a value that only the flag check refuses
-    /// among them.
+    /// the flag check, the key paths of those values, and the faults, each as `path: what at line N` and never a value,
+    /// those of a value that only the flag check refuses among them. A text that is no YAML has the one fault of its
+    /// reader.
     ///
     /// # Examples
     ///
