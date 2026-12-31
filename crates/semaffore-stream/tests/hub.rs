@@ -562,8 +562,9 @@ async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     assert!(publisher.await.is_ok());
 }
 
-/// What the client of a flag set got after its first event: `removed` takes the flag set away, and the event of another
-/// one that follows shows that the publisher went past that change. With it, the events counted as never got.
+/// What the client of a flag set got after its first event: `removed` takes the flag set away, else it stays as it
+/// was, and the event of another one that follows shows that the publisher went past that change. With it, the events
+/// counted as never got.
 async fn published_by_the_feed(removed: bool) -> (bool, Vec<String>, u64) {
     let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
@@ -580,10 +581,13 @@ async fn published_by_the_feed(removed: bool) -> (bool, Vec<String>, u64) {
     let limit = semaffore_testhelpers::test_timeout();
     let first = tokio::time::timeout(limit, client.next()).await;
     let first = matches!(first, Ok(Some(Message::Event(_))));
+    let other_set = dated_as("b").expect("flags");
     if removed {
         registry.store(snapshot_of(Vec::new()));
+        registry.store(snapshot_of(vec![other_set]));
+    } else {
+        registry.store(snapshot_of(vec![dated_as("a").expect("flags"), other_set]));
     }
-    registry.store(snapshot_of(vec![dated_as("b").expect("flags")]));
     let second = tokio::time::timeout(limit, other.next()).await;
     assert!(matches!(second, Ok(Some(Message::Event(_)))), "{second:?}");
     feed.close();
