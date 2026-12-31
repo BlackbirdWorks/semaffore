@@ -22,57 +22,57 @@ async fn served(status: u16, code: &str, message: &str, times: usize) -> semaffo
 
 #[rstest]
 #[case::no_such_bucket(
-    Some((404, "NoSuchBucket", "The specified bucket does not exist")),
-    "",
+    (404, "NoSuchBucket", "The specified bucket does not exist"),
     "the store refuses the listing (denied): NoSuchBucket: The specified bucket does not exist".to_owned()
 )]
 #[case::bucket_of_another_region(
-    Some((301, "PermanentRedirect", "The bucket you are attempting to access must be addressed using the specified endpoint.")),
-    "",
+    (301, "PermanentRedirect", "The bucket you are attempting to access must be addressed using the specified endpoint."),
     "the store refuses the listing (denied): PermanentRedirect: The bucket you are attempting to access must be addressed using the specified endpoint.".to_owned()
 )]
 #[case::unknown_access_key(
-    Some((403, "InvalidAccessKeyId", "The AWS Access Key Id you provided does not exist in our records.")),
-    "",
+    (403, "InvalidAccessKeyId", "The AWS Access Key Id you provided does not exist in our records."),
     "the store refuses the listing (denied): InvalidAccessKeyId: The AWS Access Key Id you provided does not exist in our records.".to_owned()
 )]
 #[case::no_right_without_identity_and_url(
-    Some((403, "AccessDenied", "User arn:aws:sts::123456789012:assumed-role/a/b may not list https://b.s3.example/?X-Amz-Signature=0 at all")),
-    "",
+    (403, "AccessDenied", "User arn:aws:sts::123456789012:assumed-role/a/b may not list https://b.s3.example/?X-Amz-Signature=0 at all"),
     "the store refuses the listing (denied): AccessDenied: User [hidden] may not list [hidden] at all".to_owned()
 )]
 #[case::no_body(
-    Some((403, "", "")),
-    "",
+    (403, "", ""),
     "the store refuses the listing (denied): status 403".to_owned()
 )]
-#[case::an_answer_that_is_not_a_listing(
-    Some((200, "", "not a listing")),
-    "",
-    SourceError::failed("service").to_string()
-)]
+#[tokio::test]
+async fn list_errors(#[case] answered: (u16, &str, &str), #[case] want: String) {
+    let (status, code, message) = answered;
+    let endpoint = scripted(status, code, message, 1).await;
+    let source = source_of(&connection(&endpoint, &file_credentials())).await;
+    let refused = source.list("flagsets/").await.unwrap_err();
+    assert_eq!(refused.to_string(), want);
+}
+
+/// `None`: the connection opens and no answer ever comes, within the request timeout.
+#[rstest]
+#[case::an_answer_that_is_not_a_listing(Some("not a listing"), "", "service")]
 #[case::no_answer_within_the_request_timeout(
     None,
     "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n",
-    SourceError::failed("timeout").to_string()
+    "timeout"
 )]
 #[tokio::test]
-async fn list_errors(
-    #[case] answered: Option<(u16, &str, &str)>,
+async fn list_unusable_answers(
+    #[case] body: Option<&str>,
     #[case] settings: &str,
-    #[case] want: String,
+    #[case] want: &'static str,
 ) {
-    // the connection opens and no answer ever comes when there is none to give
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = match answered {
-        Some((200, _, body)) => crate::common::server(vec![answer(200, "", body)]).await.0,
-        Some((status, code, message)) => scripted(status, code, message, 1).await,
+    let endpoint = match body {
+        Some(body) => crate::common::server(vec![answer(200, "", body)]).await.0,
         None => format!("http://{}", silent.local_addr().unwrap()),
     };
     let settings = format!("{settings}{}", file_credentials());
     let source = source_of(&connection(&endpoint, &settings)).await;
-    let refused = source.list("flagsets/").await.unwrap_err();
-    assert_eq!(refused.to_string(), want);
+    let got = source.list("flagsets/").await;
+    assert_eq!(got, Err(SourceError::failed(want)));
 }
 
 #[rstest]
