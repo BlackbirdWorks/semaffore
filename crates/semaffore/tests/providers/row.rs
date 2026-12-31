@@ -89,7 +89,7 @@ impl Kind {
 /// A row: its flag set, and the instances of its SDK.
 pub(crate) struct Row {
     pub(crate) stack: Arc<Stack>,
-    /// The relay of the row, when it does not use the shared one.
+    /// The relay of the row, when it does not use the one of its stack.
     pub(crate) own: Option<Relay>,
     pub(crate) kind: Kind,
     /// Unique among the rows: the name of the instance and of the flag set.
@@ -102,10 +102,10 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// A row with no flag set and no instance yet, on the shared relay, or on one set up as `own`.
+    /// A row with no flag set and no instance yet, on the relay of its stack, or on one set up as `own`.
     pub(crate) async fn empty(kind: Kind, feature: &str, own: Option<RelaySetup>) -> Self {
-        let stack = stack();
         let (image, name) = kind.driver();
+        let stack = stack(&[image]).await;
         let id = format!("{image}-{name}-{feature}").to_lowercase();
         let driver = stack.driver(image).await;
         let own = match own {
