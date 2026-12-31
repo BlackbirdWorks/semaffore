@@ -22,13 +22,14 @@ mod new_adapter;
 mod normalize_id;
 mod prefetch;
 mod pretag;
+mod probe_plan;
 mod refused_schedule;
 mod schedule;
 mod segment_lines;
 mod segments;
-mod probe_plan;
 mod setup;
 mod store_check;
+mod store_types;
 
 /// A snapshot segment of the set `set` on `connection`, with no version.
 fn snapshot(connection: &str) -> semaffore_core::SnapshotSpec {
