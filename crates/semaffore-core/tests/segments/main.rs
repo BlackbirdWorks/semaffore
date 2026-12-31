@@ -9,6 +9,7 @@ mod check_reads;
 mod coalescing;
 mod conflicts;
 mod connection_health;
+mod definitions;
 mod detached_lookup;
 mod golden_segments;
 mod hold;
@@ -25,3 +26,4 @@ mod refused_schedule;
 mod schedule;
 mod segment_lines;
 mod segments;
+
