@@ -27,7 +27,6 @@ flowchart TB
   Loader --> Eval
   Loader --> Config
   Loader --> Rules
-  Http --> Loader
   Usage --> Core
   Usage --> Eval
   Http --> Usage

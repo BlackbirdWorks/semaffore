@@ -18,6 +18,15 @@ use crate::{
 };
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::{Followed, Snapshot};
+///
+/// let Followed { rebuilt, .. } = Snapshot::default().follow(std::iter::empty(), Default::default());
+/// assert_eq!(rebuilt, 0);
+/// ```
 #[derive(Debug)]
 pub struct Followed {
     /// The snapshot to publish; none when the served one says all of it already.
@@ -111,6 +120,15 @@ impl Snapshot {
     /// place that decides it: with the same state objects, in the same public order, and the same dates there is
     /// nothing to publish. A changed snapshot shares the state object of each flag set that did not change, so
     /// comparing the pointers of two snapshots names the flag sets that did.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Snapshot;
+    ///
+    /// let followed = Snapshot::default().follow(std::iter::empty(), Default::default());
+    /// assert_eq!((followed.reused, followed.rebuilt), (0, 0));
+    /// ```
     pub fn follow<'a>(
         &self,
         sets: impl Iterator<Item = &'a FlagSetState>,

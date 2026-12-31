@@ -697,6 +697,14 @@ impl PassLine {
 impl Segments {
     /// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
     /// the `segments` list, key order within a prefix and document order within a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Segments;
+    ///
+    /// assert!(Segments::effective([]).is_empty());
+    /// ```
     pub fn effective<'a>(
         definitions: impl IntoIterator<Item = &'a SegmentDefinition, IntoIter: DoubleEndedIterator>,
     ) -> BTreeMap<&'a str, &'a SegmentDefinition> {
@@ -743,6 +751,15 @@ impl FileId {
     }
 
     /// The file at `object`, with the digest the loader has of it, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::FileId;
+    ///
+    /// let object = || ("audiences".to_owned(), "beta.yaml".to_owned());
+    /// assert_eq!(FileId::digested(object(), None), FileId::digested(object(), None));
+    /// ```
     #[must_use]
     pub fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
         Self(Arc::new((object, digest)))

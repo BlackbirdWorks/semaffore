@@ -22,6 +22,12 @@ use crate::{
 };
 
 /// What the start brought back from the cache directory.
+///
+/// # Examples
+///
+/// ```
+/// assert!(semaffore_core::Restored::default().saved.is_empty());
+/// ```
 #[derive(Default)]
 pub struct Restored {
     /// What was restored, so that the removal of the last flag set is written too (semaphore writes every changed
@@ -32,6 +38,17 @@ pub struct Restored {
 }
 
 /// What the writer is told while it runs.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::Watched;
+///
+/// let (stop, stopped) = tokio::sync::watch::channel(false);
+/// let watched = Watched { stop: stopped, reload: None };
+/// stop.send_replace(true);
+/// assert!(*watched.stop.borrow());
+/// ```
 pub struct Watched {
     /// The writer ends when this turns true.
     pub stop: watch::Receiver<bool>,
@@ -40,6 +57,12 @@ pub struct Watched {
 }
 
 /// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(semaffore_core::BOOTSTRAP_CONNECTION, "$bootstrap");
+/// ```
 pub const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
@@ -394,6 +417,15 @@ async fn save(
 
 impl dyn SnapshotCache {
     /// The identity of a `flags` block (see the function `definition_id`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::SnapshotCache;
+    ///
+    /// let id = <dyn SnapshotCache>::definition_id(&[], &[], "main");
+    /// assert_eq!(id, <dyn SnapshotCache>::definition_id(&[], &[], "main"));
+    /// ```
     #[must_use]
     pub fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
         definition_id(sources, segments, fallback)

@@ -403,6 +403,22 @@ fn target_of(waits: &[(String, Arc<dyn Awaited>)], name: &str) -> Target {
 ///
 /// # Errors
 /// [`StartFailed`] for the first connection that fails.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore_core::{CheckTally, TimerWaiter, wait_for_connections};
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let (_stop, stopped) = tokio::sync::watch::channel(false);
+/// let tally = CheckTally::new(0);
+/// let waited =
+///     wait_for_connections(&[], Duration::from_secs(1), &TimerWaiter, stopped, &tally).await;
+/// assert!(waited.is_ok());
+/// # });
+/// ```
 pub async fn wait_for_connections(
     waits: &[(String, Arc<dyn Awaited>)],
     limit: Duration,

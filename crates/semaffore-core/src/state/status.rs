@@ -386,6 +386,16 @@ impl Status {
     }
 
     /// Keep what the lane of `place` has counted, unless a reload removed it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{LoaderStats, Status};
+    ///
+    /// let status = Status::new();
+    /// status.record_lane(0, LoaderStats::default());
+    /// assert_eq!(status.loader_totals(), LoaderStats::default());
+    /// ```
     pub fn record_lane(&self, place: usize, stats: LoaderStats) {
         let lanes = self.lane_stats.load();
         if lanes.gone(place) || lanes.counted.get(&place) == Some(&stats) {
@@ -401,6 +411,17 @@ impl Status {
     }
 
     /// A reload left the lanes of the places in `live`: the others hold nothing any more.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{LoaderStats, Status};
+    ///
+    /// let status = Status::new();
+    /// status.record_lane(0, LoaderStats::default());
+    /// status.keep_lanes(&Default::default());
+    /// assert_eq!(status.loader_totals(), LoaderStats::default());
+    /// ```
     pub fn keep_lanes(&self, live: &BTreeSet<usize>) {
         self.lane_stats.rcu(|before| {
             let mut lanes = Lanes::clone(before);
@@ -512,11 +533,32 @@ impl Status {
 
     /// Say, before [`Status::pass_done`] with `unread`, whether no unread place has failed and they only wait for
     /// their first look.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.unread_only_waits(true);
+    /// status.pass_done(true, false, false);
+    /// assert!(matches!(status.readiness(), Readiness::NotReady(_)));
+    /// ```
     pub fn unread_only_waits(&self, only_waits: bool) {
         self.only_waiting.store(only_waits, Ordering::Release);
     }
 
     /// Say that the copy of the cache directory is being restored, or that it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// let status = Status::new();
+    /// status.set_restoring(true);
+    /// assert!(status.is_restoring());
+    /// ```
     pub fn set_restoring(&self, restoring: bool) {
         self.restoring.store(restoring, Ordering::Release);
     }
@@ -566,16 +608,52 @@ impl Status {
     }
 
     /// Say which places the start waits for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{StartPlaces, Status};
+    ///
+    /// let status = Status::new();
+    /// status.publish_start_places(StartPlaces::default());
+    /// assert!(status.start_places().is_some());
+    /// ```
     pub fn publish_start_places(&self, places: StartPlaces) {
         self.start_places.store(Some(Arc::new(places)));
     }
 
     /// The start bound left a place unread: `/readyz` says `degraded`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.pass_done(false, false, false);
+    /// status.degraded_at_bound();
+    /// assert_eq!(status.readiness(), Readiness::Ready("degraded"));
+    /// ```
     pub fn degraded_at_bound(&self) {
         self.degraded.store(true, Ordering::Release);
     }
 
     /// Call `hook` when the start bound ends the first pull: one merge of places runs over a status.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    ///
+    /// use semaffore_core::Status;
+    ///
+    /// let (status, told) = (Status::new(), Arc::new(AtomicBool::new(false)));
+    /// let hook = Arc::clone(&told);
+    /// status.on_bound(move || hook.store(true, Ordering::Relaxed));
+    /// status.end_first_pull_at_bound();
+    /// assert!(told.load(Ordering::Relaxed));
+    /// ```
     pub fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
         let _ = self.bound_hook.set(BoundHook(Box::new(hook)));
     }
@@ -701,21 +779,55 @@ impl Status {
     }
 
     /// Count an object that was told as slow to read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let status = semaffore_core::Status::new();
+    /// status.slow_object_told();
+    /// assert_eq!(status.slow_objects(), 1);
+    /// ```
     pub fn slow_object_told(&self) {
         self.slow_objects.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Take `count` forgotten objects off the slow ones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let status = semaffore_core::Status::new();
+    /// status.slow_object_told();
+    /// status.slow_objects_forgotten(1);
+    /// assert_eq!(status.slow_objects(), 0);
+    /// ```
     pub fn slow_objects_forgotten(&self, count: usize) {
         self.slow_objects.fetch_sub(count, Ordering::AcqRel);
     }
 
     /// Count a slow read that began.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let status = semaffore_core::Status::new();
+    /// status.slow_read_started();
+    /// assert_eq!(status.slow_reads(), 1);
+    /// ```
     pub fn slow_read_started(&self) {
         self.slow_reads.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Count a slow read that ended.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let status = semaffore_core::Status::new();
+    /// status.slow_read_started();
+    /// status.slow_read_ended();
+    /// assert_eq!(status.slow_reads(), 0);
+    /// ```
     pub fn slow_read_ended(&self) {
         self.slow_reads.fetch_sub(1, Ordering::AcqRel);
     }

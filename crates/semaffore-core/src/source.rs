@@ -9,6 +9,12 @@ use std::pin::Pin;
 use thiserror::Error;
 
 /// The text of the failure of a refused request.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(semaffore_core::REFUSED, "request rate limit reached");
+/// ```
 pub const REFUSED: &str = "request rate limit reached";
 
 /// A boxed future, so that a source can be used as `dyn Source`.
