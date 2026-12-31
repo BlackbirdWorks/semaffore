@@ -112,9 +112,11 @@ tasks:
     cmds:
       - goreleaser check
   release-snapshot:
-    desc: Snapshot release into dist/, nothing published (not built by CI, the release workflow dry run builds it; needs goreleaser, zig, cargo-zigbuild, cargo-auditable, cargo-about, syft, Docker buildx)
+    desc: Snapshot release into dist/, nothing published (not built by CI, the release workflow dry run builds it; needs goreleaser, toolkit, zig, cargo-zigbuild, cargo-auditable, cargo-about, syft, Docker buildx)
     cmds:
-      - SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
+      - mkdir -p target/tools
+      - ln -sfn "$(command -v toolkit)" target/tools/toolkit-cargo-auditable
+      - PATH="$PWD/target/tools:$PATH" SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
   docs-dev:
     desc: Run the VitePress documentation site locally with live reload
     cmds:
