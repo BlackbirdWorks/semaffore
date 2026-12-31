@@ -5,10 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Block, Expr, ExprIf, ImplItemFn, ItemFn, ItemImpl, ItemTrait, Local, Signature,
-    TraitItemFn, Type,
+    Attribute, BinOp, Block, Expr, ExprIf, Ident, ImplItemFn, ItemFn, ItemImpl, ItemTrait, Local,
+    Macro, ReturnType, Signature, Stmt, Token, TraitItemFn, Type, Visibility,
 };
 
 /// One function or method and its score.
@@ -87,7 +89,13 @@ fn sources(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 ///
 /// Each `if`, `match`, loop and `let ... else` adds one, plus one for each level it is nested in. Each `else` and
 /// `else if` adds one. A run of like boolean operators adds one, a labelled `break` or `continue` adds one, and a
-/// function that calls itself adds one (in an `impl` or trait, only as `Self::name` or `self.name`). Closures and nested functions raise the nesting. Macro arguments are not read.
+/// function that calls itself adds one (in an `impl` or trait, only as `Self::name` or `self.name`). Closures and nested
+/// functions raise the nesting.
+///
+/// The arguments of a macro are read when they parse as items, a list of expressions, statements, or functions whose
+/// parameter lists are not Rust (`proptest!`), and are skipped otherwise. In a function body they count towards that
+/// function; outside one, each function in them is listed, and expressions or statements (`fuzz_target!`) are listed
+/// under the macro's name, a closure of their own being the function itself.
 ///
 /// # Errors
 ///
@@ -113,12 +121,53 @@ struct Finder {
     owner: Option<String>,
     /// Inside an `impl` or trait, where a bare `name()` is not the method itself.
     member: bool,
+    /// Inside a function body, whose score already holds what its macros hold.
+    inside: bool,
     found: Vec<Scored>,
 }
 
 impl Finder {
+    /// A macro outside every function: its expressions and statements have no function to count towards.
+    fn loose(&mut self, name: String, held: &Held) {
+        let mut body = Body::new(name.clone(), false);
+        match held {
+            Held::Expressions(all) => all.iter().for_each(|one| body.whole(one)),
+            Held::Statements(all) => all.iter().for_each(|one| body.visit_stmt(one)),
+            Held::Items(_) | Held::Functions(_) => {}
+        }
+        let score = body.total();
+        if score > 0 {
+            self.found.push(Scored { name, score });
+        }
+    }
+
+    /// Lists the functions written inside the arguments of a macro.
+    fn held(&mut self, held: &Held) {
+        match held {
+            Held::Items(file) => self.visit_file(file),
+            Held::Expressions(all) => all.iter().for_each(|one| self.visit_expr(one)),
+            Held::Statements(all) => all.iter().for_each(|one| self.visit_stmt(one)),
+            Held::Functions(all) => {
+                for one in all {
+                    self.score(&one.name, &one.body);
+                    self.within(|finder| finder.visit_block(&one.body));
+                }
+            }
+        }
+    }
+
+    fn within(&mut self, walk: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.inside, true);
+        walk(self);
+        self.inside = outer;
+    }
+
     fn add(&mut self, signature: &Signature, body: &Block) {
-        let own = signature.ident.to_string();
+        self.score(&signature.ident, body);
+    }
+
+    fn score(&mut self, ident: &Ident, body: &Block) {
+        let own = ident.to_string();
         let name = self
             .owner
             .as_ref()
@@ -155,20 +204,91 @@ impl<'ast> Visit<'ast> for Finder {
         // a function nested in a method is a free one again
         let member = std::mem::replace(&mut self.member, false);
         self.add(&item.sig, &item.block);
-        visit::visit_item_fn(self, item);
+        self.within(|finder| visit::visit_item_fn(finder, item));
         self.member = member;
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
         self.add(&item.sig, &item.block);
-        visit::visit_impl_item_fn(self, item);
+        self.within(|finder| visit::visit_impl_item_fn(finder, item));
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast TraitItemFn) {
         if let Some(body) = &item.default {
             self.add(&item.sig, body);
         }
-        visit::visit_trait_item_fn(self, item);
+        self.within(|finder| visit::visit_trait_item_fn(finder, item));
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        let Some(held) = Held::read(call) else {
+            return;
+        };
+        if !self.inside {
+            let last = call.path.segments.last();
+            if let Some(last) = last {
+                self.loose(format!("{}!", last.ident), &held);
+            }
+        }
+        self.held(&held);
+    }
+}
+
+/// What the arguments of a macro hold, when they are Rust the parser knows.
+enum Held {
+    Items(syn::File),
+    Expressions(Vec<Expr>),
+    Statements(Vec<Stmt>),
+    Functions(Vec<Loose>),
+}
+
+impl Held {
+    fn read(call: &Macro) -> Option<Self> {
+        if let Ok(file) = call.parse_body::<syn::File>() {
+            return Some(Self::Items(file));
+        }
+        if let Ok(all) = call.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+            return Some(Self::Expressions(all.into_iter().collect()));
+        }
+        if let Ok(all) = call.parse_body_with(Block::parse_within) {
+            return Some(Self::Statements(all));
+        }
+        let all = call.parse_body::<LooseFunctions>().ok()?;
+        Some(Self::Functions(all.0))
+    }
+}
+
+/// A function whose parameter list is not read, such as `fn holds(one in any::<u8>()) {}` of `proptest!`.
+struct Loose {
+    name: Ident,
+    body: Block,
+}
+
+struct LooseFunctions(Vec<Loose>);
+
+impl Parse for LooseFunctions {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        input.call(Attribute::parse_inner)?;
+        let mut all = Vec::new();
+        while !input.is_empty() {
+            input.call(Attribute::parse_outer)?;
+            input.parse::<Visibility>()?;
+            input.parse::<Token![fn]>()?;
+            let name = input.parse()?;
+            let parameters;
+            syn::parenthesized!(parameters in input);
+            parameters.step(|cursor| {
+                let mut rest = *cursor;
+                while let Some((_, next)) = rest.token_tree() {
+                    rest = next;
+                }
+                Ok(((), rest))
+            })?;
+            input.parse::<ReturnType>()?;
+            let body = input.parse()?;
+            all.push(Loose { name, body });
+        }
+        Ok(Self(all))
     }
 }
 
@@ -243,6 +363,26 @@ impl Body {
         found.dedup();
         for _ in found {
             self.one();
+        }
+    }
+
+    /// An expression that is all a macro holds: a closure is the function itself.
+    fn whole(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Closure(closure) => self.visit_expr(&closure.body),
+            other => self.visit_expr(other),
+        }
+    }
+
+    /// The arguments of a macro in a body count towards the function around them.
+    fn held(&mut self, held: &Held) {
+        match held {
+            Held::Items(file) => self.visit_file(file),
+            Held::Expressions(all) => all.iter().for_each(|one| self.visit_expr(one)),
+            Held::Statements(all) => all.iter().for_each(|one| self.visit_stmt(one)),
+            Held::Functions(all) => all
+                .iter()
+                .for_each(|one| self.nested(|body| body.visit_block(&one.body))),
         }
     }
 
@@ -328,5 +468,11 @@ impl<'ast> Visit<'ast> for Body {
 
     fn visit_item_fn(&mut self, item: &'ast ItemFn) {
         self.nested(|body| body.visit_block(&item.block));
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        if let Some(held) = Held::read(call) {
+            self.held(&held);
+        }
     }
 }

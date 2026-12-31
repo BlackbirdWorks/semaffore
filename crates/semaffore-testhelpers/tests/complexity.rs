@@ -108,3 +108,28 @@ fn over_the_limit_lists(#[case] sources: &[(&str, &str)], #[case] want: &[&str])
     let want: Vec<String> = want.iter().map(|line| (*line).to_owned()).collect();
     assert_eq!(got, (sources.len(), want));
 }
+
+/// `just_over` as the body of a closure that a fuzz target macro holds.
+const FUZZED: &str = "fuzz_target!(|a: &[bool]| { if true { if true { if true { \
+    if true { if true { if a.is_empty() {} } } } } } });";
+const PROPTEST: &str = "proptest! { #![proptest_config(Config::with_cases(3))] \
+    /// Holds.\n #[test] fn holds(a in any::<bool>(), (b, c) in pair()) { \
+    if a { if b { if c { if a { if b { if c {} } } } } } } }";
+
+#[rstest]
+#[case::a_fuzz_target_closure(FUZZED, &[("fuzz_target!", 21)])]
+#[case::a_property(PROPTEST, &[("holds", 21)])]
+#[case::a_macro_of_other_text("json!({ \"a\": if }); fn f() {}", &[("f", 0)])]
+#[case::a_function_among_items("shared! { fn g(a: bool) { if a {} } }", &[("g", 1)])]
+#[case::an_argument_of_a_macro_in_a_body("fn f(a: bool) { assert!(if a { a } else { !a }) }", &[("f", 2)])]
+#[case::a_property_in_a_body(
+    "fn t() { proptest! { fn holds(a in all()) { if a {} } } }",
+    &[("t", 2), ("holds", 1)]
+)]
+fn complexity_of_what_a_macro_holds(#[case] source: &str, #[case] want: &[(&str, u32)]) {
+    let want: Vec<Scored> = want
+        .iter()
+        .map(|(name, score)| scored(name, *score))
+        .collect();
+    assert_eq!(complexity_of(source).unwrap(), want);
+}
