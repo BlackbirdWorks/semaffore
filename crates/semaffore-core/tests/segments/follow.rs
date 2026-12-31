@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{Segments, SnapshotSpec, Store, meta_key};
+use semaffore_core::{Segments, SnapshotSpec, meta_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 use crate::snapshot;
@@ -15,7 +15,7 @@ fn segments(down: bool) -> Segments {
     store.put_meta(&meta_key("", "n"), semaffore_testhelpers::announced(3));
     store.set_down(down);
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", store as Arc<dyn Store>);
+    segments.add_store("v", store);
     let spec = SnapshotSpec {
         meta_key: Some(meta_key("", "n")),
         ..snapshot("v")

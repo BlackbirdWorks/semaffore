@@ -23,7 +23,7 @@ fn segments(down: bool) -> Segments {
     let breaker = BreakerTuning::new(Some(1), Some(Duration::from_secs(60)));
     segments.set_call_bound(CallBound::default().with_breaker(Some(breaker)));
     segments.add_static("s", ["alice".to_owned()]);
-    segments.add_store("v", store as Arc<dyn Store>);
+    segments.add_store("v", store);
     segments.add_lookup("l", semaffore_testhelpers::lookup_spec("set".to_owned()));
     segments.add_snapshot("n", snapshot("v"));
     segments
@@ -113,7 +113,7 @@ fn live(#[case] flag_sets: usize, #[case] want: usize) {
     };
     let files = [(
         FileId::new("v", "a.yaml", body.as_bytes()),
-        document.clone(),
+        Arc::clone(&document),
     )];
     let sets: Vec<Segments> = (0..flag_sets)
         .map(|_| {

@@ -85,7 +85,7 @@ fn served(store: &Arc<MemoryStore>) -> Segments {
     store.put_set("set", &["alice"]);
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
     segments.add_static("s", ["alice".to_owned()]);
-    segments.add_store("v", Arc::<MemoryStore>::clone(store) as Arc<dyn Store>);
+    segments.add_store("v", Arc::<MemoryStore>::clone(store));
     segments.add_lookup("l", semaffore_testhelpers::lookup_spec("set".to_owned()));
     segments
 }

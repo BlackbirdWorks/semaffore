@@ -8,9 +8,9 @@ use semaffore_core::{FileId, SegmentSetup, Segments, Store, SystemTicker, Ticker
 use semaffore_testhelpers::MemoryStore;
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
-    let store = Arc::<MemoryStore>::clone(store);
+    let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
-        stores: BTreeMap::from([("v".to_owned(), store as Arc<dyn Store>)]),
+        stores: BTreeMap::from([("v".to_owned(), store)]),
         ..semaffore_testhelpers::segment_setup()
     }
 }

@@ -76,7 +76,7 @@ async fn leave(segments: &Segments) {
 async fn calls_ended(#[case] left: bool) {
     let states = ConnStates::default();
     let store = Arc::new(SwitchStore::gated());
-    let segments = segments(&states, Arc::<SwitchStore>::clone(&store) as Arc<dyn Store>);
+    let segments = segments(&states, Arc::<SwitchStore>::clone(&store));
     if left {
         leave(&segments).await;
         store.began(1).await;
@@ -97,7 +97,7 @@ async fn calls_ended(#[case] left: bool) {
 async fn end_calls() {
     let states = ConnStates::default();
     let store = Arc::new(SwitchStore::silent());
-    let segments = segments(&states, Arc::<SwitchStore>::clone(&store) as Arc<dyn Store>);
+    let segments = segments(&states, Arc::<SwitchStore>::clone(&store));
     leave(&segments).await;
     store.began(1).await;
     // under the bound of one call, which would end it too

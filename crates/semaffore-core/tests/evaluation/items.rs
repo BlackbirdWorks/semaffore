@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_config::SegmentOnError;
-use semaffore_core::{
-    BulkEvaluation, Child, FlagSetState, LookupSpec, Segments, SegmentsHandle, Store,
-};
+use semaffore_core::{BulkEvaluation, Child, FlagSetState, LookupSpec, Segments, SegmentsHandle};
 use semaffore_eval::{Context, Queries};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 
@@ -41,7 +39,7 @@ fn set(segment: Segment) -> FlagSetState {
     store.put_set("set", &["ann"]);
     store.set_down(matches!(segment, Segment::Down(_)));
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", store as Arc<dyn Store>);
+    segments.add_store("v", store);
     let spec = semaffore_testhelpers::lookup_spec("set".to_owned());
     match segment {
         Segment::Static => segments.add_static("s", ["ann".to_owned()]),

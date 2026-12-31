@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{
-    Class, Due, FileId, InitError, LookupOutcome, PassLines, SdkMeta, Store, StoreError,
-    WriterHints,
+    Class, Due, FileId, InitError, LookupOutcome, PassLines, SdkMeta, StoreError, WriterHints,
 };
 use semaffore_testhelpers::MemoryStore;
 
@@ -81,7 +80,7 @@ async fn write(#[case] down: bool, #[case] want: (usize, usize)) {
     store.set_down(true);
     let mut segments =
         semaffore_core::Segments::new(Arc::new(semaffore_testhelpers::ManualTicker::default()), 0);
-    segments.add_store("v", store as Arc<dyn Store>);
+    segments.add_store("v", store);
     segments.add_snapshot("n", crate::snapshot("v"));
     let mut lines = PassLines::default();
     segments

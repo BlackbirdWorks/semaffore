@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, FileId, Prefetched, Segments, Store, Trace, Waiter,
+    BoxFuture, CallBound, ConnStates, FileId, Prefetched, Segments, Trace, Waiter,
     connection_counts,
 };
 use semaffore_rules::SegmentLookup;
@@ -68,7 +68,7 @@ async fn set_waiter() {
     store.hang();
     let mut segments = empty();
     segments.set_waiter(Arc::new(Over));
-    segments.add_store("w", Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>);
+    segments.add_store("w", Arc::<MemoryStore>::clone(&store));
     segments.add_snapshot("n", snapshot("w"));
     let failed =
         tokio::time::timeout(semaffore_testhelpers::test_timeout(), segments.refresh()).await;

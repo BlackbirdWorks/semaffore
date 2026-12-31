@@ -68,10 +68,7 @@ fn checked(answers: impl IntoIterator<Item = Option<Result<(), InitError>>>) -> 
 async fn add_store(#[case] connection: &str, #[case] calls: u64) {
     let store = Arc::new(MemoryStore::new());
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store(
-        connection,
-        Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>,
-    );
+    segments.add_store(connection, Arc::<MemoryStore>::clone(&store));
     segments.add_lookup("l", semaffore_testhelpers::lookup_spec("set".to_owned()));
     segments.prefetch_traced(&[("l", "u")], &Trace::off()).await;
     assert_eq!(store.calls(), calls);
@@ -80,7 +77,7 @@ async fn add_store(#[case] connection: &str, #[case] calls: u64) {
 #[rstest]
 fn declare_uses() {
     let store = Arc::new(MemoryStore::new());
-    over(Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>).declare_uses();
+    over(Arc::<MemoryStore>::clone(&store)).declare_uses();
     let sets: Vec<_> = store
         .declared_plans()
         .into_iter()
@@ -132,7 +129,7 @@ async fn ask_store(
     #[case] asked: usize,
 ) {
     let store = checked(answers);
-    let segments = over(Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>);
+    let segments = over(Arc::<MemoryStore>::clone(&store));
     let mut told = Vec::new();
     for _ in 0..2 {
         let checks = segments.checks_of("v");
@@ -160,7 +157,7 @@ fn awaiting_first_dial(#[case] dial: DialState, #[case] want: bool) {
 async fn health(#[case] down: bool, #[case] connection: &str, #[case] want: (bool, usize, usize)) {
     let store = Arc::new(MemoryStore::new());
     store.put_set("set", &["alice"]);
-    let mut segments = over(Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>);
+    let mut segments = over(Arc::<MemoryStore>::clone(&store));
     segments.add_snapshot("n", crate::snapshot("v"));
     segments.refresh().await;
     store.set_down(down);

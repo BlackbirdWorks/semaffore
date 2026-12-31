@@ -7,7 +7,7 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_core::{
     DEFAULT_VERSION_INTERVAL, Due, LookupSpec, PassLines, Plan, Segments, SnapshotSpec,
-    SnapshotVersion, Store,
+    SnapshotVersion,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -23,7 +23,7 @@ fn rig() -> Rig {
     let store = Arc::new(MemoryStore::new());
     store.put_set("set", &["alice"]);
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     Rig { store, segments }
 }
 
