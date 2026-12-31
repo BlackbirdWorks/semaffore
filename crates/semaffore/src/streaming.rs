@@ -237,7 +237,7 @@ async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
 /// use semaffore_core::Registry;
 ///
 /// let now = jiff::Timestamp::UNIX_EPOCH;
-/// tick_once(&mut ScheduleTicks::default(), &Registry::new(), now, None);
+/// tick_once(&mut ScheduleTicks::default(), &Registry::default(), now, None);
 /// ```
 pub fn tick_once(
     schedule: &mut ScheduleTicks,

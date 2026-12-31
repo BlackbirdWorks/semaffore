@@ -164,7 +164,7 @@ fn named_flag_set(name: &str, keys: Vec<ApiKey>) -> FlagSetState {
 }
 
 fn relay(sink: Option<Arc<Recorder>>, limits: CollectLimits, keys: Vec<ApiKey>) -> Relay {
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let ledger = Arc::new(UsageLedger::new());
     let events = Arc::new(sink.map_or_else(EventIntake::default, |sink| EventIntake::new(sink)));
     let budget = Arc::<Budget>::default();
@@ -676,7 +676,7 @@ async fn collected_events_are_not_counted_as_usage() {
     let relay = relay(None, CollectLimits::default(), Vec::new());
     let got = answer(&relay, post(list(&[FEATURE, TRACKED]))).await;
     assert_eq!(got, (StatusCode::OK, ingested(0)));
-    assert_eq!(relay.ledger.drain(), Vec::new());
+    assert_eq!(relay.ledger.drain_at(i64::MAX), Vec::new());
 }
 
 const UNAUTHORIZED: (StatusCode, &str) =

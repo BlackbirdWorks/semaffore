@@ -145,7 +145,7 @@ mod rows {
             terms,
             Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         );
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![set]));
         let app = router(app_state(
             registry,

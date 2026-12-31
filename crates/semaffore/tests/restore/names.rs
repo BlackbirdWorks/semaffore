@@ -65,7 +65,7 @@ async fn a_file_that_lost_its_name_keeps_its_own_last_good_content(
     put(&files, "hi.yaml", &flag_named("hi-flag"));
     let access = |keyed: bool| keyed.then_some(key.as_str());
     put(&files, "one/b.yaml", &file_of_x(access(keyed.0), "lo.yaml"));
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -201,7 +201,7 @@ async fn revoking_a_file_that_lost_its_name_leaves_the_winner() {
     );
     let keyed = file_of_x(Some(&key), "lo.yaml") + "segments:\n  - key: seg/s.yaml\n";
     put(&files, "one/b.yaml", &keyed);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -234,7 +234,7 @@ async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation()
     let segments = "segments:\n  - key: seg/s.yaml\n";
     let keyed = file_of_x(Some(&key), "lo.yaml") + segments;
     put(&files, "one/b.yaml", &keyed);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -543,7 +543,7 @@ async fn a_removed_file_that_held_its_name_keeps_no_content() {
     let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
     put(&files, "hi.yaml", &flag_named("hi-flag"));
     put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -578,7 +578,7 @@ async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
     // a second file of `x`: the name stays when the first file goes
     put(&files, "lo.yaml", &flag_named("lo-flag"));
     put(&files, "one/c.yaml", &file_of_x(Some(&key), "lo.yaml"));
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;

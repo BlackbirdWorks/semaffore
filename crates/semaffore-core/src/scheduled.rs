@@ -124,7 +124,7 @@ impl ScheduleTicks {
     /// use semaffore_core::Registry;
     ///
     /// let mut schedule = ScheduleTicks::default();
-    /// assert_eq!(schedule.tick(&Registry::new(), jiff::Timestamp::UNIX_EPOCH), 0);
+    /// assert_eq!(schedule.tick(&Registry::default(), jiff::Timestamp::UNIX_EPOCH), 0);
     /// ```
     pub fn tick(&mut self, registry: &Registry, now: Timestamp) -> usize {
         let now = now.as_nanosecond();

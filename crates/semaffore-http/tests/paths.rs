@@ -40,7 +40,7 @@ fn state() -> AppState {
         "v".to_owned(),
         Arc::default(),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![set]));
     let status = Arc::new(Status::new());
     status.bootstrapped();

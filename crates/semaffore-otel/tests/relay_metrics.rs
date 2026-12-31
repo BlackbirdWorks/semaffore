@@ -198,7 +198,7 @@ async fn the_state_of_the_relay_is_exported() {
     .unwrap();
     let ledger = Arc::new(UsageLedger::new());
     let [flusher, second] = two_flushers(&ledger);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     status.set_adapters(
         Stores(BTreeMap::new()),
@@ -381,7 +381,7 @@ async fn the_segment_counts_are_exported_by_connection() {
         },
     );
     let segments = Arc::new(segments);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let flag_sets = ["one", "two"].map(|name| {
         FlagSetState::shared(
             name.to_owned(),
@@ -502,7 +502,7 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
     );
     let doc = semaffore_testhelpers::segments_document(&body).unwrap();
     let segments = Arc::new(setup.build(&doc.segments));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let flag_sets = ["one", "two"].map(|name| {
         FlagSetState::shared(
             name.to_owned(),
@@ -586,7 +586,7 @@ fn rig_with(call: CallBound) -> Rig {
     );
     let doc = semaffore_testhelpers::segments_document(&body).unwrap();
     let segments = Arc::new(setup.build(&doc.segments));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let flag_set = FlagSetState::shared(
         "one".to_owned(),
         Vec::new(),

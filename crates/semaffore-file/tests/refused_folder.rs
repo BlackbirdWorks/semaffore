@@ -92,7 +92,7 @@ async fn a_folder_that_can_not_be_listed_does_not_hold_the_round() {
 
     let clock = Clock::default();
     let source: Arc<dyn Source> = Arc::new(limited(FileSource::new(root), 1, clock.clone()));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {

@@ -1122,7 +1122,7 @@ impl Loader {
     /// use semaffore_core::TimerWaiter;
     /// use semaffore_core::{Registry, Status};
     ///
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
     ///     .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(10));
     /// # drop(loader);
@@ -1147,7 +1147,7 @@ impl Loader {
     /// use semaffore_core::{Loader, LoaderConfig};
     /// use semaffore_core::{Registry, Status};
     ///
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
     ///     .with_start_timeout(Duration::from_secs(60));
     /// # drop(loader);
@@ -1176,7 +1176,7 @@ impl Loader {
     ///
     /// use semaffore_core::{Loader, LoaderConfig, Monotonic, Registry, Status};
     ///
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
     ///     .with_start_clock(Arc::new(Monotonic::start()));
     /// # drop(loader);
@@ -1277,7 +1277,7 @@ impl Loader {
     /// use semaffore_core::{Loader, LoaderConfig};
     /// use semaffore_core::{Registry, Status};
     ///
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
     ///     .with_read_ahead_bytes(64 << 20);
     /// # drop(loader);
@@ -1301,7 +1301,7 @@ impl Loader {
     /// use semaffore_core::TimerWaiter;
     /// use semaffore_core::{Registry, Status};
     ///
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
     ///     .with_check_waiter(Arc::new(TimerWaiter));
     /// # drop(loader);

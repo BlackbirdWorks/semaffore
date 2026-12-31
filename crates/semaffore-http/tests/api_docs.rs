@@ -31,7 +31,7 @@ const PATHS: [&str; 4] = [
 
 fn state(api_docs: Option<ApiDocs>) -> AppState {
     AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings {

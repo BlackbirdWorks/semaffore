@@ -45,7 +45,7 @@ impl UsageSink for PanickingSink {
 
 /// What `/info` says of the exporters.
 fn info(status: &Status) -> serde_json::Value {
-    let snapshot = Registry::new().load();
+    let snapshot = Registry::default().load();
     let info = serde_json::to_value(config_info(status, &snapshot, Timestamp::UNIX_EPOCH)).unwrap();
     let mut exporters = info["exporters"].clone();
     let at = exporters[0].as_object_mut().unwrap().remove("lastErrorAt");

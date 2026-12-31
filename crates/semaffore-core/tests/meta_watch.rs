@@ -101,7 +101,7 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
             .with_segments(BTreeMap::new(), Some(handle.clone()))
         })
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(sets));
     (registry, handles)
 }
@@ -860,7 +860,7 @@ async fn released(segments: &Arc<Segments>) {
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![set]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());

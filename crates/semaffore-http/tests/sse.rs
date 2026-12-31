@@ -62,7 +62,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![
             set("a", Some(key(KEY_A_WORDS)), "1"),
             set("b", Some(key(KEY_B_WORDS)), "1"),

@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_config::{ConfigError, SetFile, SoundEntry};
+use semaffore_config::{ConfigError, Metadata, SetFile, SoundEntry};
+use yaml_serde::Value;
 
 /// The flag set file that `text` writes, as [`SetFile::from_yaml_told`] reads it with no name told.
 ///
@@ -32,4 +33,22 @@ pub fn set_file_from_yaml(text: &str) -> Result<SetFile, ConfigError> {
 #[must_use]
 pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
     SetFile::sound_entries_told(text, &BTreeMap::new())
+}
+
+/// The value of the entry `name` of `metadata`.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use semaffore_config::Metadata;
+///
+/// let metadata = Metadata::from(BTreeMap::from([("team".to_owned(), "core".into())]));
+/// assert!(semaffore_testhelpers::metadata_value(&metadata, "team").is_some());
+/// assert!(semaffore_testhelpers::metadata_value(&metadata, "owner").is_none());
+/// ```
+#[must_use]
+pub fn metadata_value<'a>(metadata: &'a Metadata, name: &str) -> Option<&'a Value> {
+    metadata
+        .iter()
+        .find_map(|(held, value)| (held == name).then_some(value))
 }

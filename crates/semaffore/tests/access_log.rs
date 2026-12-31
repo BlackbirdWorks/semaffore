@@ -372,7 +372,7 @@ fn parsed(sink: &LogBuffer) -> Vec<Value> {
 
 fn state() -> AppState {
     AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings::default()),
@@ -696,7 +696,7 @@ fn registry() -> Arc<Registry> {
             .unwrap()
             .0;
     let queries = semaffore_eval::Queries::for_flags(flags.values());
-    let registry = Registry::new();
+    let registry = Registry::default();
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
         vec![semaffore_config::ApiKey::from(word_of(KEY_WORDS))],

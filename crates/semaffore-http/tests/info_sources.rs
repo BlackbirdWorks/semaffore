@@ -44,7 +44,7 @@ fn state() -> AppState {
     let status = Arc::new(Status::new());
     status.bootstrapped();
     AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status,
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings::default()),
