@@ -766,25 +766,8 @@ impl Status {
         if self.shutting_down.load(Ordering::Acquire) {
             return Readiness::NotReady("shutting-down");
         }
-        // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
-        // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
-        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
-        // wait lasts, so both orders are reached in the running relay
-        let ended = self.ended_at_bound();
-        if !ended && !self.first_pass.load(Ordering::Acquire) {
-            return Readiness::NotReady(if self.bootstrapped.load(Ordering::Acquire) {
-                "waiting-for-flag-sets"
-            } else {
-                "starting"
-            });
-        }
-        if !ended && self.unread.load(Ordering::Acquire) {
-            // semaphore `waitingReason`: a source that only waits for its first look has not failed
-            return Readiness::NotReady(if self.only_waiting.load(Ordering::Acquire) {
-                "waiting-for-flag-sets"
-            } else {
-                "flag-source-unread"
-            });
+        if let Some(reason) = self.first_pull_reason() {
+            return Readiness::NotReady(reason);
         }
         if self.is_waiting() {
             return Readiness::NotReady("waiting-for-connections");
@@ -800,6 +783,31 @@ impl Status {
         } else {
             Readiness::Ready("serving")
         }
+    }
+
+    /// Why the flag sources hold the relay unready; none once the first pull is over.
+    fn first_pull_reason(&self) -> Option<&'static str> {
+        // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
+        // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
+        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
+        // wait lasts, so both orders are reached in the running relay
+        let ended = self.ended_at_bound();
+        if !ended && !self.first_pass.load(Ordering::Acquire) {
+            return Some(if self.bootstrapped.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "starting"
+            });
+        }
+        if !ended && self.unread.load(Ordering::Acquire) {
+            // semaphore `waitingReason`: a source that only waits for its first look has not failed
+            return Some(if self.only_waiting.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "flag-source-unread"
+            });
+        }
+        None
     }
 
     /// Is the first pull over: a pass read every flag source, or the start bound ended it (the start deadline of the
