@@ -9,6 +9,8 @@
 pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "common/metrics_collector.rs"]
+pub mod metrics_collector;
 
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
@@ -1047,4 +1049,86 @@ async fn a_bucket_is_checked_and_a_refused_listing_names_the_code(
     let told = source.list("sets/").await.err().map(|e| e.to_string());
     let told = told.map(|told| told.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
     assert_eq!(told.as_deref(), refusal);
+}
+
+/// The relay process exports the operations of its S3 connection, each kind under its own name: the list is asked again
+/// on every pass, the two objects are fetched once.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_exports_the_operations_of_an_s3_connection() {
+    let emulator = Emulator::start("metrics").await;
+    emulator.create_bucket("bucket-metrics").await;
+    let set = set_file("s", TENANT_KEY, "flags/f.yaml");
+    emulator
+        .put("bucket-metrics", "sets/s.yaml", set.into_bytes())
+        .await;
+    emulator
+        .put("bucket-metrics", "flags/f.yaml", flags(1))
+        .await;
+
+    let exports = metrics_collector::Exports::default();
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let collector = format!("http://{}", socket.local_addr().unwrap());
+    let router = axum::Router::new()
+        .fallback(metrics_collector::collect)
+        .with_state(Arc::clone(&exports));
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+
+    let secret = credentials_file();
+    let yaml = semaffore_testhelpers::fill(include_str!("fixtures/emulator_01.txt"))
+        .replace("@endpoint@", &emulator.endpoint)
+        .replace("@bucket@", "bucket-metrics")
+        .replace("@credentials@", &secret.path().display().to_string())
+        .replace("@connection_extra@", "")
+        .replace("@sources@", "{connection: s3, prefix: sets/}")
+        .replace(
+            "@api_port@",
+            &semaffore_testhelpers::free_port().to_string(),
+        )
+        .replace("jitter: 0", "jitter: 0\n  pollInterval: 1s");
+    let dir = tempfile::tempdir().unwrap();
+    let bootstrap = dir.path().join("bootstrap.yaml");
+    let observability =
+        format!("{yaml}observability:\n  tracing: {{otlpEndpoint: \"{collector}\"}}\n");
+    std::fs::write(&bootstrap, observability).unwrap();
+    let log = dir.path().join("relay.log");
+    let file = std::fs::File::create(&log).unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_semaffore"));
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("OTEL_") || name.starts_with("SEMAPHORE_"))
+        {
+            command.env_remove(name);
+        }
+    }
+    let _relay = command
+        .env("SEMAPHORE_CONFIG", &bootstrap)
+        .env("OTEL_METRIC_EXPORT_INTERVAL", "200")
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let operations = |found: &BTreeMap<String, i64>, operation: &str| {
+        found
+            .iter()
+            .filter(|(series, _)| {
+                series
+                    .strip_prefix("semaffore.s3.operations ")
+                    .is_some_and(|words| words.split(',').any(|word| word == operation))
+            })
+            .map(|(_, value)| *value)
+            .sum::<i64>()
+    };
+    let exported = || metrics_collector::series(&exports.lock().unwrap());
+    let listed = wait_until(Duration::from_millis(100), async || {
+        operations(&exported(), "list") >= 4
+    })
+    .await;
+    let found = exported();
+    let output = std::fs::read_to_string(&log).unwrap();
+    assert!(listed, "{found:?}\n{output}");
+    assert_eq!(operations(&found, "get"), 2, "{found:?}\n{output}");
 }
