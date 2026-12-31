@@ -415,7 +415,7 @@ fn write_token(test: &str) {
 #[case::the_dual_stack_variable_is_not_read(endpoint_variant("AWS_USE_DUALSTACK_ENDPOINT"))]
 #[case::web_identity_asks_again_after_invalid_identity_token(retried_identity())]
 #[tokio::test]
-async fn the_credentials_block_decides_who_signs(#[case] row: Row) {
+async fn connect(#[case] row: Row) {
     if let Ok(endpoint) = std::env::var(ENDPOINT) {
         read_as(row, &endpoint).await;
         return;
@@ -536,10 +536,7 @@ fn of_kind(c: &mut S3Connection, kind: CredentialsKind) -> &mut semaffore_config
     "Credentials(\"store\")"
 )]
 #[tokio::test]
-async fn an_unusable_connection_is_refused_when_it_is_built(
-    #[case] Change(change): Change,
-    #[case] want: &str,
-) {
+async fn connect_errors(#[case] Change(change): Change, #[case] want: &str) {
     let mut settings = connection("http://127.0.0.1:1", STATIC_BLOCK);
     change(&mut settings);
     let got = S3Source::connect("store", &settings, &var).await;

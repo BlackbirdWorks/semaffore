@@ -38,5 +38,5 @@ flowchart LR
 
 ## Testing & links
 
-- Integration & emulator tests: `tests/s3_source/answers.rs`, `tests/s3_source/checksum.rs`, `tests/s3_source/credentials.rs`, `tests/s3_source/held.rs`, `tests/s3_source/spans.rs` (plus `common/mod.rs`).
+- Integration & emulator tests: `tests/s3_source/` (`answers.rs`, `credentials.rs`, `held.rs`, `methods.rs`, `refusals.rs`, `retry_after.rs`, `spans.rs`: one table per `S3Source` method; `stats.rs`: one per `S3Stats` counter), `tests/s3_source/checksum.rs` (plus `common/mod.rs`).
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).
