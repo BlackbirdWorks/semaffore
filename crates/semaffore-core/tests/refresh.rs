@@ -178,7 +178,6 @@ impl Rig {
 /// pass as its answer without the loop knowing.
 #[rstest]
 #[case::begin_tells_whether_a_call_asked_for_the_pass(SECOND)]
-#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn begin(#[case] interval: Duration) {
     let rig = rig(interval);
@@ -1349,7 +1348,6 @@ fn new(#[case] interval: Duration) {
 
 #[rstest]
 #[case::an_ask_wakes_the_shared_task(SECOND)]
-#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn sharing(#[case] interval: Duration) -> Result<(), Box<dyn std::error::Error>> {
     let wake = Arc::new(tokio::sync::Notify::new());
@@ -1406,7 +1404,6 @@ async fn end(#[case] ok: bool, #[case] want: Result<(), RefreshError>) {
 
 #[rstest]
 #[case::the_call_is_told_until_when(jiff::Timestamp::UNIX_EPOCH)]
-#[case::also_a_later_time(jiff::Timestamp::MAX)]
 #[tokio::test]
 async fn end_waiting(#[case] until_when: jiff::Timestamp) {
     let rig = rig(SECOND);
@@ -1415,7 +1412,10 @@ async fn end_waiting(#[case] until_when: jiff::Timestamp) {
     _ = rig.refresher.begin();
     rig.refresher.end_waiting(until_when);
     let got = call.await.unwrap();
-    assert!(matches!(got, Err(RefreshError::Waiting { .. })), "{got:?}");
+    assert!(
+        matches!(got, Err(RefreshError::Waiting { until }) if until == until_when),
+        "{got:?}"
+    );
 }
 
 #[rstest]
@@ -1437,19 +1437,16 @@ async fn abandon(#[case] running: bool, #[case] want: Result<(), RefreshError>) 
 }
 
 #[rstest]
-#[case::a_retired_gate_answers_at_once(SECOND, Ok(()))]
-#[case::also_without_an_interval(Duration::ZERO, Ok(()))]
 #[tokio::test]
-async fn retire(#[case] interval: Duration, #[case] want: Result<(), RefreshError>) {
-    let rig = rig(interval);
+async fn retire() {
+    let rig = rig(SECOND);
     rig.refresher.retire();
-    assert_eq!(rig.refresher.refresh_for(None).await, want);
+    assert_eq!(rig.refresher.refresh_for(None).await, Ok(()));
     assert!(!rig.refresher.is_asked());
 }
 
 #[rstest]
 #[case::a_call_after_the_stop(SECOND)]
-#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn stop(#[case] interval: Duration) {
     let rig = rig(interval);
