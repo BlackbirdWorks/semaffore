@@ -3,11 +3,11 @@
 use super::call::Admitted;
 use super::gate::Gate;
 use super::{
-    Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
-    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why,
-    flight::Lead, flight::Part, flight::Told, flight::Waiting, meta::UnknownReason, normalize_id,
-    set, spans::count, spans::count_u64,
+    Answers, BreakerState, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
+    Prefetched, Refused, SegmentTally, Segments, SnapshotSegment, Why, flight::Lead, flight::Part,
+    flight::Told, flight::Waiting, meta::UnknownReason, normalize_id, set,
 };
+use crate::store::{Command, Reply, StoreError, count, count_u64};
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
 use semaffore_breaker::Refusal;
@@ -1103,17 +1103,14 @@ fn plan_set(
 mod tests {
     //! The flights of a segment are private: a lookup that waits for the call of another is reached only from here.
 
-    use super::super::Members;
     use std::collections::BTreeMap;
     use std::future::Future;
     use std::pin::pin;
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{
-        BreakerState, Command, Miss, Normalize, Part, Prefetched, Reply, StoreError, Told,
-        UnknownReason, Why,
-    };
+    use super::{BreakerState, Miss, Normalize, Part, Prefetched, Told, UnknownReason, Why};
+    use crate::store::{Command, Members, Reply, StoreError};
     use crate::trace::{Attr, SpanKind, Trace};
     use crate::{
         BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,

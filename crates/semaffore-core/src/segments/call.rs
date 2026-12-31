@@ -7,6 +7,7 @@
 //! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. By default there is no count
 //! limit, as in semaphore; `segments.resolver.default.concurrency` sets one for each connection (semaphore's `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
 
+use crate::store::{Command, Reply, Store, StoreError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -19,8 +20,8 @@ use tracing::Instrument;
 use super::meta::UnknownReason;
 use super::request::{Decoded, Miss, Slot, after_call, decode, resolve};
 use super::{
-    CallBound, CallOutcome, Command, LookupOutcome, LookupSegment, Permit, Prefetched, Reply,
-    SegmentTally, Segments, Store, StoreError, Ticker, ended, flight::Lead, flight::Told,
+    CallBound, CallOutcome, LookupOutcome, LookupSegment, Permit, Prefetched, SegmentTally,
+    Segments, Ticker, ended, flight::Lead, flight::Told,
 };
 use crate::{guarded, poll, trace::Trace};
 

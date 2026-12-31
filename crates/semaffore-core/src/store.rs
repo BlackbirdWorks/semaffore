@@ -1,10 +1,37 @@
-//! The store seen by the segment lookups: one round trip carries every command of an evaluation.
+//! The port [`Store`] that segment lookups read through: one round trip carries every command of an evaluation.
+
+mod members;
+mod probe;
+mod spans;
+
+pub use members::Members;
+pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
+pub use spans::{SpanNames, client_span, sent_span};
+pub(crate) use spans::{count, count_u64};
 
 use crate::trace::Attr;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use thiserror::Error;
 
 use crate::{poll::Class, source::BoxFuture};
+
+/// The segment stores of the connections, by name.
+///
+/// ```
+/// use semaffore_core::Stores;
+///
+/// assert!(Stores::default().0.is_empty());
+/// ```
+#[derive(Clone, Default)]
+pub struct Stores(pub BTreeMap<String, Arc<dyn Store>>);
+
+impl std::fmt::Debug for Stores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
 
 /// One command of a lookup round trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,13 +304,13 @@ pub trait Store: Send + Sync {
     }
 
     /// How the client spans of a call name what this store sends; `None`: no client span.
-    fn span_names(&self) -> Option<super::SpanNames> {
+    fn span_names(&self) -> Option<SpanNames> {
         None
     }
 
     /// The commands that the segments served from this store need: the start check probes them (semaphore
     /// `Provider.Init`). A store with no start check ignores it.
-    fn declare(&self, plan: &super::ProbePlan) {
+    fn declare(&self, plan: &ProbePlan) {
         let _ = plan;
     }
 
@@ -296,10 +323,7 @@ pub trait Store: Send + Sync {
     /// Checks that the store has what the segments of one flag set need (semaphore `Provider.Init`): the watcher asks
     /// after the start, off the request path, at each tick until it passes. `None`: the store is not connected yet, so
     /// nothing was asked. A store with no check passes.
-    fn init<'a>(
-        &'a self,
-        plan: &'a super::ProbePlan,
-    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+    fn init<'a>(&'a self, plan: &'a ProbePlan) -> BoxFuture<'a, Option<Result<(), InitError>>> {
         let _ = plan;
         Box::pin(async { Some(Ok(())) })
     }
@@ -419,7 +443,7 @@ pub trait Store: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
             let refs: Vec<&Command> = commands.iter().collect();
-            let mut client = Cut(super::client_span(trace, self.span_names(), &refs), false);
+            let mut client = Cut(client_span(trace, self.span_names(), &refs), false);
             let reply = self.round_trip(commands).await;
             client.1 = true;
             match &reply {
@@ -440,10 +464,7 @@ pub trait Store: Send + Sync {
     }
 
     /// Read every member of a set (snapshot mode; `SSCAN` in pages). `None` when the key does not exist.
-    fn members<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<super::Members>, StoreError>>;
+    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>>;
 
     /// The number of members of a set (`SCARD`); a missing set counts 0. `None` when the store cannot count (such a
     /// segment is never held whole in memory).

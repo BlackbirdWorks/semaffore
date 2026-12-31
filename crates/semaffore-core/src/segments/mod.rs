@@ -5,6 +5,10 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+use crate::store::{
+    DialState, InitError, Members, MetaFault, ProbePlan, ProbeSegment, Reply, SdkMeta, Store,
+    StoreError,
+};
 use semaffore_config::Framed;
 mod build;
 mod call;
@@ -15,15 +19,10 @@ mod info;
 mod inline;
 pub(crate) use inline::{Definition, HeldMembers, NoList};
 mod lru;
-mod members;
 mod meta;
-mod probe;
 mod request;
 mod served;
 mod snapshots;
-mod spans;
-pub use spans::{SpanNames, client_span, sent_span};
-mod store;
 mod watch;
 
 use crate::{TimerWaiter, Waiter, poll, report::ContentDigest, trace::SharedTracer};
@@ -57,20 +56,14 @@ use std::time::Duration;
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use holder::run_holder_traced;
 pub use info::{
-    Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
+    Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState,
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
-pub use members::Members;
 pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan, StoreCalls};
-pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 use semaffore_breaker::{Refusal, Turn};
-pub use store::{
-    Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
-    WatchRead, WriterHints,
-};
 pub use watch::{MetaWatch, run_meta_watch};
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).

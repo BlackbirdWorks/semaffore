@@ -1,18 +1,15 @@
 //! The refresh of the members held: snapshot sets, held sets and the metadata that announces a change.
 
 use super::LookupSegment;
-use super::Members;
-use super::MetaFault;
 use super::MetaStatus;
 use super::Normalize;
-use super::SdkMeta;
 use super::Segments;
 use super::SettingMismatch;
 use super::SnapshotSegment;
 use super::SnapshotVersion;
-use super::StoreError;
 use super::lock;
 use crate::Waiter;
+use crate::store::{Members, MetaFault, SdkMeta, StoreError};
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use std::sync::Arc;

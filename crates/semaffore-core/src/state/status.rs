@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use crate::{
     report::{LoadReport, RequestLimit},
-    segments::Stores,
+    store::Stores,
     supervisor::LaneCount,
     usage::ExporterStatus,
 };

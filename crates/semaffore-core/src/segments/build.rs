@@ -1,6 +1,7 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
 use crate::InProcess;
+use crate::store::Store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
@@ -18,7 +19,7 @@ use super::Guard;
 use super::{
     BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSegment, LookupSpec, NameMap, Normalize,
     SegmentConflict, Segments, SnapshotSegment, SnapshotSpec, SnapshotVersion, StaticMembers,
-    Store, StoreCheck, Ticker, default_key, lru::DEFAULT_SHARDS, meta_key,
+    StoreCheck, Ticker, default_key, lru::DEFAULT_SHARDS, meta_key,
 };
 use crate::segments::Definition;
 

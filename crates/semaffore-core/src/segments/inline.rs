@@ -1,12 +1,13 @@
 //! What the in-process providers are given of the segments: the members that go into the rules (port of semaphore
 //! `flagruntime/segcatalog.go`, `captureSnapshots` and `inlineFlag`).
 
+use crate::store::{DialState, Members};
 use std::sync::Arc;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, Members, Normalize, Segments};
+use super::{Normalize, Segments};
 use crate::inprocess::InlineLimits;
 
 /// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
