@@ -336,6 +336,7 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
 }
 
 /// One probe for each node, whatever the number of slots its lookups failed on.
+#[rstest]
 #[tokio::test]
 async fn a_reconnect_asks_each_node_once() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -426,4 +427,58 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
     .await;
     fake.stop().await;
     assert_eq!((first, second), (true, true));
+}
+
+/// The slot read after an answer keeps the node that still owns the slots, and so what was counted for it: its next
+/// answer is held back and it is asked a second time before it counts.
+#[rstest]
+#[tokio::test]
+async fn a_node_that_the_slot_read_kept_keeps_its_count() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // both halves stay at the one node, whatever it answers
+    let node = Arc::new(Node {
+        live: port,
+        dead: port,
+        refusal: "CLUSTERDOWN",
+        failed_over: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+        received: Mutex::default(),
+    });
+    let fake = Served::start(listener, Arc::clone(&node));
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let store = cluster_store_waiting(node.live, "1m", Some(hand)).await;
+    let key = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|key| slot_of(key) > LAST_LIVE_SLOT)
+        .unwrap();
+    let asked = format!("EXISTS {key}");
+    let lookup = [Command::Exists { key }];
+    let probes = || {
+        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        received.iter().filter(|words| **words != asked).count()
+    };
+    let answer = store.round_trip(&lookup).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    node.failed_over.store(true, Ordering::SeqCst);
+    let first = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 0
+    })
+    .await;
+    waiter.withdraw();
+    node.failed_over.store(false, Ordering::SeqCst);
+    let before = probes();
+    let answer = store.round_trip(&lookup).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    node.failed_over.store(true, Ordering::SeqCst);
+    let second = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 1
+    })
+    .await;
+    let again = probes().saturating_sub(before);
+    fake.stop().await;
+    assert_eq!((first, second, again), (true, true, 2));
 }
