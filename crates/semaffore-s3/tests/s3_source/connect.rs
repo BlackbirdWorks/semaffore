@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use crate::common::{answer, connection, server};
+use crate::common::{answer, connection, file_credentials, server, source, source_of};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
@@ -543,5 +543,50 @@ async fn connect_errors(#[case] Change(change): Change, #[case] want: &str) {
     assert_eq!(
         got.map(drop).map_err(|e| format!("{e:?}")),
         Err(want.to_owned())
+    );
+}
+
+#[rstest]
+#[case::not_set("", true)]
+#[case::when_supported("    responseChecksumValidation: whenSupported\n", true)]
+#[case::when_required("    responseChecksumValidation: whenRequired\n", false)]
+#[tokio::test]
+async fn connect_the_response_checksum_setting_reaches_the_client(
+    #[case] setting: &str,
+    #[case] want: bool,
+) {
+    let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
+    let settings = format!("{setting}{}", file_credentials());
+    source_of(&connection(&endpoint, &settings))
+        .await
+        .read("f.json")
+        .await
+        .unwrap();
+    let request = requests.try_recv().unwrap().to_ascii_lowercase();
+    assert_eq!(request.contains("x-amz-checksum-mode: enabled"), want);
+}
+
+// the client is built with the library's serialisation of the endpoint, never with the text of the file
+#[rstest]
+#[case::a_block_scalar_with_its_line_end("127.0.0.1", |at: &str| format!("|\n      http://{at}"))]
+#[case::spaces_around_it("127.0.0.1", |at: &str| format!("\" http://{at} \""))]
+#[case::one_slash_after_the_scheme("127.0.0.1", |at: &str| format!("http:/{at}"))]
+#[case::upper_case_scheme_and_host("localhost", |at: &str| format!("HTTP://{}", at.to_ascii_uppercase()))]
+#[tokio::test]
+async fn connect_an_endpoint_reaches_the_client_as_the_url_library_read_it(
+    #[case] host: &str,
+    #[case] written: impl Fn(&str) -> String,
+) {
+    let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
+    let address = endpoint
+        .trim_start_matches("http://")
+        .replace("127.0.0.1", host);
+    let got = source(&written(&address), "").await.read("f.json").await;
+    assert!(got.is_ok(), "{got:?}");
+    let request = requests.try_recv().unwrap().to_ascii_lowercase();
+    assert!(request.starts_with("get /b/f.json"), "{request}");
+    assert!(
+        request.contains(&format!("\r\nhost: {address}\r\n")),
+        "{request}"
     );
 }
