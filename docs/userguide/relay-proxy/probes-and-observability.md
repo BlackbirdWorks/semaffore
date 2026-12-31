@@ -24,6 +24,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `cacheRefresh` and `flagsets`: last load timestamp (UTC RFC 3339) per flag set (`0001-01-01T00:00:00Z` before any flag set loads).
 - `modes`: which optional routes are enabled (`inProcessEvaluation` and each change stream transport).
 - `config.flagSources`: per-source `passes`, `failures`, `lastErrorAt`, `lastError`, `slowReads` (reads past their time bound that still run) and `slowObjects` (objects whose read passed it and that no later read has answered, with content or with an error).
+- `config.staleness`: how fresh the flags are. `lastConfirmed` (UTC RFC 3339, absent before the first) is when the flags were last read in full, and `ageSeconds` the seconds since then (`0` before the first). For one source, read the `semaffore.flagsource.last_pass.age` metric.
 - `config.flagSets[]`: served flag sets, `file`, `invalidCount`, `problems`, `segments.conflicts` / `conflictCount`, and `segments.dynamicStates` (including unsupported metadata format flags).
 - `config.segmentStores`: Valkey store state and `refusedWhileDialing` (omitted when zero).
 - `config.segmentBindings`: `heldMembers` (deduplicated across shared files) and lookup cache `entries`. Two segments files that define the same lookup segment name can give two `lookups` rows of the same `connection` and `name`; a row does not name its file.
