@@ -533,7 +533,7 @@ async fn the_host_header_is_split_without_brackets(
     assert_eq!(attr(&spans[0], "server.port").as_deref(), port);
 }
 
-/// A segment store none of whose calls ever answers: every kind of call is held and never let go.
+/// A segment store whose round trips, set reads, metadata reads and version reads never answer.
 fn silent_store() -> Arc<dyn semaffore_core::Store> {
     let store = ScriptedStore::new();
     for call in [
@@ -901,7 +901,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
     tokio::select! {
         biased;
         _ = loader.pass() => unreachable!("the listing never answers"),
-        _ = asked.listed(1) => {}
+        listed = asked.listed(1) => { assert!(listed); }
     }
     let spans = exporter.get_finished_spans().unwrap();
     let poll = spans
@@ -951,7 +951,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
         None,
         None,
     ));
-    asked.listed(1).await;
+    assert!(asked.listed(1).await);
     bound.tick();
     let ended = || {
         exporter

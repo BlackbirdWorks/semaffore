@@ -78,6 +78,7 @@ async fn recover() {
     sink.script([Err(UsageError::Unavailable)]);
     sink.fail(UsageError::Refused);
     sink.fail_set("s", UsageError::ReadOnly);
+    sink.panic_next(1);
     sink.recover();
     assert_eq!(answer(&sink, "s", 0).await, None);
 }

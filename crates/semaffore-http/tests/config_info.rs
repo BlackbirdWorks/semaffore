@@ -257,7 +257,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     let (_, info) = get(&state, "/info").await;
 
     // left out while no read runs past its bound; the counts take a loader, so the names are compared where one is made
-    // (`semaffore/tests/lanes.rs`)
+    // (`semaffore/tests/lanes/late_reads.rs`)
     let mut want = model["FlagSourceInfo"].clone();
     assert!(want.remove("slowReads"));
     assert!(want.remove("slowObjects"));

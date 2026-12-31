@@ -33,7 +33,7 @@ pub(crate) const Y_KEY: &str = "ky";
 pub(crate) struct Double {
     pub(crate) files: Mutex<BTreeMap<String, String>>,
     /// The modification time the listing reports for a file, in seconds; none for a file that is not here.
-    pub(crate) dates: Mutex<BTreeMap<&'static str, u64>>,
+    dates: Mutex<BTreeMap<&'static str, u64>>,
     pub(crate) lists: watch::Sender<u64>,
     /// Listings of anything else: the requests for flag files.
     pub(crate) file_lists: std::sync::atomic::AtomicU64,
@@ -107,7 +107,7 @@ pub(crate) struct Double {
 }
 
 /// A panic payload whose drop panics again, this many times.
-pub(crate) struct Fatal(pub(crate) u8);
+struct Fatal(u8);
 
 impl Drop for Fatal {
     fn drop(&mut self) {
@@ -118,7 +118,7 @@ impl Drop for Fatal {
 }
 
 /// Raises a panic that the task of the caller does not outlive: see [`Double::ends`].
-pub(crate) fn end_the_task(ends: u8) -> ! {
+fn end_the_task(ends: u8) -> ! {
     let last: Box<dyn std::any::Any + Send> = if ends == 3 {
         Box::new(Fatal(1))
     } else {
@@ -134,7 +134,7 @@ pub(crate) fn end_the_task(ends: u8) -> ! {
 }
 
 /// Notes a read as ended when its future ends.
-pub(crate) struct Answered(pub(crate) Arc<Mutex<Vec<String>>>, pub(crate) String);
+struct Answered(Arc<Mutex<Vec<String>>>, String);
 
 impl Drop for Answered {
     fn drop(&mut self) {
@@ -144,7 +144,7 @@ impl Drop for Answered {
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
-pub(crate) struct HeldDrop<'a>(pub(crate) &'a Double);
+struct HeldDrop<'a>(&'a Double);
 
 impl Drop for HeldDrop<'_> {
     fn drop(&mut self) {
@@ -239,7 +239,7 @@ impl Double {
         assert!(reached, "the count was not reached");
     }
 
-    pub(crate) async fn steer(&self) -> Result<(), SourceError> {
+    async fn steer(&self) -> Result<(), SourceError> {
         let ends = self.ends.load(Ordering::SeqCst);
         if ends > 0 {
             end_the_task(ends);
@@ -320,7 +320,7 @@ impl Double {
 
 impl Double {
     /// The error of a key that is set to be refused.
-    pub(crate) fn refusal(&self, key: &str) -> Result<(), SourceError> {
+    fn refusal(&self, key: &str) -> Result<(), SourceError> {
         let refused = *self
             .refused_read
             .lock()
@@ -544,7 +544,7 @@ impl Source for Double {
 }
 
 /// The time bound of one read, and the bytes that are read ahead.
-pub(crate) type PerRead = (Arc<dyn Waiter>, u64);
+type PerRead = (Arc<dyn Waiter>, u64);
 
 /// A relay's poll loop over doubles, on waiters the test ticks.
 pub(crate) struct Rig {
@@ -561,7 +561,7 @@ pub(crate) struct Rig {
 
 /// Ends the waits of the join of a lane at a tick, and no bound of a pass: a tick meant for a join cannot be left over
 /// for a later pass, which would then be abandoned before it lists.
-pub(crate) struct JoinsOnly(pub(crate) Arc<ManualWaiter>);
+struct JoinsOnly(Arc<ManualWaiter>);
 
 impl Waiter for JoinsOnly {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
@@ -587,7 +587,7 @@ impl ReloadedSources {
 
 impl Rig {
     /// A loader for the doubles at `which`, each one a place (connection `c<index>`).
-    pub(crate) fn loader(
+    fn loader(
         doubles: &[Arc<Double>],
         which: &[usize],
         default_set: Option<DefaultSet>,
@@ -697,7 +697,7 @@ impl Rig {
         })
     }
 
-    pub(crate) fn start_set_up(
+    fn start_set_up(
         doubles: &[Arc<Double>],
         which: &[usize],
         cache: Option<Box<dyn SnapshotCache>>,
@@ -708,7 +708,7 @@ impl Rig {
     }
 
     /// `as_bound` makes the waiter of the bound from the one that the rig ticks.
-    pub(crate) fn start_waiting(
+    fn start_waiting(
         doubles: &[Arc<Double>],
         which: &[usize],
         (cache, default_set): (Option<Box<dyn SnapshotCache>>, Option<DefaultSet>),
@@ -941,7 +941,7 @@ impl SnapshotCache for Kept {
 /// The lanes of a relay driven by hand, so that the test says when a pass is merged and when a lane keeps what the merge
 /// serves. Place 0 is the earlier one. The segment connection `mem` is a store that records what it is told.
 pub(crate) struct Hand {
-    pub(crate) gather: Arc<Gather>,
+    gather: Arc<Gather>,
     pub(crate) lanes: Vec<Loader>,
     pub(crate) store: Arc<MemoryStore>,
     pub(crate) registry: Arc<Registry>,
@@ -1238,7 +1238,7 @@ pub(crate) fn naming(name: &str, public: bool, block: &str, key: &str) -> String
     format!("name: {name}\n{access}\n{also}{block}:\n  - key: {key}\n")
 }
 
-pub(crate) fn tracer() -> SharedTracer {
+fn tracer() -> SharedTracer {
     let settings = Settings {
         endpoint: None,
         service_name: None,
