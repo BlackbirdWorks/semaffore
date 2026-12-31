@@ -21,9 +21,7 @@ mod rows {
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
     use semaffore_core::{FlagSetState, Registry, Snapshot};
-    use semaffore_http::{
-        Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, origin_allowed, publish_changes,
-    };
+    use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, publish_changes};
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
@@ -749,13 +747,10 @@ mod rows {
     #[case::same_host_with_a_path("http://relay.test:1031/.", NONE, false)]
     #[case::same_host_port_with_a_zero("http://relay.test:01031", NONE, false)]
     #[case::a_short_loopback("http://127.1", LOOPBACK, false)]
-    fn the_origin_rows_of_semaphore(
-        #[case] origin: &str,
-        #[case] allowed: &[&str],
-        #[case] want: bool,
-    ) {
+    fn origin_allowed(#[case] origin: &str, #[case] allowed: &[&str], #[case] want: bool) {
         let allowed: Vec<String> = allowed.iter().map(|&entry| entry.to_owned()).collect();
-        let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, &allowed);
+        let got =
+            semaffore_http::origin_allowed(Some(origin), Some("relay.test:1031"), false, &allowed);
         assert_eq!(got, want);
     }
 
