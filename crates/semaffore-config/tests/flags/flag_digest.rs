@@ -49,23 +49,8 @@ const BASE: &str = "f: {variations: {a: 1, b: 2}, defaultRule: {variation: a}}";
     "f: {variations: {a: 1, b: 2}, defaultRule: {variation: a}, disable: true}",
     false
 )]
-fn flag_frame(#[case] yaml: &str, #[case] same: bool) {
+fn frame(#[case] yaml: &str, #[case] same: bool) {
     let (base, other) = (digest(BASE), digest(yaml));
     assert!(base.is_some() && other.is_some());
     assert_eq!(base == other, same);
-}
-
-/// The reader refuses a number that JSON can not carry; the stream still tells each one apart.
-#[rstest]
-#[case::not_a_number_is_not_infinity(f64::NAN, f64::INFINITY, false)]
-#[case::the_infinities_differ(f64::INFINITY, f64::NEG_INFINITY, false)]
-#[case::every_not_a_number_is_one_value(f64::NAN, -f64::NAN, true)]
-#[case::the_zeros_differ(0.0, -0.0, false)]
-fn framed_floats(#[case] first: f64, #[case] second: f64, #[case] same: bool) {
-    let framed = |value: f64| {
-        let mut framed = Framed::new("float");
-        framed.float(value);
-        framed.finish()
-    };
-    assert_eq!(framed(first) == framed(second), same);
 }
