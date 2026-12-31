@@ -172,6 +172,18 @@ async fn the_counters_tell_the_retries_of_an_operation_apart(
     assert_eq!((stats.gets(), stats.requests(), stats.retries()), want);
 }
 
+#[rstest]
+#[case::throttled_with_a_wait("Retry-After: 30\r\n", 1)]
+#[case::throttled_without_one("", 0)]
+#[tokio::test]
+async fn the_counters_tell_the_waits_that_were_asked_for(#[case] header: &str, #[case] want: u64) {
+    let (endpoint, _requests) = server(vec![answer(503, header, SLOW_DOWN)]).await;
+    let store = source(&endpoint, "    retry: {maxAttempts: 1}\n").await;
+    assert!(store.read("f.json").await.is_err());
+    assert_eq!(store.stats().holds(), want);
+}
+
+const SLOW_DOWN: &str = "<Error><Code>SlowDown</Code></Error>";
 const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
 const NOTHING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
 

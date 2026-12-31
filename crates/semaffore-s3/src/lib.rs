@@ -99,6 +99,7 @@ pub struct S3Stats {
     gets: AtomicU64,
     heads: AtomicU64,
     requests: AtomicU64,
+    holds: AtomicU64,
 }
 
 impl S3Stats {
@@ -130,6 +131,18 @@ impl S3Stats {
     #[must_use]
     pub fn requests(&self) -> u64 {
         self.requests.load(Ordering::Acquire)
+    }
+
+    /// Throttling answers whose `Retry-After` made the relay wait.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(semaffore_s3::S3Stats::default().holds(), 0);
+    /// ```
+    #[must_use]
+    pub fn holds(&self) -> u64 {
+        self.holds.load(Ordering::Acquire)
     }
 
     /// Requests sent again by the SDK after a transient failure.
@@ -669,6 +682,7 @@ impl S3Source {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(self.clock.elapsed(), hold::wait_of(value, (self.wall)()));
+        self.stats.holds.fetch_add(1, Ordering::AcqRel);
         self.held().err().unwrap_or(other)
     }
 

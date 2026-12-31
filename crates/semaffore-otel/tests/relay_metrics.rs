@@ -5,6 +5,7 @@
 pub mod common;
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::Steps;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -16,13 +17,14 @@ use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops, LoadReport,
-    LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, PassLines, Registry, SegmentSetup, Segments,
-    SegmentsHandle, SetReport, SourceReport, Status, Store, Stores, TimedCall, Trace, UsageError,
-    UsageLedger,
+    BoxFuture, CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops,
+    LoadReport, Loader, LoaderConfig, LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, Object,
+    ObjectInfo, PassLines, Registry, SegmentSetup, Segments, SegmentsHandle, SetReport, SetSource,
+    Source, SourceError, SourceReport, Status, Store, Stores, TimedCall, Trace, UsageError,
+    UsageLedger, Version,
 };
 use semaffore_eval::RuleFailure;
-use semaffore_otel::RuntimeMetrics;
+use semaffore_otel::{RuntimeMetrics, S3Counts};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
 const EPOCH: FixedClock = FixedClock::epoch();
@@ -138,6 +140,15 @@ fn two_flushers(ledger: &Arc<UsageLedger>) -> [Arc<Flusher>; 2] {
 }
 
 /// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
+const LOADER: [&str; 6] = [
+    "documents.parsed",
+    "entry_lists.held",
+    "flag_merges",
+    "queries.parsed",
+    "segment_providers.held",
+    "set_files.held",
+];
+
 fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u64> {
     let mut all = want(rows);
     let names = ["dropped", "flush_failures", "lost", "queued", "sent"];
@@ -145,6 +156,10 @@ fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u6
         for (name, value) in names.into_iter().zip(values) {
             all.insert(format!("semaffore.usage.{name} {exporter},valkey"), value);
         }
+    }
+    // no lane has passed
+    for name in LOADER {
+        all.insert(format!("semaffore.loader.{name} "), 0);
     }
     all
 }
@@ -254,7 +269,9 @@ async fn the_state_of_the_relay_is_exported() {
         "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
     ];
-    assert_eq!(names(&exporter), named.map(str::to_owned).into());
+    let loader = LOADER.map(|name| format!("semaffore.loader.{name} "));
+    let named: BTreeSet<String> = named.map(str::to_owned).into_iter().chain(loader).collect();
+    assert_eq!(names(&exporter), named);
 
     // at the cap: the flags over it share one series
     for flag in 0..=MAX_FLAG_SERIES {
@@ -694,4 +711,133 @@ fn assert_event_names(exporter: &InMemoryMetricExporter) {
         "semaffore.segment.unknown semaphore.segment.connection,semaphore.segment.reason",
     ];
     assert_eq!(found, named.map(str::to_owned).into());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_requests_and_waits_of_each_s3_connection_are_exported() {
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &common::settings(),
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    metrics.observe_s3(Arc::new(|| {
+        vec![S3Counts {
+            connection: "store".to_owned(),
+            lists: 1,
+            gets: 2,
+            heads: 3,
+            retries: 4,
+            holds: 5,
+        }]
+    }));
+
+    let want = [
+        ("semaffore.s3.holds store", 5),
+        ("semaffore.s3.operations get,store", 2),
+        ("semaffore.s3.operations head,store", 3),
+        ("semaffore.s3.operations list,store", 1),
+        ("semaffore.s3.retries store", 4),
+    ];
+    let want = want.map(|(name, value)| (name.to_owned(), value));
+    assert_eq!(exported(&metrics, &exporter), want.into());
+    let named = [
+        "semaffore.s3.holds semaphore.flagsource.connection",
+        "semaffore.s3.operations semaphore.flagsource.connection,semaphore.s3.operation",
+        "semaffore.s3.retries semaphore.flagsource.connection",
+    ];
+    assert_eq!(names(&exporter), named.map(str::to_owned).into());
+}
+
+/// A flag set file and the flag file it names.
+struct TwoFiles;
+
+const TWO_FILES: [(&str, &str); 2] = [
+    (
+        "f.yaml",
+        "f:\n  variations: {on: true}\n  defaultRule: {variation: on}\n",
+    ),
+    (
+        "sets/a.yaml",
+        "name: a\npublic: true\nflags:\n  - key: f.yaml\n",
+    ),
+];
+
+impl Source for TwoFiles {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        let found = TWO_FILES
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .map(|(key, body)| ObjectInfo {
+                key: (*key).to_owned(),
+                version: Version::new(*body),
+                size: None,
+                modified: None,
+            })
+            .collect();
+        Box::pin(async { Ok(found) })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        let found = TWO_FILES
+            .iter()
+            .find(|(named, _)| *named == key)
+            .map(|(_, body)| Object {
+                key: key.to_owned(),
+                version: Version::new(*body),
+                body: body.as_bytes().to_vec(),
+                modified: None,
+            })
+            .ok_or(SourceError::NotFound);
+        Box::pin(async { found })
+    }
+}
+
+/// The counts of the lanes reach the export once a pass is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_of_the_loader_is_exported() {
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &common::settings(),
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![SetSource {
+            connection: "mem".to_owned(),
+            prefix: "sets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let shared: Arc<dyn Source> = Arc::new(TwoFiles);
+    let sources = BTreeMap::from([("mem".to_owned(), shared)]);
+    let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status));
+    metrics.observe_relay(&registry, &status, Arc::new(EPOCH));
+    let loader_series = |found: BTreeMap<String, u64>| -> Vec<(String, u64)> {
+        found
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("semaffore.loader."))
+            .collect()
+    };
+    let want = |values: [u64; 6]| -> Vec<(String, u64)> {
+        LOADER
+            .iter()
+            .zip(values)
+            .map(|(name, value)| (format!("semaffore.loader.{name} "), value))
+            .collect()
+    };
+    assert_eq!(loader_series(exported(&metrics, &exporter)), want([0; 6]));
+
+    Steps::new(loader).pass().await;
+
+    assert_eq!(
+        loader_series(exported(&metrics, &exporter)),
+        want([2, 1, 1, 0, 0, 1])
+    );
 }

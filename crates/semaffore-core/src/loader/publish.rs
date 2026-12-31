@@ -330,6 +330,9 @@ impl Loader {
             self.commit_stood(gather.take_stood(place));
         }
         self.drop_rekeyed_losers();
+        if let Some(place) = self.lane_place() {
+            self.status.record_lane(place, self.stats());
+        }
     }
 
     /// A readable file that lost a claim and changed its keys keeps no served version, from the merge that says so: a

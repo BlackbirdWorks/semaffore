@@ -10,7 +10,8 @@ use std::time::Duration;
 use opentelemetry::metrics::{Histogram, Meter, MeterProvider as _};
 use opentelemetry::{KeyValue, StringValue};
 use semaffore_core::{
-    ConnStates, ConnectionCounts, LookupOutcome, LookupTimer, Registry, Status, connection_counts,
+    ConnStates, ConnectionCounts, LoaderStats, LookupOutcome, LookupTimer, Registry, Status,
+    connection_counts,
 };
 use semaffore_eval::Clock;
 
@@ -104,6 +105,182 @@ impl RuntimeMetrics {
         usage(&meter, status);
         segments(&meter, registry);
         log_lines(&meter, status);
+        loader(&meter, status);
+    }
+
+    /// Export the operations, retries and waits of each S3 connection as `read` counts them at each export.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_otel::{RuntimeMetrics, S3Counts, Settings, Variables};
+    ///
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_s3(Arc::new(Vec::<S3Counts>::new));
+    /// ```
+    pub fn observe_s3(&self, read: Arc<dyn Fn() -> Vec<S3Counts> + Send + Sync>) {
+        let meter = self.meter_provider().meter("semaffore.relay");
+        s3_failures(&meter, &read);
+        s3_operations(&meter, read);
+    }
+}
+
+/// The requests of one S3 connection, counted since the start.
+#[derive(Debug, Clone, Default)]
+pub struct S3Counts {
+    /// The name of the connection in the configuration.
+    pub connection: String,
+    /// `ListObjectsV2` operations, one for each page.
+    pub lists: u64,
+    /// `GetObject` operations.
+    pub gets: u64,
+    /// `HeadObject` operations.
+    pub heads: u64,
+    /// Requests sent again after a transient failure.
+    pub retries: u64,
+    /// Throttling answers whose `Retry-After` made the relay wait.
+    pub holds: u64,
+}
+
+type ReadS3 = Arc<dyn Fn() -> Vec<S3Counts> + Send + Sync>;
+
+const SOURCE_CONNECTION: &str = "semaphore.flagsource.connection";
+
+fn s3_operations(meter: &Meter, read: ReadS3) {
+    meter
+        .u64_observable_counter("semaffore.s3.operations")
+        .with_unit("{operation}")
+        .with_description("Operations sent to S3, by connection and operation")
+        .with_callback(move |observer| {
+            for counts in read() {
+                for (operation, count) in [
+                    ("list", counts.lists),
+                    ("get", counts.gets),
+                    ("head", counts.heads),
+                ] {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new(SOURCE_CONNECTION, counts.connection.clone()),
+                            KeyValue::new("semaphore.s3.operation", operation),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+}
+
+fn s3_failures(meter: &Meter, read: &ReadS3) {
+    let counters: [(&str, &str, &str, S3Count); 2] = [
+        (
+            "semaffore.s3.retries",
+            "{request}",
+            "Requests to S3 sent again after a transient failure",
+            |counts| counts.retries,
+        ),
+        (
+            "semaffore.s3.holds",
+            "{answer}",
+            "Throttling answers of S3 that made the relay wait",
+            |counts| counts.holds,
+        ),
+    ];
+    for (name, unit, description, count) in counters {
+        let read = Arc::clone(read);
+        meter
+            .u64_observable_counter(name)
+            .with_unit(unit)
+            .with_description(description)
+            .with_callback(move |observer| {
+                for counts in read() {
+                    let attributes = [KeyValue::new(SOURCE_CONNECTION, counts.connection.clone())];
+                    observer.observe(count(&counts), &attributes);
+                }
+            })
+            .build();
+    }
+}
+
+type S3Count = fn(&S3Counts) -> u64;
+
+type Loaded = fn(&LoaderStats) -> usize;
+
+/// The work and the holdings of the loader, over all flag sources.
+fn loader(meter: &Meter, status: &Arc<Status>) {
+    let counters: [(&str, &str, &str, Loaded); 3] = [
+        (
+            "semaffore.loader.documents.parsed",
+            "{document}",
+            "Parses of fetched documents",
+            |stats| stats.documents_parsed,
+        ),
+        (
+            "semaffore.loader.queries.parsed",
+            "{query}",
+            "Rule queries parsed while flag files were loaded",
+            |stats| stats.queries_parsed,
+        ),
+        (
+            "semaffore.loader.flag_merges",
+            "{merge}",
+            "Merges of the flag files of a flag set",
+            |stats| stats.flag_merges,
+        ),
+    ];
+    for (name, unit, description, count) in counters {
+        let read = Arc::clone(status);
+        meter
+            .u64_observable_counter(name)
+            .with_unit(unit)
+            .with_description(description)
+            .with_callback(move |observer| {
+                observer.observe(wide(count(&read.loader_totals())), &[]);
+            })
+            .build();
+    }
+    let gauges: [(&str, &str, &str, Loaded); 3] = [
+        (
+            "semaffore.loader.set_files.held",
+            "{file}",
+            "Flag set files held",
+            |stats| stats.set_files_held,
+        ),
+        (
+            "semaffore.loader.segment_providers.held",
+            "{flagset}",
+            "Flag sets whose segment provider is held",
+            |stats| stats.segment_providers_held,
+        ),
+        (
+            "semaffore.loader.entry_lists.held",
+            "{listing}",
+            "Listings of flag file entries held to stand in while a listing fails",
+            |stats| stats.entry_lists_held,
+        ),
+    ];
+    for (name, unit, description, count) in gauges {
+        let read = Arc::clone(status);
+        meter
+            .u64_observable_gauge(name)
+            .with_unit(unit)
+            .with_description(description)
+            .with_callback(move |observer| {
+                observer.observe(wide(count(&read.loader_totals())), &[]);
+            })
+            .build();
     }
 }
 

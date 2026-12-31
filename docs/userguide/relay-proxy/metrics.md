@@ -89,6 +89,22 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that cannot be used. | Always |
 | `semaffore.reloads.rejected` | counter | `{reload}` | | Reloads (`SIGHUP`) rejected because an admin key could not be loaded, or ended by an internal fault. Other refused reloads are only in the error log. | Always |
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Rules that failed to evaluate. The first 100 flags are named; the rest share one series with `otel.metric.overflow`: `true`. | After the first failure |
+| `semaffore.loader.documents.parsed` | counter | `{document}` | | Fetched documents parsed. A steady rise with no changes to your files means they are read again and again. | Always |
+| `semaffore.loader.queries.parsed` | counter | `{query}` | | Rule queries parsed while flag files were loaded. | Always |
+| `semaffore.loader.flag_merges` | counter | `{merge}` | | Times the flag files of a flag set were put together again. | Always |
+| `semaffore.loader.set_files.held` | gauge | `{file}` | | Flag set files held in memory. | Always |
+| `semaffore.loader.segment_providers.held` | gauge | `{flagset}` | | Flag sets with segments set up. | Always |
+| `semaffore.loader.entry_lists.held` | gauge | `{listing}` | | Listings of flag file entries kept, to use while a listing fails. | Always |
+
+### S3
+
+One series for each S3 connection. `semaphore.flagsource.connection` is its name in your configuration.
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.s3.operations` | counter | `{operation}` | `semaphore.flagsource.connection`, `semaphore.s3.operation`: `list`, `get`, `head` | Operations sent to S3. A listing counts once for each page. | An S3 connection is configured |
+| `semaffore.s3.retries` | counter | `{request}` | `semaphore.flagsource.connection` | Requests sent again after a transient failure. | An S3 connection is configured |
+| `semaffore.s3.holds` | counter | `{answer}` | `semaphore.flagsource.connection` | Throttling answers with a `Retry-After` header. The relay sends nothing to that connection until the wait is over. | An S3 connection is configured |
 
 ### Segments
 
@@ -162,6 +178,7 @@ For a relay behind a load balancer, start with these:
 - `semaffore.flagsource.last_pass.age`: much longer than your polling interval means flags are stale.
 - `semaffore.flagsource.passes` with `semaphore.flagsource.result`: `failed`: rising means reads fail. A source that has had no complete read since the start has no `last_pass.age`, so only this one shows it.
 - `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
+- `semaffore.s3.holds` and `semaffore.s3.retries`: rising means S3 is throttling or failing requests.
 - `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.
 - `semaffore.usage.dropped` and `semaffore.usage.lost`: above `0` means usage counts are incomplete.
 

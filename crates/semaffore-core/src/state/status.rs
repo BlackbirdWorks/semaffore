@@ -1,5 +1,6 @@
 //! Readiness and the other facts that the probes and `/info` read.
 
+use crate::LoaderStats;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -167,6 +168,8 @@ pub struct Status {
     pending_restart: ArcSwap<Vec<&'static str>>,
     ignored_reloads: ArcSwap<IgnoredReloads>,
     rejected_reloads: ArcSwap<RejectedReloads>,
+    // what each lane of the loader last counted, by its place
+    lanes: ArcSwap<BTreeMap<usize, LoaderStats>>,
 }
 
 /// The reloads of the bootstrap file that were rejected.
@@ -249,6 +252,7 @@ impl Default for Status {
             pending_restart: ArcSwap::default(),
             ignored_reloads: ArcSwap::default(),
             rejected_reloads: ArcSwap::default(),
+            lanes: ArcSwap::default(),
         }
     }
 }
@@ -340,6 +344,44 @@ impl Status {
             last: Some(now),
             generation,
         });
+    }
+
+    /// Keep what the lane of `place` has counted.
+    pub(crate) fn record_lane(&self, place: usize, stats: LoaderStats) {
+        if self.lanes.load().get(&place) == Some(&stats) {
+            return;
+        }
+        self.lanes.rcu(|before| {
+            let mut lanes = BTreeMap::clone(before);
+            lanes.insert(place, stats);
+            lanes
+        });
+    }
+
+    /// What the lanes of the loader counted, together, as each last told it after a pass. `flag_parses_held` stays
+    /// zero: every lane reads the one registry.
+    ///
+    /// ```
+    /// use semaffore_core::{LoaderStats, Status};
+    ///
+    /// assert_eq!(Status::new().loader_totals(), LoaderStats::default());
+    /// ```
+    #[must_use]
+    pub fn loader_totals(&self) -> LoaderStats {
+        let mut sum = LoaderStats::default();
+        for lane in self.lanes.load().values() {
+            for (total, count) in [
+                (&mut sum.queries_parsed, lane.queries_parsed),
+                (&mut sum.documents_parsed, lane.documents_parsed),
+                (&mut sum.set_files_held, lane.set_files_held),
+                (&mut sum.segment_providers_held, lane.segment_providers_held),
+                (&mut sum.entry_lists_held, lane.entry_lists_held),
+                (&mut sum.flag_merges, lane.flag_merges),
+            ] {
+                *total = total.saturating_add(count);
+            }
+        }
+        sum
     }
 
     /// The reloads that were rejected.
