@@ -1,4 +1,4 @@
-{"semaphore":"960b05e8efa95838384f09a9c4f4e5b3bb2675e3"}
+{"semaphore":"c67df138a14b71d1078d1e5011021d948f91b083"}
 {"client":"{}","go":""}
 {"client":"{1: a}","go":"valkey client: client.1: invalid client setting: unknown key; the nearest names are dialer, azFromInfo, clientName"}
 {"client":"{dialer: {1: a}}","go":"bootstrap: connections.v.client.dialer.1 (line 3): invalid value: expected a string key"}
@@ -735,29 +735,29 @@
 {"client":"{username: null, Username: null}","go":"valkey client: client.Username: invalid client setting: refused: use username\nclient.username: invalid client setting: names the same field as \"Username\""}
 {"client":"{usernamez: 1}","go":"valkey client: client.usernamez: invalid client setting: unknown key; the nearest names are clientName, dialer, azFromInfo"}
 {"client":"{USERNAME_: 1}","go":"valkey client: client.USERNAME_: invalid client setting: unknown key; the nearest names are clientName, dialer, azFromInfo"}
-{"client":"{password: null}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: true}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 0}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 1}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: -1}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 1.5}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 18446744073709551615}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: word}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: '1'}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 'true'}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 0s}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: 5s}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: -5s}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: []}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: [a]}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: [1]}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: [null]}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: {}}","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{Password: word}","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{Password: {}}","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
-{"client":"{password: null, Password: null}","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)\nclient.password: invalid client setting: names the same field as \"Password\""}
-{"client":"{passwordz: 1}","go":"valkey client: client.passwordz: invalid client setting: unknown key; the nearest names are dialer, alwaysRESP2, azFromInfo"}
-{"client":"{PASSWORD_: 1}","go":"valkey client: client.PASSWORD_: invalid client setting: unknown key; the nearest names are dialer, alwaysRESP2, azFromInfo"}
+{"clientB64":"e3Bhc3N3b3JkOiBudWxsfQ==","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiB0cnVlfQ==","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAwfQ==","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAxfQ==","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAtMX0=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAxLjV9","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAxODQ0Njc0NDA3MzcwOTU1MTYxNX0=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiB3b3JkfQ==","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAnMSd9","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAndHJ1ZSd9","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAwc30=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiA1c30=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiAtNXN9","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiBbXX0=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiBbYV19","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiBbMV19","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiBbbnVsbF19","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiB7fX0=","go":"valkey client: client.password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e1Bhc3N3b3JkOiB3b3JkfQ==","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e1Bhc3N3b3JkOiB7fX0=","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)"}
+{"clientB64":"e3Bhc3N3b3JkOiBudWxsLCBQYXNzd29yZDogbnVsbH0=","go":"valkey client: client.Password: invalid client setting: refused: a secret is never written inline: use password (a secret reference)\nclient.password: invalid client setting: names the same field as \"Password\""}
+{"clientB64":"e3Bhc3N3b3JkejogMX0=","go":"valkey client: client.passwordz: invalid client setting: unknown key; the nearest names are dialer, alwaysRESP2, azFromInfo"}
+{"clientB64":"e1BBU1NXT1JEXzogMX0=","go":"valkey client: client.PASSWORD_: invalid client setting: unknown key; the nearest names are dialer, alwaysRESP2, azFromInfo"}
 {"client":"{clientName: null}","go":"valkey client: client.clientName: invalid client setting: expected a string, got null"}
 {"client":"{clientName: true}","go":"valkey client: client.clientName: invalid client setting: expected a string"}
 {"client":"{clientName: 0}","go":"valkey client: client.clientName: invalid client setting: expected a string"}
