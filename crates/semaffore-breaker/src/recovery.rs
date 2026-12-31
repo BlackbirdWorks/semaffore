@@ -564,35 +564,33 @@ impl<P: Clone> Claim<P> {
         }
     }
 
-    /// Settles these answers and counts them when one of them is to be counted now.
-    async fn count(&self, link: &dyn Lifeline<P>, answers: &[(usize, Probed)]) {
-        if self.recovery.settle(answers) {
-            link.answered().await;
-            self.recovery.succeeded.fetch_add(1, Ordering::Release);
-            link.report(Note::Open);
-        }
+    /// Reads the slots again and counts the answer.
+    async fn publish(&self, link: &dyn Lifeline<P>) {
+        link.answered().await;
+        self.recovery.succeeded.fetch_add(1, Ordering::Release);
+        link.report(Note::Open);
     }
 
-    /// Counts these answers while the other tries go on, so that each of them still ends at its own time, and gives
-    /// what they answered meanwhile.
-    async fn count_beside(
+    /// Publishes a count while the other tries go on, so that each of them still ends at its own time. What they answer
+    /// meanwhile is settled as it comes: what a lookup tells after an answer holds. True when one of those is to be
+    /// counted too.
+    async fn publish_beside(
         &self,
         link: &dyn Lifeline<P>,
-        answers: Vec<(usize, Probed)>,
         tries: &mut (impl Stream<Item = Vec<(usize, Probed)>> + Unpin),
-    ) -> Vec<(usize, Probed)> {
-        let mut counting = std::pin::pin!(self.count(link, &answers));
-        let mut arrived = Vec::new();
+    ) -> bool {
+        let mut publishing = std::pin::pin!(self.publish(link));
+        let mut due = false;
         loop {
-            match select(counting, tries.next()).await {
-                Either::Left(_) => return arrived,
+            match select(publishing, tries.next()).await {
+                Either::Left(_) => return due,
                 Either::Right((Some(more), rest)) => {
-                    arrived.extend(more);
-                    counting = rest;
+                    due |= self.recovery.settle(&more);
+                    publishing = rest;
                 }
                 Either::Right((None, rest)) => {
                     rest.await;
-                    return arrived;
+                    return due;
                 }
             }
         }
@@ -613,18 +611,17 @@ impl<P: Clone> Claim<P> {
                 .map(|(node, probe)| try_one(link, node, probe))
                 .collect::<FuturesUnordered<_>>()
                 .ready_chunks(MAX_ASKED);
-            let mut arrived = Vec::new();
             loop {
-                if arrived.is_empty() {
-                    let Some(next) = before(tries.next(), &mut over).await else {
-                        return false;
-                    };
-                    let Some(answers) = next else {
-                        break;
-                    };
-                    arrived = answers;
+                let Some(next) = before(tries.next(), &mut over).await else {
+                    return false;
+                };
+                let Some(answers) = next else {
+                    break;
+                };
+                let mut due = self.recovery.settle(&answers);
+                while due {
+                    due = self.publish_beside(link, &mut tries).await;
                 }
-                arrived = self.count_beside(link, arrived, &mut tries).await;
             }
             if self.recovery.idle() {
                 return true;

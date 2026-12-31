@@ -820,3 +820,96 @@ fn a_probe_is_what_ask_gave_and_never_the_lookup() {
     let _ = claim.run(&sent).now_or_never();
     assert_eq!(*sent.0.lock().unwrap(), ["probe"]);
 }
+
+/// Node `b` replies while the answer of node `a` is being counted, and a lookup of `b` is told after that reply.
+struct ToldAfterReply {
+    recovery: Arc<Recovery<Key>>,
+    then: Looked,
+    reply: Mutex<Option<oneshot::Receiver<()>>>,
+    send_reply: Mutex<Option<oneshot::Sender<()>>>,
+    asked: Mutex<Vec<Key>>,
+}
+
+impl Lifeline<Key> for ToldAfterReply {
+    fn cluster(&self) -> bool {
+        true
+    }
+    fn probe(&self, asked: Key) -> Pending<'_, Probed> {
+        self.asked.lock().unwrap().push(asked);
+        let late = (asked == "b").then(|| self.reply.lock().unwrap().take());
+        Box::pin(async move {
+            if let Some(Some(reply)) = late {
+                reply.await.unwrap();
+            }
+            Probed::Answered
+        })
+    }
+    fn probe_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn wait(&self, _: Duration) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+    fn round_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn answered(&self) -> Pending<'_, ()> {
+        let reply = self.send_reply.lock().unwrap().take();
+        Box::pin(async move {
+            let Some(reply) = reply else {
+                return;
+            };
+            reply.send(()).unwrap();
+            // the reply of `b` is taken here
+            tokio::task::yield_now().await;
+            let wire = Wire {
+                replied: self.then == Looked::Served,
+                cluster: true,
+                up: true,
+                node: second_node,
+                ask: Some,
+            };
+            let claim = self
+                .recovery
+                .looked_up(&wire, std::iter::once(("b", self.then)));
+            assert!(claim.is_none(), "two reconnects at once");
+        })
+    }
+    fn report(&self, _: Note) {}
+}
+
+/// What a lookup tells after the reply of a node holds, also when that reply comes while another is counted: a served
+/// one lets the next answer of the node count at once, a lost one has the node asked again.
+#[rstest]
+#[case::served(Looked::Served, true, &["a", "b", "b"], 3)]
+#[case::lost(Looked::Unanswered, false, &["a", "b", "b", "b"], 3)]
+#[tokio::test]
+async fn a_lookup_told_after_a_reply_holds(
+    #[case] then: Looked,
+    #[case] lost_later: bool,
+    #[case] asked: &[Key],
+    #[case] counted: u64,
+) {
+    let (send_reply, reply) = oneshot::channel();
+    let recovery = Arc::new(Recovery::default());
+    let node = ToldAfterReply {
+        recovery: Arc::clone(&recovery),
+        then,
+        reply: Mutex::new(Some(reply)),
+        send_reply: Mutex::new(Some(send_reply)),
+        asked: Mutex::default(),
+    };
+    recovery.heard(["a", "b"], second_node, Some);
+    claims(&recovery, NO_PRIMARY, true)
+        .unwrap()
+        .run(&node)
+        .await;
+    if lost_later {
+        recovery.heard(["b"], second_node, Some);
+        claims(&recovery, LOST, true).unwrap().run(&node).await;
+    }
+    assert_eq!(
+        (node.asked.lock().unwrap().as_slice(), recovery.succeeded()),
+        (asked, counted)
+    );
+}
