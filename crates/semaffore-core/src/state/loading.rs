@@ -1,0 +1,136 @@
+//! What the state reports about loading, and the places it is loaded from: plain data that the loader fills.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use semaffore_config::{ApiKey, Entry};
+
+use crate::SetRecord;
+use crate::SnapshotCache;
+use crate::cache::BOOTSTRAP_CONNECTION;
+
+/// One place that holds flag set files: a connection and a prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetSource {
+    /// Name of the connection.
+    pub connection: String,
+    /// Every object below this prefix is a flag set file.
+    /// Empty for the whole connection.
+    pub prefix: String,
+}
+
+/// The flag set of the `flags` block of the bootstrap file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultSet {
+    /// Flag files.
+    pub sources: Vec<Entry>,
+    /// Segments files.
+    pub segments: Vec<Entry>,
+    /// Plain API keys, none means public.
+    pub api_keys: Vec<ApiKey>,
+    /// Connection of the entries that name none (entries of the block always name one).
+    pub connection: String,
+}
+
+impl DefaultSet {
+    /// What tells which files the block reads: every entry with the connection it resolves to.
+    pub(crate) fn definition_id(&self) -> String {
+        <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
+    }
+
+    /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
+    /// has keys, under the keys of the block now.
+    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+        let id = self.definition_id();
+        let refused = records
+            .iter()
+            .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
+            .filter(|record| {
+                let closed = !self.api_keys.is_empty() && record.api_keys.is_empty();
+                closed || record.definition.as_deref() != Some(id.as_str())
+            });
+        self.under_block_keys(refused)
+    }
+
+    /// Refused copies under the keys of the block: none is kept that was read under keys when the block has none. A
+    /// public copy stays public, so that reverting the edit finds it again (it is restored under no other definition).
+    pub(crate) fn under_block_keys<'a>(
+        &self,
+        records: impl Iterator<Item = &'a Arc<SetRecord>>,
+    ) -> Vec<Arc<SetRecord>> {
+        records
+            .filter(|record| !self.api_keys.is_empty() || record.api_keys.is_empty())
+            .map(|record| {
+                let mut record = Arc::clone(record);
+                if !record.api_keys.is_empty() && record.api_keys != self.api_keys {
+                    Arc::make_mut(&mut record)
+                        .api_keys
+                        .clone_from(&self.api_keys);
+                }
+                record
+            })
+            .collect()
+    }
+}
+
+/// The places of a bootstrap file that was read again: what the running lanes follow.
+///
+/// ```
+/// use semaffore_core::ReloadedPlaces;
+///
+/// let places = ReloadedPlaces::default();
+/// assert!(places.set_sources.is_empty() && places.default_set.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReloadedPlaces {
+    /// Places that hold flag set files.
+    pub set_sources: Vec<SetSource>,
+    /// The flag set `default`, when the file defines it.
+    pub default_set: Option<DefaultSet>,
+}
+
+/// Counters of the loader, for tests and operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LoaderStats {
+    /// Query texts parsed so far: queries are parsed when a flag file is loaded, never by a request.
+    pub queries_parsed: usize,
+    /// Parses of fetched documents started so far: the result of a pass that was dropped is taken without a new one.
+    pub documents_parsed: usize,
+    /// Parses of flag files that some object refers to now: a content that two objects hold is one.
+    pub flag_parses_held: usize,
+    /// Flag set files held now, the last good content of a listed one.
+    pub set_files_held: usize,
+    /// Flag sets whose segment provider is held now.
+    pub segment_providers_held: usize,
+    /// Listings of flag file entries held now, to stand in while a listing fails.
+    pub entry_lists_held: usize,
+    /// Merges of the flag files of a flag set, with their segment terms, made by passes so far: a build whose files are
+    /// unchanged makes none.
+    pub flag_merges: usize,
+}
+
+/// The count of the lanes (`semaffore.flagsource.lanes` and `semaffore.flagsource.lanes.started`).
+///
+/// ```
+/// let count = semaffore_core::LaneCount::default();
+/// assert_eq!((count.live(), count.started()), (0, 0));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct LaneCount {
+    pub(crate) live: Arc<AtomicUsize>,
+    pub(crate) started: Arc<AtomicU64>,
+}
+
+impl LaneCount {
+    /// The lanes that run now.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
+    }
+
+    /// The lane tasks that were spawned so far (a lane started again after a panic counts again).
+    #[must_use]
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+}

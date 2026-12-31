@@ -10,7 +10,7 @@ use tokio::sync::watch;
 
 use super::{Snapshot, Status};
 use crate::{
-    Change, changes::ChangeSink, inprocess::InlineLimits, inprocess::Looked, loader::Parses,
+    Change, changes::ChangeSink, inprocess::InlineLimits, inprocess::Looked,
     rulefail::RuleFailureLog, segments::SegmentConflict, state::Followed, usage::RetainCounters,
 };
 
@@ -90,8 +90,6 @@ pub struct Publications {
 pub struct Registry {
     current: ArcSwap<Snapshot>,
     rule_failures: Arc<RuleFailureLog>,
-    /// The parses of flag files that the loaders of this registry share.
-    parses: Parses,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
     sets_rebuilt: AtomicU64,
@@ -107,7 +105,6 @@ impl Default for Registry {
         Self {
             current: ArcSwap::default(),
             rule_failures: Arc::default(),
-            parses: Parses::default(),
             published: watch::channel(0).0,
             sets_rebuilt: AtomicU64::new(0),
             sets_reused: AtomicU64::new(0),
@@ -266,10 +263,6 @@ impl Registry {
     #[must_use]
     pub fn watch_publications(&self) -> watch::Receiver<u64> {
         self.published.subscribe()
-    }
-
-    pub(crate) const fn parses(&self) -> &Parses {
-        &self.parses
     }
 
     /// The log of the rules that failed to evaluate (it counts and budgets across loads); give it to each flag set

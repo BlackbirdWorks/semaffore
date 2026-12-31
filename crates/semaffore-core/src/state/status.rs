@@ -1,6 +1,6 @@
 //! Readiness and the other facts that the probes and `/info` read.
 
-use crate::LoaderStats;
+use super::{LaneCount, LoaderStats};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -13,7 +13,6 @@ use tokio::sync::watch;
 use crate::{
     report::{LoadReport, RequestLimit},
     store::Stores,
-    supervisor::LaneCount,
     usage::ExporterStatus,
 };
 

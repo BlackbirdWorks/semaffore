@@ -5,6 +5,7 @@
 //! with one atomic store, so a request never sees half of a load.
 
 mod flag_set;
+mod loading;
 mod registry;
 mod snapshot;
 pub(crate) use registry::DEFINED_TWICE;
@@ -12,6 +13,7 @@ pub(crate) use snapshot::Followed;
 mod status;
 
 pub use flag_set::{FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME, SegmentsHandle};
+pub use loading::{DefaultSet, LaneCount, LoaderStats, ReloadedPlaces, SetSource};
 pub use registry::{Publications, Registry};
 pub use snapshot::{KeyId, Snapshot};
 pub use status::{

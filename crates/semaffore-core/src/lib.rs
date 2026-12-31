@@ -59,10 +59,7 @@ pub use lanes::{
     Unkept,
 };
 pub use ledger::UsageLedger;
-pub use loader::{
-    DefaultSet, FileCopy, Loader, LoaderConfig, LoaderStats, MAX_PROBLEMS, PassReport,
-    ReloadedPlaces, SetSource, UnknownFields,
-};
+pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
@@ -93,16 +90,17 @@ pub use source::{
     SourceError, Version,
 };
 pub use state::{
-    CacheState, Collisions, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId, LineDrops,
-    PUBLIC_NAME, Publications, Readiness, Registry, RejectedReloads, START_CUT, SegmentsHandle,
-    Snapshot, StartCause, StartPlaces, Status,
+    CacheState, Collisions, DefaultSet, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId,
+    LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness, Registry,
+    RejectedReloads, ReloadedPlaces, START_CUT, SegmentsHandle, SetSource, Snapshot, StartCause,
+    StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,
     Reply, SdkMeta, SnapshotProbe, SpanNames, Store, StoreError, Stores, WatchRead, WriterHints,
     client_span, sent_span,
 };
-pub use supervisor::{JOIN_BOUND, LaneCount, Schedule, run_lanes};
+pub use supervisor::{JOIN_BOUND, Schedule, run_lanes};
 pub use text::{document, hex};
 pub use trace::{
     Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,

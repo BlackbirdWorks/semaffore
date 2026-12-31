@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
@@ -29,15 +29,14 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::{
+    DefaultSet, LaneCount, ReloadedPlaces,
     cache::Restored,
     cache::SnapshotCache,
     cache::Watched,
     lanes::{Coverage, Gather, LaneKey, LaneOut, Listing, source_name},
-    loader::DefaultSet,
     loader::Loader,
     loader::PassReport,
     loader::RebuiltSets,
-    loader::ReloadedPlaces,
     loader::Unconfirmed,
     poll::{PollSettings, Spread, Waiter},
     refresh::{Places, Refresher},
@@ -488,32 +487,6 @@ struct Entry {
     place: Option<usize>,
     wake: Arc<Notify>,
     definition: watch::Sender<Option<DefaultSet>>,
-}
-
-/// The count of the lanes (`semaffore.flagsource.lanes` and `semaffore.flagsource.lanes.started`).
-///
-/// ```
-/// let count = semaffore_core::LaneCount::default();
-/// assert_eq!((count.live(), count.started()), (0, 0));
-/// ```
-#[derive(Debug, Clone, Default)]
-pub struct LaneCount {
-    live: Arc<AtomicUsize>,
-    started: Arc<AtomicU64>,
-}
-
-impl LaneCount {
-    /// The lanes that run now.
-    #[must_use]
-    pub fn live(&self) -> usize {
-        self.live.load(Ordering::SeqCst)
-    }
-
-    /// The lane tasks that were spawned so far (a lane started again after a panic counts again).
-    #[must_use]
-    pub fn started(&self) -> u64 {
-        self.started.load(Ordering::SeqCst)
-    }
 }
 
 struct Supervisor {

@@ -598,7 +598,7 @@ impl Loader {
         digest: ContentDigest,
     ) -> (Object, Arc<Parse>) {
         let yaml = require_yaml(&id.1).is_ok();
-        if yaml && let Some(held) = self.registry.parses().find(&digest) {
+        if yaml && let Some(held) = self.parses.find(&digest) {
             return (object, held);
         }
         let parse_of = (id.clone(), object.version.clone(), digest.clone());
@@ -621,7 +621,7 @@ impl Loader {
             self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(parses);
         }
         let parse = if yaml {
-            self.registry.parses().keep(digest, parse)
+            self.parses.keep(digest, parse)
         } else {
             Arc::new(parse)
         };

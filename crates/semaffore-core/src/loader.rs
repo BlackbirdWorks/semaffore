@@ -48,12 +48,13 @@ mod served;
 mod slow;
 
 use crate::{
-    Elapsed, cache::BOOTSTRAP_CONNECTION, cache::SetRecord, cache::SnapshotCache,
-    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneLink, poll::TimerWaiter,
-    poll::Waiter, refresh::PlaceMap, report::ContentDigest, report::UnknownSummary,
-    report::UnreadFiles, round::Round, segments::SegmentSetup, source::Object, source::ObjectInfo,
-    source::Source, source::SourceError, source::Version, state::FlagMap, state::FlagSetState,
-    state::Registry, state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
+    DefaultSet, Elapsed, LoaderStats, ReloadedPlaces, SetSource, cache::SetRecord,
+    cache::SnapshotCache, inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneLink,
+    poll::TimerWaiter, poll::Waiter, refresh::PlaceMap, report::ContentDigest,
+    report::UnknownSummary, report::UnreadFiles, round::Round, segments::SegmentSetup,
+    source::Object, source::ObjectInfo, source::Source, source::SourceError, source::Version,
+    state::FlagMap, state::FlagSetState, state::Registry, state::SegmentsHandle, state::Status,
+    trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::{fetch, is_set_file};
@@ -121,86 +122,6 @@ fn unusable_reason(connection: &str, kind: &str) -> String {
 /// Why an entry cannot read files of a connection.
 fn without_files_reason(connection: &str) -> String {
     format!("connection {connection:?} is not one that holds files")
-}
-
-/// One place that holds flag set files: a connection and a prefix.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetSource {
-    /// Name of the connection.
-    pub connection: String,
-    /// Every object below this prefix is a flag set file.
-    /// Empty for the whole connection.
-    pub prefix: String,
-}
-
-/// The flag set of the `flags` block of the bootstrap file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DefaultSet {
-    /// Flag files.
-    pub sources: Vec<Entry>,
-    /// Segments files.
-    pub segments: Vec<Entry>,
-    /// Plain API keys, none means public.
-    pub api_keys: Vec<ApiKey>,
-    /// Connection of the entries that name none (entries of the block always name one).
-    pub connection: String,
-}
-
-impl DefaultSet {
-    /// What tells which files the block reads: every entry with the connection it resolves to.
-    pub(crate) fn definition_id(&self) -> String {
-        <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
-    }
-
-    /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
-    /// has keys, under the keys of the block now.
-    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
-        let id = self.definition_id();
-        let refused = records
-            .iter()
-            .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
-            .filter(|record| {
-                let closed = !self.api_keys.is_empty() && record.api_keys.is_empty();
-                closed || record.definition.as_deref() != Some(id.as_str())
-            });
-        self.under_block_keys(refused)
-    }
-
-    /// Refused copies under the keys of the block: none is kept that was read under keys when the block has none. A
-    /// public copy stays public, so that reverting the edit finds it again (it is restored under no other definition).
-    pub(crate) fn under_block_keys<'a>(
-        &self,
-        records: impl Iterator<Item = &'a Arc<SetRecord>>,
-    ) -> Vec<Arc<SetRecord>> {
-        records
-            .filter(|record| !self.api_keys.is_empty() || record.api_keys.is_empty())
-            .map(|record| {
-                let mut record = Arc::clone(record);
-                if !record.api_keys.is_empty() && record.api_keys != self.api_keys {
-                    Arc::make_mut(&mut record)
-                        .api_keys
-                        .clone_from(&self.api_keys);
-                }
-                record
-            })
-            .collect()
-    }
-}
-
-/// The places of a bootstrap file that was read again: what the running lanes follow.
-///
-/// ```
-/// use semaffore_core::ReloadedPlaces;
-///
-/// let places = ReloadedPlaces::default();
-/// assert!(places.set_sources.is_empty() && places.default_set.is_none());
-/// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReloadedPlaces {
-    /// Places that hold flag set files.
-    pub set_sources: Vec<SetSource>,
-    /// The flag set `default`, when the file defines it.
-    pub default_set: Option<DefaultSet>,
 }
 
 /// What the loader reads.
@@ -732,26 +653,6 @@ impl SetRead {
     }
 }
 
-/// Counters of the loader, for tests and operators.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LoaderStats {
-    /// Query texts parsed so far: queries are parsed when a flag file is loaded, never by a request.
-    pub queries_parsed: usize,
-    /// Parses of fetched documents started so far: the result of a pass that was dropped is taken without a new one.
-    pub documents_parsed: usize,
-    /// Parses of flag files that some object refers to now: a content that two objects hold is one.
-    pub flag_parses_held: usize,
-    /// Flag set files held now, the last good content of a listed one.
-    pub set_files_held: usize,
-    /// Flag sets whose segment provider is held now.
-    pub segment_providers_held: usize,
-    /// Listings of flag file entries held now, to stand in while a listing fails.
-    pub entry_lists_held: usize,
-    /// Merges of the flag files of a flag set, with their segment terms, made by passes so far: a build whose files are
-    /// unchanged makes none.
-    pub flag_merges: usize,
-}
-
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
 
 /// What the flag set being built turned out not to have.
@@ -812,6 +713,8 @@ pub struct Loader {
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
+    /// The parses of flag files, shared by the lanes made of this loader.
+    parses: Arc<Parses>,
     set_files: SetFiles,
     // the prefixes and keys that the last pass of every place named, each with its connection
     named_places: BTreeSet<(String, String)>,
@@ -978,6 +881,7 @@ impl Loader {
             sources,
             registry,
             status,
+            parses: Arc::default(),
             set_files: SetFiles::default(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
@@ -1097,6 +1001,7 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.parses = Arc::clone(&self.parses);
         lane.reads = self.reads.sibling();
         lane.start_timeout = self.start_timeout;
         lane.check_waiter = Arc::clone(&self.check_waiter);
@@ -1470,7 +1375,7 @@ impl Loader {
                 .started()
                 .saturating_add(self.flags_parsing.started())
                 .saturating_add(self.segments_parsing.started()),
-            flag_parses_held: self.registry.parses().len(),
+            flag_parses_held: self.parses.len(),
             set_files_held: self.set_files.len(),
             segment_providers_held: self.providers_held(),
             entry_lists_held: self.sets.all().map(|entry| entry.listed.len()).sum(),
