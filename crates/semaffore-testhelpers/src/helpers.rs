@@ -34,6 +34,20 @@ pub fn announced(version: i64) -> MetaRead {
     })
 }
 
+/// A panic payload that panics as it is dropped, for a row about code that drops what it caught.
+///
+/// ```
+/// let dropped = std::panic::catch_unwind(|| drop(semaffore_testhelpers::Bomb));
+/// assert!(dropped.is_err());
+/// ```
+pub struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
+    }
+}
+
 /// The lookup of `alice` in the set at `key`.
 ///
 /// ```

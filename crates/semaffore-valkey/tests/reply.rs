@@ -9,6 +9,7 @@ use rstest::rstest;
 use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -22,8 +23,8 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::{Bomb, capture_logs, install_logs, panic_at_logs, wait_until};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
-use semaffore_testhelpers::{capture_logs, install_logs, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};
@@ -1182,6 +1183,42 @@ async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
         "{}",
         log.text()
     );
+}
+
+/// The panic of the task of the note is told at the finish, and its payload, which panics as it is dropped, does not
+/// reach the caller.
+#[rstest]
+#[tokio::test]
+async fn a_note_task_that_throws_a_bomb_is_told_at_the_finish() {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        mute_note: true,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = store_at_with(&[fake.port], timeouts, "", &GlideOptions::default()).await;
+    let store = connected(store).await;
+    let log = capture_logs();
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    panic_at_logs("cannot write its retentions note", vec![Box::new(Bomb)]);
+    let records = one_use();
+    let export = sink.export(&records, 0);
+    let got = semaffore_testhelpers::within_test_timeout("flush", export)
+        .await
+        .unwrap();
+    assert_eq!(got, Ok(()));
+    let finish = AssertUnwindSafe(sink.finish()).catch_unwind();
+    let finished = semaffore_testhelpers::within_test_timeout("finish", finish)
+        .await
+        .unwrap();
+    assert!(finished.is_ok(), "the payload was dropped in the open");
+    assert_eq!(log.lines_with("a task of the valkey store panicked"), 1);
 }
 
 /// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal

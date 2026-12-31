@@ -42,7 +42,7 @@ pub use environment::clear_environment_from;
 pub use environment::{expected_allocator, expected_allocator_from};
 pub use eval_forms::prepare_flag;
 pub use helpers::{
-    NoSpan, alice_in, announced, count, lookup_spec, segment_setup, segments_on, write_file,
+    Bomb, NoSpan, alice_in, announced, count, lookup_spec, segment_setup, segments_on, write_file,
 };
 pub use helpers::{make_fifo, make_socket, yield_until};
 pub use logs::{
