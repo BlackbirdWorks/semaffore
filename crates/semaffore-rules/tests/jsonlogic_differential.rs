@@ -85,42 +85,55 @@ fn fuzz_inputs_answer_as_the_library() {
 /// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
 /// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
 /// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
-#[test]
-fn known_differences_are_as_listed() {
-    struct Row {
-        known: Known,
-        rule: &'static str,
-        engine: Value,
-    }
-    let rows = [
-        Row {
-            known: OPERATION_IN_WRITTEN_LIST,
-            rule: r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
-            engine: json!(false),
-        },
-        Row {
-            known: DATA_LIST_IN_WRITTEN_LIST,
-            rule: r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
-            engine: json!(true),
-        },
-    ];
-    let context = json!({ "a": true, "l": [1, 2] });
-    let recorded: Vec<Value> = include_str!("jsonlogic_known_rows.jsonl")
+/// The library's answers for the known differences, one row for each, in the order of `KNOWN`.
+fn recorded_known() -> serde_json::Result<Vec<Value>> {
+    include_str!("jsonlogic_known_rows.jsonl")
         .lines()
         .skip(1)
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+        .map(serde_json::from_str)
+        .collect()
+}
 
-    assert_eq!(rows.iter().map(|row| row.known).collect::<Vec<_>>(), KNOWN);
-    assert_eq!(recorded.len(), rows.len());
-    for (row, library) in rows.into_iter().zip(&recorded) {
-        let rule: Value = serde_json::from_str(row.rule).unwrap();
-        assert_eq!(library["rule"], rule, "record the rows again");
-        assert_eq!(library["context"], context);
-        assert_eq!(known(&rule, &context), Some(row.known), "{rule}");
-        assert_eq!(answer(&rule, &context), row.engine, "{rule}");
-        assert_ne!(library["want"], row.engine, "{rule}");
-    }
+#[test]
+fn every_known_difference_is_recorded_and_has_a_case() {
+    assert_eq!(
+        KNOWN,
+        [OPERATION_IN_WRITTEN_LIST, DATA_LIST_IN_WRITTEN_LIST]
+    );
+    assert_eq!(recorded_known().unwrap().len(), KNOWN.len());
+}
+
+/// One case for each known difference: what the library answers and what the engine answers today. A fix makes the case
+/// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
+/// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
+#[rstest]
+#[case::operation_in_written_list(
+    0,
+    OPERATION_IN_WRITTEN_LIST,
+    r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
+    json!(false)
+)]
+#[case::data_list_in_written_list(
+    1,
+    DATA_LIST_IN_WRITTEN_LIST,
+    r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
+    json!(true)
+)]
+fn known_differences_are_as_listed(
+    #[case] at: usize,
+    #[case] listed: Known,
+    #[case] rule: &str,
+    #[case] engine: Value,
+) {
+    let context = json!({ "a": true, "l": [1, 2] });
+    let library = &recorded_known().unwrap()[at];
+    let rule: Value = serde_json::from_str(rule).unwrap();
+    assert_eq!(KNOWN.get(at), Some(&listed));
+    assert_eq!(library["rule"], rule, "record the rows again");
+    assert_eq!(library["context"], context);
+    assert_eq!(known(&rule, &context), Some(listed), "{rule}");
+    assert_eq!(answer(&rule, &context), engine, "{rule}");
+    assert_ne!(library["want"], engine, "{rule}");
 }
 
 /// A `var` on its own in a written list is compared where the value it names cannot be a list.
