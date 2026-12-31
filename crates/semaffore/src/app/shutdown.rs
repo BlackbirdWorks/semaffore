@@ -7,7 +7,7 @@ use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 
 use super::{RunError, tasks::Flushing, telemetry::Telemetry};
 use crate::wire::Parts;
@@ -466,13 +466,21 @@ fn deadline_in(bound: Duration) -> tokio::time::Instant {
 }
 
 async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) -> bool {
-    if tokio::time::timeout_at(deadline, &mut task).await.is_ok() {
+    if let Ok(joined) = tokio::time::timeout_at(deadline, &mut task).await {
+        discard(joined);
         return true;
     }
     // the abort drops the task and what it holds; awaiting it ends it before the next stage
     task.abort();
-    let _ = task.await;
+    discard(task.await);
     false
+}
+
+/// Drops the payload of a task that panicked where its panicking `Drop` is caught.
+fn discard(joined: Result<(), JoinError>) {
+    if let Err(ended) = joined {
+        let _ = ended.try_into_panic().map(semaffore_core::discard_panic);
+    }
 }
 
 /// The grace period that Kubernetes gives a pod by default: a stop that can take longer may be killed.

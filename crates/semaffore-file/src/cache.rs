@@ -283,7 +283,11 @@ impl StateDir {
         // hashing and serialising every flag set is work for the CPU: not on a thread of the runtime
         let sealed = tokio::task::spawn_blocking(move || seal(&sets, before, clock.as_ref()))
             .await
-            .map_err(io::Error::other)??;
+            .map_err(|ended| {
+                // a panic's payload is dropped where its panicking `Drop` is caught, and never shown
+                let _ = ended.try_into_panic().map(semaffore_core::discard_panic);
+                io::Error::other("the snapshot was not sealed")
+            })??;
         self.generation = sealed.generation.number;
         self.content = sealed.generation.content;
         self.created = sealed.generation.created;

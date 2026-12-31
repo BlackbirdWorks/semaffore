@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{Elapsed, RefreshError, Refresher, Waiter};
+use semaffore_testhelpers::Bomb;
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::asked_places;
 use tokio::task::JoinHandle;
@@ -1737,4 +1738,24 @@ async fn with_tracer(
     until(async || gate.check.running() == 0).await;
     assert_eq!(noted.lines(), want);
     Ok(())
+}
+
+/// A clock that throws a [`Bomb`].
+#[derive(Debug)]
+struct Throws;
+
+impl Elapsed for Throws {
+    fn elapsed(&self) -> Duration {
+        std::panic::resume_unwind(Box::new(Bomb))
+    }
+}
+
+/// The payload of a check that panicked is dropped where its panicking `Drop` is caught.
+#[rstest]
+#[tokio::test]
+async fn a_check_that_throws_a_bomb_is_a_failed_pass() {
+    let clock: Arc<dyn Elapsed> = Arc::new(Throws);
+    let waiter: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    let gates = semaffore_core::Places::new(1, SECOND, &clock, &waiter);
+    assert_eq!(gates.refresh_for(&[], None).await, Err(RefreshError::Pass));
 }

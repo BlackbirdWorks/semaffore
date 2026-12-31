@@ -550,7 +550,11 @@ impl Places {
             match done {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => result = result.and(Err(err)),
-                Err(_) => result = result.and(Err(RefreshError::Pass)),
+                Err(ended) => {
+                    // a panic's payload is dropped where its panicking `Drop` is caught
+                    let _ = ended.try_into_panic().map(crate::guard::discard_panic);
+                    result = result.and(Err(RefreshError::Pass));
+                }
             }
         }
         result

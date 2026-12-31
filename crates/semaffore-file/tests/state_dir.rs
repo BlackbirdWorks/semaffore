@@ -6,7 +6,7 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use rstest::rstest;
-use semaffore_testhelpers::{FixedClock, make_fifo, make_socket};
+use semaffore_testhelpers::{Bomb, FixedClock, make_fifo, make_socket};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
+use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
 use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
 
@@ -114,6 +114,24 @@ async fn new(#[case] at: &str) {
     let envelope: Envelope = serde_json::from_slice(&saved).unwrap();
     let document = String::from_utf8(STANDARD.decode(envelope.snapshot).unwrap()).unwrap();
     assert!(document.contains(&format!("createdAt: {at}")), "{document}");
+}
+
+/// A clock that throws a [`Bomb`].
+struct Throws;
+
+impl Clock for Throws {
+    fn now(&self) -> jiff::Timestamp {
+        std::panic::resume_unwind(Box::new(Bomb))
+    }
+}
+
+/// The payload of a seal that panicked is dropped where its panicking `Drop` is caught.
+#[rstest]
+#[tokio::test]
+async fn a_save_whose_clock_throws_a_bomb_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = StateDir::new(dir.path().join("cache"), Arc::new(Throws));
+    assert!(!state.save(&[record("s", &[], &[])]).await);
 }
 
 /// Makes something at the cache path itself; `want` is what `refused` says after a save.
