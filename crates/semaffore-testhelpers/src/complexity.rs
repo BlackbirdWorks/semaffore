@@ -23,8 +23,9 @@ pub struct Scored {
 /// The limit of [`over_the_limit`] that the repository is held to.
 pub const LIMIT: u32 = 15;
 
-/// The number of Rust files under `crates/*/src` and `score  file  function` of every function in them over
-/// [`LIMIT`], highest score first.
+/// The number of Rust files under `root` and `score  file  function` of every function in them over [`LIMIT`], highest
+/// score first: product code, tests, benches, fuzz targets and test support alike. Hidden folders and the build folders
+/// of cargo (those with a `CACHEDIR.TAG`) are not sources.
 ///
 /// # Errors
 ///
@@ -33,28 +34,26 @@ pub const LIMIT: u32 = 15;
 /// ```
 /// use semaffore_testhelpers::complexity::over_the_limit;
 ///
-/// // the folder that holds the crates of this repository
-/// let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-/// let (files, _over) = over_the_limit(&crates)?;
+/// // the folder of this repository
+/// let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+/// let (files, _over) = over_the_limit(&root)?;
 /// assert!(files > 100);
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn over_the_limit(crates: &Path) -> std::io::Result<(usize, Vec<String>)> {
+pub fn over_the_limit(root: &Path) -> std::io::Result<(usize, Vec<String>)> {
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(crates)? {
-        sources(&entry?.path().join("src"), &mut files)?;
-    }
+    sources(root, &mut files)?;
 
     let mut over: Vec<(u32, String)> = Vec::new();
     for file in &files {
-        let name = file.strip_prefix(crates).unwrap_or(file).display();
+        let name = file.strip_prefix(root).unwrap_or(file).display();
         let scored =
             complexity_of(&std::fs::read_to_string(file)?).map_err(std::io::Error::other)?;
         over.extend(
             scored
                 .into_iter()
                 .filter(|scored| scored.score > LIMIT)
-                .map(|scored| (scored.score, format!("crates/{name}  {}", scored.name))),
+                .map(|scored| (scored.score, format!("{name}  {}", scored.name))),
         );
     }
     over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -68,9 +67,14 @@ pub fn over_the_limit(crates: &Path) -> std::io::Result<(usize, Vec<String>)> {
 /// Adds the Rust files under `directory` to `found`.
 fn sources(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(directory)? {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
         if path.is_dir() {
-            sources(&path, found)?;
+            if !entry.file_name().as_encoded_bytes().starts_with(b".")
+                && !path.join("CACHEDIR.TAG").exists()
+            {
+                sources(&path, found)?;
+            }
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             found.push(path);
         }

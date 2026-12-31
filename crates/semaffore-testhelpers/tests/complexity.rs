@@ -35,7 +35,7 @@ fn complexity_of_the_first_function(#[case] source: &str, #[case] want: u32) {
 }
 
 #[rstest]
-#[case::a_nested_check(include_str!("../fixtures/complexity/check_finite.rs"), &[("check_finite", 22)])]
+#[case::a_nested_check(include_str!("../fixtures/complexity/check_finite.txt"), &[("check_finite", 22)])]
 #[case::a_method("struct S; impl S { fn go(&self) { self.go() } }", &[("S::go", 1)])]
 #[case::a_free_function_of_the_method_name(
     "fn f() {} struct S; impl S { fn f(&self) { f() } }",
@@ -69,25 +69,41 @@ const JUST_OVER: &str = include_str!("fixtures/complexity/just_over.txt");
 const AT_THE_LIMIT: &str = include_str!("fixtures/complexity/at_the_limit.txt");
 
 #[rstest]
-#[case::nothing_over_the_limit(&[("one/src/lib.rs", AT_THE_LIMIT)], &[])]
+#[case::nothing_over_the_limit(&[("crates/one/src/lib.rs", AT_THE_LIMIT)], &[])]
 #[case::highest_first_over_crates_folders_and_methods(
-    &[("one/src/lib.rs", DEEP), ("one/src/inner/more.rs", DEEPER), ("two/src/lib.rs", JUST_OVER)],
+    &[
+        ("crates/one/src/lib.rs", DEEP),
+        ("crates/one/src/inner/more.rs", DEEPER),
+        ("crates/two/src/lib.rs", JUST_OVER),
+    ],
     &[
         " 22  crates/one/src/inner/more.rs  Held::deeper",
         " 21  crates/one/src/lib.rs  deep",
         " 16  crates/two/src/lib.rs  just_over",
     ]
 )]
+#[case::tests_benches_and_fuzz_targets_alike(
+    &[
+        ("crates/one/tests/rows.rs", JUST_OVER),
+        ("bench/criterion/benches/one.rs", JUST_OVER),
+        ("fuzz/fuzz_targets/one.rs", JUST_OVER),
+    ],
+    &[
+        " 16  bench/criterion/benches/one.rs  just_over",
+        " 16  crates/one/tests/rows.rs  just_over",
+        " 16  fuzz/fuzz_targets/one.rs  just_over",
+    ]
+)]
 fn over_the_limit_lists(#[case] sources: &[(&str, &str)], #[case] want: &[&str]) {
     // laid out here: a `.rs` file of the repository that no crate builds is an unused file to cargo-shear
-    let crates = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
     for (path, source) in sources {
-        let path = crates.path().join(path);
+        let path = root.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     }
 
-    let got = over_the_limit(crates.path()).unwrap();
+    let got = over_the_limit(root.path()).unwrap();
 
     let want: Vec<String> = want.iter().map(|line| (*line).to_owned()).collect();
     assert_eq!(got, (sources.len(), want));

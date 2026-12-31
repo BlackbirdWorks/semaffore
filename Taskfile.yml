@@ -75,7 +75,7 @@ tasks:
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
   complexity:
-    desc: Functions over cognitive complexity 15 by the published definition (lists them; CI fails on any)
+    desc: Functions, tests included, over cognitive complexity 15 by the published definition (lists them; CI fails on any)
     cmds:
       - cargo run --locked -q -p semaffore-testhelpers --example complexity -j 3
   bootstrap-coverage:
