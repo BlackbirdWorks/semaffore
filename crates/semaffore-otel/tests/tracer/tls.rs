@@ -130,6 +130,10 @@ fn one_span(tracer: &OtelTracer) {
 
 #[rstest]
 fn https_collector_export_trusted_and_untrusted() {
+    // the subscriber is global and the lines are counted: the other exporter tests of this binary would add theirs
+    if !crate::common::own_process() {
+        return;
+    }
     let log = LogBuffer::default();
     tracing::subscriber::set_global_default(
         tracing_subscriber::fmt()
