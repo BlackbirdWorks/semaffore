@@ -234,7 +234,7 @@ for rows in go_evaluate_rows.json: jsonlogic_rows.json:" "; do
   compare "$rules/$file" "$new/$file"
 done
 into "$new/info_model.json" tree_tool info_model "$tree/internal/relay/api/testdata/fixtures/openapi.json"
-compare "$root/crates/semaffore-http/tests/fixtures/info_model.json" "$new/info_model.json"
+compare "$root/crates/semaffore-testhelpers/fixtures/golden/info_model.json" "$new/info_model.json"
 # the collector rows: a test that uses the test types and the recorded bodies of semaphore
 collector="$tree/internal/relay/handler/semaphore"
 cp "$tools/collector/record_test.go" "$collector/zz_record_test.go"

@@ -81,7 +81,7 @@ entries:
     recorder: "live/http/main.go"
   - path: "crates/semaffore/tests/fixtures/auth_states.jsonl"
     recorder: "live/http/main.go"
-  - path: "crates/semaffore-http/tests/fixtures/info_model.json"
+  - path: "crates/semaffore-testhelpers/fixtures/golden/info_model.json"
     recorder: "info_model/main.go"
   - path: "crates/semaffore-http/tests/fixtures/golden/collector_rows.jsonl"
     recorder: "collector/record_test.go"

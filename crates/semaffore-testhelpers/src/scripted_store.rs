@@ -25,7 +25,8 @@ pub enum StoreCall {
 ///
 /// Who is a member, and how many a set holds, is what [`ScriptedStore::data`] holds. A call of a kind that was never held lets the other tasks
 /// run before it answers, as a store across a network does. A call of a held kind waits for its [`Hold`] alone: once
-/// let go, before it arrived too, it answers without that step. The other methods of the port keep their defaults.
+/// let go, before it arrived too, it answers without that step. `size` answers from the data and applies the faults of keys, but is not
+/// counted, held or yielded. The other methods of the port keep their defaults.
 ///
 /// ```
 /// use semaffore_core::{Store, StoreError};

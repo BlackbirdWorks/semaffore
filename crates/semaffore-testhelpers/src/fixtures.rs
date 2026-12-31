@@ -35,6 +35,16 @@ pub const SEGMENTS_EMPTY: &str = include_str!("../fixtures/segments_empty.yaml")
 /// ```
 pub const UNKNOWN_FIELDS_FLAG: &str = include_str!("../fixtures/unknown_fields_flag.yaml");
 
+/// The property names of the models of `/info` in semaphore's `openapi.json`, `ConfigInfo` and `FlagSourceInfo`.
+///
+/// ```
+/// assert!(semaffore_testhelpers::fixtures::golden_info_model().contains("ConfigInfo"));
+/// ```
+#[must_use]
+pub const fn golden_info_model() -> &'static str {
+    include_str!("../fixtures/golden/info_model.json")
+}
+
 /// The flag file that semaphore's engine evaluated for [`golden_eval_rows`].
 ///
 /// ```
