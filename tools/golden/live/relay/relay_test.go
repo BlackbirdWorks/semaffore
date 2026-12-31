@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestOutput(t *testing.T) {
 		want  string
 		fails string
 	}{
-		{name: "standard output", args: []string{"env", "GOEXE"}, want: ""},
+		{name: "standard output", args: []string{"env", "GOOS"}, want: runtime.GOOS},
 		{name: "standard error of a failure", args: []string{"no-such-command"}, fails: "unknown command"},
 	}
 

@@ -46,7 +46,7 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 
 ### Clocks
 
-Each replica dates its counts with its own clock, in UTC, so keep the clocks synchronized. A use is never dated later than the flush that takes it, so a clock that was wrong for a moment does not move the uses after it. Uses of a flag that are sent by one flush are dated by the newest of them.
+Each replica dates its counts with its own clock, in UTC, so keep the clocks synchronized. A use is never dated later than the flush that takes it, so a clock that was wrong for a moment does not move the uses after it. Uses of a flag that are counted between two flushes are dated by the newest of them. Counts that wait because the store cannot take them are kept apart by the hour of that date, so one later flush can send several hours, each dated by the newest use in it.
 
 A flush that runs while the clock is ahead writes the future time it reads. `:last` keeps the newest time of a flag, so such an entry stays until the real clock passes it. Remove it by hand (add `-c` on a cluster); the next flush after a use writes it again. A replica that could not deliver a flush keeps it to send again, so the future time can come back once that flush gets through; then remove it again:
 
