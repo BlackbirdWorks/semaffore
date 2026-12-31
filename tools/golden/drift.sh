@@ -121,7 +121,9 @@ config="$root/crates/semaffore-config/tests/golden"
 rules="$root/crates/semaffore-rules/tests"
 relay="$root/crates/semaffore/tests/fixtures"
 http="$root/crates/semaffore-http/tests"
-eval_rows="$root/crates/semaffore-eval/tests/golden"
+eval_rows="$root/crates/semaffore-eval/tests/fixtures/golden"
+# the golden evaluation files, which tests of two crates read
+shared_rows="$root/crates/semaffore-testhelpers/fixtures/golden/eval"
 segment_rows="$root/crates/semaffore-core/tests/golden_segments"
 
 files_tool segment_ids
@@ -189,10 +191,10 @@ compare "$segment_rows/contexts.jsonl" "$new/segment_contexts.jsonl"
 compare "$segment_rows/eval.jsonl" "$new/segment_eval.jsonl"
 mkdir -p "$tree/zz_golden/eval"
 cp "$tools/main.go" "$tree/zz_golden/eval/"
-(cd "$tree" && go run ./zz_golden/eval "$eval_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
+(cd "$tree" && go run ./zz_golden/eval "$shared_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
   { fail "tools/golden/main.go did not run"; rm -f "$new/eval.jsonl" "$new/contexts.jsonl"; }
-compare "$eval_rows/contexts.jsonl" "$new/contexts.jsonl"
-compare "$eval_rows/eval.jsonl" "$new/eval.jsonl"
+compare "$shared_rows/contexts.jsonl" "$new/contexts.jsonl"
+compare "$shared_rows/eval.jsonl" "$new/eval.jsonl"
 mkdir -p "$tree/internal/relay/bootstrap/zz_golden"
 cp "$tools/bootstrap/main.go" "$tree/internal/relay/bootstrap/zz_golden/"
 base64 -d "$tools/bootstrap/literals.json.b64" >"$work/literals.json" || fail "literals.json.b64 is not base64"

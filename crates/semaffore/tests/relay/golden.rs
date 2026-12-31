@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Rig;
 
-const FLAGS: &str = include_str!("../../../semaffore-eval/tests/golden/flags.yaml");
+const FLAGS: &str = semaffore_testhelpers::fixtures::golden_eval_flags();
 
 /// The flag of the engine fixture that the loader refuses: a step with a negative percentage, which semaphore's
 /// `ValidateFlags` refuses (the engine alone, which the fixture was made with, does not check it).
@@ -100,8 +100,8 @@ async fn rig() -> Rig {
 
 #[rstest]
 #[case::golden(
-    include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl"),
-    include_str!("../../../semaffore-eval/tests/golden/eval.jsonl")
+    semaffore_testhelpers::fixtures::golden_eval_contexts(),
+    semaffore_testhelpers::fixtures::golden_eval_rows()
 )]
 #[tokio::test]
 async fn single_evaluations_agree_with_the_golden_file(
@@ -165,8 +165,8 @@ async fn single_evaluations_agree_with_the_golden_file(
 
 #[rstest]
 #[case::golden(
-    include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl"),
-    include_str!("../../../semaffore-eval/tests/golden/eval.jsonl")
+    semaffore_testhelpers::fixtures::golden_eval_contexts(),
+    semaffore_testhelpers::fixtures::golden_eval_rows()
 )]
 #[tokio::test]
 async fn bulk_evaluations_agree_with_the_golden_file(

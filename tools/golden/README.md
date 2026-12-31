@@ -1,12 +1,12 @@
 # Golden evaluation generator
 
-Reference only, not built by cargo. `main.go` loads `crates/semaffore-eval/tests/golden/flags.yaml` with semaphore's own
+Reference only, not built by cargo. `main.go` loads `crates/semaffore-testhelpers/fixtures/golden/eval/flags.yaml` with semaphore's own
 engine (`semaphore.New` with the file retriever, `RawVariation`, the evaluation date in `semaphore.currentDateTime`) and
 writes `contexts.jsonl` and `eval.jsonl` next to it. Regenerate (the semaphore tree is only read):
 
-    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/main.go <semaffore>/crates/semaffore-eval/tests/golden/flags.yaml <ctx-out>.jsonl > <eval-out>.jsonl
+    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/main.go <semaffore>/crates/semaffore-testhelpers/fixtures/golden/eval/flags.yaml <ctx-out>.jsonl > <eval-out>.jsonl
 
-Copy both outputs to `crates/semaffore-eval/tests/golden/`; `cargo test -p semaffore-eval --test engine golden::` asserts that every
+Copy both outputs to `crates/semaffore-testhelpers/fixtures/golden/eval/`; `cargo test -p semaffore-eval --test engine golden::` asserts that every
 field of every line agrees.
 
 ## Segment rules
@@ -54,7 +54,7 @@ prints the context each gives, or an error. Run it like `text/main.go`, into
 set to a built Go relay of semaphore, and writes one row for each file: its text, whether the relay served it, and the
 bulk-route answer for two contexts. Usage, from `tools/golden/live`:
 
-    GOWORK=off go run ./flag_matrix <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl [port]
+    GOWORK=off go run ./flag_matrix <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/fixtures/golden/flag_matrix_rows.jsonl [port]
 
 `cargo test -p semaffore-eval --test engine flag_matrix::` asserts that this reader and engine serve or refuse each file as Go
 does and give the same value, variant, reason, error code and metadata; the rows that differ are in

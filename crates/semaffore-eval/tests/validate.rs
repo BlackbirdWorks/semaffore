@@ -1,5 +1,5 @@
 //! Parity of flag validation: semaphore's `flagcheck` (`tools/golden/validate`) judged each document of
-//! `golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
+//! `fixtures/golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, Flags};
@@ -46,7 +46,7 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
 }
 
 #[rstest]
-#[case::validation_rows(include_str!("golden/validation_rows.json"))]
+#[case::validation_rows(include_str!("fixtures/golden/validation_rows.json"))]
 fn validation_agrees_with_flagcheck(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();

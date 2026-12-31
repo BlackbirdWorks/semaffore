@@ -132,9 +132,9 @@ commands:
     copy:
       - {"from": "tools/golden/validate", "to": "{work}/semaphore/zz_golden/validate"}
     steps:
-      - {"run": ["go", "run", "./zz_golden/validate", "{root}/crates/semaffore-eval/tests/golden/validation_rows.json"], "dir": "{work}/semaphore", "stdout": "{out}/validation_rows.json"}
+      - {"run": ["go", "run", "./zz_golden/validate", "{root}/crates/semaffore-eval/tests/fixtures/golden/validation_rows.json"], "dir": "{work}/semaphore", "stdout": "{out}/validation_rows.json"}
     outputs:
-      - {"path": "crates/semaffore-eval/tests/golden/validation_rows.json"}
+      - {"path": "crates/semaffore-eval/tests/fixtures/golden/validation_rows.json"}
   - name: segments_reader
     copy:
       - {"from": "tools/golden/segments_reader", "to": "{work}/semaphore/zz_golden/segments_reader"}
@@ -161,10 +161,10 @@ commands:
     copy:
       - {"from": "tools/golden/main.go", "to": "{work}/semaphore/zz_golden/eval/main.go"}
     steps:
-      - {"run": ["go", "run", "./zz_golden/eval", "{root}/crates/semaffore-eval/tests/golden/flags.yaml", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
+      - {"run": ["go", "run", "./zz_golden/eval", "{root}/crates/semaffore-testhelpers/fixtures/golden/eval/flags.yaml", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
     outputs:
-      - {"path": "crates/semaffore-eval/tests/golden/contexts.jsonl"}
-      - {"path": "crates/semaffore-eval/tests/golden/eval.jsonl"}
+      - {"path": "crates/semaffore-testhelpers/fixtures/golden/eval/contexts.jsonl"}
+      - {"path": "crates/semaffore-testhelpers/fixtures/golden/eval/eval.jsonl"}
   - name: bootstrap
     copy:
       - {"from": "tools/golden/bootstrap/main.go", "to": "{work}/semaphore/internal/relay/bootstrap/zz_golden/main.go"}
@@ -185,7 +185,7 @@ commands:
     steps:
       - {"run": ["go", "run", "./flag_matrix", "{work}/relay", "{work}/flag_matrix_d", "{out}/flag_matrix_rows.jsonl"], "dir": "tools/golden/live"}
     outputs:
-      - {"path": "crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl"}
+      - {"path": "crates/semaffore-eval/tests/fixtures/golden/flag_matrix_rows.jsonl"}
   - name: http
     steps:
       - {"run": ["go", "run", "./http", "{work}/relay", "{work}/http_d", "{root}/crates/semaffore/tests/fixtures/auth_states.jsonl", "{out}"], "dir": "tools/golden/live"}

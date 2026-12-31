@@ -1,6 +1,6 @@
 // Command flag_matrix builds one flag file for each field of the flag model and each way a YAML value can be written,
 // serves each from its own keyed flag set of a built Go relay of semaphore, and writes one row for each file: the rows
-// of crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl.
+// of crates/semaffore-eval/tests/fixtures/golden/flag_matrix_rows.jsonl.
 //
 //	go run ./flag_matrix <go-relay-binary> <work-dir> <rows-out.jsonl> [port]
 //
