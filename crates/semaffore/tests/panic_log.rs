@@ -20,7 +20,7 @@ use tracing_subscriber::layer::SubscriberExt;
 /// A targeting key that a client sent.
 const TARGETING_KEY_B64: &str = "bWFya2VyLWluLXRoZS1wYW5pYy10ZXh0";
 /// The API key of a flag set file that is being parsed.
-const API_KEY_B64: &str = "enEtbmV3LXVuc2Vlbi1rZXktNDQ=";
+const ENCODED_SAMPLE: &str = "enEtbmV3LXVuc2Vlbi1rZXktNDQ=";
 /// The admin key of a bootstrap file that is read again.
 const ADMIN_KEY_B64: &str = "enEtbmV3LWFkbWluLWtleS01OA==";
 
@@ -114,10 +114,10 @@ async fn every_panic_is_logged_with_its_location_and_never_with_its_message() {
     );
 
     let parse = guarded_call("the parse of the row", || {
-        panic!("cannot use apiKeys {}", plain(API_KEY_B64))
+        panic!("cannot use apiKeys {}", plain(ENCODED_SAMPLE))
     });
     assert_eq!(parse, None::<()>);
-    let parse = told(&log, "the parse of the row", &plain(API_KEY_B64));
+    let parse = told(&log, "the parse of the row", &plain(ENCODED_SAMPLE));
 
     panicking_reload().await;
     let reload = told(&log, "background task panicked", &plain(ADMIN_KEY_B64));

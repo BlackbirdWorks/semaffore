@@ -109,14 +109,14 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
     #[case] want: Option<Class>,
 ) {
     let public = authority("a public style ca");
-    let private = authority("a private ca");
+    let inner = authority("a private ca");
     let system = if system_roots {
         system_of(&public)
     } else {
         SystemRoots::from(Vec::new())
     };
-    let bundle = bundled.then(|| private.cert.pem().into_bytes());
-    let (address, server) = tls_server(if private_server { private } else { public }).await;
+    let bundle = bundled.then(|| inner.cert.pem().into_bytes());
+    let (address, server) = tls_server(if private_server { inner } else { public }).await;
     let dial = dial_of(address, Some(Roots::new(system, bundle)));
     assert_eq!(class_at(&dial, address).await, want);
     server.abort();
@@ -125,8 +125,8 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
 #[tokio::test]
 async fn the_client_gets_the_system_roots_and_the_bundle_as_one_set() {
     let public = authority("a public style ca");
-    let private = authority("a private ca");
-    let roots = Roots::new(system_of(&public), Some(private.cert.pem().into_bytes()));
+    let inner = authority("a private ca");
+    let roots = Roots::new(system_of(&public), Some(inner.cert.pem().into_bytes()));
     let parsed: Vec<CertificateDer<'static>> = roots
         .pems()
         .iter()
@@ -134,7 +134,7 @@ async fn the_client_gets_the_system_roots_and_the_bundle_as_one_set() {
         .collect();
     assert_eq!(
         parsed,
-        vec![public.cert.der().clone(), private.cert.der().clone()]
+        vec![public.cert.der().clone(), inner.cert.der().clone()]
     );
 }
 

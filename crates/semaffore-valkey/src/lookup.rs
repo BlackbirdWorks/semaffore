@@ -4,8 +4,8 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, Route, SlotType, ValkeyValue, pipe};
 use semaffore_core::{
     Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, Members, MetaRead,
-    Reply, SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, Waiter, WatchRead,
-    client_span, sent_span,
+    Reply, SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span,
+    sent_span,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -16,21 +16,18 @@ use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
 use super::{
-    Address, Client, Endpoint, FAILED, Failure, GlideNode, Link, MAX_CLUSTER_CONCURRENCY, ReadFrom,
-    SCAN_ATTEMPTS, SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via,
-    backoff,
+    Address, Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, ReadFrom, SCAN_ATTEMPTS,
+    SCAN_COUNT, Sent, ServerReply, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
     errors::{classify, is_no_primary, reply_code},
-    recovery::{Lifeline, Probed, Told, no_primary},
+    recovery::no_primary,
     reply_error,
     shards::primary_in,
     slots::slot_of,
-    unanswered,
 };
 use crate::{
     connect::Login,
     connector,
     reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
-    stall::Remaker,
 };
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
@@ -125,7 +122,7 @@ fn key_of(command: &Command) -> &str {
 impl ValkeyStore {
     /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
     /// `exec` with `raise_on_error = false`) instead of failing the whole call with the first one.
-    pub(super) async fn run_on(
+    pub(crate) async fn run_on(
         client: &Client,
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
@@ -356,7 +353,7 @@ impl ValkeyStore {
             .await
     }
 
-    fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
+    pub(crate) fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
         let mut pipeline = pipe();
         if transaction {
             pipeline.atomic();
@@ -442,8 +439,8 @@ impl ValkeyStore {
             }
             Ok(Err(err)) => {
                 call.failed(FAILED, "the call failed");
-                if let Some(code) = reply_code(&err) {
-                    self.revival.refused(&code);
+                if reply_code(&err).is_some_and(|code| no_primary(&code)) {
+                    self.revival.slot_lost();
                 }
                 Err(Failure::of(&err))
             }
@@ -725,81 +722,6 @@ impl ValkeyStore {
         let values = self.values(commands, trace).await;
         self.revive_after(commands, &values);
         decode_replies(commands, values?)
-    }
-
-    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): [`Recovery`] decides, and one task
-    /// asks each node that lookups failed at until it answers.
-    fn revive_after(
-        &self,
-        commands: &[Command],
-        values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
-    ) {
-        let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
-        // the node of a slot; one server is one node, and with no slot table each slot stands for one
-        let node = |slot: u16| {
-            if cluster {
-                let owner = self.endpoint.shards.owner(slot);
-                owner.map_or_else(|| usize::from(slot), |shard| Arc::as_ptr(&shard).addr())
-            } else {
-                usize::MAX
-            }
-        };
-        let (mut failed, mut served) = (Vec::new(), Vec::new());
-        let mut call = Told {
-            replied: values.is_ok(),
-            ..Told::default()
-        };
-        match values {
-            Ok(replies) => {
-                for (command, reply) in commands.iter().zip(replies) {
-                    match reply {
-                        Ok(value) => match error_code(value) {
-                            Some(code) if no_primary(code) => {
-                                call.no_primary = true;
-                                failed.push(command);
-                            }
-                            Some(_) => {}
-                            None => served.push(command),
-                        },
-                        Err(err) if unanswered(err) => {
-                            call.lost = true;
-                            failed.push(command);
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
-            Err(err) if unanswered(err) => {
-                call.lost = true;
-                failed.extend(commands);
-            }
-            Err(_) => {}
-        }
-        if !failed.is_empty() {
-            self.revival.heard(failed, node);
-        }
-        self.revival.served(served, node);
-        let up = self.phases.now() == connector::Phase::Up;
-        let Some(claim) = self.revival.claim(call, cluster, up) else {
-            return;
-        };
-        // asked for by a reply outside the lookups (`Recovery::refused`): these lookups say what to ask
-        if self.revival.idle() {
-            self.revival.heard(commands, node);
-        }
-        let reconnect = Reconnect {
-            endpoint: Arc::clone(&self.endpoint),
-            waiter: Arc::clone(&self.waiter),
-            remake: self.remake.clone(),
-            lookup_timeout: self.lookup_timeout,
-            bound: self.connect_timeout,
-            link: self.cluster_link.clone(),
-            io_bound: self.io_timeout,
-        };
-        let name = self.name.clone();
-        self.revive.keep(tokio::spawn(async move {
-            claim.run(&reconnect, &name).await;
-        }));
     }
 
     /// One send of background work with its client span under the segment pass of this task.
@@ -1473,99 +1395,8 @@ fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, 
     (slots.into_values().collect(), plain.into_values().collect())
 }
 
-/// One probe: dropped while it still holds the reconnect (given up by its bound, or timed out in the client), it had
-/// no answer.
-struct Unheard<'a> {
-    remake: Option<&'a Remaker>,
-    client: &'a Arc<Client>,
-    sent: Instant,
-    bound: Duration,
-}
-
-impl Drop for Unheard<'_> {
-    fn drop(&mut self) {
-        if let Some(remake) = self.remake {
-            remake.unanswered(self.client, self.sent.elapsed(), self.bound);
-        }
-    }
-}
-
-/// What the reconnect of a connection does, for its [`Claim`].
-struct Reconnect {
-    endpoint: Arc<Endpoint>,
-    waiter: Arc<dyn Waiter>,
-    remake: Remaker,
-    lookup_timeout: Duration,
-    bound: Duration,
-    link: Link,
-    io_bound: Duration,
-}
-
-impl Lifeline for Reconnect {
-    fn cluster(&self) -> bool {
-        matches!(**self.endpoint.client.load(), Client::Cluster(_))
-    }
-
-    fn probe(&self, command: Command) -> BoxFuture<'_, Probed> {
-        Box::pin(async move {
-            let pipeline = ValkeyStore::batch(&[&command], false);
-            let client = self.endpoint.client.load_full();
-            let mut call = Unheard {
-                remake: Some(&self.remake),
-                client: &client,
-                sent: Instant::now(),
-                bound: self.lookup_timeout,
-            };
-            let result = ValkeyStore::run_on(&client, &pipeline, false).await;
-            // a silent connection is not opened again by sending on it: the sends that were given up or timed out
-            // count towards a new client, which the next turn takes
-            if !matches!(result, Err(GlideError::Timeout(_))) {
-                call.remake = None;
-            }
-            match result {
-                Err(err) if unanswered(&classify(&err)) => Probed::Silent,
-                Err(err) => Probed::Told(reply_code(&err).into_iter().collect()),
-                Ok(values) => Probed::Told(
-                    values
-                        .iter()
-                        .filter_map(error_code)
-                        .map(str::to_owned)
-                        .collect(),
-                ),
-            }
-        })
-    }
-
-    fn probe_over(&self) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::time::sleep(self.lookup_timeout))
-    }
-
-    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        self.waiter.wait(delay)
-    }
-
-    fn round_over(&self) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::time::sleep(self.bound))
-    }
-
-    // the lookups go node by node: read the slots before the breakers probe (semaphore `loadShards`)
-    fn answered(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {
-            let client = self.endpoint.client.load_full();
-            if matches!(*client, Client::Cluster(_)) {
-                // a read that runs may have asked before the failover was over: read once more after it
-                self.endpoint.shards.claim_after_running().await;
-                self.endpoint
-                    .shards
-                    .load(&self.link, &client, self.io_bound)
-                    .await;
-            }
-        })
-    }
-}
-
 /// The error code of a reply that is one.
-fn error_code(value: &ValkeyValue) -> Option<&str> {
+pub(crate) fn error_code(value: &ValkeyValue) -> Option<&str> {
     match value {
         ValkeyValue::ServerError(err) => Some(err.err_code()),
         _ => None,

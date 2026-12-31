@@ -2851,6 +2851,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-breaker"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "futures",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
@@ -2884,6 +2892,7 @@ dependencies = [
  "jiff",
  "lru 0.19.2",
  "radix_fmt",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
@@ -3067,6 +3076,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-webpki",
+ "semaffore-breaker",
  "semaffore-config",
  "semaffore-core",
  "thiserror 2.0.21",

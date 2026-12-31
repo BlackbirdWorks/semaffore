@@ -8,9 +8,9 @@ use futures_util::FutureExt as _;
 use rstest::rstest;
 use semaffore_testhelpers::evaluate_one_in;
 
-const SECRET: &str = "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+const HIDDEN: &str = "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
 const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-const SECRET_SEGMENT: &str = include_str!("fixtures/secret_segment.yaml");
+const HIDDEN_SEGMENT: &str = include_str!("fixtures/secret_segment.yaml");
 
 /// A keyed flag set file with `secret-flag` in one of its two flag files, the text that makes it public, and the key.
 fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
@@ -18,9 +18,9 @@ fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
     let body = "flags:\n  - prefix: p/\nsegments:\n  - key: s.yaml\n";
     let files = Arc::new(Bucket::default());
     for (name, text) in [
-        ("p/a.yaml", SECRET.to_owned()),
+        ("p/a.yaml", HIDDEN.to_owned()),
         ("p/b.yaml", OTHER.to_owned()),
-        ("s.yaml", SECRET_SEGMENT.to_owned()),
+        ("s.yaml", HIDDEN_SEGMENT.to_owned()),
         ("one/a.yaml", format!("apiKeys: [{key}]\n{body}")),
     ] {
         lock(&files.files).insert(name.to_owned(), text);
@@ -247,7 +247,7 @@ async fn a_public_definition_reads_again_what_a_keyed_build_parsed(
     assert_eq!(registry.load().resolve(&key).is_some(), served);
     if !served {
         // the segments file loads now; the flag files that were read with the keys are unchanged
-        put(&files, "s.yaml", SECRET_SEGMENT);
+        put(&files, "s.yaml", HIDDEN_SEGMENT);
     }
     put(&files, "one/a.yaml", &format!("{rename}{open}"));
     lock(&files.fails).insert("p/a.yaml", down);
@@ -347,7 +347,7 @@ async fn keyed_members(registry: &Registry, at: &str) -> Vec<String> {
         .filter_map(|set| set.record.as_ref())
         .filter(|record| record.api_keys.is_empty())
         .flat_map(|record| &record.objects)
-        .any(|object| object.segments && *object.body == *SECRET_SEGMENT.as_bytes());
+        .any(|object| object.segments && *object.body == *HIDDEN_SEGMENT.as_bytes());
     if saved {
         leaks.push(format!(
             "{at}: the keyed segments file is to be saved as public"
@@ -503,7 +503,7 @@ async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one(
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    let nobody = SECRET_SEGMENT.replace("[u]", "[nobody]");
+    let nobody = HIDDEN_SEGMENT.replace("[u]", "[nobody]");
     then(&files, ("s.yaml", "s.yaml"), what, &nobody);
     put(
         &files,
@@ -529,9 +529,9 @@ async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     lock(&files.markers).insert("p/a.yaml", "same");
     // large, so that its parse still runs after the first poll of the pass
     let large: String = (0..20_000)
-        .map(|i| SECRET.replace("secret-flag", &format!("secret-flag-{i}")))
+        .map(|i| HIDDEN.replace("secret-flag", &format!("secret-flag-{i}")))
         .collect();
-    put(&files, "p/a.yaml", &format!("{SECRET}{large}"));
+    put(&files, "p/a.yaml", &format!("{HIDDEN}{large}"));
     // the keyed pass ends while the file is parsed
     assert!(steps.pass().now_or_never().is_none(), "the pass is cut");
     // bytes that no parse is held of
@@ -556,10 +556,10 @@ async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read
     put(
         &files,
         "s.yaml",
-        &SECRET_SEGMENT.replace("[u]", &format!("[{many}u]")),
+        &HIDDEN_SEGMENT.replace("[u]", &format!("[{many}u]")),
     );
     assert!(steps.pass().now_or_never().is_none(), "the pass is cut");
-    put(&files, "s.yaml", &SECRET_SEGMENT.replace("[u]", "[nobody]"));
+    put(&files, "s.yaml", &HIDDEN_SEGMENT.replace("[u]", "[nobody]"));
     put(
         &files,
         "one/a.yaml",
