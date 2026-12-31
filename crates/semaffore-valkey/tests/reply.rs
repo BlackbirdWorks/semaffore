@@ -644,7 +644,7 @@ fn a_command_is_whole_only_with_its_last_terminator(
 )]
 #[case::another_error("-ERR something broke\r\n", Class::Other, "")]
 #[tokio::test]
-async fn the_check_reads_an_unknown_command_or_subcommand_as_denied(
+async fn probe_unknown_command(
     #[case] reply: &str,
     #[case] class: Class,
     #[case] command: &'static str,
@@ -1433,7 +1433,7 @@ async fn a_refused_scan_page_keeps_the_last_good_members(
 #[case::a_simple_string("*2\r\n+0\r\n*1\r\n$3\r\nada\r\n")]
 #[case::leading_zeros("*2\r\n$2\r\n00\r\n*1\r\n$3\r\nada\r\n")]
 #[tokio::test]
-async fn a_cursor_is_the_number_it_spells(#[case] reply: &str) {
+async fn members_of_a_spelled_cursor(#[case] reply: &str) {
     let fake = Fake::start().await;
     fake.set(Script {
         scan: Some(reply.as_bytes().to_vec()),
@@ -1476,7 +1476,7 @@ async fn versions_are_compared_without_loss() {
 #[case::second_60_with_an_offset("2026-12-31T23:59:60.5+01:00", None)]
 #[case::no_colons("2026-12-31T235959+00:00", None)]
 #[tokio::test]
-async fn a_metadata_time_is_read_as_go_reads_it(
+async fn metadata_time(
     #[case] time: &str,
     // the time as it is read; `None` for a hash that is bad
     #[case] read: Option<&str>,
@@ -2405,10 +2405,7 @@ fn meta_reply(fields: &[(&str, &str)]) -> ValkeyValue {
     &[("version", "1"), ("updatedAt", "2026-01-01T00:00:00Z"), ("layout", "set"), ("mode", "snapshot"), ("members", "x")],
     "members cannot be read"
 )]
-fn a_hash_that_cannot_be_used_is_told_by_its_fields(
-    #[case] fields: &[(&str, &str)],
-    #[case] fault: &str,
-) {
+fn decode_meta_faults(#[case] fields: &[(&str, &str)], #[case] fault: &str) {
     let MetaRead::Bad(read) = semaffore_valkey::decode_meta(&meta_reply(fields)) else {
         panic!("the hash is used");
     };
