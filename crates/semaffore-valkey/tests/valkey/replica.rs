@@ -53,7 +53,9 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &options,
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(20)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await
+    );
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let replica_before = replica.calls("smismember");
     assert_eq!(
@@ -73,7 +75,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     let _ = replica.calls("smismember") - replica_before;
     // a write goes to the primary (never READONLY) and reaches the replica
     let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
-    assert_eq!(store.transaction(&[add]).await, Ok(vec![None]));
+    assert_eq!(store.transaction_by(&[add], None).await, Ok(vec![None]));
     wait_replicated(&primary).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "dora"]), "1");
 }
@@ -259,13 +261,18 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
 async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retried() {
     let (primary, replica) = primary_and_replica("write").await;
     let store = read_only(&replica).await;
-    assert!(store.wait_up(Duration::from_secs(20)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await
+    );
     let before = replica.calls("sadd");
     for _ in 0..3 {
         let add = ["SADD", "semaphore:segment:s", "dora"]
             .map(str::to_owned)
             .to_vec();
-        assert_eq!(store.transaction(&[add]).await, Err(WriteError::ReadOnly));
+        assert_eq!(
+            store.transaction_by(&[add], None).await,
+            Err(WriteError::ReadOnly)
+        );
     }
     // the client counted each refusal; a refused write is no call in the server stats and changes nothing
     assert_eq!(store.read_only_refusals(), 3);
@@ -349,7 +356,7 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
     wait_replicated(&main).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "alice"]), "1");
     assert!(
-        store.wait_connected(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the lookups never recovered"
     );
     assert_eq!(
@@ -391,7 +398,12 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     // (the look goes on beside the start, which never waits for it)
     let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
     assert!(
-        store.wait_read_only(test_timeout()).await,
+        semaffore_testhelpers::wait_until_within(
+            test_timeout(),
+            Duration::from_millis(10),
+            async || store.read_only_endpoint()
+        )
+        .await,
         "the endpoint was not found read-only"
     );
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
@@ -473,7 +485,12 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
     gated.release();
     assert!(
-        store.wait_read_only(test_timeout()).await,
+        semaffore_testhelpers::wait_until_within(
+            test_timeout(),
+            Duration::from_millis(10),
+            async || store.read_only_endpoint()
+        )
+        .await,
         "never became read-only"
     );
     let segments = segments(store, DEFS);
@@ -549,7 +566,7 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
     )
     .await;
     assert!(
-        store.wait_up(Duration::from_secs(20)).await,
+        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await,
         "the hung replica held the connect"
     );
     let segments = segments(
@@ -607,9 +624,11 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
         "segments:\n  - {name: gone, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
     );
     assert_eq!(victim.cli(&["SADD", &key, "alice"]), "1");
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
+    );
     let add = [vec!["INCR".to_owned(), count.to_owned()]];
-    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+    assert_eq!(store.transaction_by(&add, None).await, Ok(vec![None]));
     assert_eq!(victim.cli(&["SET", version, "1"]), "OK");
     let alice = Value::String("alice".to_owned());
     let state = async || {
@@ -639,7 +658,7 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
 
     let mut written = 1_u64;
     let followed = wait_until(Duration::from_millis(200), async || {
-        let ok = store.transaction(&add).await == Ok(vec![None]);
+        let ok = store.transaction_by(&add, None).await == Ok(vec![None]);
         written += u64::from(ok);
         ok && store.get(version).await == Ok(Some("2".to_owned()))
             && state().await == SegmentState::NotMember

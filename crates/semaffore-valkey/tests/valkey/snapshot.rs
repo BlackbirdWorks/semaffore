@@ -248,7 +248,7 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_connected(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let keys = vec![meta_key_of("a")];
     let versions = vec!["ver".to_owned()];
     assert!(store.version("ver").await.unwrap().is_some(), "before");

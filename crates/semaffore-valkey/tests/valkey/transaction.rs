@@ -103,10 +103,13 @@ async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
     let command = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
     assert_eq!(
         store
-            .transaction(&[
-                command(&["HINCRBY", "h", "f", "1"]),
-                command(&["SET", "m", "v"])
-            ])
+            .transaction_by(
+                &[
+                    command(&["HINCRBY", "h", "f", "1"]),
+                    command(&["SET", "m", "v"])
+                ],
+                None
+            )
             .await,
         Err(WriteError::Refused {
             code: "NOPERM".to_owned(),
@@ -117,18 +120,23 @@ async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
     assert_eq!(server.cli(&["HGET", "h", "f"]), "", "nothing was applied");
     assert_eq!(
         store
-            .transaction(&[
-                command(&["HINCRBY", "h", "g", "1"]),
-                command(&["HINCRBY", "plain", "f", "1"]),
-                command(&["HINCRBY", "h", "g", "1"])
-            ])
+            .transaction_by(
+                &[
+                    command(&["HINCRBY", "h", "g", "1"]),
+                    command(&["HINCRBY", "plain", "f", "1"]),
+                    command(&["HINCRBY", "h", "g", "1"])
+                ],
+                None
+            )
             .await,
         Ok(vec![None, Some("WRONGTYPE".to_owned()), None]),
         "a command refused inside an applied EXEC is its own reply; the others are applied"
     );
     assert_eq!(server.cli(&["HGET", "h", "g"]), "2");
     assert_eq!(
-        store.transaction(&[command(&["NOSUCHCOMMAND", "x"])]).await,
+        store
+            .transaction_by(&[command(&["NOSUCHCOMMAND", "x"])], None)
+            .await,
         Err(WriteError::Refused {
             code: "ERR".to_owned(),
             command: None
