@@ -516,7 +516,12 @@ impl Supervisor {
             wake,
             definition,
         });
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        self.note_live();
+    }
+
+    /// The lane tasks that have not ended, those left behind at a reload too: the set holds each until it is joined.
+    fn note_live(&self) {
+        self.count.live.store(self.set.len(), Ordering::SeqCst);
     }
 
     /// A lane task ended. The pass catches its own panics, so an end that is a panic is a fault outside a pass: it is
@@ -526,11 +531,12 @@ impl Supervisor {
             Ok((id, ())) => (id, false),
             Err(error) => (error.id(), error.is_panic()),
         };
+        // before the lane is looked for: one that was left behind is no longer in `running`
+        self.note_live();
         let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
             return;
         };
         let entry = self.running.remove(position);
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
         if panicked {
             tracing::error!("a flag source lane task panicked outside a pass and ended");
             if let Some(gate) = &entry.gate {
@@ -661,7 +667,7 @@ impl Supervisor {
             pending.push((entry.id, entry.abort.clone()));
         }
         self.join(pending).await;
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        self.note_live();
         let mut order: Vec<(LaneKey, usize)> = Vec::with_capacity(wanted.len());
         let mut added = Vec::new();
         for key in wanted {
@@ -704,8 +710,8 @@ impl Supervisor {
             entry.stop.send_replace(true);
             pending.push((entry.id, entry.abort));
         }
-        let left = self.join(pending).await;
-        self.count.live.store(left, Ordering::SeqCst);
+        self.join(pending).await;
+        self.note_live();
     }
 }
 

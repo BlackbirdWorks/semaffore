@@ -1179,6 +1179,42 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     a.let_go();
 }
 
+/// A reload removes the place of a lane that is stuck on a blocked thread: the lane is left behind, and it stays in the
+/// count of the lanes that run until it ends.
+#[rstest]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_lane_that_cannot_stop_is_counted_until_it_ends() {
+    let (a, b) = (Double::new(SET, ONE), Double::new(Y_SET, ONE));
+    a.block.store(true, Ordering::SeqCst);
+    let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
+    a.parked().await;
+    b.listed(1).await;
+    rig.sources.send_replace(vec![SetSource {
+        connection: "c1".to_owned(),
+        prefix: "sets/".to_owned(),
+    }]);
+    // the follow wakes the kept lane after it gave up on the removed one
+    let followed = tokio::time::timeout(test_timeout(), async {
+        let mut lists = b.lists.subscribe();
+        while *lists.borrow_and_update() < 2 {
+            rig.bound.tick();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(followed.is_ok(), "the reload is followed");
+    assert_eq!(rig.count.live(), 2, "the lane left behind still runs");
+    a.let_go();
+    let ended = tokio::time::timeout(test_timeout(), async {
+        while rig.count.live() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the lane is not counted once it ended");
+    rig.stopped().await;
+}
+
 /// The lane that was aborted ends once its thread is free, within the first bound.
 #[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
