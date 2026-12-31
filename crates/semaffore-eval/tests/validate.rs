@@ -45,6 +45,17 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
     }
 }
 
+/// What semaffore must say of a row: the golden rows are the judgement of the flag model alone; the loader also
+/// checks the scheduled steps, as `flagspec.ValidateFlags` does.
+#[cfg(test)]
+fn wanted<'a>(row: &'a Value, name: &str) -> &'a str {
+    if name == "step with unknown variation is not checked" {
+        "validating the flag: invalid variation:"
+    } else {
+        row["want"].as_str().unwrap()
+    }
+}
+
 #[rstest]
 #[case::validation_rows(include_str!("fixtures/golden/validation_rows.json"))]
 fn validation_agrees_with_flagcheck(#[case] text: &str) {
@@ -53,13 +64,7 @@ fn validation_agrees_with_flagcheck(#[case] text: &str) {
     let mut refused = 0_usize;
     for row in &rows {
         let name = row["name"].as_str().unwrap();
-        // the golden rows are the judgement of the flag model alone; the loader also checks the scheduled steps, as
-        // `flagspec.ValidateFlags` does
-        let want = if name == "step with unknown variation is not checked" {
-            "validating the flag: invalid variation:"
-        } else {
-            row["want"].as_str().unwrap()
-        };
+        let want = wanted(row, name);
         let loaded = semaffore_testhelpers::flags(row["body"].as_str().unwrap());
         let got = loaded.map_or_else(
             // the relay refuses NaN and infinity while reading the file (a decode error with its line, run on the Go

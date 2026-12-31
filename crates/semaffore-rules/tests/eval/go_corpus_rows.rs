@@ -143,6 +143,17 @@ fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
     Some((rows, read))
 }
 
+/// The lines in the order they come, each once.
+fn each_once(lines: &[String]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for line in lines {
+        if !seen.contains(&line.as_str()) {
+            seen.push(line);
+        }
+    }
+    seen.join("\n")
+}
+
 #[rstest]
 #[case::go_corpus_rows(include_str!("../fixtures/go_corpus_rows.json"))]
 fn go_corpus_rows(#[case] text: &str) {
@@ -197,15 +208,6 @@ fn go_corpus_rows(#[case] text: &str) {
         "{} of {} rows differ:\n{}",
         failures.len(),
         total,
-        {
-            let mut seen: Vec<String> = Vec::new();
-            for f in &failures {
-                let q = f.clone();
-                if !seen.contains(&q) {
-                    seen.push(q);
-                }
-            }
-            seen.join("\n")
-        }
+        each_once(&failures)
     );
 }

@@ -800,40 +800,49 @@ impl Proxy {
     }
 }
 
+/// Whether bytes of the client go on to the server, after what the test does to them on the way.
+#[cfg(test)]
+async fn pass_on(bytes: &mut [u8], born: usize, wire: &Wire) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if wire.varying_ids.load(SeqCst) {
+        wire.vary(bytes);
+    }
+    let held = wire.delay_ms.load(SeqCst);
+    if held > 0 {
+        // the latency of the stood-for server: an input of the test, not a wait of the test
+        tokio::time::sleep(Duration::from_millis(held)).await;
+    }
+    if wire.silenced.load(SeqCst) != born
+        || (wire.no_slots.load(SeqCst) && bytes.windows(5).any(|word| word == b"SLOTS"))
+    {
+        return false;
+    }
+    if bytes.windows(5).any(|word| word == b"SSCAN") {
+        let page = wire.scans.fetch_add(1, SeqCst).saturating_add(1);
+        let due = wire
+            .hand_over
+            .lock()
+            .unwrap()
+            .take_if(|(at, _)| *at == page);
+        if let Some((_, run)) = due {
+            tokio::task::spawn_blocking(run).await.unwrap();
+        }
+    }
+    true
+}
+
 async fn pump(
     mut from: tokio::net::tcp::OwnedReadHalf,
     mut to: tokio::net::tcp::OwnedWriteHalf,
     born: usize,
     wire: Arc<Wire>,
 ) {
-    use std::sync::atomic::Ordering::SeqCst;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut chunk = vec![0_u8; 65536];
     while let Ok(n @ 1..) = from.read(&mut chunk).await {
         let bytes = chunk.get_mut(..n).unwrap_or_default();
-        if wire.varying_ids.load(SeqCst) {
-            wire.vary(bytes);
-        }
-        let held = wire.delay_ms.load(SeqCst);
-        if held > 0 {
-            // the latency of the stood-for server: an input of the test, not a wait of the test
-            tokio::time::sleep(Duration::from_millis(held)).await;
-        }
-        if wire.silenced.load(SeqCst) != born
-            || (wire.no_slots.load(SeqCst) && bytes.windows(5).any(|word| word == b"SLOTS"))
-        {
+        if !pass_on(bytes, born, &wire).await {
             continue;
-        }
-        if bytes.windows(5).any(|word| word == b"SSCAN") {
-            let page = wire.scans.fetch_add(1, SeqCst).saturating_add(1);
-            let due = wire
-                .hand_over
-                .lock()
-                .unwrap()
-                .take_if(|(at, _)| *at == page);
-            if let Some((_, run)) = due {
-                tokio::task::spawn_blocking(run).await.unwrap();
-            }
         }
         if to.write_all(bytes).await.is_err() {
             return;

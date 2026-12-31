@@ -31,6 +31,36 @@ fn authority() -> Authority {
     Authority { key, params, pem }
 }
 
+/// Reads one export and answers 200: its request line, `None` when nothing came.
+#[cfg(test)]
+fn answer_export(tls: &mut (impl Read + Write)) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if !matches!(tls.read(&mut byte), Ok(1)) {
+            break;
+        }
+        head.extend_from_slice(&byte);
+    }
+    if head.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let length = text
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+        })
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    let _ = tls.read_exact(&mut body);
+    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let _ = tls.flush();
+    Some(text.lines().next().unwrap_or("").to_owned())
+}
+
 /// A TLS listener signed by `authority`; each request line of an export is sent on the channel.
 #[cfg(test)]
 fn collector(authority: Authority) -> (SocketAddr, mpsc::Receiver<String>) {
@@ -66,32 +96,9 @@ fn collector(authority: Authority) -> (SocketAddr, mpsc::Receiver<String>) {
                 return;
             };
             let mut tls = rustls::StreamOwned::new(connection, tcp);
-            let mut head = Vec::new();
-            let mut byte = [0_u8; 1];
-            while !head.ends_with(b"\r\n\r\n") {
-                if !matches!(tls.read(&mut byte), Ok(1)) {
-                    break;
-                }
-                head.extend_from_slice(&byte);
+            if let Some(request_line) = answer_export(&mut tls) {
+                let _ = sender.send(request_line);
             }
-            if head.is_empty() {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&head).into_owned();
-            let length = text
-                .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                })
-                .unwrap_or(0);
-            let mut body = vec![0_u8; length];
-            let _ = tls.read_exact(&mut body);
-            let _ =
-                tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-            let _ = tls.flush();
-            let _ = sender.send(text.lines().next().unwrap_or("").to_owned());
         }
     });
     (address, receiver)

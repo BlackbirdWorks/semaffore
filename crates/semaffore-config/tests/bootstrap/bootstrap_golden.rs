@@ -176,6 +176,68 @@ struct Found {
     wrong_paths: Vec<String>,
 }
 
+/// Reads the rows with the loader of this relay and holds each to what semaphore did with it.
+fn compare(
+    base: &Value,
+    gaps: &std::collections::BTreeSet<&str>,
+    path_gaps: &std::collections::BTreeSet<&str>,
+    lines: &[&str],
+) -> Found {
+    let mut found = Found::default();
+    for line in lines {
+        let row: Value = yaml_serde::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let go_accepts = row["go"].as_str() == Some("accept");
+        let doc = document(base, &row).unwrap();
+        let mut keys = Vec::new();
+        let (rust_accepts, out_of_scope) = match semaffore_testhelpers::bootstrap(&doc) {
+            Ok(_) => (true, false),
+            Err(e) => (false, class(&e, &mut keys)),
+        };
+        if out_of_scope {
+            continue;
+        }
+        found.compared = found.compared.saturating_add(1);
+        if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
+            found
+                .wrong_paths
+                .extend(other_key_paths(&row, name, keys, path_gaps));
+        }
+        let agrees = go_accepts == rust_accepts;
+        if agrees == gaps.contains(name) {
+            found.wrong.push(format!(
+                "{name}: semaphore {}, semaffore {}",
+                row["go"].as_str().unwrap(),
+                if rust_accepts { "accept" } else { "refuse" }
+            ));
+        }
+    }
+    found
+}
+
+/// The line for a refused row whose key paths are not those of semaphore and are not listed, or are and are listed.
+fn other_key_paths(
+    row: &Value,
+    name: &str,
+    mut keys: Vec<String>,
+    path_gaps: &std::collections::BTreeSet<&str>,
+) -> Option<String> {
+    let mut go_paths: Vec<String> = row["paths"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    go_paths.sort();
+    go_paths.dedup();
+    keys.sort();
+    keys.dedup();
+    let same = go_paths.is_empty() || go_paths == keys;
+    (same == path_gaps.contains(name))
+        .then(|| format!("{name}: semaphore {go_paths:?}, semaffore {keys:?}"))
+}
+
 /// Every row either agrees with semaphore (accept or refuse) or is listed in `fixtures/golden/bootstrap_gaps.txt`, the rules not
 /// ported yet. A listed row that starts to agree fails the test: remove it from the list. A row that uses a feature
 /// semaffore leaves out is refused as not supported and is not part of the fixture.
@@ -197,62 +259,15 @@ fn the_bootstrap_loader_agrees_with_semaphore(
     let base: Value = yaml_serde::from_str(base_text).unwrap();
     let gaps: std::collections::BTreeSet<&str> = gaps_text.lines().collect();
     let path_gaps: std::collections::BTreeSet<&str> = path_gaps_text.lines().collect();
-    // a closure of the test and not a function: the lints that a test may break apply to a test alone
-    let compare = |lines: &[&str]| {
-        let mut found = Found::default();
-        for line in lines {
-            let row: Value = yaml_serde::from_str(line).unwrap();
-            let name = row["name"].as_str().unwrap();
-            let go_accepts = row["go"].as_str() == Some("accept");
-            let doc = document(&base, &row).unwrap();
-            let mut keys = Vec::new();
-            let (rust_accepts, out_of_scope) = match semaffore_testhelpers::bootstrap(&doc) {
-                Ok(_) => (true, false),
-                Err(e) => (false, class(&e, &mut keys)),
-            };
-            if out_of_scope {
-                continue;
-            }
-            found.compared = found.compared.saturating_add(1);
-            if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
-                let mut go_paths: Vec<String> = row["paths"]
-                    .as_sequence()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                go_paths.sort();
-                go_paths.dedup();
-                keys.sort();
-                keys.dedup();
-                let same = go_paths.is_empty() || go_paths == keys;
-                if same == path_gaps.contains(name) {
-                    found.wrong_paths.push(format!(
-                        "{name}: semaphore {go_paths:?}, semaffore {keys:?}"
-                    ));
-                }
-            }
-            let agrees = go_accepts == rust_accepts;
-            if agrees == gaps.contains(name) {
-                found.wrong.push(format!(
-                    "{name}: semaphore {}, semaffore {}",
-                    row["go"].as_str().unwrap(),
-                    if rust_accepts { "accept" } else { "refuse" }
-                ));
-            }
-        }
-        found
-    };
     let text = corpus_rows(rows_text).unwrap();
     let rows: Vec<&str> = text.iter().map(String::as_str).collect();
     let parts = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let size = rows.len().div_ceil(parts).max(1);
     let found: Vec<Found> = std::thread::scope(|scope| {
-        let compare = &compare;
+        let (base, gaps, path_gaps) = (&base, &gaps, &path_gaps);
         let mut running = Vec::with_capacity(parts);
         for lines in rows.chunks(size) {
-            running.push(scope.spawn(move || compare(lines)));
+            running.push(scope.spawn(move || compare(base, gaps, path_gaps, lines)));
         }
         running
             .into_iter()

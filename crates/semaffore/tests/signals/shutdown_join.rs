@@ -223,52 +223,59 @@ fn stopping_flusher(
     (task, flusher)
 }
 
-/// The final usage flush has the window of the exporter, not what the timeout left (Go `drainEvents`): the store is
-/// slow, the timeout is shorter than the window, and every count is written; a flusher that never ends is cut at its
-/// own window and takes nothing from the time the other tasks have.
-#[rstest]
-#[case::a_slow_store_with_a_window_longer_than_the_timeout(
+mod stop_tasks {
+    use super::{
+        Arc, Duration, Held, MemoryUsageSink, Stuck, UsageSink, rstest, stop_tasks,
+        stopping_flusher, stuck,
+    };
+
+    /// The final usage flush has the window of the exporter, not what the timeout left (Go `drainEvents`): the store is
+    /// slow, the timeout is shorter than the window, and every count is written; a flusher that never ends is cut at its
+    /// own window and takes nothing from the time the other tasks have.
+    #[rstest]
+    #[case::a_slow_store_with_a_window_longer_than_the_timeout(
     Some(Duration::from_secs(5)),
     Duration::from_secs(10),
     false,
     (5, true, Duration::from_secs(5))
 )]
-#[case::a_stuck_store_is_cut_at_the_window_and_a_stuck_task_at_the_timeout_after_it(
+    #[case::a_stuck_store_is_cut_at_the_window_and_a_stuck_task_at_the_timeout_after_it(
     None,
     Duration::from_secs(4),
     true,
     (0, false, Duration::from_secs(6))
 )]
-#[tokio::test(start_paused = true)]
-async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
-    stuck: Stuck,
-    #[case] delay: Option<Duration>,
-    #[case] window: Duration,
-    #[case] stuck_task: bool,
-    #[case] want: (usize, bool, Duration),
-) {
-    let slow = Arc::new(MemoryUsageSink::new());
-    let sink: Arc<dyn UsageSink> = match delay {
-        Some(delay) => {
-            // the time of a write is the thing under test: shorter or longer than the drain time
-            slow.takes(delay);
-            Arc::<MemoryUsageSink>::clone(&slow)
-        }
-        None => stuck.sink(),
-    };
-    let (task, flusher) = stopping_flusher(sink, window);
-    let tasks = stuck_task
-        .then(|| tokio::spawn(std::future::pending::<()>()))
-        .into_iter()
-        .collect();
-    let started = tokio::time::Instant::now();
-    let remaining = Duration::from_secs(2);
-    let all = stop_tasks(vec![(task, flusher)], tasks, Held::default(), remaining).await;
-    let written: i64 = slow.written().iter().map(|record| record.count).sum();
-    assert_eq!(
-        (usize::try_from(written), all, started.elapsed()),
-        (Ok(want.0), want.1, want.2)
-    );
+    #[tokio::test(start_paused = true)]
+    async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
+        stuck: Stuck,
+        #[case] delay: Option<Duration>,
+        #[case] window: Duration,
+        #[case] stuck_task: bool,
+        #[case] want: (usize, bool, Duration),
+    ) {
+        let slow = Arc::new(MemoryUsageSink::new());
+        let sink: Arc<dyn UsageSink> = match delay {
+            Some(delay) => {
+                // the time of a write is the thing under test: shorter or longer than the drain time
+                slow.takes(delay);
+                Arc::<MemoryUsageSink>::clone(&slow)
+            }
+            None => stuck.sink(),
+        };
+        let (task, flusher) = stopping_flusher(sink, window);
+        let tasks = stuck_task
+            .then(|| tokio::spawn(std::future::pending::<()>()))
+            .into_iter()
+            .collect();
+        let started = tokio::time::Instant::now();
+        let remaining = Duration::from_secs(2);
+        let all = stop_tasks(vec![(task, flusher)], tasks, Held::default(), remaining).await;
+        let written: i64 = slow.written().iter().map(|record| record.count).sum();
+        assert_eq!(
+            (usize::try_from(written), all, started.elapsed()),
+            (Ok(want.0), want.1, want.2)
+        );
+    }
 }
 
 fn hard_stop_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
@@ -297,36 +304,40 @@ async fn telemetry_stops_on_a_bound_of_its_own() {
     assert_eq!(TELEMETRY_BOUND, Duration::from_secs(3));
 }
 
-/// A second signal is a hard stop whatever it found left to cut, the last stage included (Go `errStoppedByRequest`).
-#[rstest]
-#[case::core_stop_held(true)]
-#[case::telemetry_stop_held(false)]
-#[tokio::test(start_paused = true)]
-async fn a_second_signal_ends_either_last_stage_with_an_error(#[case] hold_tasks: bool) {
-    let (hard, hard_rx) = hard_stop_pair();
-    let run = end_run(
-        Ok(()),
-        async move {
-            if hold_tasks {
+mod end_run {
+    use super::{Duration, RunError, end_run, hard_stop_pair, rstest};
+
+    /// A second signal is a hard stop whatever it found left to cut, the last stage included (Go `errStoppedByRequest`).
+    #[rstest]
+    #[case::core_stop_held(true)]
+    #[case::telemetry_stop_held(false)]
+    #[tokio::test(start_paused = true)]
+    async fn a_second_signal_ends_either_last_stage_with_an_error(#[case] hold_tasks: bool) {
+        let (hard, hard_rx) = hard_stop_pair();
+        let run = end_run(
+            Ok(()),
+            async move {
+                if hold_tasks {
+                    std::future::pending::<()>().await;
+                }
+                true
+            },
+            |_| async {
                 std::future::pending::<()>().await;
-            }
-            true
-        },
-        |_| async {
-            std::future::pending::<()>().await;
-        },
-        hard_rx,
-        tokio::spawn(async {}),
-    );
-    tokio::pin!(run);
-    let timed_out = tokio::time::timeout(Duration::from_secs(20), &mut run).await;
-    assert!(
-        matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
-        "the held stage ended by itself: {timed_out:?}"
-    );
-    let _ = hard.send(true);
-    let result = run.await;
-    assert!(matches!(result, Err(RunError::HardStop)), "{result:?}");
+            },
+            hard_rx,
+            tokio::spawn(async {}),
+        );
+        tokio::pin!(run);
+        let timed_out = tokio::time::timeout(Duration::from_secs(20), &mut run).await;
+        assert!(
+            matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
+            "the held stage ended by itself: {timed_out:?}"
+        );
+        let _ = hard.send(true);
+        let result = run.await;
+        assert!(matches!(result, Err(RunError::HardStop)), "{result:?}");
+    }
 }
 
 #[rstest]
@@ -543,4 +554,45 @@ async fn each_exporter_is_cut_at_its_own_bound_whatever_its_place_in_the_list() 
             .map(|at| at.duration_since(began).as_secs())
     });
     assert_eq!(after, [Some(20), Some(2)]);
+}
+
+mod log_wait {
+    use rstest::rstest;
+    use semaffore::app::Program;
+
+    /// The wait of the last lines takes over whether a second signal cut the run.
+    #[rstest]
+    #[case::a_run_that_stopped_as_asked(false, "LogWait { hard_stop: false }")]
+    #[case::a_run_that_a_second_signal_cut(true, "LogWait { hard_stop: true }")]
+    fn table(#[case] second_signal: bool, #[case] want: &str) {
+        let program = Program {
+            second_signal,
+            ..Program::default()
+        };
+        assert_eq!(format!("{:?}", program.log_wait()), want);
+    }
+}
+
+mod cut_by_hard_stop {
+    use super::{cut_by_hard_stop, hard_stop_pair, rstest};
+    use futures_util::FutureExt;
+
+    /// A stage that ends is given back unless the hard stop came first; one that does not end is cut by it.
+    #[rstest]
+    #[case::the_stage_ends_and_no_hard_stop_came(false, true, Some(7))]
+    #[case::the_hard_stop_came_before_the_stage_ended(true, true, None)]
+    #[case::a_stage_that_never_ends_is_cut(true, false, None)]
+    fn table(#[case] stopped: bool, #[case] ends: bool, #[case] want: Option<u32>) {
+        let (hard, mut hard_rx) = hard_stop_pair();
+        hard.send_replace(stopped);
+        let stage = async {
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            7
+        };
+        // every row is decided at the first poll
+        let got = cut_by_hard_stop(stage, &mut hard_rx).now_or_never();
+        assert_eq!(got, Some(want), "the stage is neither done nor cut at once");
+    }
 }

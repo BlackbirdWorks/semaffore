@@ -62,45 +62,63 @@ impl Place {
 }
 
 fn walk(at: Place, found: &mut Vec<Place>) {
-    let below = |step: Step, node: &'static Node, kind: Option<(&'static str, &'static str)>| {
-        let mut steps = at.steps.clone();
-        steps.push(step);
-        let mut kinds = at.kinds.clone();
-        kinds.extend(kind.map(|(tag, kind)| (steps.len(), tag, kind)));
-        Place { steps, kinds, node }
-    };
     match at.node {
         Node::Value => {}
-        Node::Map(value) | Node::List(value) => {
-            let step = if matches!(at.node, Node::Map(_)) {
-                Step::Name
-            } else {
-                Step::Item
-            };
-            match value {
-                Node::Struct { tag: Some(tag), .. } => {
-                    let kinds: &[&str] = if *tag == "type" {
-                        &["file", "s3", "valkey"]
-                    } else {
-                        &["valkey"]
-                    };
-                    for kind in kinds {
-                        walk(below(step, value, Some((tag, kind))), found);
-                    }
-                }
-                _ => walk(below(step, value, None), found),
-            }
-        }
-        Node::Struct { fields, .. } => {
-            for (name, node) in *fields {
-                if !at.kinds.is_empty() && *name == "type" {
-                    continue;
-                }
-                walk(below(Step::Key(name), node, None), found);
-            }
-        }
+        Node::Map(value) | Node::List(value) => walk_entry(&at, value, found),
+        Node::Struct { fields, .. } => walk_fields(&at, fields, found),
     }
     found.push(at);
+}
+
+/// Walks the node `step` below `at`, under the `type` or `kind` that its mapping says, if it says one.
+fn walk_below(
+    at: &Place,
+    step: Step,
+    node: &'static Node,
+    kind: Option<(&'static str, &'static str)>,
+    found: &mut Vec<Place>,
+) {
+    let mut steps = at.steps.clone();
+    steps.push(step);
+    let mut kinds = at.kinds.clone();
+    kinds.extend(kind.map(|(tag, kind)| (steps.len(), tag, kind)));
+    walk(Place { steps, kinds, node }, found);
+}
+
+/// Walks the entry of a map or list, once for each kind that a tagged entry can be.
+fn walk_entry(at: &Place, value: &'static Node, found: &mut Vec<Place>) {
+    let step = if matches!(at.node, Node::Map(_)) {
+        Step::Name
+    } else {
+        Step::Item
+    };
+    match value {
+        Node::Struct { tag: Some(tag), .. } => {
+            let kinds: &[&str] = if *tag == "type" {
+                &["file", "s3", "valkey"]
+            } else {
+                &["valkey"]
+            };
+            for kind in kinds {
+                walk_below(at, step, value, Some((tag, kind)), found);
+            }
+        }
+        _ => walk_below(at, step, value, None, found),
+    }
+}
+
+/// Walks the fields of a mapping.
+fn walk_fields(
+    at: &Place,
+    fields: &'static [(&'static str, &'static Node)],
+    found: &mut Vec<Place>,
+) {
+    for (name, node) in fields {
+        if !at.kinds.is_empty() && *name == "type" {
+            continue;
+        }
+        walk_below(at, Step::Key(name), node, None, found);
+    }
 }
 
 fn places(root: &'static Node) -> Vec<Place> {

@@ -140,19 +140,23 @@ mod rows {
             .unwrap_or_else(|| panic!("no listener on {port}: {text}"))
     }
 
-    #[rstest]
-    #[case::the_value_of_the_file(Some("4096\n"), 4096)]
-    #[case::above_16_bits(Some("1048576\n"), 1_048_576)]
-    #[case::no_file(None, 128)]
-    #[case::an_empty_file(Some(""), 128)]
-    #[case::zero(Some("0\n"), 128)]
-    #[case::not_a_number(Some("many\n"), 128)]
-    #[case::too_large_for_go(Some("16777215\n"), 128)]
-    fn the_queue_asked_for_is_the_system_value_with_go_s_fallback(
-        #[case] somaxconn: Option<&str>,
-        #[case] want: i32,
-    ) {
-        assert_eq!(listen_queue(somaxconn), want);
+    mod listen_queue {
+        use super::{listen_queue, rstest};
+
+        #[rstest]
+        #[case::the_value_of_the_file(Some("4096\n"), 4096)]
+        #[case::above_16_bits(Some("1048576\n"), 1_048_576)]
+        #[case::no_file(None, 128)]
+        #[case::an_empty_file(Some(""), 128)]
+        #[case::zero(Some("0\n"), 128)]
+        #[case::not_a_number(Some("many\n"), 128)]
+        #[case::too_large_for_go(Some("16777215\n"), 128)]
+        fn the_queue_asked_for_is_the_system_value_with_go_s_fallback(
+            #[case] somaxconn: Option<&str>,
+            #[case] want: i32,
+        ) {
+            assert_eq!(listen_queue(somaxconn), want);
+        }
     }
 
     fn signal(name: &str, pid: &str) {

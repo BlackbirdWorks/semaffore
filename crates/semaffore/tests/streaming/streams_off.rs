@@ -30,40 +30,44 @@ use tower::Service;
 /// The words of a test key.
 const KEY_ONE: &str = "caller one";
 
-/// `tasks` run, and each transport has its settings only when it is on.
-#[rstest]
-#[case::no_streams_block("{}", 0, false, false)]
-#[case::both_disabled(
-    "{sse: {enabled: false}, websocket: {enabled: false}}",
-    0,
-    false,
-    false
-)]
-#[case::sse_alone("{sse: {enabled: true}}", 3, true, false)]
-#[case::websocket_alone("{websocket: {enabled: true}}", 2, false, true)]
-#[case::both_enabled("{sse: {enabled: true}, websocket: {enabled: true}}", 4, true, true)]
-#[tokio::test]
-async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
-    #[case] streams: &str,
-    #[case] tasks: usize,
-    #[case] sse: bool,
-    #[case] websocket: bool,
-) {
-    let bootstrap = semaffore_testhelpers::bootstrap(
-        &include_str!("../fixtures/streams_off_01.txt").replace("@streams@", streams),
-    )
-    .expect("bootstrap");
-    let mut settings = Settings::default();
-    let clients = prepare(&bootstrap, &mut settings);
-    assert_eq!(clients.is_some(), tasks > 0);
-    assert_eq!(settings.streams.is_some(), tasks > 0);
-    assert_eq!(settings.sse.is_some(), sse);
-    assert_eq!(settings.ws.is_some(), websocket);
-    let (_stop, stopped) = watch::channel(false);
-    let registry = Arc::new(Registry::default());
-    let started = start(clients, Members::default(), &registry, None, &stopped);
-    assert_eq!(started.len(), tasks);
-    started.iter().for_each(JoinHandle::abort);
+mod start {
+    use super::{Arc, JoinHandle, Members, Registry, Settings, prepare, rstest, start, watch};
+
+    /// `tasks` run, and each transport has its settings only when it is on.
+    #[rstest]
+    #[case::no_streams_block("{}", 0, false, false)]
+    #[case::both_disabled(
+        "{sse: {enabled: false}, websocket: {enabled: false}}",
+        0,
+        false,
+        false
+    )]
+    #[case::sse_alone("{sse: {enabled: true}}", 3, true, false)]
+    #[case::websocket_alone("{websocket: {enabled: true}}", 2, false, true)]
+    #[case::both_enabled("{sse: {enabled: true}, websocket: {enabled: true}}", 4, true, true)]
+    #[tokio::test]
+    async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
+        #[case] streams: &str,
+        #[case] tasks: usize,
+        #[case] sse: bool,
+        #[case] websocket: bool,
+    ) {
+        let bootstrap = semaffore_testhelpers::bootstrap(
+            &include_str!("../fixtures/streams_off_01.txt").replace("@streams@", streams),
+        )
+        .expect("bootstrap");
+        let mut settings = Settings::default();
+        let clients = prepare(&bootstrap, &mut settings);
+        assert_eq!(clients.is_some(), tasks > 0);
+        assert_eq!(settings.streams.is_some(), tasks > 0);
+        assert_eq!(settings.sse.is_some(), sse);
+        assert_eq!(settings.ws.is_some(), websocket);
+        let (_stop, stopped) = watch::channel(false);
+        let registry = Arc::new(Registry::default());
+        let started = start(clients, Members::default(), &registry, None, &stopped);
+        assert_eq!(started.len(), tasks);
+        started.iter().for_each(JoinHandle::abort);
+    }
 }
 
 /// What a relay answered and counted while its flags changed three times.
@@ -378,5 +382,57 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     stop.send(true).expect("the task listens");
     for task in tasks {
         task.await.expect("the task ends");
+    }
+}
+
+mod prepare {
+    use super::{Settings, prepare, rstest};
+
+    /// What the listeners are told: a limiter of the open streams, the debug flag of the SSE stream, the allowed origins
+    /// of the WebSocket, and whether the streams are advertised.
+    type Told = (bool, Option<bool>, Option<(Vec<String>, bool)>, bool);
+
+    /// [`Told`] as a row writes it.
+    type Row = (
+        bool,
+        Option<bool>,
+        Option<(&'static [&'static str], bool)>,
+        bool,
+    );
+
+    #[rstest]
+    #[case::no_stream("{}", "info", (false, None, None, false))]
+    #[case::sse_at_debug("{sse: {enabled: true}}", "debug", (true, Some(true), None, false))]
+    #[case::websocket_with_its_origins(
+        "{websocket: {enabled: true}, allowedOrigins: [\"https://a.example\"]}",
+        "info",
+        (true, None, Some((&["https://a.example"][..], false)), false)
+    )]
+    #[case::an_advertised_stream(
+        "{sse: {enabled: true, publicUrl: \"https://h\"}}",
+        "info",
+        (true, Some(false), None, true)
+    )]
+    fn table(#[case] streams: &str, #[case] level: &str, #[case] want: Row) {
+        let text = format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nobservability: {{logging: {{level: {level}}}}}\nserver:\n  streams: {streams}\n"
+        );
+        let bootstrap = semaffore_testhelpers::bootstrap(&text).unwrap();
+        let mut settings = Settings::default();
+        let clients = prepare(&bootstrap, &mut settings);
+        assert_eq!(clients.is_some(), want.0, "the clients");
+        let got: Told = (
+            settings.streams.is_some(),
+            settings.sse.as_ref().map(|sse| sse.debug),
+            settings
+                .ws
+                .as_ref()
+                .map(|ws| (ws.allowed_origins.clone(), ws.debug)),
+            settings.event_stream.is_some(),
+        );
+        let origins =
+            |origins: &[&str]| origins.iter().map(|origin| (*origin).to_owned()).collect();
+        let want_ws = want.2.map(|(of, debug)| (origins(of), debug));
+        assert_eq!(got, (want.0, want.1, want_ws, want.3));
     }
 }

@@ -43,6 +43,59 @@ fn generation_files(generation: i64) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The answer of an evaluation route to the context of one user.
+async fn evaluated(client: &reqwest::Client, url: String) -> Result<serde_json::Value, String> {
+    client
+        .post(url)
+        .header("X-Api-Key", KEY)
+        .header("Content-Type", "application/json")
+        .body(r#"{"context":{"targetingKey":"user"}}"#)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .bytes()
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+}
+
+/// The one generation that the flags of a bulk answer hold.
+fn generation_of(bulk: &serde_json::Value) -> Result<i64, String> {
+    let flags = bulk["flags"].as_array().ok_or("no bulk answer")?;
+    let generations: BTreeSet<i64> = flags.iter().filter_map(|f| f["value"].as_i64()).collect();
+    if flags.len() != 10 || generations.len() != 1 {
+        return Err(format!("a bulk answer mixes generations: {generations:?}"));
+    }
+    Ok(generations.iter().copied().next().unwrap_or_default())
+}
+
+/// A reader: asks both routes of `base` until `done`, and fails on a generation older than one it saw. The newest
+/// generation and the number of rounds.
+async fn read_until(base: String, done: Arc<AtomicBool>) -> Result<(i64, u64), String> {
+    let client = reqwest::Client::new();
+    let (mut last, mut answers) = (0_i64, 0_u64);
+    loop {
+        let single = evaluated(&client, format!("{base}/ofrep/v1/evaluate/flags/a0")).await?;
+        let seen = single["value"].as_i64().ok_or("no single answer")?;
+        if seen < last {
+            return Err(format!("single went back from {last} to {seen}"));
+        }
+        last = seen;
+        let bulk = evaluated(&client, format!("{base}/ofrep/v1/evaluate/flags")).await?;
+        let all = generation_of(&bulk)?;
+        if all < last {
+            return Err(format!("bulk went back from {last} to {all}"));
+        }
+        last = all;
+        answers = answers.saturating_add(1);
+        // checked after a full round: a reader that starts after the last reload still answers once
+        if done.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    Ok((last, answers))
+}
+
 /// Reloads in a loop against the real HTTP routes (single and bulk) of a bound listener: every flag carries the
 /// generation, a bulk answer holds one generation (the handler resolves one snapshot per request), and no reader sees
 /// a generation older than one it already saw (newest wins).
@@ -72,60 +125,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
     let done = Arc::new(AtomicBool::new(false));
     let mut readers = Vec::new();
     for _ in 0..READERS {
-        let (base, done) = (base.clone(), Arc::clone(&done));
-        readers.push(tokio::spawn(async move {
-            let client = reqwest::Client::new();
-            let body = r#"{"context":{"targetingKey":"user"}}"#;
-            let (mut last, mut answers) = (0_i64, 0_u64);
-            loop {
-                let single: serde_json::Value = client
-                    .post(format!("{base}/ofrep/v1/evaluate/flags/a0"))
-                    .header("X-Api-Key", KEY)
-                    .header("Content-Type", "application/json")
-                    .body(body)
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .bytes()
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))?;
-                let seen = single["value"].as_i64().ok_or("no single answer")?;
-                if seen < last {
-                    return Err(format!("single went back from {last} to {seen}"));
-                }
-                last = seen;
-                let bulk: serde_json::Value = client
-                    .post(format!("{base}/ofrep/v1/evaluate/flags"))
-                    .header("X-Api-Key", KEY)
-                    .header("Content-Type", "application/json")
-                    .body(body)
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .bytes()
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))?;
-                let flags = bulk["flags"].as_array().ok_or("no bulk answer")?;
-                let generations: BTreeSet<i64> =
-                    flags.iter().filter_map(|f| f["value"].as_i64()).collect();
-                if flags.len() != 10 || generations.len() != 1 {
-                    return Err(format!("a bulk answer mixes generations: {generations:?}"));
-                }
-                let all = generations.iter().copied().next().unwrap_or_default();
-                if all < last {
-                    return Err(format!("bulk went back from {last} to {all}"));
-                }
-                last = all;
-                answers = answers.saturating_add(1);
-                // checked after a full round: a reader that starts after the last reload still answers once
-                if done.load(Ordering::Acquire) {
-                    break;
-                }
-            }
-            Ok((last, answers))
-        }));
+        readers.push(tokio::spawn(read_until(base.clone(), Arc::clone(&done))));
     }
     for generation in 2..=GENERATIONS {
         mem.put_all(&generation_files(generation));

@@ -80,6 +80,27 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call(#[case] atomic
 
 const SLOT_NAMES: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 
+/// A lookup set of the keys layout and one set for each of [`SLOT_NAMES`], those of `unknown` with that
+/// `missingKey`.
+#[cfg(test)]
+fn slot_definitions(unknown: &[&str]) -> String {
+    let mut defs =
+        String::from("segments:\n  - {name: keys, connection: v, mode: lookup, layout: keys}\n");
+    for name in SLOT_NAMES {
+        let missing = if unknown.contains(&name) {
+            ", missingKey: unknown"
+        } else {
+            ""
+        };
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown{missing}}}"
+        )
+        .unwrap();
+    }
+    defs
+}
+
 /// A failed hash slot group of a cluster call fails its own lookups only (semaphore `fillAll` on the indexes of the
 /// group in `transaction`): the user may not run `EXISTS`, so the transaction of a `missingKey: unknown` set is
 /// aborted as a whole, while the groups of the other slots are answered. All groups failing fails every lookup; no
@@ -110,24 +131,6 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
     for server in &servers {
         server.cli(&["ACL", "SETUSER", "default", "-exists"]);
     }
-    let defs = |unknown: &[&str]| {
-        let mut defs = String::from(
-            "segments:\n  - {name: keys, connection: v, mode: lookup, layout: keys}\n",
-        );
-        for name in names {
-            let missing = if unknown.contains(&name) {
-                ", missingKey: unknown"
-            } else {
-                ""
-            };
-            writeln!(
-                defs,
-                "  - {{name: {name}, connection: v, mode: lookup, onError: unknown{missing}}}"
-            )
-            .unwrap();
-        }
-        defs
-    };
     let wanted: Vec<(&str, &str)> = asked
         .iter()
         // an empty id is answered without a command
@@ -144,7 +147,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
         },
     )
     .await;
-    let segments = segments(store, &defs(unknown));
+    let segments = segments(store, &slot_definitions(unknown));
     let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
     for (segment, id) in &wanted {
         let subject = Value::String((*id).to_owned());
@@ -1309,22 +1312,11 @@ fn migrate(servers: &[Server], step: &str, slots: &[String], keys: &[String]) {
     }
 }
 
-/// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
-/// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
-#[rstest]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
-    let (servers, nodes) = cluster("redirects").await;
-    let from = servers.first().unwrap();
-    let (low, high) = slots_served(from, from.port);
-    let names: Vec<String> = (0..)
-        .map(|n| format!("r{n}"))
-        .filter(|n| {
-            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
-            (low..=high).contains(&slot)
-        })
-        .take(3)
-        .collect();
+/// `alice` stored in each of the segments `names` through `from`, the last of the keys layout: the definitions of the
+/// segments and the key of each.
+#[cfg(test)]
+#[track_caller]
+fn store_alice(from: &Server, names: &[String]) -> (String, Vec<String>) {
     let mut defs = String::from("segments:\n");
     let mut keys = Vec::new();
     for (at, name) in names.iter().enumerate() {
@@ -1348,6 +1340,26 @@ async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
         )
         .unwrap();
     }
+    (defs, keys)
+}
+
+/// Every key of one node's request moves to another node while lookups run: at each step of the migration the node
+/// answers the whole request with `ASK` or `MOVED`, and every lookup is answered with the stored membership: none fails.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_request_answered_with_redirects_alone_fails_no_lookup() {
+    let (servers, nodes) = cluster("redirects").await;
+    let from = servers.first().unwrap();
+    let (low, high) = slots_served(from, from.port);
+    let names: Vec<String> = (0..)
+        .map(|n| format!("r{n}"))
+        .filter(|n| {
+            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
+            (low..=high).contains(&slot)
+        })
+        .take(3)
+        .collect();
+    let (defs, keys) = store_alice(from, &names);
     let mut stores = Vec::new();
     for atomic in [", atomic: false", ", atomic: true"] {
         // the redirects alone are asked about: no bound of a call may end one on a slow machine

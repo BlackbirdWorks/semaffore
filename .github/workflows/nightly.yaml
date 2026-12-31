@@ -70,6 +70,10 @@ jobs:
           CRATE: ${{ matrix.crate }}
           TESTS: ${{ matrix.tests }}
         run: cargo miri test --locked -p "$CRATE" --test "$TESTS"
+      # the unit tests in `src/`, which no `--test` pattern above names: once, on a short shard
+      - name: Run Miri on the unit tests of the config crate
+        if: matrix.crate == 'semaffore-config' && matrix.tests == 'sc[!h]*'
+        run: cargo miri test --locked -p semaffore-config --lib
 
   # AddressSanitizer with leak detection over the whole workspace and the emulator targets.
   asan:
