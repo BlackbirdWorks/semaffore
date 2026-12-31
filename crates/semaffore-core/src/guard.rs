@@ -8,19 +8,27 @@ use futures_util::FutureExt;
 
 use crate::poll::Waiter;
 
+/// How many payloads [`discard_panic`] drops before it leaks the one in hand.
+const DROP_ROUNDS: u8 = 8;
+
 /// Drops the payload of a caught panic, so that a payload whose `Drop` panics does not end the task that caught it.
 ///
-/// The payload is never read: it may hold request or file content. The panic hook tells the location.
+/// The payload is never read: it may hold request or file content. The panic hook tells the location. What a panicking
+/// drop throws is dropped the same way, eight payloads in all; a chain that still panics then is leaked.
 ///
 /// ```
 /// let payload = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
 /// semaffore_core::discard_panic(payload);
 /// ```
-pub fn discard_panic(payload: Box<dyn Any + Send>) {
-    if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
-        // dropping what that drop threw could panic again: it is leaked, not run
-        let _kept = std::mem::ManuallyDrop::new(second);
+pub fn discard_panic(mut payload: Box<dyn Any + Send>) {
+    for _ in 0..DROP_ROUNDS {
+        match catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+            Ok(()) => return,
+            Err(next) => payload = next,
+        }
     }
+    // a chain this long may never end: what is left is leaked, not run
+    let _kept = std::mem::ManuallyDrop::new(payload);
 }
 
 fn told(task: &'static str, payload: Box<dyn Any + Send>) {
