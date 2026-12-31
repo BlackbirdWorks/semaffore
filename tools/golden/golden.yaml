@@ -93,13 +93,13 @@ commands:
     copy:
       - {"from": "tools/golden/inprocess_segments/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
     steps:
-      - {"run": ["go", "test", "-count=1", "-run", "TestRecordInProcessSegments|TestRecordFlagRoutes", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["CASES={root}/tools/golden/inprocess_segments/cases.jsonl", "ROWS={out}/inprocess_segments.jsonl", "FLAGS={root}/crates/semaffore-http/tests/flag_routes_vectors/flags.yaml", "OUT={out}", "SOME={\"flags\":[\"bool-flag\",\"nope\",\"obj-flag\"]}"]}
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordInProcessSegments|TestRecordFlagRoutes", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["CASES={root}/tools/golden/inprocess_segments/cases.jsonl", "ROWS={out}/inprocess_segments.jsonl", "FLAGS={root}/crates/semaffore-http/tests/fixtures/flag_routes_vectors/flags.yaml", "OUT={out}", "SOME={\"flags\":[\"bool-flag\",\"nope\",\"obj-flag\"]}"]}
     outputs:
-      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl"}
-      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_change.json"}
-      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_all.json"}
-      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_some.json"}
-      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/tags.txt"}
+      - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/inprocess_segments.jsonl"}
+      - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_change.json"}
+      - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_all.json"}
+      - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_some.json"}
+      - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/tags.txt"}
   - name: change_feed
     copy:
       - {"from": "tools/golden/change_feed/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
@@ -113,7 +113,7 @@ commands:
     steps:
       - {"run": ["go", "run", "./zz_golden/body"], "dir": "{work}/semaphore", "stdout": "{out}/request_body_rows.json"}
     outputs:
-      - {"path": "crates/semaffore-http/tests/request_body_rows.json"}
+      - {"path": "crates/semaffore-http/tests/fixtures/request_body_rows.json"}
   - name: text
     copy:
       - {"from": "tools/golden/text", "to": "{work}/semaphore/zz_golden/text"}
@@ -153,10 +153,10 @@ commands:
     copy:
       - {"from": "tools/golden/segments", "to": "{work}/semaphore/zz_golden/segments"}
     steps:
-      - {"run": ["go", "run", "./zz_golden/segments", "{root}/crates/semaffore-core/tests/golden_segments/flags.yaml", "{root}/crates/semaffore-core/tests/golden_segments/members.json", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
+      - {"run": ["go", "run", "./zz_golden/segments", "{root}/crates/semaffore-core/tests/fixtures/golden_segments/flags.yaml", "{root}/crates/semaffore-core/tests/fixtures/golden_segments/members.json", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
     outputs:
-      - {"path": "crates/semaffore-core/tests/golden_segments/contexts.jsonl"}
-      - {"path": "crates/semaffore-core/tests/golden_segments/eval.jsonl"}
+      - {"path": "crates/semaffore-core/tests/fixtures/golden_segments/contexts.jsonl"}
+      - {"path": "crates/semaffore-core/tests/fixtures/golden_segments/eval.jsonl"}
   - name: eval
     copy:
       - {"from": "tools/golden/main.go", "to": "{work}/semaphore/zz_golden/eval/main.go"}
@@ -217,7 +217,7 @@ commands:
     steps:
       - {"run": ["go", "test", "-count=1", "-run", "TestRecordCollector", "./internal/relay/handler/semaphore"], "dir": "{work}/semaphore", "env": ["ROWS={out}/collector_rows.jsonl"]}
     outputs:
-      - {"path": "crates/semaffore-http/tests/golden/collector_rows.jsonl"}
+      - {"path": "crates/semaffore-http/tests/fixtures/golden/collector_rows.jsonl"}
   - name: answers
     steps:
       - {"run": ["go", "version"]}

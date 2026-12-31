@@ -19,20 +19,20 @@ recorded crates/semaffore-rules/tests/jsonlogic_known_rows.jsonl jsonlogic/main.
 recorded crates/semaffore-rules/tests/go_evaluate_rows.json jsonlogic/rows.go
 recorded crates/semaffore-rules/tests/jsonlogic_rows.json jsonlogic/rows.go
 recorded crates/semaffore-config/tests/fixtures/golden/flag_json.jsonl flag_json/main.go
-recorded crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl inprocess_segments/record_test.go
-recorded crates/semaffore-http/tests/flag_routes_vectors/flag_change.json inprocess_segments/record_test.go
-recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_all.json inprocess_segments/record_test.go
-recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_some.json inprocess_segments/record_test.go
-recorded crates/semaffore-http/tests/flag_routes_vectors/tags.txt inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/inprocess_segments.jsonl inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_change.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_all.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_some.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/tags.txt inprocess_segments/record_test.go
 recorded crates/semaffore/tests/fixtures/change_feed/rows.json change_feed/record_test.go
-recorded crates/semaffore-http/tests/request_body_rows.json body/main.go
+recorded crates/semaffore-http/tests/fixtures/request_body_rows.json body/main.go
 recorded crates/semaffore-rules/tests/rule_text_rows.json text/main.go
 recorded crates/semaffore-rules/tests/go_corpus_rows.json rows/main.go
 recorded crates/semaffore-eval/tests/fixtures/golden/validation_rows.json validate/main.go
 recorded crates/semaffore-config/tests/fixtures/golden/segments_reader.jsonl segments_reader/main.go
 recorded crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl valkey_client/main.go
-recorded crates/semaffore-core/tests/golden_segments/contexts.jsonl segments/main.go
-recorded crates/semaffore-core/tests/golden_segments/eval.jsonl segments/main.go
+recorded crates/semaffore-core/tests/fixtures/golden_segments/contexts.jsonl segments/main.go
+recorded crates/semaffore-core/tests/fixtures/golden_segments/eval.jsonl segments/main.go
 recorded crates/semaffore-testhelpers/fixtures/golden/eval/contexts.jsonl main.go
 recorded crates/semaffore-testhelpers/fixtures/golden/eval/eval.jsonl main.go
 recorded crates/semaffore-config/tests/fixtures/golden/bootstrap_rows.jsonl.b64 bootstrap/main.go
@@ -42,7 +42,7 @@ recorded crates/semaffore/tests/fixtures/if_none_match.jsonl live/http/main.go
 recorded crates/semaffore/tests/fixtures/unauthorized.jsonl live/http/main.go
 recorded crates/semaffore/tests/fixtures/auth_states.jsonl live/http/main.go
 recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
-recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
+recorded crates/semaffore-http/tests/fixtures/golden/collector_rows.jsonl collector/record_test.go
 recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
 recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl live/flag_rows/main.go
 recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl live/flag_rows/main.go
@@ -74,10 +74,10 @@ hand crates/semaffore-config/tests/fixtures/segments-valkey-lookup.yaml flag, se
 hand crates/semaffore-config/tests/fixtures/setfile-s3-valkey.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-config/tests/fixtures/golden/bootstrap_base.json input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-config/tests/fixtures/golden/flag_json.yaml input that a recorder or a test reads; holds no answer of semaphore
-hand crates/semaffore-core/tests/golden_segments/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
-hand crates/semaffore-core/tests/golden_segments/members.json input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-core/tests/fixtures/golden_segments/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-core/tests/fixtures/golden_segments/members.json input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-testhelpers/fixtures/golden/eval/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
-hand crates/semaffore-http/tests/flag_routes_vectors/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-http/tests/fixtures/flag_routes_vectors/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/change_feed/steps.json input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/flags-a.yaml input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/info_config/README.md documentation
@@ -85,7 +85,7 @@ hand crates/semaffore/tests/fixtures/cache-go-sets/README.md documentation
 hand crates/semaffore-config/tests/fixtures/fuzz_seeds/FuzzParseConfig-159b86cba7016a58 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-config/tests/fixtures/fuzz_seeds/FuzzSegmentsDocument-empty-static-members fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
-hand crates/semaffore-http/tests/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-http/tests/fixtures/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-rules/tests/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/engine/*.yaml one flag per file that a case of the engine tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/enrichment/*.yaml one flag per file that a case of the enrichment tests loads; input written by hand, holds no answer of semaphore

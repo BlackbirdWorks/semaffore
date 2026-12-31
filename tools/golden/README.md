@@ -11,7 +11,7 @@ field of every line agrees.
 
 ## Segment rules
 
-`segments/main.go` evaluates `crates/semaffore-core/tests/golden_segments/flags.yaml` with semaphore's engine and an
+`segments/main.go` evaluates `crates/semaffore-core/tests/fixtures/golden_segments/flags.yaml` with semaphore's engine and an
 in-memory provider fed from `members.json` (healthy client for `seg-*` flags, a client whose store fails every lookup for
 `down-*` flags) and prints one line per flag and context (plus `segmentStatus`). Usage:
 
@@ -45,7 +45,7 @@ from a scratch module that replaces the semaphore module with the semaphore tree
 
 `body/main.go` decodes request bodies as the OFREP routes of semaphore do (`jsonkit.Unmarshal` into the request type) and
 prints the context each gives, or an error. Run it like `text/main.go`, into
-`crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request request_body::` asserts every row.
+`crates/semaffore-http/tests/fixtures/request_body_rows.json`; `cargo test -p semaffore-http --test request request_body::` asserts every row.
 
 ## Flag file matrix
 
@@ -160,11 +160,11 @@ readiness waits for. It uses the test helpers of semaphore, so it runs from a sc
 `internal/relay/flagruntime/zz_record_test.go`:
 
     CASES=<semaffore>/tools/golden/inprocess_segments/cases.jsonl \
-        ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
+        ROWS=<semaffore>/crates/semaffore-http/tests/fixtures/flag_routes_vectors/inprocess_segments.jsonl \
         GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
 
 semaphore v1.17.0 gives these rows, with the fix of BlackbirdWorks/semaphore#851. The second test of the recorder,
-`TestRecordFlagRoutes`, also writes `flag_routes_vectors/tags.txt` (the tags of the two flag configurations), which the
+`TestRecordFlagRoutes`, also writes `fixtures/flag_routes_vectors/tags.txt` (the tags of the two flag configurations), which the
 `flag_routes` test expects of this relay. `cargo test -p semaffore-http --test
 inprocess_segments` compares the bytes.
 

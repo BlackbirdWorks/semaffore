@@ -167,7 +167,7 @@ proptest! {
 
 #[rstest]
 fn the_go_seed_and_the_regressions_are_a_context_or_the_one_error() {
-    let seed = include_str!("../fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12");
+    let seed = include_str!("../fixtures/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12");
     let mut bodies = gofuzz::bytes(seed);
     assert_eq!(bodies.len(), 1, "the Go corpus entry has one value");
     bodies.extend(REGRESSIONS.iter().map(|(_, body)| body.to_vec()));

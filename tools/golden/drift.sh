@@ -120,11 +120,11 @@ tree_tool() {
 config="$root/crates/semaffore-config/tests/fixtures/golden"
 rules="$root/crates/semaffore-rules/tests"
 relay="$root/crates/semaffore/tests/fixtures"
-http="$root/crates/semaffore-http/tests"
+http="$root/crates/semaffore-http/tests/fixtures"
 eval_rows="$root/crates/semaffore-eval/tests/fixtures/golden"
 # the golden evaluation files, which tests of two crates read
 shared_rows="$root/crates/semaffore-testhelpers/fixtures/golden/eval"
-segment_rows="$root/crates/semaffore-core/tests/golden_segments"
+segment_rows="$root/crates/semaffore-core/tests/fixtures/golden_segments"
 
 files_tool segment_ids
 for file in ids.jsonl code_points.jsonl; do
@@ -234,7 +234,7 @@ for rows in go_evaluate_rows.json: jsonlogic_rows.json:" "; do
   compare "$rules/$file" "$new/$file"
 done
 into "$new/info_model.json" tree_tool info_model "$tree/internal/relay/api/testdata/fixtures/openapi.json"
-compare "$http/golden/info_model.json" "$new/info_model.json"
+compare "$root/crates/semaffore-http/tests/golden/info_model.json" "$new/info_model.json"
 # the collector rows: a test that uses the test types and the recorded bodies of semaphore
 collector="$tree/internal/relay/handler/semaphore"
 cp "$tools/collector/record_test.go" "$collector/zz_record_test.go"

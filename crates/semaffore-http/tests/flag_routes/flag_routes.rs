@@ -35,14 +35,14 @@ const KEY: &str = "held";
 /// A key that no flag set has.
 const WRONG: &str = "gone";
 
-const FLAGS: &str = include_str!("../flag_routes_vectors/flags.yaml");
-const CHANGE: &str = include_str!("../flag_routes_vectors/flag_change.json");
+const FLAGS: &str = include_str!("../fixtures/flag_routes_vectors/flags.yaml");
+const CHANGE: &str = include_str!("../fixtures/flag_routes_vectors/flag_change.json");
 const CHANGE_TAG: &str = "\"211-bd4e581c75ac104ecb283ab944c2dc653a60e9c6\"";
-const ALL: &str = include_str!("../flag_routes_vectors/flag_configuration_all.json");
-const SOME: &str = include_str!("../flag_routes_vectors/flag_configuration_some.json");
+const ALL: &str = include_str!("../fixtures/flag_routes_vectors/flag_configuration_all.json");
+const SOME: &str = include_str!("../fixtures/flag_routes_vectors/flag_configuration_some.json");
 const SOME_LIST: &str = r#"{"flags":["bool-flag","nope","obj-flag"]}"#;
 /// The tags that semaphore gives the two configurations, every flag first: the recorder writes them.
-const TAGS: &str = include_str!("../flag_routes_vectors/tags.txt");
+const TAGS: &str = include_str!("../fixtures/flag_routes_vectors/tags.txt");
 const PLAIN: &str = "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
 
 fn semaphore_tag(line: usize) -> String {
