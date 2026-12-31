@@ -3490,6 +3490,10 @@ mod tests {
 
     /// The public read holds a file to the 64 MiB: no bound of its own replaces the one of the parsed tree.
     #[rstest]
+    #[cfg_attr(
+        miri,
+        ignore = "reads 1 MiB of YAML, hours under Miri; this crate forbids unsafe code"
+    )]
     fn the_read_of_a_set_file_bounds_aliased_text() {
         let entry = format!("&e {{key: \"{}\"}}", "k".repeat(1 << 20));
         let text = format!("flags: [{entry}{}]\n", ", *e".repeat(80));

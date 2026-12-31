@@ -357,6 +357,7 @@ mod tests {
     }
 
     #[rstest]
+    #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
     fn the_table_holds_no_name_that_semaphore_lacks() {
         let mut out = Vec::new();
         extra(CLIENT, "{", "}", &mut out);
